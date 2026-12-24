@@ -27591,8 +27591,8 @@ paths:
       operationId: commandSwarmRun
       tags:
         - swarm
-      summary: "Pause, resume, cancel or steer a run, stop one of its issues, or delete the content of a finished one; the owner also raises its limit and answers its requests"
-      description: "`stop_issue` ends one issue or task for good and leaves a draft pull request that exists; the rest goes on. `raise_cap` and `resolve_approval` need a person's `swarm:manage` token from the console, which works for the other actions too. `purge` deletes goal, results and files of a finished run now and cannot be undone."
+      summary: "Pause, resume, cancel or steer a run, stop one of its issues, move one that has not started, or delete the content of a finished one; the owner also raises its limit and answers its requests"
+      description: "`stop_issue` ends one issue or task for good and leaves a draft pull request that exists; the rest goes on. `move_issue` puts one that has not started before another such one, or to the end; it cannot pass work it depends on or that depends on it, starts nothing and changes no limit. `raise_cap` and `resolve_approval` need a person's `swarm:manage` token from the console, which works for the other actions too. `purge` deletes goal, results and files of a finished run now and cannot be undone."
       security:
         - bearerAuth:
             - "swarm:run"
@@ -29633,7 +29633,7 @@ components:
                 type: integer
                 minimum: 0
               number:
-                description: "Only in a run with several: `issue` of `stop_issue` and `steer`. The closing review has none"
+                description: "Only in a run with several: `issue` of `stop_issue`, `move_issue` and `steer`. The closing review has none"
                 type: integer
                 minimum: 0
             required:
@@ -29679,7 +29679,7 @@ components:
               - assignmentIds
             additionalProperties: false
         message:
-          description: "What stopping one issue did and left"
+          description: "What stopping one issue did and left, or the new order after moving one"
           type: string
         lastSeq:
           type: integer
@@ -49004,7 +49004,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Model cost limit, 1000000 = 1 USD. Only if the person names one. Left out: what their limits leave, or no limit."
+          description: "Model cost limit, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -49017,7 +49017,7 @@ components:
         idempotencyKey:
           type: string
           pattern: "^[\\x21-\\x7e]{1,128}$"
-          description: "Your own id for this work. Repeat the call with it after a lost answer."
+          description: "Your id for this work. Repeat the call with it after a lost answer."
         goal:
           type: string
           minLength: 1
@@ -49156,7 +49156,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Model cost limit, 1000000 = 1 USD. Only if the person names one. Left out: what their limits leave, or no limit."
+          description: "Model cost limit, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -49172,7 +49172,7 @@ components:
               type: string
               const: pause
             requestId:
-              description: "Your own id, to repeat this safely."
+              description: "Your id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
@@ -49184,7 +49184,7 @@ components:
               type: string
               const: resume
             requestId:
-              description: "Your own id, to repeat this safely."
+              description: "Your id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
@@ -49196,7 +49196,7 @@ components:
               type: string
               const: cancel
             requestId:
-              description: "Your own id, to repeat this safely."
+              description: "Your id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
@@ -49208,7 +49208,7 @@ components:
               type: string
               const: purge
             requestId:
-              description: "Your own id, to repeat this safely."
+              description: "Your id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
@@ -49228,7 +49228,7 @@ components:
               type: integer
               exclusiveMinimum: 0
             requestId:
-              description: "Your own id, to repeat this safely."
+              description: "Your id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:
@@ -49245,7 +49245,28 @@ components:
               exclusiveMinimum: 0
               description: "The issue, or the position of a task"
             requestId:
-              description: "Your own id, to repeat this safely."
+              description: "Your id, to repeat this safely."
+              type: string
+              pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
+          required:
+            - action
+            - issue
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: move_issue
+            issue:
+              type: integer
+              exclusiveMinimum: 0
+              description: "The issue, or the position of a task, that has not started"
+            before:
+              description: "The one it goes before, not started either. Left out, it goes to the end"
+              type: integer
+              exclusiveMinimum: 0
+            requestId:
+              description: "Your id, to repeat this safely."
               type: string
               pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
           required:

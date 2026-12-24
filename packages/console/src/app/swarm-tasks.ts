@@ -136,6 +136,10 @@ export const costLabel = ({ actualMicros, unknownMicros = 0 }: Pick<Task, 'actua
     ? null
     : `Cost: ${formatMoney(actualMicros)}${unknownMicros > 0 ? `. Up to ${formatMoney(unknownMicros)} more may have been charged` : ''}`;
 
+/** What the person calls it. */
+export const nameOf = ({ number }: Pick<Task, 'number'>, run: SwarmRunView) =>
+  run.repository ? `issue #${number}` : `task ${number}`;
+
 /** The name and the consequences of stopping one issue or task, or null where that is not on offer. */
 export function stopOffer(
   task: Task,
@@ -143,7 +147,7 @@ export function stopOffer(
   run: SwarmRunView,
 ): { label: string; what: string; consequences: string; waits: Task[] } | null {
   if (task.number === undefined || run.finished || run.cancelRequested || hasEnded(task.state)) return null;
-  const what = run.repository ? `issue #${task.number}` : `task ${task.number}`;
+  const what = nameOf(task, run);
   const draft = task.effects.some(({ kind }) => kind === 'pull_request');
   return {
     label: `Stop ${what}`,
@@ -155,6 +159,22 @@ export function stopOffer(
     ),
   };
 }
+
+/** Where work that has not started can go: before the one ahead of it, and to the end. */
+export function moveOffers(task: Task, tasks: readonly Task[], run: SwarmRunView): { up: Task | null; end: boolean } {
+  const open = run.finished || run.cancelRequested ? [] : tasks.filter(notStarted);
+  const at = open.findIndex(({ id }) => id === task.id);
+  if (at < 0) return { up: null, end: false };
+  const ahead = open[at - 1];
+  const behind = open.slice(at + 1);
+  return {
+    // It cannot pass work it needs, or work that needs it.
+    up: ahead && !task.dependsOn.includes(ahead.id) ? ahead : null,
+    end: behind.length > 0 && !behind.some(({ dependsOn }) => dependsOn.includes(task.id)),
+  };
+}
+/** The closing review has no number and always comes last. */
+const notStarted = ({ state, attempts, number }: Task) => state === 'pending' && attempts === 0 && number !== undefined;
 
 /** Which finished tasks change the same file, so that their drafts may conflict. */
 export const overlapsOf = (run: SwarmRunView): string[] =>

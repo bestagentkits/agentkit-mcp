@@ -1,19 +1,33 @@
 import type { SwarmRunView } from '@agentkit-mcp/core/console-api';
+import { useEffect, useRef } from 'preact/hooks';
 import { Status } from '../components.js';
 import {
   effectLink,
   lastActivity,
   lastCheckpointAt,
+  outputOf,
   progressLabel,
   proseOf,
   type SwarmEvent,
   titleOf,
 } from '../swarm.js';
-import { costLabel, overlapsOf, stopOffer, type Task, taskCounts, taskStatus } from '../swarm-tasks.js';
+import {
+  costLabel,
+  moveOffers,
+  nameOf,
+  overlapsOf,
+  stopOffer,
+  type Task,
+  taskCounts,
+  taskStatus,
+} from '../swarm-tasks.js';
 import { Ago, ConfirmButton, OutputView } from './swarm-parts.js';
 
 /** Ends one issue or task for good. */
 export type StopTask = (what: string, number: number) => void;
+/** Moves one that has not started before another such one, or to the end. Answers the number of the
+ * last event of the run after it, or null when it did not go through. */
+export type MoveTask = (task: Task, before: Task | null) => Promise<number | null>;
 
 const anchorOf = (task: Pick<Task, 'id'>) => `task-${task.id}`;
 
@@ -54,6 +68,7 @@ function TaskCard({
   now,
   busy,
   onStop,
+  onMove,
 }: {
   task: Task;
   tasks: Task[];
@@ -62,7 +77,9 @@ function TaskCard({
   now: number;
   busy: boolean;
   onStop: StopTask | null;
+  onMove: MoveTask | null;
 }) {
+  const move = onMove && moveOffers(task, tasks, run);
   const stop = onStop && stopOffer(task, tasks, run);
   const cost = costLabel(task);
   const { label, tone, note, on } = taskStatus(task, tasks, run);
@@ -70,7 +87,7 @@ function TaskCard({
   const own = events.filter(({ assignmentId }) => assignmentId === task.id);
   const activity = lastActivity(own, task.id);
   const savedAt = task.state === 'succeeded' ? null : lastCheckpointAt(own);
-  const output = own.flatMap(({ text }) => (text === null ? [] : [text])).join('\n');
+  const output = outputOf(own, task.id);
   return (
     // A link from another task moves the focus here.
     <li class="swarm-card" id={anchorOf(task)} tabIndex={-1}>
@@ -110,6 +127,26 @@ function TaskCard({
       ) : null}
       {stop && task.number !== undefined ? (
         <div class="actions">
+          {move?.up ? (
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={`Move up ${nameOf(task, run)}`}
+              onClick={() => onMove?.(task, move.up)}
+            >
+              Move up
+            </button>
+          ) : null}
+          {move?.end ? (
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={`Move to the end ${nameOf(task, run)}`}
+              onClick={() => onMove?.(task, null)}
+            >
+              Move to the end
+            </button>
+          ) : null}
           <ConfirmButton
             label={stop.label}
             keepLabel="Keep it running"
@@ -138,6 +175,7 @@ export function Tasks({
   now,
   busy,
   onStop,
+  onMove,
 }: {
   run: SwarmRunView;
   tasks: Task[];
@@ -146,7 +184,23 @@ export function Tasks({
   busy: boolean;
   /** Null while nothing can be sent. */
   onStop: StopTask | null;
+  onMove: MoveTask | null;
 }) {
+  const moved = useRef<{ id: string; lastSeq: number } | null>(null);
+  // Moving a card takes the focus from its button, so the card gets it once the page shows the run as it
+  // is after the move. That also ends the wait when the card was in that place already.
+  useEffect(() => {
+    if (!moved.current || run.lastSeq < moved.current.lastSeq) return;
+    document.getElementById(anchorOf(moved.current))?.focus();
+    moved.current = null;
+  }, [run]);
+  const move: MoveTask | null =
+    onMove &&
+    (async (task, before) => {
+      const lastSeq = await onMove(task, before);
+      moved.current = lastSeq === null ? null : { id: task.id, lastSeq };
+      return lastSeq;
+    });
   return (
     <>
       <p>{progressLabel(run.assignments)}</p>
@@ -171,6 +225,7 @@ export function Tasks({
             now={now}
             busy={busy}
             onStop={onStop}
+            onMove={move}
           />
         ))}
       </ul>

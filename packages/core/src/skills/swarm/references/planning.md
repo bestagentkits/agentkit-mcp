@@ -9,7 +9,7 @@
 - `files`: only when the agent needs the person's own files. See [files.md](files.md#attach-files).
 - `privacy`: leave it out, unless the person wants the content deleted soon after the run. When they only say that the work is confidential, [explain both choices and ask](files.md#private-runs). `private` can be [refused](recovery.md#refusals).
 
-For several issues or research tasks, see [several-issues.md](several-issues.md). Other separate work: ask which comes first, and start the next one after it ends.
+For several issues or research tasks, see [several-issues.md](several-issues.md). Do not add a dependency only so that tasks can talk. Other separate work: ask which comes first, and start the next one after it ends.
 
 ## Research
 

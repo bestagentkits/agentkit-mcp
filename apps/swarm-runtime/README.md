@@ -127,7 +127,7 @@ and a task whose linked tasks have all ended cannot send.
 
 Tasks start in the order of the request, as soon as their dependencies and a free place allow. The command
 `move_assignment` puts a task that has not started before another such task, or at the end (`before: null`). It is
-refused when the task would pass one it depends on or one that depends on it. The gateway has no action for it yet.
+refused when the task would pass one it depends on or one that depends on it. The gateway offers it as `move_issue`.
 
 ## The pull request
 

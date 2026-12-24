@@ -305,13 +305,16 @@ export function piecesOfRun(request: RunRequest) {
       instructions: assignment.instructions,
     }));
 }
-export const planOfRun = (request: RunRequest): string[] =>
-  planLines({
-    tasks: piecesOfRun(request),
+/** The plan in the order the work has now, which a move changes; numbers stay those of the request. */
+export function planOfRun(request: RunRequest, now: readonly { id: string }[] = []): string[] {
+  const place = new Map(now.map(({ id }, index) => [id, index]));
+  return planLines({
+    tasks: piecesOfRun(request).sort((a, b) => (place.get(a.id) ?? 0) - (place.get(b.id) ?? 0)),
     capMicros: request.budget.capMicros,
     maxDurationMs: request.deadlineAt - request.createdAt,
     capabilities: request.capabilities,
   });
+}
 
 export interface OutcomeTask {
   id: string;

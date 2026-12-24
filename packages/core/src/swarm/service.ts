@@ -197,7 +197,7 @@ export interface RunView {
     | 'delivering'
     | 'retryAt'
   > & {
-    /** Only in a run with several: what `stop_issue` and `steer` name it by. The closing review has none. */
+    /** Only in a run with several: what `stop_issue`, `move_issue` and `steer` name it by. The closing review has none. */
     number?: number;
   })[];
   /** The rest only for a run with several issues or tasks. */
@@ -207,7 +207,7 @@ export interface RunView {
   /** Money only the closing review may use. */
   reviewReserveMicros?: number;
   overlaps?: RunSnapshot['overlaps'];
-  /** What a stop of one issue did and left. */
+  /** What a stop or a move of one issue did. */
   message?: string;
   lastSeq: number;
   jobId: string | null;
@@ -265,7 +265,9 @@ export interface ResultView {
 export type ControlInput =
   | { action: 'pause' | 'resume' | 'cancel' | 'purge'; requestId?: string | undefined }
   | { action: 'steer'; text: string; issue?: number | undefined; requestId?: string | undefined }
-  | { action: 'stop_issue'; issue: number; requestId?: string | undefined };
+  | { action: 'stop_issue'; issue: number; requestId?: string | undefined }
+  /** Without `before` it goes to the end. */
+  | { action: 'move_issue'; issue: number; before?: number | undefined; requestId?: string | undefined };
 export type OwnerInput =
   | { action: 'raise_cap'; capMicros: number }
   | { action: 'resolve_approval'; requestId: string; decision: 'approved' | 'denied' };
@@ -948,12 +950,23 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           input.action === 'steer'
             ? { kind: 'steer', commandId, assignmentId, text: input.text }
             : { kind: 'stop_assignment', commandId, assignmentId };
+      } else if (input.action === 'move_issue') {
+        const named = pieceOf(run, input.issue);
+        if (!named.ok) return named;
+        const next = input.before === undefined ? null : pieceOf(run, input.before);
+        if (next && !next.ok) return next;
+        command = {
+          kind: 'move_assignment',
+          commandId,
+          assignmentId: named.value.id,
+          before: next?.value.id ?? null,
+        };
       } else {
         command = { kind: input.action, commandId };
       }
       if (input.action === 'pause' && viewer.decides) await store.setOwnerPaused(run, true);
       const answer = await runtime.command(viewer.access, runId, command);
-      if (!answer.ok) return failWith(answer.error);
+      if (!answer.ok) return input.action === 'move_issue' ? moveRefused(answer.error) : failWith(answer.error);
       if (input.action === 'resume' && viewer.decides) await store.setOwnerPaused(run, false);
       if (input.action === 'resume' && !viewer.decides && (await store.run(viewer.filter, runId))?.ownerPaused) {
         // The owner paused while this request was on its way, and the owner's pause wins.
@@ -967,7 +980,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       await recorded();
       const view = shown(await observe(run, answer.run), viewer);
-      return ok(input.action === 'stop_issue' ? { ...view, message: stoppedMessage(run, view, input.issue) } : view);
+      if (input.action === 'stop_issue') return ok({ ...view, message: stoppedMessage(run, view, input.issue) });
+      return ok(input.action === 'move_issue' ? { ...view, message: orderMessage(view) } : view);
     },
 
     /** Decisions about money and external effects of a running run, for the owner alone. */
@@ -1412,6 +1426,33 @@ function stoppedMessage(run: StoredRun, view: RunView, number: number): string {
   return `${issue === null ? `Task ${number}` : `Issue #${number}`} is stopped for good, and what it saved is kept.${blocked}${left}`;
 }
 
+/** The order as it is now, which also holds for a repeated call and next to another move. */
+function orderMessage({ assignments, repository }: RunView): string {
+  const waiting = assignments.flatMap(({ state, attempts, number }) =>
+    state === 'pending' && attempts === 0 && number !== undefined ? [`${repository ? '#' : 'task '}${number}`] : [],
+  );
+  return waiting.length > 0
+    ? `What has not started is now in this order: ${waiting.join(', ')}. Moving started nothing and changed no limit.`
+    : 'Nothing is left that has not started.';
+}
+
+function moveRefused(error: SwarmError): SwarmResult<never> {
+  // The gateway sent a valid command, so a runtime that calls it invalid is from before there were moves.
+  if (error.code === 'invalid_request') {
+    return fail(
+      'state_conflict',
+      'The service that runs the agents cannot change the order yet. Nothing changed',
+      'Do not repeat it: the work goes on in its order. The operator of this gateway has to update that service first.',
+    );
+  }
+  if (error.code !== 'state_conflict') return failWith(error);
+  return fail(
+    error.code,
+    error.message,
+    'Nothing moved. Read the status: only `pending` work with 0 `attempts` can move, and it stays after what it needs.',
+  );
+}
+
 /** Terms and plan of a request. Titles and quoted issues are text of other people. */
 function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'terms' | 'plan'> {
   const { tasks, drafts, ...rest } = terms;
@@ -1500,7 +1541,7 @@ function viewOf(run: StoredRun): RunView {
         ...(pieces.has(id) ? { number: pieces.get(id)?.number } : {}),
       }),
     ),
-    ...(team ? { plan: planOfRun(request) } : {}),
+    ...(team ? { plan: planOfRun(request, snapshot?.assignments) } : {}),
     ...(snapshot?.reviewStartsAt === undefined ? {} : { reviewStartsAt: snapshot.reviewStartsAt }),
     ...(snapshot?.reviewReserveMicros === undefined ? {} : { reviewReserveMicros: snapshot.reviewReserveMicros }),
     ...(team && snapshot?.overlaps?.length ? { overlaps: snapshot.overlaps } : {}),

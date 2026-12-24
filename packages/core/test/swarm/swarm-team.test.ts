@@ -1,4 +1,4 @@
-import { RunRequestSchema } from '@agentkit-mcp/swarm';
+import { RunRequestSchema, swarmError } from '@agentkit-mcp/swarm';
 import type { ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import { summarizeRuns } from '../../src/observability/run-summary.js';
@@ -434,6 +434,146 @@ describe('while several issues are worked on', () => {
     await h.later();
     const attempts = h.fake.executor.dispatched.filter(({ assignment }) => assignment.id === 'issue-13');
     expect(h.fake.executor.steered).toEqual([{ attemptId: attempts[0]?.attemptId, text: 'Use tabs' }]);
+  });
+});
+
+describe('while the order of several issues is changed', () => {
+  /** Issue 12 works, 13 to 15 wait for it and are free among themselves, 16 also needs 15. */
+  async function waiting() {
+    const h = await harness([{ do: 'hang' }]);
+    const after = [12];
+    const list = [12, { issue: 13, after }, { issue: 14, after }, { issue: 15, after }, { issue: 16, after: [15] }];
+    const run = await h.run(issues('o', list));
+    await h.later();
+    const move = (issue: number, before?: number, principal = agent(), requestId?: string) =>
+      h.service.control(principal, run.runId, { action: 'move_issue', issue, before, requestId });
+    const status = async () => value(await h.service.status(agent(), run.runId));
+    const order = async () => (await status()).assignments.flatMap(({ number }) => number ?? []);
+    return { ...h, runId: run.runId, move, order, status };
+  }
+  const refusal = { code: 'state_conflict', retryable: false };
+
+  it('moves one before another or to the end, and says the new order', async () => {
+    const h = await waiting();
+    const before = await h.status();
+    const moved = value(await h.move(14, 13));
+    expect(moved.message).toBe(
+      'What has not started is now in this order: #14, #13, #15, #16. Moving started nothing and changed no limit.',
+    );
+    expect(value(await h.move(14)).message).toContain('#13, #15, #16, #14.');
+    expect(await h.order()).toEqual([12, 13, 15, 16, 14]);
+    const now = await h.status();
+    // The plan follows, everything keeps its number, and no money or work moved with it.
+    expect(now.plan?.slice(0, 5).map((line) => line.slice(0, 3))).toEqual(['#12', '#13', '#15', '#16', '#14']);
+    expect(now.spend).toEqual(before.spend);
+    expect(h.fake.executor.dispatched.map(({ assignment }) => assignment.id)).toEqual(['issue-12']);
+    const audited = await h.rows("SELECT action FROM audit_events WHERE action = 'swarm.run.move_issue'");
+    expect(audited).toHaveLength(2);
+  });
+
+  it('is what the freed agents then work through', async () => {
+    const h = await harness([{ do: 'hang' }]);
+    const run = await h.run(issues('w', [12, 13, 14, 15, 16]));
+    await h.later();
+    value(await h.service.control(agent(), run.runId, { action: 'move_issue', issue: 16, before: 15 }));
+    value(await h.service.control(agent(), run.runId, { action: 'stop_issue', issue: 12 }));
+    for (let round = 0; round < 5; round += 1) await h.later(60_000);
+    const started = h.fake.executor.dispatched.map(({ assignment }) => assignment.id);
+    expect(started.slice(0, 4)).toEqual(['issue-12', 'issue-13', 'issue-14', 'issue-16']);
+  });
+
+  it('passes nothing it needs or that needs it, and moves nothing that has started', async () => {
+    const h = await waiting();
+    const linked = {
+      ...refusal,
+      message: '"Issue #16" needs the result of "Issue #15", so it has to stay after it',
+      remediation: expect.stringContaining('Nothing moved. Read the status'),
+    };
+    expect(await h.move(16, 14)).toMatchObject({ error: linked });
+    expect(await h.move(15)).toMatchObject({ error: linked });
+    for (const [issue, before] of [
+      [12, undefined],
+      [13, 12],
+    ] as const) {
+      expect(await h.move(issue, before)).toMatchObject({
+        error: { ...refusal, message: 'Only work that has not started can change its place' },
+      });
+    }
+    for (const [issue, before] of [
+      [99, undefined],
+      [13, 99],
+    ] as const) {
+      expect(await h.move(issue, before)).toMatchObject({
+        error: { code: 'not_found', message: 'This run has no 99. It works on: 12, 13, 14, 15, 16' },
+      });
+    }
+    expect(await h.order()).toEqual([12, 13, 14, 15, 16]);
+  });
+
+  it('takes it from the client of the run and from the owner, also while paused, and never after the end', async () => {
+    const h = await waiting();
+    expect(code(await h.move(14, 13, agent({ clientId: 'other-client' })))).toBe('not_found');
+    expect(code(await h.move(14, 13, agent({ subject: 'other-person' })))).toBe('not_found');
+    value(await h.service.control(owner(), h.runId, { action: 'pause' }));
+    const moved = value(await h.move(14, 13));
+    expect([moved.state, moved.pausedByOwner]).toEqual(['paused', true]);
+    expect(value(await h.move(15, 14, owner())).message).toContain('#15, #14, #13, #16.');
+    value(await h.service.control(agent(), h.runId, { action: 'cancel' }));
+    expect(code(await h.move(14, 13))).toBe('state_conflict');
+    await h.finished(h.runId);
+    expect(code(await h.move(14, 13))).toBe('state_conflict');
+  });
+
+  it('does a repeated request once, also after a lost answer', async () => {
+    const h = await waiting();
+    h.link.state.down = 'after';
+    expect(code(await h.move(14, 13, agent(), 'mine'))).toBe('runtime_unavailable');
+    h.link.state.down = null;
+    value(await h.move(15, 14));
+    // The repeat does not move it again, and tells the order as it is now.
+    expect(value(await h.move(14, 13, agent(), 'mine')).message).toContain('#15, #14, #13, #16.');
+    expect(code(await h.move(13, 14, agent(), 'mine'))).toBe('idempotency_conflict');
+  });
+
+  it('keeps every issue once when two are moved at the same time', async () => {
+    const h = await waiting();
+    const both = await Promise.all([h.move(14, 13), h.move(15, 13)]);
+    expect(both.map((answer) => answer.ok)).toEqual([true, true]);
+    expect(await h.order()).toEqual([12, 14, 15, 13, 16]);
+    // Each before the other: the later one decides, and nothing is lost.
+    await Promise.all([h.move(13, 14), h.move(14, 13)]);
+    expect((await h.order()).toSorted()).toEqual([12, 13, 14, 15, 16]);
+  });
+
+  it('refuses work that starts while the request is on its way', async () => {
+    const h = await harness([{ do: 'hang' }]);
+    const run = await h.run(issues('l', [12, 13, 14, 15, 16]));
+    await h.later();
+    const { command } = h.link.runtime;
+    h.link.runtime.command = async (access, runId, sent) => {
+      if (sent.kind === 'move_assignment') {
+        await command(access, runId, { kind: 'stop_assignment', commandId: 'race', assignmentId: 'issue-12' });
+        for (let round = 0; round < 5; round += 1) await h.later();
+      }
+      return command(access, runId, sent);
+    };
+    expect(await h.service.control(agent(), run.runId, { action: 'move_issue', issue: 15 })).toMatchObject({
+      error: { ...refusal, message: 'Only work that has not started can change its place' },
+    });
+    const now = value(await h.service.status(agent(), run.runId));
+    expect(now.assignments.find(({ number }) => number === 15)?.state).toBe('running');
+  });
+
+  it('says what to do when the runtime is too old to move work', async () => {
+    const h = await waiting();
+    h.link.runtime.command = async () => ({ ok: false, error: swarmError('invalid_request', 'kind: Invalid input') });
+    expect(await h.move(14, 13)).toMatchObject({
+      error: {
+        ...refusal,
+        message: 'The service that runs the agents cannot change the order yet. Nothing changed',
+        remediation: expect.stringContaining('operator of this gateway has to update that service'),
+      },
+    });
   });
 });
 

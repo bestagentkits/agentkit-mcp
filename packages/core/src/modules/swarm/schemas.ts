@@ -17,30 +17,33 @@ export const ListQuery = z
   })
   .strict();
 const eventsPage = {
-  after: z.number().int().min(0).default(0).describe('`nextAfter` of the previous page; 0 is the start.'),
+  after: z.number().int().min(0).default(0).describe('`nextAfter` of the previous page.'),
   limit: z.number().int().min(1).max(SWARM_LIMITS.eventsPageMax).default(SWARM_LIMITS.eventsPageDefault),
 };
 export const EventsQuery = z.object(eventsPage).strict();
 export const EventsInput = z.object({ runId: RunId, ...eventsPage }).strict();
 export const RunInput = z.object({ runId: RunId }).strict();
-export const StatusInput = z.object({ runId: RunId.optional().describe('Omit to list the latest.') }).strict();
+export const StatusInput = z.object({ runId: RunId.optional() }).strict();
 
 const steerText = z.string().trim().min(1).max(CONTRACT_LIMITS.summaryChars);
 const issue = z.number().int().positive();
-const requestId = RequestId.optional().describe('Your own id, to repeat this safely.');
+const requestId = RequestId.optional().describe('Your id, to repeat this safely.');
 
 /** What GitHub sent the person back with. The console passes on nothing else of that address. */
 export const GitHubSignInBody = z
   .object({ code: z.string().min(1).max(500), state: z.string().regex(/^[\w-]{43}$/) })
   .strict();
 
+const namesOne = (action: string) => action === 'stop_issue' || action === 'move_issue';
+
 /** One flat object rather than a union: hosts show and fill it more reliably. */
 export const ControlToolInput = z
   .object({
     runId: RunId,
-    action: z.enum(['pause', 'resume', 'cancel', 'steer', 'stop_issue', 'purge']),
+    action: z.enum(['pause', 'resume', 'cancel', 'steer', 'stop_issue', 'move_issue', 'purge']),
     text: steerText.optional().describe('For steer: what to do differently.'),
-    issue: issue.optional().describe('For stop_issue and steer: the issue or task position.'),
+    issue: issue.optional().describe('The issue or task position to steer, stop or move.'),
+    before: issue.optional().describe('Move it before this one. Left out: to the end.'),
     requestId,
   })
   .strict()
@@ -48,9 +51,13 @@ export const ControlToolInput = z
     path: ['text'],
     message: 'steer needs text and the other actions take none',
   })
-  .refine(({ action, issue }) => action === 'steer' || (action === 'stop_issue') === (issue !== undefined), {
+  .refine(({ action, issue }) => action === 'steer' || namesOne(action) === (issue !== undefined), {
     path: ['issue'],
-    message: 'stop_issue needs issue; besides it only steer takes one',
+    message: 'stop_issue and move_issue need issue; besides them only steer takes one',
+  })
+  .refine(({ action, before }) => action === 'move_issue' || before === undefined, {
+    path: ['before'],
+    message: 'Only move_issue takes before',
   });
 
 /** What may be asked of a run over REST. The last two are the owner's alone. */
@@ -71,6 +78,14 @@ export const CommandBody = z.discriminatedUnion('action', [
     .object({
       action: z.literal('stop_issue'),
       issue: issue.describe('The issue, or the position of a task'),
+      requestId,
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal('move_issue'),
+      issue: issue.describe('The issue, or the position of a task, that has not started'),
+      before: issue.optional().describe('The one it goes before, not started either. Left out, it goes to the end'),
       requestId,
     })
     .strict(),

@@ -1038,7 +1038,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     [ADR 0065](adr/0065-several-issues-in-one-swarm-request.md)). The free preview shows the plan. One
     refusal lists every problem with a corrected call. Each issue gets its own agent and draft pull request,
     `after` sets the order, and a closing review reads all results. One spending limit covers everything.
-    One issue can be stopped alone. The result says what came of each and how to continue the
+    One issue can be stopped alone, and one that has not started can be moved in the order. The result says what came of each and how to continue the
     unfinished ones, without paying again for finished ones.
   - The limit covers what the AI model costs; sandbox time is not counted yet. A repeated request
     keeps the terms its approval showed, where it needed one. If the gateway's model, prices or limits changed so that they

@@ -223,6 +223,8 @@ nothing is charged.
    links to it, and the timeline can show one task alone.
    If you handed over several issues, **Plan** shows their order and what is kept for the closing review.
    **Stop issue** ends one of them for good, and the others go on. A draft that is already open stays open.
+   **Move up** and **Move to the end** change the order of what has not started. Nothing passes work it
+   needs, and moving starts nothing and changes no limit.
    The result says for each issue what to do next. To go on with the rest, tell your agent "Continue what is
    unfinished in this run"; finished work is not paid for again.
 5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and

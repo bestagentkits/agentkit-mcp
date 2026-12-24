@@ -49,7 +49,6 @@ const SAID_ONCE = new Set(
  * limit is said in both.
  */
 function listedBriefly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown, T> {
-  const standard = schema['~standard'];
   const brief = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(brief);
     if (!value || typeof value !== 'object') return value;
@@ -63,11 +62,31 @@ function listedBriefly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown,
     const { description } = field as { description?: string };
     return { description, ...(brief(field) as object) };
   };
+  return listedAs(schema, brief);
+}
+
+/** The same input without the largest safe integer as a bound, which says nothing to a caller. */
+function listedPlainly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown, T> {
+  const plain = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(plain);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([key, inner]) =>
+        key === 'maximum' && inner === Number.MAX_SAFE_INTEGER ? [] : [[key, plain(inner)]],
+      ),
+    );
+  };
+  return listedAs(schema, plain);
+}
+
+/** The schema that checks the calls, listed the way `change` leaves it. */
+function listedAs<T>(schema: z.ZodType<T>, change: (listed: unknown) => unknown): StandardSchemaWithJSON<unknown, T> {
+  const standard = schema['~standard'];
   return {
     '~standard': {
       ...standard,
       jsonSchema: {
-        input: (options) => brief(standard.jsonSchema.input(options)) as Record<string, unknown>,
+        input: (options) => change(standard.jsonSchema.input(options)) as Record<string, unknown>,
         output: (options) => standard.jsonSchema.output(options),
       },
     },
@@ -120,7 +139,7 @@ export function registerSwarmTools(
       'swarm_status',
       {
         title: 'Check Swarm runs',
-        description: 'Read the state, progress and spend of one Swarm run, or list the latest.',
+        description: 'Read the state, progress and spend of one Swarm run. Without `runId`, list the latest.',
         inputSchema: StatusInput,
         outputSchema: z.looseObject({ state: z.string().optional(), runs: z.array(RunOutput).optional() }),
         annotations: READS,
@@ -138,7 +157,7 @@ export function registerSwarmTools(
       {
         title: 'Read Swarm run events',
         description: 'Read what a Swarm run did, in order.',
-        inputSchema: EventsInput,
+        inputSchema: listedPlainly(EventsInput),
         outputSchema: z.looseObject({ events: z.array(z.unknown()), nextAfter: z.number() }),
         annotations: READS,
       },
@@ -149,7 +168,7 @@ export function registerSwarmTools(
       {
         title: 'Get a Swarm run result',
         description:
-          'Read the outcome of a finished Swarm run: summaries, files, drafts and spend. For several issues, `outcome` lists each with its next step. Fetch ready `files` with artifact_get by `artifactId`.',
+          'Read the summaries, files, drafts and spend of a finished Swarm run. For several issues, `outcome` has the next step of each. Fetch ready `files` with artifact_get by `artifactId`.',
         inputSchema: RunInput,
         outputSchema: z.looseObject({ state: z.string() }),
         annotations: READS,
@@ -185,7 +204,7 @@ export function registerSwarmTools(
           'Hand a goal to an agent that works on its own, also after you disconnect.\n\n' +
           'Starts at once within the spending limits. Otherwise answers `approval_required`: tell the person `message`, and repeat the same call once they decided. ' +
           'Repeating never starts a second run.',
-        inputSchema: inputs.start,
+        inputSchema: listedPlainly(inputs.start),
         outputSchema: z.looseObject({ status: z.enum(['approval_required', 'started']) }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       },
@@ -205,12 +224,12 @@ export function registerSwarmTools(
       {
         title: 'Control a Swarm run',
         description:
-          'Pause, resume, cancel or steer a Swarm run you started, stop one of its issues for good, or purge the content of a finished one.',
-        inputSchema: ControlToolInput,
+          'Pause, resume, cancel or steer a Swarm run you started, stop one of its issues for good, move one that has not started, or purge the content of a finished run.',
+        inputSchema: listedPlainly(ControlToolInput),
         outputSchema: RunOutput,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       },
-      ({ runId, action, text, issue, requestId }, request) =>
+      ({ runId, action, text, issue, before, requestId }, request) =>
         change(request, async ({ service }) =>
           answer(
             await service.control(
@@ -220,7 +239,9 @@ export function registerSwarmTools(
                 ? { action, text: text ?? '', issue, requestId }
                 : action === 'stop_issue'
                   ? { action, issue: issue ?? 0, requestId }
-                  : { action, requestId },
+                  : action === 'move_issue'
+                    ? { action, issue: issue ?? 0, before, requestId }
+                    : { action, requestId },
             ),
           ),
         ),
