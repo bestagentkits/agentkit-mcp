@@ -296,6 +296,31 @@ describe('the open sections of one page', () => {
     expect(new Set(all[1]?.views.map(({ link }) => link))).toEqual(new Set(['connected']));
   });
 
+  it('all say within seconds that the page is cut off, also one that was idle', async () => {
+    let down = false;
+    const read = (command: Command) => async () => (down ? failure('offline') : found('', 0, { command }));
+    const { all } = sections(read(running), read(done));
+    await after(6_500);
+    down = true;
+    await after(4_000);
+    for (const section of all) expect(section.views.at(-1)?.link).toBe('reconnecting');
+  });
+
+  it('do not count a section that failed, was closed and opened again as two', async () => {
+    const fails = async () => failure('error', { status: 500 });
+    const { page, all } = sections(fails);
+    await after(100);
+    all[0]?.stop();
+    page.follow(fails, () => {});
+    const links: string[] = [];
+    page.follow(
+      async () => found('', 0),
+      ({ link }) => links.push(link),
+    );
+    await after(10_000);
+    expect(new Set(links)).toEqual(new Set(['connected']));
+  });
+
   it('read again at once when the network came back during a read that then fails', async () => {
     let fail = () => {};
     const { page, all } = sections((n) => {

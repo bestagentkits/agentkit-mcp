@@ -175,14 +175,17 @@ export function createLivePage(ports: PagePorts): LivePage {
     }
     if (!answer.ok) {
       const end = endOf(answer);
-      if (end) followers.delete(one);
-      else {
+      if (end) {
+        followers.delete(one);
+        failing.delete(one);
+      } else {
         if (!poked) {
           failures += 1;
           offUntil = ports.now() + backoffMs(failures, answer);
         }
-        // Another section tries next.
+        // Another section tries next, also one that wanted to wait: only a second one shows that the page is cut off.
         one.dueAt = ports.now();
+        for (const other of followers) if (other !== one) other.dueAt = Math.min(other.dueAt, one.dueAt - 1);
         failing.add(one);
         if (failing.size > 1) for (const other of followers) if (other !== one) show(other, { link: 'reconnecting' });
       }
@@ -252,6 +255,7 @@ export function createLivePage(ports: PagePorts): LivePage {
       turn();
       return () => {
         followers.delete(one);
+        failing.delete(one);
         // The next section does not wait for an answer that nobody shows. Its turn comes once this read has
         // ended, by when a page that closes as a whole has no section left.
         one.request?.abort();
