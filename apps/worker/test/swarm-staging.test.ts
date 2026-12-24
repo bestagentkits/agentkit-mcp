@@ -50,6 +50,8 @@ describe('the committed configuration', () => {
     // The preview domain has one owner, and staging comes first.
     expect(config(shipped(), PREVIEW.dir).env.production).toBeUndefined();
     expect(staging).toMatchObject({ SWARM_ENABLED: 'true', SWARM_GITHUB_ENABLED: 'true', SWARM_OWNER_ONLY: 'true' });
+    expect(staging.SWARM_PREVIEW_DOMAIN).toBe('devpocket.app');
+    expect(production.SWARM_PREVIEW_DOMAIN).toBeUndefined();
     expect(production.SWARM_ENABLED).toBeUndefined();
     expect(production.SWARM_GITHUB_ENABLED).toBeUndefined();
   });
