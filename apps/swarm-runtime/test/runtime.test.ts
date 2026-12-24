@@ -2824,6 +2824,77 @@ describe('tools', () => {
       expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
       expect([...(await patchOf(done)).keys()]).toEqual(['a.txt']);
     });
+
+    it.each(['a pause', 'a restart'])('and %s meanwhile takes no result of a finished command', async (stop) => {
+      world.autosaveMs = 0;
+      world.heartbeatMs = SOON;
+      const slow = gate();
+      let diffs = 0;
+      world.onDiffRead = async () => {
+        diffs += 1;
+        // The first one only compares the workspace after the command.
+        if (diffs === 2) await slow.wait();
+      };
+      world.exec = async (_command, files) => {
+        files.set('a.txt', 'new');
+        return { exitCode: 0, output: 'DEPLOYED', truncated: false, timedOut: false };
+      };
+      const seen: string[] = [];
+      world.model = (context) => {
+        seen.push(transcript(context));
+        return seen.length === 1 ? use('shell', { command: 'deploy', timeoutSeconds: 5 }) : say('Done');
+      };
+      const run = coding();
+      await submit(run);
+      await until(
+        () => diffs,
+        (count) => count === 2,
+        'the automatic save',
+      );
+      if (stop === 'a pause') {
+        await command(run.runId, { kind: 'pause' });
+        await inState(run.runId, 'paused');
+        slow.open();
+        await command(run.runId, { kind: 'resume' });
+      } else {
+        await restartAll();
+        slow.open();
+        await runDurableObjectAlarm(await agentStub(run.runId));
+      }
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect(world.commands).toEqual(['deploy']);
+      expect(seen[1]).toContain('DEPLOYED');
+      expect(seen[1]).not.toContain('aborted');
+    });
+
+    it('and gives up one that hangs, with the next try counted from then', async () => {
+      world.autosaveMs = 0;
+      world.autosaveLimitMs = 1_500;
+      const hung = gate();
+      let diffs = 0;
+      const tried: number[] = [];
+      world.onDiffRead = async () => {
+        diffs += 1;
+        if (diffs === 1) await hung.wait();
+      };
+      world.model = async () => {
+        const { length } = world.requests;
+        tried.push(diffs);
+        if (length === 1) return write('a.txt');
+        if (length === 2) {
+          // Over since the start of the first try, but not since its end.
+          world.autosaveMs = 1_400;
+          return write('b.txt');
+        }
+        return use('finish', { summary: 'Done', completed: 'yes' });
+      };
+      const run = coding();
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect(tried).toEqual([0, 1, 1]);
+      expect([...(await patchOf(done)).keys()]).toEqual(['a.txt', 'b.txt']);
+    });
   });
 
   it('saves finished work again when a restart interrupts the saving', async () => {

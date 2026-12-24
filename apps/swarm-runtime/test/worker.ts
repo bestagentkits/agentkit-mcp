@@ -78,6 +78,7 @@ export interface World {
   onSandboxStop: () => Promise<void>;
   /** How old the last save may get before the runtime saves by itself. */
   autosaveMs: number;
+  autosaveLimitMs: number;
   openTimeoutMs: number;
   stopSaveMs: number;
   saveAgainMs: number[];
@@ -201,6 +202,7 @@ export function freshWorld(): World {
     onDestroy: async () => {},
     onSandboxStop: async () => {},
     autosaveMs: 300_000,
+    autosaveLimitMs: 30_000,
     openTimeoutMs: 600_000,
     stopSaveMs: 5_000,
     saveAgainMs: [20, 20],
@@ -353,6 +355,9 @@ export class TestAgent extends SwarmAgent {
   }
   protected override autosaveMs(): number {
     return world.autosaveMs;
+  }
+  protected override autosaveLimitMs(): number {
+    return world.autosaveLimitMs;
   }
   protected override openTimeoutMs(): number {
     return world.openTimeoutMs;

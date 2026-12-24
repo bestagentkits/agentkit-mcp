@@ -97,6 +97,8 @@ const CHECKPOINT_TIMEOUT_MS = 180_000;
  * this much of the agent's changes, and taking a diff this often costs next to nothing.
  */
 const AUTOSAVE_MS = 5 * 60_000;
+/** The agent waits for an automatic save, so one that hangs is given up long before a checkpoint would be. */
+const AUTOSAVE_LIMIT_MS = 30_000;
 const AUTOSAVED = 'Saved automatically during the work, so the last changes may be unfinished.';
 /** Fetching the repository and up to 5 minutes for its setup commands. */
 const OPEN_TIMEOUT_MS = 600_000;
@@ -207,6 +209,10 @@ export class SwarmAgent extends DurableObject<Env> {
   private lookAt = 0;
   /** Leaves a save that is under way only the time a stopping agent has. */
   private hurry: (() => void) | null = null;
+  /** Whether a call used the workspace since the last model request. */
+  private wasUsed = false;
+  /** When the last automatic save ended, however it ended. */
+  private autosavedAt = 0;
   /** Unread messages that a tool result since the last answer of the model holds already. */
   private readonly passedOn = new Set<string>();
 
@@ -272,6 +278,9 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   protected autosaveMs(): number {
     return AUTOSAVE_MS;
+  }
+  protected autosaveLimitMs(): number {
+    return AUTOSAVE_LIMIT_MS;
   }
   protected meterEveryMs(): number {
     return METER_EVERY_MS;
@@ -795,7 +804,9 @@ export class SwarmAgent extends DurableObject<Env> {
 
   private metered(entry: CatalogModel, apiKey: string): Provider {
     const meter: Meter = {
-      begin: async (worstMicros) => {
+      begin: async (worstMicros, stop) => {
+        // The results of all calls are stored by now, so neither a stop nor a restart can take one away.
+        await this.autosave(stop);
         const attempt = this.attempt();
         if (!attempt || this.outcome(attempt) || this.stopping(attempt)) return null;
         const allowed = resolveModel(attempt.model, attempt.owner, this.env);
@@ -971,15 +982,8 @@ export class SwarmAgent extends DurableObject<Env> {
         const saved = await this.saveWork(current(), summary, { stop: signal });
         return saved.ok ? { ok: true, file: this.ctx.storage.kv.get<Checkpoint>('checkpoint')?.patch?.id } : saved;
       },
-      autosave: async (signal) => {
-        // A workspace that is not open is not started for this, and after a loss the agent reads of that first.
-        if (stopped() || !this.sandbox || this.loss() || !this.unsaved()) return;
-        // Every try counts, also one that failed, so a workspace that cannot be saved does not slow each call.
-        if (Date.now() - (this.ctx.storage.kv.get<number>('saving') ?? 0) < this.autosaveMs()) return;
-        // An agent that takes over still needs what the last save of this one said.
-        const last = this.ctx.storage.kv.get<Checkpoint>('checkpoint')?.summary;
-        const summary = last?.includes(AUTOSAVED) ? last : [last, AUTOSAVED].filter(Boolean).join('\n');
-        await this.saveWork(current(), summary, { stop: signal, isAutomatic: true });
+      used: () => {
+        this.wasUsed = true;
       },
       askOwner: async (callId, action) => {
         const attempt = current();
@@ -1397,6 +1401,26 @@ export class SwarmAgent extends DurableObject<Env> {
       clearTimeout(timer);
       if (this.hurry === hurry) this.hurry = null;
     }
+  }
+
+  /** Saves unsaved work when the last save is too long ago. Never fails, and the agent does not hear of it. */
+  private async autosave(stop: AbortSignal | undefined): Promise<void> {
+    // Only after a call that used the workspace, so that none is woken for it.
+    if (!this.wasUsed) return;
+    this.wasUsed = false;
+    const attempt = this.attempt();
+    if (!attempt || this.terminated() || this.stopping(attempt) || this.outcome(attempt)) return;
+    // A workspace that is not open is not started for this, and after a loss the agent reads of that first.
+    if (!this.sandbox || this.loss() || !this.unsaved()) return;
+    const { kv } = this.ctx.storage;
+    // Every try counts from its end, also one that failed, so a workspace that cannot be saved seldom slows the work.
+    if (Date.now() - Math.max(kv.get<number>('saving') ?? 0, this.autosavedAt) < this.autosaveMs()) return;
+    // An agent that takes over still needs what the last save of this one said.
+    const last = kv.get<Checkpoint>('checkpoint')?.summary;
+    const summary = last?.includes(AUTOSAVED) ? last : [last, AUTOSAVED].filter(Boolean).join('\n');
+    const save = (signal: AbortSignal) => this.saveWork(attempt, summary, { stop: signal, isAutomatic: true });
+    await cutOff(this.autosaveLimitMs(), stop, save).catch(() => {}); // The next one tries again.
+    this.autosavedAt = Date.now();
   }
 
   // ---------------------------------------------------------------- stored state
