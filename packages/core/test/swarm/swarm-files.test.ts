@@ -501,7 +501,8 @@ describe('Retention and privacy', () => {
     const h = await createFilesHarness();
     const { dataHandling, terms } = value(await h.service.preview(agent(), task('key-1', PRIVATE)));
     expect(terms.retention).toMatchObject({ contentMs: HOUR, runtimeMs: 24 * HOUR });
-    expect(dataHandling.sharedWith.map(({ name }) => name)).toContain('deepseek');
+    expect(dataHandling.sharedWith.map(({ name }) => name)).toContain('DeepSeek');
+    expect(dataHandling.notes[0]).toMatch(/^The AI model is DeepSeek Flash from DeepSeek\. No other model/);
     expect(dataHandling.notes.join(' ')).toMatch(/cannot check copies/);
     expect(dataHandling.notes.join(' ')).not.toMatch(/zero|guarantee/i);
     await h.asking();

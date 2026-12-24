@@ -174,6 +174,8 @@ export interface Env {
   SWARM_MAX_USD_PER_DAY?: string;
   /** The client of the page where a person raises or removes their Swarm limits; nobody can when unset. */
   SWARM_LIMITS_CLIENT_ID?: string;
+  /** Secret, as it names a person: the owner id of the one person whose Swarm runs use their own OpenCode Go subscription (the runtime needs the same value, ADR 0029); nobody when unset. */
+  SWARM_OPENCODE_OWNER?: string;
   /** How many issues or tasks one Swarm request may hold, 1 to 10; 1 when unset. */
   SWARM_ISSUES_PER_RUN?: string;
   /** Service binding to the Swarm runtime Worker. */
@@ -338,6 +340,8 @@ function appFor(env: Env): Promise<App> {
     Boolean(env.SWARM_RUNTIME),
     env.SWARM_GITHUB_ENABLED,
     Boolean(env.SWARM_GITHUB),
+    // Kept in memory only.
+    env.SWARM_OPENCODE_OWNER,
     env.SWARM_FILE_RETENTION_DAYS,
     env.SWARM_LOG_RETENTION_DAYS,
     env.SWARM_PRIVATE_EXPORT_MINUTES,

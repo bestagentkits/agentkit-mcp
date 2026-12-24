@@ -245,7 +245,7 @@ export class SwarmRun extends DurableObject<Env> {
 
   /** What this deployment cannot honour, said before anything starts. */
   private refusal(request: RunRequest): SwarmError | null {
-    const model = resolveModel(request.model, this.env);
+    const model = resolveModel(request.model, request.principal.owner, this.env);
     if (!model.ok) return model.error;
     if (!PRICE_VERSIONS.includes(request.budget.priceVersion)) {
       const message = `budget.priceVersion: this runtime charges by ${PRICE_VERSIONS.join(' or ')}`;

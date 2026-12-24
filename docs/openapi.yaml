@@ -28772,7 +28772,9 @@ components:
               properties:
                 provider:
                   type: string
-                  const: deepseek
+                  enum:
+                    - deepseek
+                    - opencode-go
                 model:
                   type: string
               required:
@@ -29090,7 +29092,9 @@ components:
               properties:
                 provider:
                   type: string
-                  const: deepseek
+                  enum:
+                    - deepseek
+                    - opencode-go
                 model:
                   type: string
               required:

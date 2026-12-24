@@ -1880,6 +1880,110 @@ describe('the provider', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  describe('OpenCode Go', () => {
+    const go = { model: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' } } as const;
+    /** What went out, with every header and the body. */
+    const capture = (reply: (turn: number) => Response) => {
+      const sent: { url: string; headers: Record<string, string>; body: string }[] = [];
+      world.fetch = async (input, init) => {
+        const out = new Request(input as RequestInfo, init as RequestInit);
+        sent.push({ url: out.url, headers: Object.fromEntries(out.headers), body: await out.text() });
+        return reply(sent.length);
+      };
+      return sent;
+    };
+
+    it('works for the subscriber, names this client and keeps one session for the assignment', async () => {
+      world.openCode.owner = 'owner-1';
+      const sent = capture((turn) =>
+        turn === 1 ? streamed({ name: 'read_messages', args: {} }) : streamed('Through the subscription'),
+      );
+      const run = request(go);
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]?.summary).toBe('Through the subscription');
+      expect(sent).toHaveLength(2);
+      for (const { url, headers, body } of sent) {
+        expect(url).toBe('https://opencode.ai/inference/go/openai/v1/chat/completions');
+        expect(headers.authorization).toBe(`Bearer ${world.openCode.key}`);
+        expect(headers['user-agent']).toBe('agentkit-swarm/1');
+        expect(headers['x-opencode-session']).toMatch(/^[0-9a-f]{64}$/);
+        expect(headers['x-opencode-session']).toBe(sent[0]?.headers['x-opencode-session']);
+        expect(JSON.parse(body).model).toBe('deepseek-v4.1-flash');
+        for (const hidden of ['owner-1', 'client-1', run.runId, String(env.DEEPSEEK_API_KEY)]) {
+          expect(JSON.stringify([headers, body])).not.toContain(hidden);
+        }
+      }
+      const kept = [JSON.stringify(await events(run.runId)), await dump(runStub(run.runId)), logged.join('\n')];
+      for (const place of kept) expect(place).not.toContain(world.openCode.key);
+      expect(logged.join('\n')).not.toContain('owner-1');
+    });
+
+    it('sends nothing of that to DeepSeek, also for the subscriber', async () => {
+      world.openCode.owner = 'owner-1';
+      const sent = capture(() => streamed('Through DeepSeek'));
+      const run = request();
+      await submit(run);
+      await ended(run.runId);
+      expect(sent).toHaveLength(1);
+      expect(new URL(String(sent[0]?.url)).host).toBe('api.deepseek.com');
+      expect(sent[0]?.headers).not.toHaveProperty('x-opencode-session');
+      expect(sent[0]?.headers['user-agent'] ?? '').not.toContain('agentkit-swarm');
+      expect(JSON.stringify(sent)).not.toContain(world.openCode.key);
+    });
+
+    it('is refused to everyone else before a run exists', async () => {
+      world.openCode.owner = 'owner-2';
+      const sent = capture(() => streamed('Never'));
+      const run = request(go);
+      const refused = await client.submit(run);
+      expect(refused).toMatchObject({ ok: false, error: { code: 'provider_denied' } });
+      expect(JSON.stringify(refused)).not.toMatch(/owner-|synthetic/);
+      expect(await client.inspect(access, run.runId)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+      expect(sent).toEqual([]);
+    });
+
+    it('ends a run at its next request once its owner is no longer the one named, and uses no other model', async () => {
+      world.openCode.owner = 'owner-1';
+      const sent = capture((turn) => {
+        if (turn === 1) world.openCode.owner = undefined;
+        return streamed({ name: 'read_messages', args: {} });
+      });
+      const run = request(go);
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({
+        state: 'failed',
+        reason: { code: 'provider_denied' },
+      });
+      expect(sent).toHaveLength(1);
+    });
+
+    it.each([
+      [429, 'provider_quota', 'usage limit reached'],
+      [402, 'provider_quota', 'out of credit'],
+    ])('with its allowance used up (%i) waits, says why, and never moves to DeepSeek', async (status, code, why) => {
+      world.openCode.owner = 'owner-1';
+      const sent = capture(() => answer(status, 'Weekly usage limit reached. secret detail'));
+      const waits = request(go);
+      await submit(waits);
+      const said = await until(
+        async () => JSON.stringify(await events(waits.runId)),
+        (text) => text.includes(why),
+        'the reason',
+      );
+      expect(said).not.toContain('secret detail');
+      await command(waits.runId, { kind: 'cancel' });
+      await ended(waits.runId);
+      // Without time for another try the work ends with the same reason.
+      const ends = request({ ...go, deadlineAt: Date.now() + 25_000 });
+      await submit(ends);
+      const done = await ended(ends.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'failed', reason: { code } });
+      expect(done.spend).toMatchObject({ actualMicros: 0, heldMicros: 0, unknownMicros: 0 });
+      expect(sent).toHaveLength(2);
+      for (const { url } of sent) expect(new URL(url).host).toBe('opencode.ai');
+    });
+  });
+
   it('without a key is refused before a run exists, and ends a run that loses its key', async () => {
     world.model = () => use('request_approval', { action: 'Wait' });
     const run = request();
@@ -1901,7 +2005,7 @@ describe('the provider', () => {
 
   it.each([
     [
-      'OpenCode Go on a hosted runtime',
+      'OpenCode Go when nobody is named as its subscriber',
       { model: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' } },
       'provider_denied',
     ],

@@ -69,7 +69,7 @@ const SwarmTerms = z.object({
   instructions: z.string(),
   profile,
   capabilities: z.array(z.enum(CAPABILITIES)),
-  model: z.object({ provider: z.literal('deepseek'), model: z.string() }),
+  model: z.object({ provider: z.enum(['deepseek', 'opencode-go']), model: z.string() }),
   privacy,
   files: z.array(
     z.object({

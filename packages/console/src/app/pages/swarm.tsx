@@ -21,6 +21,7 @@ import {
   isContentGone,
   limitAmount,
   limitLabel,
+  modelLabel,
   privacyLabel,
   progressLabel,
   runStatus,
@@ -105,7 +106,7 @@ function StartRequest({
           ['Time limit', limitLabel(terms.maxDurationMs)],
           ['Privacy', privacyLabel(terms.privacy)],
           ['It may', abilitiesLabel(terms.capabilities)],
-          ['Model', `${terms.model.model} (${terms.model.provider})`],
+          ['Model', modelLabel(terms.model)],
           ['Asked by', approval.clientId],
         ]}
       />

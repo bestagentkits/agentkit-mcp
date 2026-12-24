@@ -137,6 +137,11 @@ export interface AttemptDispatch extends AttemptRef {
    */
   deadlineAt: number;
   assignment: AssignmentRequest;
+  /**
+   * Whose run it is, as the gateway signed it. A model that serves one person needs it. Never tell the
+   * agent. Absent in what an earlier release stored.
+   */
+  owner?: string;
   /** For the workspace only: never tell the agent. Null when the repository is read without a credential. */
   installationId: number | null;
   /** What the attempt may read of the owner's files. It asks the coordinator before each reading. */

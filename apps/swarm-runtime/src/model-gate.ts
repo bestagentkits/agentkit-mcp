@@ -29,7 +29,14 @@ const STOPPED = 'Stopped by the runtime';
  */
 export function meteredProvider(
   inner: Provider,
-  options: { entry: CatalogModel; meter: Meter; timeoutMs: number; fetch?: typeof fetch | undefined },
+  options: {
+    entry: CatalogModel;
+    meter: Meter;
+    timeoutMs: number;
+    fetch?: typeof fetch | undefined;
+    /** What this provider wants with every request. */
+    headers?: () => Promise<Record<string, string>>;
+  },
 ): Provider {
   const { entry, meter, timeoutMs } = options;
   const metered =
@@ -42,6 +49,7 @@ export function meteredProvider(
         out.end(error);
       };
       const work = async () => {
+        const headers = { ...own?.headers, ...(await options.headers?.()) };
         const callId = await meter.begin(worstCase(entry, context));
         if (!callId) return end('error');
         if (own?.signal?.aborted) {
@@ -56,6 +64,7 @@ export function meteredProvider(
           sent = signal;
           const source = send(model, context, {
             ...own,
+            headers,
             signal,
             timeoutMs,
             maxRetries: 0,

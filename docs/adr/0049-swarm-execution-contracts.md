@@ -245,7 +245,9 @@ tests own the details; this record owns the reasons.
     exactly; newer terms need a new request and a new approval. New runs use one version of the price
     list, owned by the shared package, and a runtime refuses versions it does not know. The gateway
     offers private runs only with a model approved for private work; none is yet. The cap covers model
-    cost; sandbox time is not counted yet.
+    cost; sandbox time is not counted yet. The model is DeepSeek's own for everyone, except for the one
+    person named in `SWARM_OPENCODE_OWNER`, whose new requests use their own OpenCode Go subscription
+    ([ADR 0029](0029-gateway-managed-opencode-go.md)). The person reads the model before they agree.
 
 16. **A person lends their own access to a repository, never a name.** With `SWARM_GITHUB_ENABLED` a
     person proves once at GitHub who they are, and the gateway keeps the numeric user id. Each coding

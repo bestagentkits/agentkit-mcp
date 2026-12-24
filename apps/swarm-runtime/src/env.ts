@@ -13,9 +13,13 @@ export interface Env {
   /** Shared with the gateway and valid for nothing else. */
   SWARM_RUNTIME_KEY?: string;
   DEEPSEEK_API_KEY?: string;
-  OPENCODE_GO_API_KEY?: string;
-  /** `true` only on a runtime whose operator is the OpenCode Go subscriber. */
-  SELF_HOST_OPENCODE_GO?: string;
+  /** The OpenCode Go key of the person named in `SWARM_OPENCODE_OWNER`. */
+  OPENCODE_API_KEY?: string;
+  /**
+   * The owner id of the one person whose runs may use `OPENCODE_API_KEY`: the subscriber. Personal
+   * data, so it is set as a secret and never logged or answered. Without it nobody may.
+   */
+  SWARM_OPENCODE_OWNER?: string;
   /** The `SandboxService` entrypoint of the sandbox Worker. Without it there are no coding runs. */
   SANDBOX?: SandboxServiceRpc & Partial<WorkspaceTimeRpc>;
   /** The `GitHubDelivery` entrypoint of the GitHub Worker. Without it no run may open a pull request. */

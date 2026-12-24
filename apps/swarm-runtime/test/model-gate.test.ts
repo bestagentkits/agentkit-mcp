@@ -8,7 +8,9 @@ import { resolveModel } from '../src/models.js';
 describe('a metered model call', () => {
   // The rejection would fail this run as an unhandled error.
   it('leaves no unhandled rejection when its object was reset', async () => {
-    const model = resolveModel({ provider: 'deepseek', model: 'deepseek-flash' }, { DEEPSEEK_API_KEY: 'x' } as Env);
+    const model = resolveModel({ provider: 'deepseek', model: 'deepseek-flash' }, 'owner-1', {
+      DEEPSEEK_API_KEY: 'x',
+    } as Env);
     if (!model.ok) throw new Error('No model');
     const reset = () => {
       throw new Error('The object was reset');

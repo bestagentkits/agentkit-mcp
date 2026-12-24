@@ -29,6 +29,7 @@ import {
   SWARM_DUE_COST,
   SWARM_LIMITS,
   SWARM_MODEL_PRESET,
+  SWARM_OPENCODE_PRESET,
   SWARM_PURGE_COST,
   SWARM_RUN_COST,
   SWARM_WRITES_COST,
@@ -75,6 +76,7 @@ import {
 } from './team.js';
 import {
   digestOf,
+  modelInWords,
   presetTermsOf,
   repeats,
   runRequest,
@@ -118,6 +120,8 @@ export interface SwarmServiceDeps {
   issuesPerRun?: number;
   /** The model of new requests. Defaults to the shipped preset. */
   preset?: ModelPreset;
+  /** The one owner whose runs use their own OpenCode Go subscription. Personal data: never log or answer it. */
+  openCodeOwner?: string | undefined;
   /** Set with SWARM_GITHUB_ENABLED: repositories are then named, and checked against GitHub. */
   github?: GitHubAccessOptions | undefined;
 }
@@ -343,6 +347,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   const billing = deps.billing ?? new SimulatedLedger(db, now);
   const retention = deps.retention ?? DEFAULT_RETENTION;
   const preset = deps.preset ?? SWARM_MODEL_PRESET;
+  /** What this owner's runs may use. New requests get the first; one that was shown another keeps that. */
+  const presetsOf = (owner: string): [ModelPreset, ...ModelPreset[]] =>
+    deps.openCodeOwner && owner === deps.openCodeOwner ? [SWARM_OPENCODE_PRESET, preset] : [preset];
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const issuesPerRun = deps.issuesPerRun ?? SWARM_LIMITS.issuesPerRun;
   const settingsUrl = deps.pages?.limits ?? null;
@@ -375,9 +382,15 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   type Denied = { ok: false; error: SwarmFailure };
 
   /** Private work runs only on a model approved for it: the one of the stored terms, or of the preset. */
-  function privateGate(privacy: SwarmTerms['privacy'], model = preset.model): Denied | null {
-    const approved =
-      preset.approvedForPrivate && model.provider === preset.model.provider && model.model === preset.model.model;
+  function privateGate(
+    privacy: SwarmTerms['privacy'],
+    owner: string,
+    model = presetsOf(owner)[0].model,
+  ): Denied | null {
+    const approved = presetsOf(owner).some(
+      (preset) =>
+        preset.approvedForPrivate && model.provider === preset.model.provider && model.model === preset.model.model,
+    );
     return privacy === 'standard' || approved
       ? null
       : fail(
@@ -526,17 +539,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       capMicros === null
         ? 'It has no spending limit'
         : `It can spend up to ${usd(capMicros)} on the AI model, and stops for a decision there`;
+    const model = `It uses ${modelInWords(run.request.model)}`;
     const hours = (run.deadlineAt - run.createdAt) / 3_600_000;
     const message = view.finished
       ? `This run already ended: "${goalOf(view.goal)}".`
-      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${cost}. Prices are simulated. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
+      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${model}. ${cost}. Prices are simulated. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
     return { status: 'started', message, replayed, run: view };
   }
 
   function askedView(approval: SpendApproval, why: string): StartView {
     const view = approvalView(approval, now());
     const raise = settingsUrl ? `, or change the limit (${settingsUrl})` : '';
-    const message = `Nothing has started. ${why}. Approve ${usd(approval.terms.capMicros ?? 0)} for this run on the Swarm page${consolePage}${raise}. Then repeat this request.`;
+    const message = `Nothing has started. ${why}. Approve ${usd(approval.terms.capMicros ?? 0)} for this run on the Swarm page${consolePage}${raise}. It uses ${modelInWords(approval.terms.model)}. Then repeat this request.`;
     return { status: 'approval_required', message, approval: view };
   }
 
@@ -560,7 +574,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     const { work, files } = found.value;
     const { installationId, userId } = work;
     return ok({
-      terms: termsOf(input, work, files, retention, preset, capMicros),
+      terms: termsOf(input, work, files, retention, presetsOf(viewer.owner)[0], capMicros),
       ...(installationId !== null && userId !== null ? { github: { installationId, userId } } : {}),
       installationId,
       approval: null,
@@ -644,7 +658,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       return fail('approval_expired', 'The approval can no longer be used');
     }
     // The runtime would refuse the run, and the approval would be used up for nothing.
-    if (!stillRunnable(approval.terms, preset, issuesPerRun)) {
+    if (!presetsOf(approval.owner).some((preset) => stillRunnable(approval.terms, preset, issuesPerRun))) {
       return fail(
         'approval_expired',
         'The AI model, its prices or its limits changed since this was asked for. Nothing was started or spent',
@@ -680,7 +694,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const reads = github && input.repository ? SCOPES.swarmRun : SCOPES.swarmRead;
       const viewer = viewerOf(principal, reads);
       if ('ok' in viewer) return refused(principal, 'preview', viewer);
-      const unavailable = privateGate(input.privacy);
+      const unavailable = privateGate(input.privacy, viewer.owner);
       if (unavailable) return unavailable;
       const stopped = await stoppedFor(viewer.owner, principal?.clientId ?? '');
       // Nothing can start, so GitHub is not asked about work that has to wait anyway.
@@ -696,7 +710,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       );
       if (!found.ok) return stopped ?? found;
       const { work, files } = found.value;
-      const terms = termsOf(input, work, files, retention, preset, plan.value.capMicros);
+      const terms = termsOf(input, work, files, retention, presetsOf(viewer.owner)[0], plan.value.capMicros);
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       return ok({
         ...termsView(terms, false),
@@ -746,7 +760,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         const stopped = await stoppedFor(owner, self.clientId);
         if (stopped) return refused(principal, 'run.start', stopped);
         const asked = await store.approvalByKey(self, key);
-        const unavailable = privateGate(input.privacy, asked?.terms.model);
+        const unavailable = privateGate(input.privacy, owner, asked?.terms.model);
         if (unavailable) return unavailable;
         if (asked && !(await repeats(input, asked.termsDigest, asked.terms))) {
           return fail('approval_mismatch', 'This differs from what the approval was asked for');
