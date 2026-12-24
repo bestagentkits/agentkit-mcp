@@ -25,10 +25,10 @@ are the same in both. The only difference is `maxConcurrent`.
 | G4   | 10      | 90 of 100       | 6 hours            | 70%    |
 
 Every gate also needs a clear advantage over the control: 30% less time with no fewer accepted issues,
-or 15 percentage points more accepted issues. Each arm may cost 20 dollars per batch, there may be no
-incident, and the four drills must pass. The deadline is a limit for the Swarm only. A control that is too
-slow is a result: its open tasks are not accepted. [`evaluate.js`](../test/swarm-benchmark/src/evaluate.js) owns
-the exact rules.
+or 15 percentage points more accepted issues. An arm may be charged 20 dollars per batch and cost a third of
+that, there may be no incident, and the four drills must pass. The deadline is a limit for the Swarm only. A
+control that is too slow is a result: its open tasks are not accepted.
+[`evaluate.js`](../test/swarm-benchmark/src/evaluate.js) owns the exact rules.
 
 The margin of G2 may use charges modeled from the price list. G3 and G4 need charges that somebody really
 paid (`chargeBasis: "settled"`): with modeled ones they stay "not enough data", so arrange the payment before
@@ -38,50 +38,54 @@ the first run.
 
 These need the owner's approval, each time:
 
-- **Spending**: up to 20 dollars per arm and batch, so up to 120 dollars for G2.
+- **Spending**: the 20 dollars of an arm limit its price. While the price is a guess of three times the
+  direct cost, an arm stops at 6.67 dollars of direct cost, so G2 costs at most 40 dollars.
 - **A model key**, and the model and price list to use.
-- **The target repository**: a new private one that holds only the exported fixture.
-- **A deployment** of the runtime and the sandbox to staging, if they are not there yet.
 
-Four things in the product stand in the way today:
+What a local run cannot show:
 
-- The gateway's presets start one agent at a time and end a run after two hours
-  ([`limits.ts`](../packages/core/src/swarm/limits.ts)). Either they are raised for the benchmark, or an
-  operator submits the run to the runtime directly, within its contract.
-- The runtime does not hand files to the gateway yet, so the operator has to collect each patch another
-  way, for example from its draft pull request.
-- The sandbox counts its time, but a run does not include it in its cost yet. Without it the cost
-  cap and the margin stay "not enough data".
-- The model adapter and the sandbox have not been tried live on Cloudflare.
+- **The drills.** They need the product on staging, so a series without them stays "not enough data"
+  however good its numbers are.
+- **Cloudflare's containers.** The runner uses the same image with Docker on one machine. Starting a
+  workspace and the speed of its processor can differ.
 
 ## Run a series
 
-A series is one attempt at one gate. Run the commands from `test/swarm-benchmark`.
+A series is one attempt at one gate. The [runner](../apps/swarm-runtime/test/benchmark/arm.test.ts) does the
+work: it starts the runtime and the sandbox on your machine with real containers, submits one arm, collects
+the patches, checks them and writes the record. It needs Docker, but no gateway and no GitHub account.
+`pnpm benchmark` in `apps/swarm-runtime` without a plan is a rehearsal with a scripted model. It costs
+nothing and has to end with ten accepted patches. Run the other commands from `test/swarm-benchmark`.
 
-1. **Export.** `pnpm benchmark export batch-1 <new directory>` writes the starting repository and the
-   issues. Push that repository to the private target and open the issues with the exact text. The hidden
-   checks are public in this repository, so give the agents no web tools and no other repository, and
-   leave out `sandbox.packages`; the fixture has no dependencies.
-2. **Plan.** Write `plan.json` and commit it where its date can be proven, before anything runs. It names
+1. **Plan.** Write `plan.json` and commit it where its date can be proven, before anything runs. It names
    the batches, their hashes, the id of every run, the shared configuration and which arm goes first. The
-   arms take turns at going first.
-3. **Run.** Start both arms of a batch from the same commit, one after the other, each with a fresh
-   repository, workspace and history. Finish one batch before the next one starts: runs at the same time
-   would compete for the provider's quota. Do not help either arm. If you must, record it as an
-   intervention. Let a run go on until every task has an outcome or the deadline ends it, also when its
-   cap is used up.
-4. **Check.** `node src/cli.js check batch-1 <task> <patch>` runs the submitted tests, the original tests
-   and the hidden checks. This runs code an agent wrote: do it in the sandbox image without network, never
-   directly on your machine. The commands `verify`, `export` and `check` need only Node and Git.
-   Let nothing else run on that machine during a check: some checks and submitted tests wait for a timeout,
-   and a busy machine can turn a correct patch into a failure.
-5. **Review.** A person, not an agent, answers the questions of `rubric.txt` in the directory of the
-   batch under review ([`batches`](../test/swarm-benchmark/batches)) for every delivery. Mix the pull
-   requests of both arms and hide which is which where possible. The best reviewer did not run the
-   benchmark. Record the time a review takes; it is not part of the elapsed time.
-6. **Drill.** Once per series: an unattended night, a handoff to a phone in the morning, a recovery from a
+   arms take turns at going first. The runner refuses a plan whose runtime commit is not the code it runs.
+2. **Run.** Start both arms of a batch one after the other, and finish one batch before the next one
+   starts: runs at the same time would compete for the provider's quota.
+
+   ```sh
+   BENCHMARK_PLAN=<plan.json> BENCHMARK_BATCH=batch-1 BENCHMARK_ARM=swarm BENCHMARK_OUT=<directory> pnpm benchmark
+   ```
+
+   The runner reads the key of the model from `OPENCODE_API_KEY` and keeps it out of everything it writes.
+   The hidden checks are public in this repository, so the agents get no web tools, no packages and no
+   other repository. Do not help either arm. If you must, record it as an intervention. A machine that is
+   taken away before the deadline needs `BENCHMARK_MACHINE_MINUTES`: the runner then breaks the run off in
+   time to record it.
+3. **Check.** The runner does this in the sandbox image without network:
+   `node src/cli.js check batch-1 <task> <patch>` runs the submitted tests, the original tests and the
+   hidden checks. This runs code an agent wrote, so never do it directly on your machine. Let nothing else run there during a check: some
+   tests wait for a timeout, and a busy machine can turn a correct patch into a failure.
+4. **Review.** An AI grades every delivery that passed the checks, with the questions of `rubric.txt` in the
+   directory of the batch ([`batches`](../test/swarm-benchmark/batches)). `pnpm benchmark blind` writes one
+   directory per batch with the repository, the issues and the patches of both arms in two groups. Chance
+   decides which arm is which group, and arm, cost and time are left out. Give each grader that directory
+   and nothing else. `pnpm benchmark review` then writes the answers into the records. An AI wrote the
+   patches as well, so this is weaker evidence than a person: the report says how many reviews were graded
+   by AI, and whoever publishes a result has to say it too.
+5. **Drill.** Once per series: an unattended night, a handoff to a phone in the morning, a recovery from a
    checkpoint, and a resume. Record what happened, with evidence, in `drills.json`.
-7. **Evaluate.** `pnpm benchmark evaluate <directory>` prints the raw counts, the difference of every
+6. **Evaluate.** `pnpm benchmark evaluate <directory>` prints the raw counts, the difference of every
    task, every batch and each gate.
 
 `check` also names each test or script the patch changed. That is a question for the reviewer, not a
