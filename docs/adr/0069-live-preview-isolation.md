@@ -62,11 +62,18 @@ The numbers below are the planned values. Once code exists, it owns them.
 7. **The page is limited in the browser.** It runs in an `iframe` that allows scripts, its own origin, forms
    and dialogs, but no pop-ups, downloads or navigation of the tab. Its content policy allows only its own
    address, inline code, `eval`, `data:` and `blob:`, which development servers need, forms only to itself,
-   and only our frame page as parent. The frame page itself refuses to be embedded anywhere
-   (`frame-ancestors 'none'`), and its `frame-src` allows only the address of this app. The Worker sets that
-   policy, passes on a fixed list of response headers, and adds `no-store`, `noindex`, `no-referrer` and
-   `nosniff`. A redirect to another site is refused. A bar the app cannot cover says that this is an
-   unreviewed preview.
+   and only our frame page as parent. The Worker sets that policy, passes on a fixed list of response headers,
+   and adds `no-store`, `noindex`, `no-referrer` and `nosniff`. A redirect to another site is refused. A bar
+   the app cannot cover says that this is an unreviewed preview.
+
+   The frame page has a policy of its own, in two steps, because the Worker never sees which app it is for:
+   that stands behind `#`. The response header refuses embedding anywhere (`frame-ancestors 'none'`, which
+   works only in a header) and limits `frame-src` to `https://*.devpocket.app`. That alone would still allow
+   other previews and the names in use. The page's own script therefore accepts only a label of the exact form
+   above, and adds a second policy as a `meta` element whose `frame-src` is that one address, before it creates
+   the frame. Both policies apply, so the narrower one decides. If the label does not fit, no frame is
+   created. The script cannot check the keyed tag; the Worker does that when the app's address is requested.
+
 8. **Internet access stays off, and one port is reached from inside.** The sandbox object connects to the port
    that it recorded when the agent started the server, never to one a visitor names. The container gets no
    public address. `Host` and `Origin` become `localhost` with that port; `cf-*` and forwarding headers are
@@ -138,7 +145,7 @@ Not measured:
 - the idle stop of the shipped sandbox under visits;
 - the invoice. Only usage data was read;
 - whether a real message to the abuse address arrives. Forwarding is set up;
-- the frame, its removal after a close, the content policy, the cookie rules and the request headers on
+- the frame, its removal after a close, the content policies, the cookie rules and the request headers on
   WebSocket handshakes in real browsers, Safari on iOS included;
 - whether the names in use set cookies for the whole domain that the frame page would delete;
 - whether a usual development server fits in the container beside the agent's work.
