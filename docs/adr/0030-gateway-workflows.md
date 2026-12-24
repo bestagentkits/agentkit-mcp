@@ -90,7 +90,8 @@ operation** is a catalogued upstream tool: one of the owner's connections plus a
 8. **Approvals block, then resume.** A step that needs approval stops the run as `blocked` with the
    approval id. The `approval_required` shape counts only when the owner really has that approval
    pending for the same connection, tool and argument digest, so an upstream result cannot fake a
-   block. The caller resumes with `mcp_run_workflow {runId, approvalId}` from the same client; the
+   block. The caller resumes with `mcp_run_workflow {runId, approvalId}` from the same client and,
+   for an organization, the same sign-in ([ADR 0066](0066-workflow-runs-go-on-in-the-background.md)); the
    run is claimed with a compare-and-set, continues from the blocked entry with the stored outputs,
    and the blocked step consumes its approval through the same single-use check. A resume is refused
    when the window ended (`resume_expired`, 24 hours) or the workflow changed or was deleted

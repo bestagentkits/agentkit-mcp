@@ -715,7 +715,11 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
       const run = await call(await mine('g1'), { workflow: 'risky' });
       expect(run.status).toBe('blocked');
       const resume = { runId: run.runId, approvalId: run.approvalId };
-      expect((await call(await others('g1'), resume)).error.code).toBe('run_not_found');
+      // Starting again would repeat what its finished steps did, so that is not the first advice.
+      expect((await call(await others('g1'), resume)).error).toMatchObject({
+        code: 'run_not_found',
+        remediation: expect.stringMatching(/^Resume it with the client and the sign-in that started it/),
+      });
       // It still waits for its own, also after a new sign-in.
       expect(await call(await mine('g2'), resume)).toMatchObject({ runId: run.runId, status: 'blocked' });
     }

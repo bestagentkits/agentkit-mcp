@@ -1213,7 +1213,11 @@ export async function resumeWorkflow(
   const now = ctx.now();
   const run = await getRunToCarryOn(ctx.db, owner, input.runId);
   const NOT_FOUND = () =>
-    toolError('run_not_found', 'No such workflow run for this client', 'Start the workflow again.');
+    toolError(
+      'run_not_found',
+      'No such workflow run for this client and sign-in',
+      'Resume it with the client and the sign-in that started it. Start the workflow again only when that is not possible, after checking what its finished steps changed.',
+    );
   if (!run || run.clientId !== principal.clientId) return NOT_FOUND();
   // Resumed before, by a request whose answer may have got lost: the run's job has what there is.
   const answered = () => comeBackToRun(ctx, principal, request, run);
