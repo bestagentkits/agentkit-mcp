@@ -94,6 +94,8 @@
         // cancel the running runs first; see docs/release-and-deploy.md, "Swarm on staging".
         "SWARM_ENABLED": "true",
         "SWARM_GITHUB_ENABLED": "true",
+        // Previews of coding runs, served by the preview Worker on this domain and by nothing else.
+        "SWARM_PREVIEW_DOMAIN": "devpocket.app",
         // Anyone with an account can sign in to staging, and we pay for every run, so only the person in
         // the secret SWARM_OPENCODE_OWNER can start one. Startup refuses this setting without that secret.
         "SWARM_OWNER_ONLY": "true",
