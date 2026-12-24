@@ -491,10 +491,15 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
   const committed = (principal: Principal, event: AuditEvent) => durableCommit(db, audit, principal, event);
 
-  /** The run as it is now: asks the runtime unless the stored state is final or a moment old. */
+  /**
+   * The run as it is now: asks the runtime unless the stored state is final or a moment old. A finished
+   * run whose money is still open is not final, so a read follows it too.
+   */
   async function current(run: StoredRun): Promise<StoredRun> {
-    const fresh = run.phase !== 'starting' && !run.ending && now() - run.checkedAt < SWARM_LIMITS.freshMs;
-    const known = isFinished(run) || fresh ? run : await reconcile(run);
+    // A cancel or revocation not yet through is sent at once; after the end it waits like any check.
+    const mayWait = !run.ending || isFinished(run);
+    const fresh = run.phase !== 'starting' && mayWait && now() - run.checkedAt < SWARM_LIMITS.freshMs;
+    const known = run.phase === 'ended' || fresh ? run : await reconcile(run);
     // Its files are fetched, or its content deleted, while somebody looks.
     return isFinished(known) ? content.settle(known) : known;
   }

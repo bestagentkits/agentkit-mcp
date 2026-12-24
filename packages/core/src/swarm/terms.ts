@@ -355,8 +355,11 @@ export const artifactIdOf = (input: { id: string }) => input.id.slice(INPUT_PREF
 export const MAIN_ID = 'main';
 /** The assignment that reads the results of all others. */
 export const REVIEW_ID = 'review';
-const reviewInstructions = (goal: string) =>
-  `The request was:\n${goal}\n\nOther agents worked on its parts, each on its own. Read every result and what was delivered. Say for each part whether it does what was asked and what is missing, whether the parts fit together, and what the person should look at first. Change and publish nothing.`;
+/** Without this, a review takes its own unchanged checkout, or a draft that is not open yet, for a failure. */
+const REVIEWS_CHANGES =
+  'Each change reaches you as a patch file of its result; your own workspace does not contain it. When a change is to become a draft pull request, the system opens it, not the agent, and names its link in the result once it is open. Do not report as missing that an agent did not commit, push or open one, that a link is not there yet, or that you cannot open the link. Do report it when a result says that there is no draft pull request or that it is unclear. ';
+const reviewInstructions = (goal: string, changesCode: boolean) =>
+  `The request was:\n${goal}\n\nOther agents worked on its parts, each on its own. Read every result and what was delivered. ${changesCode ? REVIEWS_CHANGES : ''}Say for each part whether it does what was asked and what is missing, whether the parts fit together, and what the person should look at first. Change and publish nothing.`;
 
 function assignmentsOf(terms: SwarmTerms): RunRequest['assignments'] {
   const { tasks, repository } = terms;
@@ -374,7 +377,12 @@ function assignmentsOf(terms: SwarmTerms): RunRequest['assignments'] {
       target: repository && { ...repository, issue },
       dependsOn: after,
     })),
-    { ...base, id: REVIEW_ID, title: 'Closing review', instructions: reviewInstructions(terms.goal) },
+    {
+      ...base,
+      id: REVIEW_ID,
+      title: 'Closing review',
+      instructions: reviewInstructions(terms.goal, repository !== null),
+    },
   ];
 }
 

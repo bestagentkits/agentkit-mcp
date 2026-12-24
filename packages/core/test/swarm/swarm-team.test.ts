@@ -119,6 +119,9 @@ describe('one request for several issues', () => {
     expect(sent?.assignments[1]?.instructions).toContain('> Body 3');
     expect(sent?.assignments[1]?.instructions).not.toContain('Body 4');
     expect(sent?.assignments.at(-1)).toMatchObject({ title: 'Closing review', dependsOn: [], target: { issue: null } });
+    // Its own checkout has no changes, and a draft the system did not open yet is nothing missing.
+    expect(sent?.assignments.at(-1)?.instructions).toContain('reaches you as a patch file');
+    expect(sent?.assignments.at(-1)?.instructions).toContain('Do report it when a result says');
     expect(sent?.closing).toEqual({ assignmentId: 'review', reserveMicros: 2_000_000, reserveMs: 45 * 60_000 });
     expect(sent?.limits.maxConcurrent).toBe(3);
     expect((sent?.deadlineAt ?? 0) - (sent?.createdAt ?? 0)).toBe(8 * HOUR);
@@ -418,6 +421,7 @@ describe('one request for several research tasks', () => {
       'Up to 2 agents work at once, in this order.',
     ]);
     expect(run.plan?.join()).not.toContain('pull request');
+    expect(sent?.assignments.at(-1)?.instructions).not.toContain('patch file');
   });
 
   it('keeps the order right in a corrected call, whose positions moved', async () => {

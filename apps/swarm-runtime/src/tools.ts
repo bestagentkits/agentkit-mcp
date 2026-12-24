@@ -486,7 +486,7 @@ export function installTools(
         {
           name: 'finish',
           description:
-            'End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done. In checks, name each check you ran and its result, one per line. In gaps, name what is missing or was not checked, one per line.',
+            'End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done. In checks, name each check you ran and its result, one per line. In gaps, name what is missing in the work or was not checked, one per line.',
           parameters: obj({ summary: str(), completed: str(), checks: opt(str()), gaps: opt(str()) }),
           repeatable: true,
         },

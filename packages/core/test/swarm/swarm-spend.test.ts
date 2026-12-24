@@ -364,7 +364,7 @@ describe('the final cost of a run with a cap', () => {
       h.link.runtime.inspect = async () => ({ ok: false, error: swarmError(error, 'It is gone') });
     };
     const input = task('key-1', { capMicros: CAP });
-    /** A finished run with an open amount is followed by the scheduled pass alone. */
+    /** A read follows a finished run with an open amount too; this closes it while nobody looks. */
     const maintain = async () => {
       await h.later(SWARM_LIMITS.reconcileAfterMs);
       expect((await h.service.maintain(createRunBudget(UNBOUNDED_RUN_BUDGET))).reconciled).toBe(1);
@@ -387,6 +387,39 @@ describe('the final cost of a run with a cap', () => {
     await h.maintain();
     expect(await h.result(runId)).toMatchObject({ spendSettled: true, spend: { chargedMicros: 34_000 } });
     expect(await h.ledger(runId)).toMatchObject({ settle: 34_000, open: 0 });
+  });
+
+  it('closes an open amount at the next read, without the scheduled pass', async () => {
+    const h = await capped();
+    const { runId } = await h.started(agent(), h.input);
+    h.reports({ actualMicros: 30_000, heldMicros: 6_168 });
+    await h.later();
+    expect(await h.result(runId)).toMatchObject({ spendSettled: false });
+    h.reports({ actualMicros: 34_000, heldMicros: 0, unknownMicros: 0 });
+    await h.later();
+    expect(await h.result(runId)).toMatchObject({ spendSettled: true, spend: { chargedMicros: 34_000 } });
+    expect(await h.ledger(runId)).toMatchObject({ settle: 34_000, unknown: 0, open: 0 });
+  });
+
+  it('asks the runtime about a cancelled run with an open amount once a moment, not at every read', async () => {
+    const h = await capped([{ do: 'hang' }]);
+    const { runId } = await h.started(agent(), h.input);
+    h.reports({ heldMicros: 6_168 });
+    await h.later();
+    value(await h.service.control(agent(), runId, { action: 'cancel' }));
+    await h.later();
+    expect(await h.result(runId)).toMatchObject({ state: 'cancelled', spendSettled: false });
+    let asked = 0;
+    const { inspect } = h.link.runtime;
+    h.link.runtime.inspect = (access, id) => {
+      asked += 1;
+      return inspect(access, id);
+    };
+    await h.result(runId);
+    expect(asked).toBe(0);
+    await h.later();
+    await h.result(runId);
+    expect(asked).toBe(1);
   });
 
   it('follows an open amount also when the whole cap is charged already', async () => {
