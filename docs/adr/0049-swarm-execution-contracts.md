@@ -154,6 +154,21 @@ tests own the details; this record owns the reasons.
    Limits for a day follow the same rule. A run is created together with the hold of its cap, and only
    if every limit of the owner and the operator still has room in that same step, on the UTC day it
    starts. A run whose highest cost is not known leaves no room, rather than counting as nothing.
+
+   **Workspace time is bought before it is used.** This applies to runs under a price list that counts it;
+   the gateway does not submit such runs yet, and all others stay as they were approved. A slice of 5
+   minutes is one reservation in the same ledger, so agents compete for it like for a model call. What the
+   sandbox counted is the only thing that settles it. Slices that are used up settle at once, and the last
+   one only when the container is gone, so no amount is given back while a container may still run. Until
+   then it stays reserved, also while the agent waits and after the run has ended or its content was
+   deleted. A waiting agent's unused slices stay valid for its next start, so no other agent waits for that
+   money. Time after the paid end is recorded as a cost above the reservation.
+
+   The sandbox can say that a container may have run without being counted. Then the owner is charged only
+   for slices that were counted in full. Every other slice becomes unknown instead of being given back,
+   because nobody can say whether it was used. Charging it was rejected, as it would bill a guess, and so
+   was giving it back, as it would claim that nothing ran. If all bought slices were counted in full, no
+   amount is left to call unknown, and only the run's usage says that the time may be higher.
 10. **Progress is a numbered log.** Each change appends an event with the next sequence number, and a
     reader continues from the last number it saw. References to results are ids, sizes and hashes;
     content stays in the artifact store. Notices for 50, 80 and 95 percent of the budget appear once.
@@ -187,10 +202,10 @@ tests own the details; this record owns the reasons.
 15. **A request is what the caller asked; an approval is what the person saw.** The key of a repeated
     call covers only the caller's own words and choices, so a new model, price list or preset
     neither breaks a repeat nor loses an open approval. The run uses the stored terms of the approval
-    exactly; newer terms need a new request and a new approval. The price list has one version, owned
-    by the shared package, and a runtime refuses any other. The gateway offers private runs only with
-    a model approved for private work; none is yet. The cap covers model cost; sandbox time is not
-    counted yet.
+    exactly; newer terms need a new request and a new approval. New runs use one version of the price
+    list, owned by the shared package, and a runtime refuses versions it does not know. The gateway
+    offers private runs only with a model approved for private work; none is yet. The cap covers model
+    cost; sandbox time is not counted yet.
 
 16. **A person lends their own access to a repository, never a name.** With `SWARM_GITHUB_ENABLED` a
     person proves once at GitHub who they are, and the gateway keeps the numeric user id. Each coding

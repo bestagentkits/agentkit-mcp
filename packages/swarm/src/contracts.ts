@@ -478,6 +478,42 @@ export type AssignmentView = z.infer<typeof AssignmentViewSchema>;
 export const OverlapSchema = z.object({ path: z.string(), assignmentIds: z.array(id) }).strict();
 export type Overlap = z.infer<typeof OverlapSchema>;
 
+/**
+ * What one attempt used and what that cost so far. The amounts of all attempts add up to the spending of
+ * the run.
+ */
+export const AttemptUsageSchema = z
+  .object({
+    assignmentId: id,
+    attemptId: id,
+    /** Calls that were sent or may have been. The units are those of answered calls. */
+    model: z
+      .object({
+        calls: z.number().int().nonnegative(),
+        inputUnits: z.number().int().nonnegative(),
+        cachedInputUnits: z.number().int().nonnegative(),
+        outputUnits: z.number().int().nonnegative(),
+        actualMicros: summedMicros,
+      })
+      .strict(),
+    workspace: z
+      .object({
+        /** The time counted when its cost was last settled. */
+        usedMs: z.number().int().nonnegative(),
+        /** The part of it that was certainly the platform's failure. */
+        platformMs: z.number().int().nonnegative(),
+        actualMicros: summedMicros,
+        /** False when a container may have run longer than was counted. */
+        isComplete: z.boolean(),
+      })
+      .strict(),
+    toolMicros: summedMicros,
+    /** Reserved, and not settled so far or never known. */
+    openMicros: summedMicros,
+  })
+  .strict();
+export type AttemptUsage = z.infer<typeof AttemptUsageSchema>;
+
 export const RunSnapshotSchema = z
   .object({
     runId: RunIdSchema,
@@ -497,6 +533,11 @@ export const RunSnapshotSchema = z
     reviewStartsAt: time.optional(),
     reviewReserveMicros: micros.optional(),
     overlaps: z.array(OverlapSchema).optional(),
+    /**
+     * Only for a run whose price list counts the workspace, because a gateway that does not know the field
+     * refuses the answer. In the order in which the attempts first reserved something.
+     */
+    usage: z.array(AttemptUsageSchema).optional(),
     createdAt: time,
     updatedAt: time,
     deadlineAt: time,

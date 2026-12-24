@@ -126,6 +126,8 @@ export interface AttemptDispatch extends AttemptRef {
   goal: string;
   profile: RunRequest['profile'];
   capabilities: readonly Capability[];
+  /** Only under a price list that counts the workspace: its time has to be bought before it is used. */
+  priceVersion?: string;
   model: RunRequest['model'];
   privacy: RunRequest['privacy'];
   maxTurns: number;
