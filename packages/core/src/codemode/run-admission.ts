@@ -16,12 +16,16 @@ export interface AdmissionLimits {
   queueMs: number;
   /** Runs that may wait at once. */
   maxQueued: number;
+  /** Of `maxRuns`, how many long runs in the background leave to the requests this instance serves. */
+  keptForRequests?: number;
 }
 
 /** Who asks for a run, and how many runs at once they may hold. */
 export interface RunOwner {
   key: string;
   maxRuns: number;
+  /** A long run nobody waits for in a request (ADR 0067). */
+  background?: boolean;
 }
 
 /** The default share of one owner: one run at a time (`GATEWAY_SANDBOX_RUNS_PER_OWNER`). */
@@ -68,6 +72,8 @@ interface Waiter {
 
 export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
   let running = 0;
+  let long = 0;
+  const maxLong = Math.max(1, limits.maxRuns - (limits.keptForRequests ?? 0));
   const perOwner = new Map<string, number>();
   const queue: Waiter[] = [];
 
@@ -85,11 +91,12 @@ export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
     const next = queue.shift();
     if (next) next.grant();
   };
-  const releaser = (owner: string | undefined) => {
+  const releaser = (owner: string | undefined, onRelease?: () => void) => {
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      onRelease?.();
       letGo(owner);
     };
   };
@@ -99,6 +106,19 @@ export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
     async admit(owner, signal) {
       if (signal.aborted) return { ok: false, stop: CANCELLED_BEFORE_START };
       const key = owner?.key;
+      if (owner?.background) {
+        // It never queues: a run in the background asks again by itself, and takes no place meanwhile.
+        if ((perOwner.get(owner.key) ?? 0) >= owner.maxRuns) return { ok: false, stop: ownerBusy(owner.maxRuns) };
+        if (long >= maxLong || running >= limits.maxRuns || queue.length > 0) {
+          return { ok: false, stop: instanceBusy(limits.maxRuns) };
+        }
+        hold(key);
+        long += 1;
+        const release = releaser(key, () => {
+          long -= 1;
+        });
+        return { ok: true, release };
+      }
       if (owner && (perOwner.get(owner.key) ?? 0) + queue.filter((w) => w.owner === key).length >= owner.maxRuns) {
         return { ok: false, stop: ownerBusy(owner.maxRuns) };
       }

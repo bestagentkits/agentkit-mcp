@@ -26,6 +26,7 @@ triggers, visual builders and workflow orchestration are out of scope.
    description, the tools it may call (`server` and `tool`, at most 20), a timeout and a tool call
    cap. Bounds live in [`model.ts`](../../packages/core/src/functions/model.ts): 100 functions per
    owner, 100 versions per function, 32 KiB of source, 16 KiB per schema, 25 tool calls and 120 s
+   (10 minutes in the background, [ADR 0067](0067-code-and-functions-go-on-in-the-background.md))
    at most, a 256 KiB output. A save never edits a version: it records a new one with a `sha256:`
    digest of its whole definition. Every row carries the owner and every query filters on it.
 3. **Review before anything runs** (in Automatic mode with Code Mode on, a version runs at once,

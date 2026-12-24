@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { quickJsRuntime } from '../../src/codemode/quickjs-sandbox.js';
+import { createRunAdmission } from '../../src/codemode/run-admission.js';
 import type {
   Broker,
   BrokerAnswer,
@@ -221,6 +222,27 @@ describe('Code Mode sandbox: call reports and admission', () => {
       },
       { index: 3, server: 's', tool: 'slow', status: 'error', code: 'cancelled' },
     ]);
+  });
+
+  it('gives long runs a share of their own, and keeps a place for requests', async () => {
+    const admission = createRunAdmission({ maxRuns: 3, queueMs: 0, maxQueued: 1, keptForRequests: 1 });
+    const { signal } = new AbortController();
+    const long = (key: string) => admission.admit({ key: `background:${key}`, maxRuns: 1, background: true }, signal);
+    const first = await long('a');
+    expect(first.ok).toBe(true);
+    expect((await long('a')).ok).toBe(false);
+    expect((await long('b')).ok).toBe(true);
+    // Two of three places are taken; the last is for a request, also of an owner with a long run.
+    expect((await long('c')).ok).toBe(false);
+    const short = await admission.admit({ key: 'a', maxRuns: 1 }, signal);
+    expect(short.ok).toBe(true);
+    if (first.ok) {
+      first.release();
+      first.release();
+    }
+    expect((await long('c')).ok).toBe(true);
+    expect((await long('d')).ok).toBe(false);
+    expect(admission.active()).toBe(3);
   });
 
   it("admits one run per owner at a time, refused at once, and still runs another owner's", async () => {

@@ -19,6 +19,7 @@ import { clientDeclaresTasks, createTaskResult, runInBackground, type TaskAccess
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { approvedCallKind, openCallResult, resumeCall, toolCallKind } from './background-calls.js';
+import { codeRunKind } from './background-code.js';
 import { workflowRunKind } from './background-runs.js';
 import type { GatewayContext } from './context.js';
 import { diagnosticsExportKind } from './diagnostics-export.js';
@@ -278,6 +279,7 @@ export function gatewayJobRunner(gateway: GatewayContext): JobRunner {
         toolCallKind(gateway),
         approvedCallKind(gateway),
         workflowRunKind(gateway),
+        codeRunKind(gateway),
         ...(gateway.config.swarmEnabled ? [swarmRunKind] : []),
       ],
       now: gateway.now,

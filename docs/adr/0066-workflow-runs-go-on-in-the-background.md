@@ -70,8 +70,8 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
 - Whether a step may be repeated goes by what the tool is said to be then, as for every other call. A tool
   that was declared to only read since the step was sent is repeated.
 - An interrupted write of an entry that was about to start counts as sent: the gateway cannot tell.
-- Functions and Code Mode still end with their request; they are the next step of
-  [#289](https://github.com/bestagentkits/agentkit-mcp/issues/289).
+- Functions and Code Mode have an attempt and a time limit of their own
+  ([ADR 0067](0067-code-and-functions-go-on-in-the-background.md)).
 
 ## Consequences
 

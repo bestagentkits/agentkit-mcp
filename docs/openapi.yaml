@@ -33882,7 +33882,7 @@ components:
           description: "Opaque job handle; the same id is the MCP `taskId` of a job created over MCP"
         kind:
           type: string
-          description: "What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact; `tool_call` and `approved_call` are tool calls that go on in the background, whose answers only their client gets; `workflow_run` is a workflow run that does"
+          description: "What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact; `tool_call` and `approved_call` are tool calls that go on in the background, whose answers only their client gets; `workflow_run` and `code_run` are workflow runs, and code or functions, that do"
         connectionId:
           description: "The connection a catalog refresh or a tool call acts on; null for an export and for a workflow run"
           type:
@@ -51493,9 +51493,10 @@ components:
               - tool
             additionalProperties: false
         timeoutMs:
+          description: "Longest one call may take; over 30000 it goes on in the background\n\nDefault: 30000."
           type: integer
           minimum: 100
-          maximum: 120000
+          maximum: 600000
         maxToolCalls:
           type: integer
           minimum: 0
@@ -51560,9 +51561,10 @@ components:
               - tool
             additionalProperties: false
         timeoutMs:
+          description: "Longest one call may take; over 30000 it goes on in the background\n\nDefault: 30000."
           type: integer
           minimum: 100
-          maximum: 120000
+          maximum: 600000
         maxToolCalls:
           type: integer
           minimum: 0
@@ -51633,9 +51635,10 @@ components:
               - tool
             additionalProperties: false
         timeoutMs:
+          description: "Longest one call may take; over 30000 it goes on in the background\n\nDefault: 30000."
           type: integer
           minimum: 100
-          maximum: 120000
+          maximum: 600000
         maxToolCalls:
           type: integer
           minimum: 0

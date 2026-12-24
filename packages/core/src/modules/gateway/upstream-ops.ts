@@ -21,6 +21,7 @@ import {
 } from '../../upstream/upstream-client.js';
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
+import { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS } from './limits.js';
 import { assertReadableToolList } from './monitoring-refresh.js';
 
 /** A gateway-written, credential-free failure description. */
@@ -99,27 +100,7 @@ export interface RequestBudget {
   reseal: boolean;
 }
 
-/**
- * The allowance of one tool call: the MCP handshake (initialize and its notification), the SDK's
- * standalone stream GET and the `tools/call` request, each following at most 2 redirects. With a
- * DNS-over-HTTPS A and AAAA lookup per hop that is at most 4 x 3 x 3 = 36 outbound fetches. Renewing
- * an expiring OAuth grant first adds one token request (redirects refused, 3 fetches), and revoking
- * a grant renewed while its connection was deleted one more (3 fetches): 42 at worst, inside the 50
- * external subrequests Workers Free allows one invocation. Every request counts, so a client that
- * sends one more (for example a version probe before the handshake) has its `tools/call` refused
- * and the call fails closed with `budget_exceeded`; it is never sent past the allowance. A 2026-era
- * upstream needs fewer: `server/discover` and the call, or a re-list and repeated call when the tool
- * needs `Mcp-Param-*` headers.
- *
- * A stored era that no longer answers costs one refused handshake or discovery. When the upstream
- * answered it directly, without a redirect, the allowance grows by that one request
- * ({@link eraTracking}), so the stale era never refuses a call that would otherwise fit: the refused
- * request adds 3 fetches (45 at worst), and a session opened in the legacy era after a refusal sends
- * no standalone stream GET. The era that worked is stored at once, so only the first call after the
- * upstream changed pays the extra request.
- */
-export const CALL_MAX_REQUESTS = 4;
-export const CALL_MAX_REDIRECTS = 2;
+export { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS };
 /**
  * Stream resumes a call in the background may add (ADR 0064): over minutes, a proxy on the way cuts a
  * silent stream more than once, and the SDK reconnects the call's and the standalone one. Without

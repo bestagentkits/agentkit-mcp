@@ -25,17 +25,20 @@ const ACTIVE = "('working', 'input_required')";
 export const TOOL_CALL_JOB = 'tool_call';
 export const APPROVED_CALL_JOB = 'approved_call';
 export const WORKFLOW_RUN_JOB = 'workflow_run';
+/** A Code Mode run or function call (ADR 0067). */
+export const CODE_RUN_JOB = 'code_run';
 /** A call not started, or not resumed, by then is not sent any more: its caller has moved on. */
 export const CALL_START_WINDOW_MS = 15 * 60_000;
 /** How long maintenance leaves a call or run whose runtime stopped to the runner that settles it. */
 const INTERRUPTED_CALL_GRACE_MS = 60 * 60_000;
-const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}', '${WORKFLOW_RUN_JOB}')`;
+const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}', '${WORKFLOW_RUN_JOB}', '${CODE_RUN_JOB}')`;
 
-/** Whether the job is a tool call, or a run of them, in the background (ADR 0064, ADR 0066). */
+/** Whether the job is a tool call, or a run of them, in the background (ADR 0064, ADR 0066, ADR 0067). */
 export const isCallJob = (kind: string): boolean => hasCallResult(kind) || kind === APPROVED_CALL_JOB;
 
 /** Whether the job keeps, sealed, the answer its caller comes back for. */
-export const hasCallResult = (kind: string): boolean => kind === TOOL_CALL_JOB || kind === WORKFLOW_RUN_JOB;
+export const hasCallResult = (kind: string): boolean =>
+  kind === TOOL_CALL_JOB || kind === WORKFLOW_RUN_JOB || kind === CODE_RUN_JOB;
 
 export function isTerminal(status: JobStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
@@ -659,7 +662,7 @@ export async function maintainJobs(
            status_message = 'Cancelled; the interrupted attempt may have applied part of its work',
            lease_id = NULL, lease_until = NULL, updated_at = ?1
          WHERE id IN (SELECT id FROM jobs WHERE status IN ${ACTIVE} AND cancel_requested_at IS NOT NULL
-           AND (lease_until IS NULL OR lease_until <= ?1 - CASE WHEN kind IN ('${TOOL_CALL_JOB}', '${WORKFLOW_RUN_JOB}') THEN ?3 ELSE 0 END)
+           AND (lease_until IS NULL OR lease_until <= ?1 - CASE WHEN kind IN ('${TOOL_CALL_JOB}', '${WORKFLOW_RUN_JOB}', '${CODE_RUN_JOB}') THEN ?3 ELSE 0 END)
            LIMIT ?2)`,
       )
       // An interrupted tool call is left a while to those who also record what became of it.
