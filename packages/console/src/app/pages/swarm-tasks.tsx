@@ -1,4 +1,5 @@
 import type { SwarmRunView } from '@agentkit-mcp/core/console-api';
+import { useEffect, useRef } from 'preact/hooks';
 import { Status } from '../components.js';
 import {
   effectLink,
@@ -9,11 +10,22 @@ import {
   type SwarmEvent,
   titleOf,
 } from '../swarm.js';
-import { costLabel, overlapsOf, stopOffer, type Task, taskCounts, taskStatus } from '../swarm-tasks.js';
+import {
+  costLabel,
+  moveOffers,
+  nameOf,
+  overlapsOf,
+  stopOffer,
+  type Task,
+  taskCounts,
+  taskStatus,
+} from '../swarm-tasks.js';
 import { Ago, ConfirmButton, OutputView } from './swarm-parts.js';
 
 /** Ends one issue or task for good. */
 export type StopTask = (what: string, number: number) => void;
+/** Moves one that has not started before another such one, or to the end. True once it is done. */
+export type MoveTask = (task: Task, before: Task | null) => Promise<boolean>;
 
 const anchorOf = (task: Pick<Task, 'id'>) => `task-${task.id}`;
 
@@ -54,6 +66,7 @@ function TaskCard({
   now,
   busy,
   onStop,
+  onMove,
 }: {
   task: Task;
   tasks: Task[];
@@ -62,7 +75,9 @@ function TaskCard({
   now: number;
   busy: boolean;
   onStop: StopTask | null;
+  onMove: MoveTask | null;
 }) {
+  const move = onMove && moveOffers(task, tasks, run);
   const stop = onStop && stopOffer(task, tasks, run);
   const cost = costLabel(task);
   const { label, tone, note, on } = taskStatus(task, tasks, run);
@@ -110,6 +125,26 @@ function TaskCard({
       ) : null}
       {stop && task.number !== undefined ? (
         <div class="actions">
+          {move?.up ? (
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={`Move up ${nameOf(task, run)}`}
+              onClick={() => onMove?.(task, move.up)}
+            >
+              Move up
+            </button>
+          ) : null}
+          {move?.end ? (
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={`Move to the end ${nameOf(task, run)}`}
+              onClick={() => onMove?.(task, null)}
+            >
+              Move to the end
+            </button>
+          ) : null}
           <ConfirmButton
             label={stop.label}
             keepLabel="Keep it running"
@@ -138,6 +173,7 @@ export function Tasks({
   now,
   busy,
   onStop,
+  onMove,
 }: {
   run: SwarmRunView;
   tasks: Task[];
@@ -146,7 +182,23 @@ export function Tasks({
   busy: boolean;
   /** Null while nothing can be sent. */
   onStop: StopTask | null;
+  onMove: MoveTask | null;
 }) {
+  const moved = useRef<string | null>(null);
+  const order = tasks.map(({ id }) => id).join(' ');
+  // Moving a card takes the focus from its button, so the card gets it in its new place.
+  useEffect(() => {
+    if (moved.current) document.getElementById(anchorOf({ id: moved.current }))?.focus();
+    moved.current = null;
+  }, [order]);
+  const move: MoveTask | null =
+    onMove &&
+    (async (task, before) => {
+      moved.current = task.id;
+      const done = await onMove(task, before);
+      if (!done) moved.current = null;
+      return done;
+    });
   return (
     <>
       <p>{progressLabel(run.assignments)}</p>
@@ -171,6 +223,7 @@ export function Tasks({
             now={now}
             busy={busy}
             onStop={onStop}
+            onMove={move}
           />
         ))}
       </ul>

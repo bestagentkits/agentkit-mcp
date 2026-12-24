@@ -30,7 +30,7 @@ import {
   unsettledNote,
 } from '../swarm.js';
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
-import { latestDiffs, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
+import { latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
 import { FilesPanel } from './swarm-files.js';
 import {
   Ago,
@@ -272,6 +272,7 @@ function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmR
 type Command =
   | { action: 'pause' | 'resume' | 'cancel' | 'purge' }
   | { action: 'stop_issue'; issue: number }
+  | { action: 'move_issue'; issue: number; before?: number }
   | { action: 'raise_cap'; capMicros: number }
   | { action: 'resolve_approval'; requestId: string; decision: 'approved' | 'denied' };
 
@@ -294,6 +295,7 @@ function RunDetail({ id }: { id: string }) {
     setDone(success);
     const answer = await change.run(label, () => client.post('POST /swarm/runs/{runId}/commands', { runId: id }, body));
     if (answer) refresh();
+    return answer?.ok === true;
   };
   const stopApp = async (clientId: string) => {
     setDone(APP_STOPPED);
@@ -429,6 +431,20 @@ function RunDetail({ id }: { id: string }) {
                 ? null
                 : (what, issue) =>
                     send(`Stop ${what}`, 'Stopping it. The others go on.', { action: 'stop_issue', issue })
+            }
+            onMove={
+              locked
+                ? null
+                : async (task, before) => {
+                    if (task.number === undefined) return false;
+                    const what = nameOf(task, run);
+                    const name = `${what[0]?.toUpperCase()}${what.slice(1)}`;
+                    return send(
+                      `${before ? 'Move up' : 'Move to the end'} ${what}`,
+                      `${name} ${before ? `now comes before ${nameOf(before, run)}` : 'is now last'}. Nothing was started by this.`,
+                      { action: 'move_issue', issue: task.number, ...(before ? { before: before.number } : {}) },
+                    );
+                  }
             }
           />
         </Panel>

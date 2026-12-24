@@ -872,7 +872,8 @@ is no tool, route or advertised scope.
   problem in `problems` and, where that is enough, a `correctedCall`; nothing starts. `continueRun` takes only a run of the
   same client and grant. The check for existing drafts covers all runs of the owner and names only the link of
   a draft in a repository this person may push to. `stop_issue` takes the
-  authority of `cancel` and ends one issue.
+  authority of `cancel` and ends one issue. `move_issue` takes the same authority and changes only the order
+  of what has not started; it starts nothing and changes no limit.
 - **Approval.** It is bound to the owner, client, grant, expiry and the terms shown: goal, repository,
   files, privacy, model, capabilities, amount and price version. A changed request needs a new one, and
   the run starts with the approved terms even when the gateway's presets changed since. The same call

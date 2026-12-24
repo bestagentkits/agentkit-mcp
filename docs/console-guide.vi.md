@@ -210,7 +210,9 @@ tiền.
    pull request và chi phí của nó. Việc đang chờ hoặc bị chặn có link tới việc liên quan, và timeline có thể
    chỉ hiện một việc.
    Nếu bạn giao nhiều issue, **Plan** cho thấy thứ tự làm và phần dành cho bước xem lại cuối cùng. **Stop
-   issue** dừng hẳn một issue, các issue khác vẫn chạy; draft đã mở vẫn mở. Kết quả nói rõ bước tiếp theo
+   issue** dừng hẳn một issue, các issue khác vẫn chạy; draft đã mở vẫn mở.
+   **Move up** và **Move to the end** đổi thứ tự những việc chưa bắt đầu. Không việc nào vượt lên trước việc
+   mà nó cần kết quả; đổi thứ tự không khởi động gì và không đổi giới hạn. Kết quả nói rõ bước tiếp theo
    cho từng issue. Muốn làm tiếp phần còn lại, bảo agent "Làm tiếp những gì còn dang dở trong run này"; việc
    đã xong không bị tính tiền lần nữa.
 5. **Pause**, **Resume** và tăng giới hạn của run có hiệu lực ngay. **Stop this run**, **Stop this app** và

@@ -5,7 +5,7 @@ license: Apache-2.0
 ---
 # Swarm
 
-Swarm runs agents in the cloud on one goal, also after this chat ends. A run starts at once within the person's spending limits. Follow it with the `swarm_*` tools.
+Swarm runs agents in the cloud on one goal, also after this chat ends. A run starts at once within the person's spending limits.
 
 Answer in the person's language, in plain words, without tool names, fields and states. Ready sentences in English and Vietnamese: [messages.md](references/messages.md).
 
@@ -21,23 +21,21 @@ Links do not open? Read them with `skills_read`, for example `skill://swarm/refe
 | wants a finished or failed run again: "try again", "chạy lại đi" | [recovery.md](references/recovery.md#run-it-again) |
 | asks whether Swarm could do something, or what it would cost | Call `swarm_preview`, explain, and ask whether to go ahead. |
 
-Tool missing? See [below](#when-a-tool-is-missing).
-
 ## Report
 
 1. Call `swarm_status` without `runId`. It lists your latest runs, newest first, as last known. Pick by `goal` and `createdAt`, in the person's time zone. Report each that fits.
 2. For a run that is not `finished`, call `swarm_status` with its `runId`. Say what [the state means](references/monitoring.md#states).
 3. For a `finished` run, call `swarm_result` and hand over: what came out, what is missing, the cost and what the person should decide.
-4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out requests waiting for approval and very old runs. Work that needed an approval is missing too when nobody repeated the call within 30 minutes: it never started. Say that this may be why, ask what they meant, and offer to start it again. Do not start anything.
+4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out very old runs, requests waiting for approval, and those where nobody repeated the call within 30 minutes: these never started. Say that this may be why, ask what they meant, and offer to start it again.
 5. A run whose `content` is `deleting` or `deleted` has no goal in the list. Call `swarm_result` before you say that it is gone: `access_revoked` means only that this app may not open it, and the person may still have it in the console.
 
 ## Start
 
 1. **Look first.** Call `swarm_status` without `runId`. If a run already does this work, follow it or hand over its result, unless the person asked for a fresh one.
-2. **Write the goal.** Use the person's own outcome. Presets: `profile` `research`, `capMicros` left out. Ask only what you cannot find out. For code, see [planning.md](references/planning.md#coding); for several issues or tasks, [this](references/several-issues.md). To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
+2. **Write the goal.** Use the person's own outcome. Presets: `profile` `research`, `capMicros` left out. Ask only what you cannot find out. For code, see [planning.md](references/planning.md#coding); for several issues or tasks, [this](references/several-issues.md). Tasks that depend on each other can share findings and ask each other questions. Waiting for an answer costs nothing and ends by itself. Independent tasks work without this. To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
 3. **Preview.** Call `swarm_preview`. If `blockedBy` is not null, stop and [say why](references/planning.md#preview). Tell the person `plan`, if there is one.
 4. **Say what matters first.** For a private run, say before you start it [what gets deleted and how soon](references/files.md#private-runs), and wait for a yes. Otherwise just start.
-5. **Start.** Call `swarm_start` once with a new `idempotencyKey`. Keep the key and the exact arguments. On `started`, tell them `message`: what runs, its limit, how to end it.
+5. **Start.** Call `swarm_start` once with a new `idempotencyKey`. Keep the key and the exact arguments. On `started`, tell them `message`.
 6. **Only on `approval_required`** nothing runs yet, because a limit is reached or close. [Send the person to the console](references/budget.md#approval). When they are back, repeat the same call unchanged. Approving alone does not start it.
 
 ## Follow
@@ -54,7 +52,7 @@ Call `swarm_control` with the `runId` and an `action`:
 - `pause`, `resume`: when asked.
 - `cancel`: the same, but the run cannot go on. **Cancelling a private run deletes everything at once, attached files included**: say so and get a clear yes first. No tool shows that a working run is private: when you do not know, [warn that it may be](references/deletion.md#cancel-a-run).
 - `steer` with `text`: a correction to the same goal. Other work is a new run.
-- `stop_issue`: ends [one of several](references/several-issues.md#while-it-runs).
+- `stop_issue`, `move_issue`: ends or moves [one of several](references/several-issues.md#while-it-runs).
 - `purge`: deletes a finished run's content, but not the files attached to a `standard` run. Only when the person asks for that, and after [deletion.md](references/deletion.md#delete-for-good).
 - Give each request its own `requestId`.
 

@@ -4,6 +4,7 @@ import { groupRuns, neededFrom, needsBudget, progressLabel, runStatus, type Swar
 import {
   costLabel,
   latestDiffs,
+  moveOffers,
   overlapsOf,
   requestsOf,
   stopOffer,
@@ -263,6 +264,37 @@ describe('The tasks of a run in words', () => {
       offer('a', { cancelRequested: true }),
       offer('a', { finished: true }),
     ]).toEqual([null, null, null, null]);
+  });
+
+  it('offers a move only to work that has not started and that nothing holds in its place', () => {
+    const fresh = (id: string, number: number, dependsOn: string[] = []) =>
+      task(id, 'pending', { number, dependsOn, attempts: 0 });
+    const view = run([
+      task('a', 'running', { number: 1 }),
+      fresh('b', 2, ['a']),
+      task('again', 'pending', { number: 3 }),
+      fresh('c', 4),
+      fresh('d', 5, ['c']),
+      fresh('e', 6),
+      task('review', 'pending', { attempts: 0 }),
+    ]);
+    const offers = (more: Partial<SwarmRunView> = {}) => {
+      const now = { ...view, ...more };
+      const tasks = tasksOf(now);
+      return tasks.flatMap((one) => {
+        const { up, end } = moveOffers(one, tasks, now);
+        return up || end ? [[one.id, up?.id ?? null, end]] : [];
+      });
+    };
+    expect(offers()).toEqual([
+      ['b', null, true],
+      ['c', 'b', false],
+      ['d', null, true],
+      ['e', 'd', false],
+    ]);
+    expect([offers({ cancelRequested: true }), offers({ finished: true })]).toEqual([[], []]);
+    const one = [fresh('b', 2), task('review', 'pending', { attempts: 0 })];
+    expect(offers({ assignments: one })).toEqual([]);
   });
 
   it('names an issue by its number too, and a task by its title alone', () => {

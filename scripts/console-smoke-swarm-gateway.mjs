@@ -208,6 +208,10 @@ const ISSUE_TITLES = {
   30: 'The cart forgets its items',
   31: 'The receipt shows the wrong day <b>not markup</b> for every customer who paid shortly before midnight',
   32: 'Print the receipt',
+  40: 'Check the address',
+  41: 'Show the delivery date',
+  42: 'Remember the last address',
+  43: 'Explain the delivery date',
 };
 /** GitHub, for a person with two accounts. Its sign-in page is answered by the browser test. */
 const github = {

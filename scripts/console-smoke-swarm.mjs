@@ -37,6 +37,17 @@ const HANDED_OVER = {
   profile: 'coding',
   repository: { repository: 'acme/shop', issues: [{ issue: 30 }, { issue: 31 }, { issue: 32, after: [31] }] },
 };
+/** Issue 40 works until the end; the others wait for it, and 43 needs 41. */
+const IN_ORDER = {
+  idempotencyKey: 'in-order',
+  goal: 'Improve the checkout step by step',
+  capMicros: 2_000_000,
+  profile: 'coding',
+  repository: {
+    repository: 'acme/shop',
+    issues: [{ issue: 40 }, { issue: 41, after: [40] }, { issue: 42, after: [40] }, { issue: 43, after: [40, 41] }],
+  },
+};
 const RESEARCH = {
   idempotencyKey: 'compare',
   goal: 'Compare three billing providers for a small shop',
@@ -981,6 +992,47 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       'after one issue was stopped, the result says what came of each issue and what to do next',
     );
     await shoot('swarm-several-result');
+
+    // What has not started changes its place, by keyboard alone, and only where it may.
+    await api('/runs', IN_ORDER);
+    await page.goto(`${origin}/console/swarm`);
+    await page.getByRole('heading', { name: IN_ORDER.goal }).waitFor();
+    await pressed('Approve');
+    await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
+    const ordered = (await api('/runs', IN_ORDER)).run.runId;
+    await page.goto(`${origin}/console/swarm/${ordered}`);
+    await cardOf(40).getByText('Working', { exact: true }).waitFor({ timeout: 20_000 });
+    const offers = async () =>
+      (await tasks.getByRole('button', { name: /^Move/ }).evaluateAll((all) => all.map((one) => one.ariaLabel))).join();
+    const placeOf = (list) =>
+      page.waitForFunction(
+        (wanted) =>
+          [...document.querySelectorAll('.swarm-tasks > li')]
+            .map((one) => /^#(\d+) /.exec(one.textContent)?.[1])
+            .filter(Boolean)
+            .join() === wanted,
+        list,
+        { timeout: 10_000 },
+      );
+    check(
+      (await offers()) === 'Move up issue #42,Move to the end issue #42,Move up issue #43',
+      'only work that has not started can be moved, and never past work it is linked to',
+    );
+    await shoot('swarm-order');
+    await pressedName('Move up issue #42');
+    await placeOf('40,42,41,43');
+    await page.getByText('Issue #42 now comes before issue #41. Nothing was started by this.').waitFor();
+    check(await focused('#42 '), 'a moved issue keeps the keyboard focus in its new place');
+    await shoot('swarm-order-moved');
+    await pressedName('Move to the end issue #42');
+    await placeOf('40,41,43,42');
+    await page.getByText('Issue #42 is now last. Nothing was started by this.').waitFor();
+    const { assignments } = await api(`/runs/${ordered}`);
+    check(
+      assignments.filter(({ state }) => state === 'running').length === 1,
+      'moving issues says what changed and starts nothing',
+    );
+    await api(`/runs/${ordered}/commands`, { action: 'cancel' });
 
     // Losing access is said, not shown as an old page that looks live.
     await page.goto(`${origin}/console/swarm/${runId}`);
