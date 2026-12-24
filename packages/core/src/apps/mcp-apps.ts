@@ -16,6 +16,7 @@ import { APP_URI_PREFIX, APP_VIEWS, type AppView } from './app-views.js';
  * the `text/html;profile=mcp-app` MIME type in its per-request capabilities:
  *
  * - `tools/list` adds `_meta.ui.resourceUri` to the linked tools of each view the caller may read.
+ *   Tools a model calls as steps link no view ({@link AppView.linksTools}).
  *   No tool is added, and the tools' results are unchanged, so a host without MCP Apps works as before.
  * - `resources/read` serves a view's document for a `ui://agentkit-mcp/` URI. A view the caller may
  *   not read, or a request that did not declare the extension, gets resource-not-found, exactly
@@ -113,6 +114,7 @@ export function serveMcpApps(
   const byUri = new Map(views.map((view) => [view.uri, view]));
   const linked = new Map<string, string>();
   for (const view of views) {
+    if (view.linksTools === false) continue;
     for (const tool of view.tools) if (deps.registered.has(tool)) linked.set(tool, view.uri);
   }
   // Justified cast: the accessor is `protected` on the SDK's Protocol class and has no public twin.

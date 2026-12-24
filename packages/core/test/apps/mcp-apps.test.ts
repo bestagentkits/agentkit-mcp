@@ -23,6 +23,18 @@ const ALL = 'mcp:discover mcp:invoke observability:read skills:read';
 const ON = { MCP_APPS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' };
 const DECLARED = { [APPS_EXTENSION_ID]: { mimeTypes: [APP_MIME_TYPE] } };
 const VIEW = (name: string) => `${APP_URI_PREFIX}${name}`;
+/** Views no tool links, and the tools a model calls as steps that therefore link none. */
+const UNLINKED = ['capabilities', 'connections', 'tool-review'];
+const STEP_TOOLS = [
+  'server_info',
+  'skills_list_available',
+  'skills_search',
+  'mcp_list_servers',
+  'mcp_diagnose',
+  'mcp_list_tools',
+  'mcp_search_tools',
+  'mcp_get_tool',
+];
 
 type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
 
@@ -82,6 +94,14 @@ class FakeNode {
   colSpan = 1;
   listeners: Record<string, Array<() => void>> = {};
   style = { setProperty: (_key: string, _value: string) => undefined };
+  id = '';
+  hidden = false;
+  focused = 0;
+  focus() {
+    this.focused++;
+  }
+  tabIndex: number | undefined;
+  attributes: Record<string, string> = {};
   constructor(readonly tag: string) {}
   get textContent(): string {
     return this.text + this.children.map((child) => child.textContent).join('');
@@ -100,6 +120,30 @@ class FakeNode {
   removeChild(child: FakeNode) {
     this.children = this.children.filter((node) => node !== child);
     return child;
+  }
+  setAttribute(name: string, value: string) {
+    this.attributes[name] = value;
+  }
+  removeAttribute(name: string) {
+    delete this.attributes[name];
+    if (name === 'tabindex') this.tabIndex = undefined;
+  }
+  /** A stand-in layout: 40 px a row, and the details show at most 400 px of them. */
+  get scrollHeight(): number {
+    return this.find((node) => node.tag === 'tr').length * 40;
+  }
+  get clientHeight(): number {
+    return this.id === 'ak-details' ? Math.min(this.scrollHeight, 400) : this.scrollHeight;
+  }
+  get scrollWidth(): number {
+    return 300;
+  }
+  get clientWidth(): number {
+    return 300;
+  }
+  /** The height of what is shown: 20 px a node, closed details left out. */
+  get height(): number {
+    return this.hidden ? 0 : 20 + this.children.reduce((sum, child) => sum + child.height, 0);
   }
   addEventListener(type: string, listener: () => void) {
     this.listeners[type] = [...(this.listeners[type] ?? []), listener];
@@ -131,13 +175,28 @@ function runView(script: string) {
     },
   };
   let onMessage: ((event: { source: unknown; data: unknown; origin: string }) => void) | undefined;
+  /** Stands in for the browser's observer: `rewrap` is a new width changing the content's height. */
+  let observed: (() => void) | undefined;
+  let extra = 0;
+  const rewrap = (by: number) => {
+    extra = by;
+    observed?.();
+  };
   const win = {
+    innerWidth: 390,
+    ResizeObserver: class {
+      constructor(callback: () => void) {
+        observed = callback;
+      }
+      observe() {}
+    },
     parent,
     addEventListener: (_type: string, listener: typeof onMessage) => {
       onMessage = listener;
     },
   };
   const doc = {
+    body: { getBoundingClientRect: () => ({ height: root.height + extra }) },
     getElementById: () => root,
     createElement: (tag: string) => new FakeNode(tag),
     documentElement: {
@@ -156,8 +215,23 @@ function runView(script: string) {
     onMessage?.({ source, data, origin });
     await flush();
   };
-  return { root, posted, targets, deliver, doc };
+  return { root, posted, targets, deliver, doc, rewrap };
 }
+
+const click = (node: FakeNode | undefined) => {
+  for (const listener of node?.listeners.click ?? []) listener();
+};
+/** The button that opens and closes the details of the result shown. */
+const toggleOf = (root: FakeNode) => root.find((node) => node.className === 'toggle')[0];
+/** Opens the details of the result shown, unless they are open. */
+const openDetails = (root: FakeNode) => {
+  const toggle = toggleOf(root);
+  if (toggle?.attributes['aria-expanded'] === 'false') click(toggle);
+};
+const drillButtons = (root: FakeNode) =>
+  root.find((node) => node.tag === 'button' && node.className !== 'primary' && node.className !== 'toggle');
+const sizes = (posted: Message[]) =>
+  posted.filter((m) => m.method === 'ui/notifications/size-changed').map((m) => Number(m.params?.height));
 
 /** Run a view of `name` and finish its `ui/initialize` handshake. */
 async function startView(name: string, hostContext: Record<string, unknown> = {}) {
@@ -309,8 +383,34 @@ describe('MCP Apps view runtime', () => {
     const { root, posted, deliver } = await start();
     expect(root.textContent).toContain('Waiting for the tool result');
     await deliver({ jsonrpc: '2.0', id: posted[0]?.id, result: {} });
+    expect(sizes(posted)).toHaveLength(1);
     await deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-cancelled', params: { reason: 'user' } });
     expect(root.textContent).toBe('The tool call was cancelled.');
+    // One line, as tall as the line before it, so there is no new size to send.
+    expect(sizes(posted)).toHaveLength(1);
+    // An error stays one short line and is measured too.
+    await deliver({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { isError: true, content: [{ type: 'text', text: '{"error":{"code":"nope","message":"No"}}' }] },
+    });
+    expect(root.textContent).toBe('nope: No');
+    expect(sizes(posted)).toHaveLength(1);
+  });
+
+  it('reports a height a new width changed, only when it differs, and not while holding the frame', async () => {
+    const { posted, deliver, rewrap } = await start();
+    rewrap(5);
+    // Nothing is sent before the host answered ui/initialize.
+    expect(sizes(posted)).toEqual([]);
+    await deliver({ jsonrpc: '2.0', id: posted[0]?.id, result: {} });
+    const [first = 0] = sizes(posted);
+    rewrap(30);
+    expect(sizes(posted)).toEqual([first, first + 25]);
+    rewrap(30);
+    expect(sizes(posted)).toHaveLength(2);
+    rewrap(30.4);
+    expect(sizes(posted)).toEqual([first, first + 25, first + 26]);
   });
 
   it('posts to the parent origin once the parent named one, and to any origin before or when opaque', async () => {
@@ -324,7 +424,7 @@ describe('MCP Apps view runtime', () => {
     await deliver({ jsonrpc: '2.0', id: 'x', method: 'ping' }, {}, 'https://evil.example');
     expect(targets).toEqual(['*']);
     await deliver({ jsonrpc: '2.0', id: posted[0]?.id, result: {} }, undefined, 'https://host.example');
-    expect(posted.at(-1)?.method).toBe('ui/notifications/initialized');
+    expect(posted.at(-2)?.method).toBe('ui/notifications/initialized');
     expect(targets.at(-1)).toBe('https://host.example');
     // A later message cannot move the target elsewhere.
     await deliver({ jsonrpc: '2.0', id: 'p2', method: 'ping' }, undefined, 'https://other.example');
@@ -341,16 +441,9 @@ describe('MCP Apps through the gateway', () => {
 
     expect(Object.keys(apps.getServerCapabilities()?.extensions ?? {})).toContain(APPS_EXTENSION_ID);
     const linked = await linkedViews(apps);
-    // Exactly these tools link a view; mcp_call_tool and upstream tools never do.
+    // Exactly these tools link a view; mcp_call_tool and upstream tools never do, and neither do the
+    // tools a model calls as steps.
     expect(linked).toEqual({
-      server_info: VIEW('capabilities'),
-      skills_list_available: VIEW('capabilities'),
-      skills_search: VIEW('capabilities'),
-      mcp_list_servers: VIEW('connections'),
-      mcp_diagnose: VIEW('connections'),
-      mcp_list_tools: VIEW('tool-review'),
-      mcp_search_tools: VIEW('tool-review'),
-      mcp_get_tool: VIEW('tool-review'),
       observability_get_overview: VIEW('operations'),
       observability_list_errors: VIEW('operations'),
       observability_get_log: VIEW('operations'),
@@ -362,6 +455,11 @@ describe('MCP Apps through the gateway', () => {
       observability_get_usage: VIEW('usage'),
       observability_list_usage_tools: VIEW('usage'),
     });
+    const listedNames = (await apps.listTools()).tools.map((tool) => tool.name);
+    for (const step of STEP_TOOLS) {
+      expect(listedNames).toContain(step);
+      expect(linked, step).not.toHaveProperty(step);
+    }
     // No tool is added and nothing else in the list changes.
     const withApps = (await apps.listTools()).tools;
     const without = (await plain.listTools()).tools;
@@ -373,8 +471,9 @@ describe('MCP Apps through the gateway', () => {
     };
     expect(withApps.map(strip)).toEqual(without.map((tool) => ({ ...tool, _meta: tool._meta ?? {} })));
 
-    // Every linked view reads as a self-contained HTML document; none is listed.
-    for (const uri of new Set(Object.values(linked))) {
+    // Every linked view, and each a host's cached tool list may still name, reads as a self-contained
+    // HTML document; none is listed.
+    for (const uri of [...new Set(Object.values(linked)), ...UNLINKED.map(VIEW)]) {
       const read = await apps.readResource({ uri });
       const [content] = read.contents;
       expect(content, uri).toMatchObject({ uri, mimeType: APP_MIME_TYPE });
@@ -396,7 +495,9 @@ describe('MCP Apps through the gateway', () => {
       ['attention', 'observability_get_incident', { id: 'missing' }],
       ['usage', 'observability_list_usage_tools', window],
     ];
-    expect(new Set(sampled.map(([view]) => VIEW(view)))).toEqual(new Set(Object.values(linked)));
+    expect(new Set(sampled.map(([view]) => VIEW(view)))).toEqual(
+      new Set([...Object.values(linked), ...UNLINKED.map(VIEW)]),
+    );
     for (const [view, name, args] of sampled) {
       const viaApps = await apps.callTool({ name, arguments: args });
       const viaPlain = await plain.callTool({ name, arguments: args });
@@ -417,7 +518,7 @@ describe('MCP Apps through the gateway', () => {
     const discover = await connect(h, await h.token('mcp:discover', 'user-1'));
     const linked = await linkedViews(discover);
     expect(Object.values(linked)).not.toContain(VIEW('operations'));
-    expect(linked.mcp_list_servers).toBe(VIEW('connections'));
+    expect(linked).not.toHaveProperty('mcp_list_servers');
     await expect(discover.readResource({ uri: VIEW('operations') })).rejects.toThrow();
     expect((await discover.readResource({ uri: VIEW('connections') })).contents).toHaveLength(1);
 
@@ -453,16 +554,59 @@ describe('MCP Apps through the gateway', () => {
       arguments: { server: 'upstream', tool: 'fails', arguments: { text: 'x' } },
     });
     expect(payload(held).status).toBe('approval_required');
-    const results: Record<string, { view: string; tool: string; args: Record<string, unknown>; shows: string }> = {
-      capabilities: { view: 'capabilities', tool: 'server_info', args: {}, shows: 'agentkit-mcp' },
-      connections: { view: 'connections', tool: 'mcp_list_servers', args: {}, shows: 'upstream' },
-      review: { view: 'tool-review', tool: 'mcp_get_tool', args: { server: 'upstream', tool: 'echo' }, shows: 'echo' },
-      operations: { view: 'operations', tool: 'observability_get_overview', args: {}, shows: 'Operational status' },
-      approvals: { view: 'approvals', tool: 'observability_list_approvals', args: {}, shows: 'upstream / fails' },
-      attention: { view: 'attention', tool: 'observability_get_health_snapshot', args: {}, shows: 'Your functions' },
-      usage: { view: 'usage', tool: 'observability_get_usage', args: {}, shows: 'Top tools' },
-    };
-    for (const { view: name, tool, args, shows } of Object.values(results)) {
+    type Sample = { view: string; tool: string; args: Record<string, unknown>; line: RegExp; shows: string };
+    const results: Sample[] = [
+      {
+        view: 'capabilities',
+        tool: 'server_info',
+        args: {},
+        line: /^agentkit-mcp v\S+: \d+ modules? on, \d+ tools$/,
+        shows: 'Extensions',
+      },
+      {
+        view: 'connections',
+        tool: 'mcp_list_servers',
+        args: {},
+        line: /^Connected MCP servers: 1/,
+        shows: 'upstream',
+      },
+      {
+        view: 'tool-review',
+        tool: 'mcp_get_tool',
+        args: { server: 'upstream', tool: 'echo' },
+        line: /^upstream \/ echo: risk /,
+        shows: 'Input schema',
+      },
+      {
+        view: 'operations',
+        tool: 'observability_get_overview',
+        args: {},
+        line: /^Operational status: \d+ recorded actions?, \d+ errors?(, \d+ denied)?, 1 pending approval/,
+        shows: 'Approval required',
+      },
+      {
+        view: 'approvals',
+        tool: 'observability_list_approvals',
+        args: {},
+        line: /^upstream \/ fails$/,
+        shows: 'All approvals',
+      },
+      {
+        view: 'attention',
+        tool: 'observability_get_health_snapshot',
+        args: {},
+        line: /^Health: your functions are \w+, \d+ open incidents?$/,
+        shows: 'This gateway',
+      },
+      {
+        view: 'usage',
+        tool: 'observability_get_usage',
+        args: {},
+        line: /^Usage: \d+ calls? in \d+ days?/,
+        shows: 'Top tools',
+      },
+    ];
+    for (const { view: name, tool, args, line, shows } of results) {
       const view = APP_VIEWS.find((entry) => entry.uri === VIEW(name));
       if (!view) throw new Error(name);
       const { root, posted, deliver } = runView(appScript(view));
@@ -472,29 +616,66 @@ describe('MCP Apps through the gateway', () => {
       await deliver({ jsonrpc: '2.0', id: init?.id, result: {} }, {});
       expect(posted.map((m) => m.method)).toEqual(['ui/initialize']);
       await deliver({ jsonrpc: '2.0', id: init?.id, result: { hostContext: {} } });
-      expect(posted.map((m) => m.method)).toEqual(['ui/initialize', 'ui/notifications/initialized']);
+      expect(posted.map((m) => m.method)).toEqual([
+        'ui/initialize',
+        'ui/notifications/initialized',
+        'ui/notifications/size-changed',
+      ]);
       const result = await apps.callTool({ name: tool, arguments: args });
       expect(result.isError, tool).toBeFalsy();
       await deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: result });
-      expect(root.textContent, name).toContain(shows);
+
+      // Compact: one line and the button, the details neither built nor shown. Only a pending
+      // approval adds its note and card.
+      const [heading] = root.children;
+      expect(heading?.tag, name).toBe('h1');
+      expect(heading?.textContent, name).toMatch(line);
+      const toggle = toggleOf(root);
+      const details = root.children.at(-1);
+      expect(root.children.length, name).toBe(name === 'approvals' ? 6 : 3);
+      expect(toggle?.textContent).toBe('Show details');
+      expect(toggle?.attributes).toEqual({
+        'aria-controls': details?.id,
+        'aria-expanded': 'false',
+        'aria-live': 'off',
+      });
+      expect(details?.hidden, name).toBe(true);
+      expect(details?.children, name).toEqual([]);
+      const closed = sizes(posted).at(-1) ?? 0;
+
+      click(toggle);
+      expect(toggle?.textContent).toBe('Hide details');
+      expect(toggle?.attributes['aria-expanded']).toBe('true');
+      expect(details?.hidden, name).toBe(false);
+      expect(details?.textContent, name).toContain(shows);
+      expect(sizes(posted).at(-1), name).toBeGreaterThan(closed);
       // The cost is labelled an estimate, never a bare number.
       if (name === 'usage') expect(root.textContent).toContain('Cost estimate');
       if (name === 'usage') expect(root.textContent).toContain('not a bill');
+      // Closing shrinks the frame again, and reopening builds nothing twice.
+      const built = details?.textContent;
+      click(toggle);
+      expect(toggle?.attributes['aria-expanded']).toBe('false');
+      expect(details?.hidden, name).toBe(true);
+      expect(sizes(posted).at(-1), name).toBe(closed);
+      click(toggle);
+      expect(details?.textContent).toBe(built);
+
       // Rendering called no tool; a drill-down button calls only one of the view's own tools.
       expect(posted.some((m) => m.method === 'tools/call')).toBe(false);
       // Drill-down buttons only; a primary button hands off to a page instead (tested below).
-      const buttons = root.find((node) => node.tag === 'button' && node.className !== 'primary');
+      const buttons = drillButtons(root);
       expect(buttons.length, name).toBeGreaterThan(0);
-      for (const listener of buttons[0]?.listeners.click ?? []) listener();
+      click(buttons[0]);
       const call = posted.find((m) => m.method === 'tools/call');
       expect(view.appTools).toContain(call?.params?.name);
-      // The host relays the drill-down result, which the view renders in place.
+      // The host relays the drill-down result, which the view renders in place, left open.
       const drill = await apps.callTool({
         name: String(call?.params?.name),
         arguments: (call?.params?.arguments ?? {}) as Record<string, unknown>,
       });
       await deliver({ jsonrpc: '2.0', id: call?.id, result: drill });
-      expect(root.textContent.length).toBeGreaterThan(0);
+      expect(toggleOf(root)?.attributes['aria-expanded'], name).toBe('true');
       expect(root.textContent).not.toContain('cannot show');
     }
     // An error result shows its code, not a stack or raw body.
@@ -525,18 +706,29 @@ describe('MCP Apps through the gateway', () => {
     expect(appScript(view)).not.toContain('decision');
     const cards = await apps.callTool({ name: 'observability_list_approvals', arguments: {} });
     await deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: cards });
+    // A pending approval asks the person to act: what they choose by and the hand-off show without a
+    // click, and every other field waits in the details.
+    expect(toggleOf(root)?.attributes['aria-expanded']).toBe('false');
+    expect(root.children.at(-1)?.hidden).toBe(true);
+    const compact = root.textContent;
+    expect(root.children[0]?.textContent).toBe('upstream / fails');
+    expect(compact).toMatch(/pendingRisk \w+ - Expires in \d+ (min|h)/);
+    expect(compact).toContain('This view cannot approve or deny.');
+    expect(compact).toContain('Review and decide on the approval page');
+    // Unchanged since the request, so nothing says so.
+    expect(compact).not.toContain('changed since');
+    for (const hidden of ['Arguments digest', 'Requested by client', String(held.approvalId)]) {
+      expect(compact).not.toContain(hidden);
+    }
+    openDetails(root);
     const text = root.textContent;
-    for (const shown of [
-      'cannot approve or deny',
-      'upstream / fails',
-      'Arguments digest',
-      'Current revision',
-      'Expires',
-    ]) {
+    for (const shown of ['Arguments digest', 'Tool fingerprint', 'Current revision', 'Declared hints']) {
       expect(text).toContain(shown);
     }
     expect(text).toContain(String(held.approvalId));
     expect(text).not.toContain('"text"');
+    // One hand-off for one approval: the details do not repeat it.
+    expect(root.find((node) => node.tag === 'button' && node.className === 'primary')).toHaveLength(1);
     const [handOff] = root.find((node) => node.tag === 'button' && node.className === 'primary');
     for (const listener of handOff?.listeners.click ?? []) listener();
     const open = posted.at(-1);
@@ -566,6 +758,31 @@ describe('MCP Apps through the gateway', () => {
     await apps.close();
   });
 
+  it('say a pending approval can no longer be used only once its tool changed', async () => {
+    for (const [revision, says] of [
+      [{ current: 4, boundToCurrent: false }, 'The tool changed since the request'],
+      [{ current: null, boundToCurrent: false }, 'The tool is no longer in the catalog'],
+    ] as const) {
+      const { root, deliver } = await startView('approvals');
+      const card = {
+        id: 'a1',
+        status: 'pending',
+        target: { connectionId: 'c', connectionName: 'n', tool: 't' },
+        impact: { risk: 'write' },
+        revision,
+        expiresAt: '2000-01-01T00:00:00.000Z',
+      };
+      await deliver({
+        jsonrpc: '2.0',
+        method: 'ui/notifications/tool-result',
+        params: { structuredContent: { approval: card } },
+      });
+      expect(root.textContent).toContain(says);
+      expect(root.textContent).toContain('Risk write - Expiry passed');
+      expect(root.textContent).not.toContain('waiting');
+    }
+  });
+
   it('offer no link that is not https, or http on loopback, or that carries credentials', async () => {
     const { root, posted, deliver } = await startView('approvals');
     const card = (approvalUrl: string, id: string) => ({
@@ -589,8 +806,13 @@ describe('MCP Apps through the gateway', () => {
       method: 'ui/notifications/tool-result',
       params: { structuredContent: { schema: 'diagnostics/v1', status: 'pending', items, nextOffset: null } },
     });
+    // Several wait: the first one is pinned, with how many wait, and no card shows until asked.
+    expect(root.textContent).toContain('1 of 5 waiting');
+    expect(root.find((node) => node.tag === 'section')).toHaveLength(0);
+    openDetails(root);
     const links = root.find((node) => node.tag === 'button' && node.className === 'primary');
     expect(links).toHaveLength(items.length);
+    expect(root.find((node) => node.tag === 'section')).toHaveLength(items.length);
     const offered = links.filter((node) => (node.listeners.click ?? []).length > 0);
     expect(offered).toHaveLength(1);
     // A refused link says why instead of leaving a dead button.
@@ -625,9 +847,10 @@ describe('MCP Apps through the gateway', () => {
       method: 'ui/notifications/tool-result',
       params: await apps.callTool({ name: 'artifact_list', arguments: {} }),
     });
+    expect(root.textContent).toBe('Artifacts: 1Show details');
+    openDetails(root);
     expect(root.textContent).toContain('notes.txt');
-    const [details] = root.find((node) => node.tag === 'button');
-    for (const listener of details?.listeners.click ?? []) listener();
+    click(drillButtons(root)[0]);
     const call = posted.at(-1);
     expect(call).toMatchObject({
       method: 'tools/call',
@@ -647,7 +870,7 @@ describe('MCP Apps through the gateway', () => {
     const apps = await connect(h, await h.token(ALL, 'user-1'));
     const before = await auditCount(h);
     for (let i = 0; i < 2; i++) {
-      const served = new Set(Object.values(await linkedViews(apps)));
+      const served = new Set([...Object.values(await linkedViews(apps)), ...UNLINKED.map(VIEW)]);
       for (const uri of served) await apps.readResource({ uri });
     }
     expect(await auditCount(h)).toBe(before);
@@ -735,6 +958,8 @@ describe('MCP Apps subscription quota view', () => {
       method: 'ui/notifications/tool-result',
       params: { content: [], structuredContent: usage },
     });
+    expect(root.textContent).toBe('Subscription quota: 1 account, lowest 70% left, 1 not availableShow details');
+    openDetails(root);
     const text = root.textContent;
     expect(text).toContain('Work (codex)');
     expect(text).toContain('70%');
@@ -747,8 +972,7 @@ describe('MCP Apps subscription quota view', () => {
     expect(text).toContain('sa_gone');
     // Rendering calls nothing; a drill-down calls only the view's read-only tools.
     expect(posted.some((m) => m.method === 'tools/call')).toBe(false);
-    const buttons = root.find((node) => node.tag === 'button');
-    for (const listener of buttons[0]?.listeners.click ?? []) listener();
+    click(drillButtons(root)[0]);
     const call = posted.find((m) => m.method === 'tools/call');
     expect(call?.params).toEqual({ name: 'subscription_usage', arguments: { accountIds: ['sa_x1'] } });
     expect(view.appTools).toEqual(['subscription_usage', 'subscription_list']);
@@ -761,9 +985,151 @@ describe('MCP Apps subscription quota view', () => {
       method: 'ui/notifications/tool-result',
       params: { content: [], structuredContent: { accounts: [usage.accounts[0]?.account], nextOffset: null } },
     });
-    expect(root.textContent).toContain('Subscription accounts (1)');
+    expect(root.textContent).toBe('Subscription accounts: 1Show details');
+    openDetails(root);
     const quota = root.find((node) => node.tag === 'button' && node.text === 'Quota');
     for (const listener of quota[0]?.listeners.click ?? []) listener();
     expect(posted.find((m) => m.method === 'tools/call')?.params?.name).toBe('subscription_usage');
+  });
+});
+
+describe('MCP Apps long details', () => {
+  it('scroll as one named region the keyboard reaches, and short ones add no tab stop', async () => {
+    const { root, deliver } = await startView('connections');
+    const list = async (count: number) => {
+      const servers = Array.from({ length: count }, (_, i) => ({ name: `s${i}`, status: 'error', lastRefreshedAt: 0 }));
+      await deliver({
+        jsonrpc: '2.0',
+        method: 'ui/notifications/tool-result',
+        params: { content: [], structuredContent: { servers } },
+      });
+      expect(root.textContent).toContain(`Connected MCP servers: ${count}, ${count} need`);
+      openDetails(root);
+      return root.children.at(-1);
+    };
+    expect(await list(30)).toMatchObject({ tabIndex: 0, attributes: { role: 'region', 'aria-label': 'Details' } });
+    const short = await list(2);
+    expect(short?.tabIndex).toBeUndefined();
+    expect(short?.attributes).toEqual({ 'aria-live': 'off' });
+    // The details are the only block that caps its height, so no scroll region sits inside another.
+    expect(APP_STYLE.match(/max-height:\d+px/g)).toEqual(['max-height:400px', 'max-height:300px']);
+    expect(APP_STYLE).toContain('#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto}');
+  });
+});
+
+describe('MCP Apps compact lines', () => {
+  const line = async (name: string, structuredContent: unknown) => {
+    const { root, deliver } = await startView(name);
+    await deliver({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { content: [], structuredContent },
+    });
+    return root.children[0]?.textContent;
+  };
+  const decided = {
+    id: 'a',
+    status: 'denied',
+    target: { connectionName: 'n', tool: 't' },
+  };
+
+  it('say nothing waits only for the whole pending list', async () => {
+    const list = (status: string, items: unknown[], nextOffset: number | null = null) =>
+      line('approvals', { status, items, nextOffset });
+    expect(await list('pending', [])).toBe('Approvals: nothing waiting');
+    expect(await list('pending', [], 20)).toBe('Approvals: none waiting on this page');
+    expect(await list('denied', [decided])).toBe('Approvals (denied): 1 on this page');
+    expect(await list('denied', [])).toBe('Approvals (denied): 0 on this page');
+    expect(await list('all', [decided], 20)).toBe('Approvals: none waiting on this page');
+  });
+
+  it('say that a removed tool ends the approval', async () => {
+    const card = {
+      ...decided,
+      status: 'pending',
+      revision: { current: null, boundToCurrent: false },
+    };
+    const { root, deliver } = await startView('approvals');
+    await deliver({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { structuredContent: { approval: card } },
+    });
+    expect(root.textContent).toContain('no longer in the catalog: this approval can no longer be used');
+  });
+
+  it('claim no more than the result holds', async () => {
+    expect(
+      await line('attention', {
+        items: [],
+        nextCursor: null,
+        truncated: false,
+      }),
+    ).toBe('Attention Inbox: no incidents in this list');
+    expect(await line('attention', { items: [], nextCursor: null, truncated: true })).toBe(
+      'Attention Inbox: no incidents in this list; more conditions hold than the inbox keeps',
+    );
+    const overview = (attention: number, denied: number) =>
+      line('operations', {
+        outcomes: { total: 1, error: 0, denied },
+        connections: {
+          attention: Array.from({ length: attention }, () => ({})),
+        },
+      });
+    expect(await overview(9, 0)).toBe('Operational status: 1 recorded action, 0 errors, 9 connections to check');
+    expect(await overview(10, 2)).toBe(
+      'Operational status: 1 recorded action, 0 errors, 2 denied, 10+ connections to check',
+    );
+    expect(await line('usage', { items: [{}], nextCursor: 'c' })).toBe('Usage by tool: 1 tool on this page');
+    expect(await line('capabilities', { results: [{}, {}] })).toBe('Skills: 2 found');
+    expect(await line('capabilities', { skills: [{}] })).toBe('Skills: 1 you can read');
+  });
+
+  it('prefer a window that has not expired as the lowest', async () => {
+    const quota = (windows: unknown[]) =>
+      line('subscriptions', {
+        maxAgeSeconds: 600,
+        accounts: [{ pools: [{ windows }] }],
+      });
+    const expired = { remainingPercent: 5, freshness: 'expired' };
+    const fresh = { remainingPercent: 60, freshness: 'fresh' };
+    for (const windows of [
+      [expired, fresh],
+      [fresh, expired],
+    ]) {
+      expect(await quota(windows)).toBe('Subscription quota: 1 account, lowest 60% left');
+    }
+    expect(await quota([expired])).toBe('Subscription quota: 1 account, lowest 5% left (expired)');
+  });
+});
+
+describe('MCP Apps drill-down focus', () => {
+  const servers = {
+    content: [],
+    structuredContent: { servers: [{ name: 's', status: 'error' }] },
+  };
+
+  it('moves to the new result or to the line that says it failed, never on a result the host sends', async () => {
+    for (const answer of [
+      { result: servers },
+      { result: { isError: true, content: [] } },
+      { error: { code: -32000, message: 'no' } },
+    ]) {
+      const { root, posted, deliver } = await startView('connections');
+      await deliver({
+        jsonrpc: '2.0',
+        method: 'ui/notifications/tool-result',
+        params: servers,
+      });
+      expect(root.find((node) => node.focused > 0)).toEqual([]);
+      openDetails(root);
+      click(drillButtons(root)[0]);
+      await deliver({ jsonrpc: '2.0', id: posted.at(-1)?.id, ...answer });
+      const [at, ...others] = root.find((node) => node.focused > 0);
+      expect(others).toEqual([]);
+      if (answer.result === servers) expect(at).toBe(toggleOf(root));
+      else expect(at).toMatchObject({ tag: 'p', tabIndex: -1 });
+      expect(toggleOf(root)?.attributes['aria-live'] ?? 'off').toBe('off');
+    }
   });
 });

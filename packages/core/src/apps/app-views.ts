@@ -1,12 +1,13 @@
 import { hasScope, SCOPES } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
+import { OVERVIEW_ATTENTION } from '../observability/views.js';
 import type { AppDocumentSpec } from './app-document.js';
 
 /**
  * The gateway-owned MCP Apps views. Each is a read-only rendering of the `structuredContent` its
  * linked tools already return; the document carries no data of its own, so reading it reveals
  * nothing beyond the view's code. A view is served to a caller only when {@link AppView.allowed}
- * holds and at least one of its linked tools is registered for the caller on this request (which is
+ * holds and at least one of the tools it renders is registered for the caller on this request (which is
  * where module, flag and scope gates already decided). Drill-down buttons call only the view's
  * `appTools`, all read-only, and each call is authorized again by the tool itself.
  */
@@ -19,17 +20,36 @@ export interface AppView extends AppDocumentSpec {
   /** Resource name, unique among the gateway's resources. */
   name: string;
   description: string;
-  /** Tools whose results this view renders; they carry `_meta.ui.resourceUri` for a negotiating client. */
+  /**
+   * Tools whose results this view renders, and on whose registration it is served. They carry
+   * `_meta.ui.resourceUri` for a negotiating client, unless {@link AppView.linksTools} is false.
+   */
   tools: readonly string[];
+  /**
+   * False for a view no tool links, because a model calls its tools as steps and a host opens a frame
+   * per call (ADR 0024). The document stays readable for a host whose cached tool list names it.
+   */
+  linksTools?: false;
   /** The server-side scope gate for reading the view, on top of a linked tool being registered. */
   allowed: (principal: Principal | undefined) => boolean;
 }
 
 const signedIn = (principal: Principal | undefined): principal is Principal => principal !== undefined;
 
+const CAPABILITIES_SUMMARY = `
+  if (Array.isArray(data.modules)) {
+    var on = data.modules.filter(function (m) { return m.enabled; }).length;
+    var tools = data.capabilities && data.capabilities.tools;
+    return ui.text(data.name) + ' v' + ui.text(data.version) + ': ' + ui.plural(on, 'module') + ' on' +
+      (Array.isArray(tools) ? ', ' + ui.plural(tools.length, 'tool') : '');
+  }
+  var skills = Array.isArray(data.skills) ? data.skills : data.results;
+  if (!Array.isArray(skills)) throw new Error('unknown result');
+  return 'Skills: ' + skills.length + (skills === data.results ? ' found' : ' you can read');
+`;
+
 const CAPABILITIES_RENDER = `
   if (Array.isArray(data.modules)) {
-    ui.root.appendChild(ui.el('h1', ui.text(data.name) + ' ' + ui.text(data.version)));
     ui.root.appendChild(ui.el('p', 'Environment ' + ui.text(data.environment) + ' - auth ' + ui.text(data.authMode), 'muted'));
     if (data.principal) {
       ui.root.appendChild(ui.el('h2', 'Your access (' + ui.text(data.principal.kind) + ')'));
@@ -57,25 +77,29 @@ const CAPABILITIES_RENDER = `
     return;
   }
   var skills = Array.isArray(data.skills) ? data.skills : data.results;
-  if (!Array.isArray(skills)) throw new Error('unknown result');
-  ui.root.appendChild(ui.el('h1', 'Skills (' + skills.length + ')'));
   ui.root.appendChild(ui.table(['Skill', 'Description', 'Files', 'URI'], skills.map(function (s) {
     return [s.name, s.description, s.files < 0 ? 'dynamic' : s.files, s.uri];
   })));
 `;
 
+const CONNECTIONS_SUMMARY = `
+  if (Array.isArray(data.servers)) {
+    var off = data.servers.filter(function (s) { return s.status !== 'connected'; }).length;
+    return 'Connected MCP servers: ' + data.servers.length + (off ? ', ' + off + (off === 1 ? ' needs' : ' need') + ' attention' : '');
+  }
+  if (!data.health) throw new Error('unknown result');
+  return 'Health of ' + ui.text(data.server) + ': ' + ui.text(data.health.status);
+`;
+
 const CONNECTIONS_RENDER = `
   if (Array.isArray(data.servers)) {
-    ui.root.appendChild(ui.el('h1', 'Connected MCP servers (' + data.servers.length + ')'));
     if (data.servers.length === 0) { ui.root.appendChild(ui.el('p', 'No enabled server in your exposure profile.', 'muted')); return; }
     ui.root.appendChild(ui.table(['Server', 'Status', 'Last refreshed', ''], data.servers.map(function (s) {
       return [s.name, s.status, ui.when(s.lastRefreshedAt), ui.button('Diagnose', 'mcp_diagnose', { server: s.name })];
     })));
     return;
   }
-  if (!data.health) throw new Error('unknown result');
   var h = data.health;
-  ui.root.appendChild(ui.el('h1', 'Health of ' + ui.text(data.server)));
   ui.root.appendChild(ui.kv([
     ['Status', h.status], ['Enabled', h.enabled ? 'yes' : 'no'], ['Last success', ui.when(h.lastSuccessAt)],
     ['Last error', ui.when(h.lastErrorAt)], ['Last error code', h.lastErrorCode], ['Last refreshed', ui.when(h.lastRefreshedAt)],
@@ -85,10 +109,16 @@ const CONNECTIONS_RENDER = `
   ui.root.appendChild(ui.button('All servers', 'mcp_list_servers', {}));
 `;
 
+const TOOL_REVIEW_SUMMARY = `
+  var rows = Array.isArray(data.tools) ? data.tools : data.results;
+  if (Array.isArray(rows)) return 'Tools: ' + rows.length + (typeof data.nextOffset === 'number' ? ' on this page' : '');
+  if (!data.inputSchema) throw new Error('unknown result');
+  return ui.text(data.server) + ' / ' + ui.text(data.tool) + ': risk ' + ui.text(data.risk) + ', ' + ui.text(data.state);
+`;
+
 const TOOL_REVIEW_RENDER = `
   if (Array.isArray(data.tools) || Array.isArray(data.results)) {
     var rows = Array.isArray(data.tools) ? data.tools : data.results;
-    ui.root.appendChild(ui.el('h1', 'Tools (' + rows.length + ')'));
     ui.root.appendChild(ui.table(['Server', 'Tool', 'Risk', 'State', ''], rows.map(function (t) {
       return [t.server, t.title ? t.tool + ' - ' + t.title : t.tool, t.risk, t.state,
         ui.button('Review', 'mcp_get_tool', { server: t.server, tool: t.tool })];
@@ -98,8 +128,6 @@ const TOOL_REVIEW_RENDER = `
     }
     return;
   }
-  if (!data.inputSchema) throw new Error('unknown result');
-  ui.root.appendChild(ui.el('h1', ui.text(data.server) + ' / ' + ui.text(data.tool)));
   if (data.description) ui.root.appendChild(ui.el('p', data.description));
   ui.root.appendChild(ui.kv([
     ['Risk', data.risk], ['State', data.state], ['Revision', data.revision], ['Fingerprint', data.fingerprint]
@@ -123,6 +151,25 @@ const TOOL_REVIEW_RENDER = `
   ui.root.appendChild(ui.button('All tools of ' + ui.text(data.server), 'mcp_list_tools', { server: data.server }));
 `;
 
+const OPERATIONS_SUMMARY = `
+  var partial = data.partial ? ' (partial)' : '';
+  if (data.outcomes) {
+    var o = data.outcomes;
+    var pending = data.approvals && data.approvals.pending;
+    var attention = data.connections && data.connections.attention;
+    var off = Array.isArray(attention) ? attention.length : 0;
+    // The outcomes count audit records, not only tool calls, and the overview lists a capped number of connections.
+    var cap = ${OVERVIEW_ATTENTION};
+    return 'Operational status: ' + ui.plural(o.total, 'recorded action') + ', ' + ui.plural(o.error, 'error') +
+      (o.denied ? ', ' + o.denied + ' denied' : '') +
+      (pending ? ', ' + ui.plural(pending, 'pending approval') : '') +
+      (off ? ', ' + (off >= cap ? cap + '+ connections' : ui.plural(off, 'connection')) + ' to check' : '') + partial;
+  }
+  if (Array.isArray(data.groups)) return 'Error groups: ' + data.groups.length + partial;
+  if (!data.record) throw new Error('unknown result');
+  return 'Record: ' + ui.text(data.record.action) + ', ' + ui.text(data.record.outcome);
+`;
+
 const OPERATIONS_RENDER = `
   var range = data.window ? { since: data.window.since, until: data.window.until } : {};
   function windowLine() {
@@ -136,11 +183,12 @@ const OPERATIONS_RENDER = `
     });
   }
   if (data.outcomes) {
-    ui.root.appendChild(ui.el('h1', 'Operational status'));
     windowLine();
     var o = data.outcomes;
-    ui.root.appendChild(ui.table(['Total', 'Success', 'Allowed', 'Approval required', 'Denied', 'Error'],
-      [[o.total, o.success, o.allowed, o.approval_required, o.denied, o.error]]));
+    ui.root.appendChild(ui.kv([
+      ['Total', o.total], ['Success', o.success], ['Allowed', o.allowed], ['Approval required', o.approval_required],
+      ['Denied', o.denied], ['Error', o.error]
+    ]));
     var c = data.connections || {};
     ui.root.appendChild(ui.el('h2', 'Connections: ' + ui.text(c.healthy) + ' of ' + ui.text(c.total) + ' healthy'));
     if (Array.isArray(c.attention) && c.attention.length > 0) {
@@ -158,7 +206,6 @@ const OPERATIONS_RENDER = `
     return;
   }
   if (Array.isArray(data.groups)) {
-    ui.root.appendChild(ui.el('h1', 'Error groups (' + data.groups.length + ')'));
     windowLine();
     ui.root.appendChild(ui.table(['Action', 'Outcome', 'Code', 'Count', 'Last seen', ''], data.groups.map(function (g) {
       return [g.action, g.outcome, g.errorCode, g.count, ui.when(g.lastSeen), ui.button('Latest record', 'observability_get_log', { id: g.sampleId })];
@@ -166,11 +213,9 @@ const OPERATIONS_RENDER = `
     ui.root.appendChild(ui.button('Overview', 'observability_get_overview', range));
     return;
   }
-  if (!data.record) throw new Error('unknown result');
   var r = data.record;
-  ui.root.appendChild(ui.el('h1', 'Record ' + ui.text(r.id)));
   ui.root.appendChild(ui.kv([
-    ['When', ui.when(r.eventTime)], ['Severity', r.severity], ['Action', r.action], ['Outcome', r.outcome],
+    ['Record', r.id], ['When', ui.when(r.eventTime)], ['Severity', r.severity], ['Action', r.action], ['Outcome', r.outcome],
     ['Error code', r.errorCode], ['Target', r.target]
   ]));
   ui.root.appendChild(ui.el('h2', 'Details'));
@@ -178,47 +223,114 @@ const OPERATIONS_RENDER = `
   ui.root.appendChild(ui.button('Error groups', 'observability_list_errors', {}));
 `;
 
-const APPROVALS_RENDER = `
-  var single = data.approval && typeof data.approval === 'object';
-  var cards = single ? [data.approval] : data.items;
+// A pending approval asks the person to act, so what they need to choose and the hand-off show
+// without a click: the summary pins them for the first pending one and the details hold every field.
+const APPROVALS_HELPERS = `
+function approvalCards(data) {
+  var cards = data.approval && typeof data.approval === 'object' ? [data.approval] : data.items;
   if (!Array.isArray(cards)) throw new Error('unknown result');
+  return cards;
+}
+function firstPending(cards) { return cards.filter(function (a) { return a.status === 'pending'; })[0]; }
+function approvalNote(ui) { return ui.el('p', 'This view cannot approve or deny.', 'muted'); }
+function approvalName(a, ui) {
+  var t = a.target || {};
+  return ui.text(t.connectionName || t.connectionId) + ' / ' + ui.text(t.tool);
+}
+function approvalChange(a) {
+  var rev = a.revision || {};
+  if (rev.current === null || rev.current === undefined) return 'The tool is no longer in the catalog: this approval can no longer be used';
+  return rev.boundToCurrent ? '' : 'The tool changed since the request: this approval can no longer be used';
+}
+function approvalLink(a, ui) {
+  return ui.link('Review and decide on the approval page', a.approvalUrl);
+}
+function approvalCard(a, ui, single, pinned) {
   var tones = { pending: 'warn', approved: 'ok', consumed: 'ok', denied: 'error', expired: 'unknown' };
-  ui.root.appendChild(ui.el('h1', single ? 'Approval' : 'Approvals: ' + ui.text(data.status) + ' (' + cards.length + ')'));
-  ui.root.appendChild(ui.el('p', 'This view cannot approve or deny. A person decides on the approval page, signed in on their own client.', 'muted'));
+  var t = a.target || {};
+  var box = ui.card(approvalName(a, ui));
+  box.appendChild(ui.badge(a.status, tones[a.status]));
+  var ann = (a.impact && a.impact.annotations) || {};
+  var hints = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'].filter(function (k) {
+    return Object.prototype.hasOwnProperty.call(ann, k);
+  }).map(function (k) { return k + ' ' + ui.text(ann[k]); });
+  var rev = a.revision || {};
+  var revision = approvalChange(a) || ui.text(rev.current) + ', the definition this approval binds';
+  var expiry = ui.when(a.expiresAt) + (a.status === 'pending' ? ' (' + ui.remaining(a.expiresAt) + ')' : '');
+  box.appendChild(ui.kv([
+    ['Approval', a.id],
+    ['Connection', ui.text(t.connectionName || 'removed') + ' (' + ui.text(t.connectionId) + ')'],
+    ['Tool', ui.text(t.tool) + (t.toolTitle ? ' - ' + ui.text(t.toolTitle) : '')],
+    ['Risk', a.impact && a.impact.risk], ['Tool state', a.impact && a.impact.state],
+    ['Declared hints', hints.length > 0 ? hints.join(', ') : 'none'],
+    ['Current revision', revision],
+    ['Tool fingerprint', a.binding && a.binding.fingerprint], ['Arguments digest', a.binding && a.binding.argsDigest],
+    ['Requested by client', a.requesterClientId], ['Requested', ui.when(a.createdAt)], ['Expires', expiry],
+    ['Decided', ui.when(a.decidedAt)], ['Used', ui.when(a.consumedAt)]
+  ]));
+  // The pinned approval's hand-off already shows above the details.
+  if (a.approvalUrl && !pinned) box.appendChild(approvalLink(a, ui));
+  if (!single) box.appendChild(ui.button('Details', 'observability_get_approval', { id: a.id }));
+  return box;
+}
+`;
+
+const APPROVALS_SUMMARY = `
+  var cards = approvalCards(data);
+  var single = !Array.isArray(data.items);
+  var first = firstPending(cards);
+  if (first) {
+    var waiting = cards.filter(function (a) { return a.status === 'pending'; }).length;
+    var more = !single && typeof data.nextOffset === 'number' ? '+' : '';
+    var left = ui.remaining(first.expiresAt);
+    var facts = ui.el('p');
+    facts.appendChild(ui.badge('pending', 'warn'));
+    facts.appendChild(ui.el('span', 'Risk ' + ui.text((first.impact && first.impact.risk) || 'unknown') +
+      (left === 'passed' ? ' - Expiry passed' : ' - Expires ' + left) +
+      (waiting > 1 || more ? ' - 1 of ' + waiting + more + ' waiting' : '')));
+    var pinned = [facts];
+    if (approvalChange(first)) pinned.push(ui.el('p', approvalChange(first), 'error'));
+    if (first.approvalUrl) pinned.push(approvalLink(first, ui));
+    pinned.push(approvalNote(ui));
+    return { line: approvalName(first, ui), pinned: pinned };
+  }
+  if (single) return 'Approval ' + ui.text(cards[0].status) + ': ' + approvalName(cards[0], ui);
+  // Another filter or a list with a next page cannot say that nothing waits. The page does not say its offset.
+  if (data.status === 'pending' && cards.length === 0 && typeof data.nextOffset !== 'number') return 'Approvals: nothing waiting';
+  if (data.status === 'pending' || data.status === 'all') return 'Approvals: none waiting on this page';
+  return 'Approvals (' + ui.text(data.status) + '): ' + cards.length + ' on this page';
+`;
+
+const APPROVALS_RENDER = `
+  var cards = approvalCards(data);
+  var single = !Array.isArray(data.items);
+  var pinned = firstPending(cards);
+  if (pinned) ui.root.appendChild(approvalCard(pinned, ui, single, true));
+  else ui.root.appendChild(approvalNote(ui));
   if (cards.length === 0) ui.root.appendChild(ui.el('p', 'Nothing here.', 'muted'));
-  cards.forEach(function (a) {
-    var t = a.target || {};
-    var box = ui.card(ui.text(t.connectionName || t.connectionId) + ' / ' + ui.text(t.tool));
-    box.appendChild(ui.badge(a.status, tones[a.status]));
-    var ann = (a.impact && a.impact.annotations) || {};
-    var hints = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'].filter(function (k) {
-      return Object.prototype.hasOwnProperty.call(ann, k);
-    }).map(function (k) { return k + ' ' + ui.text(ann[k]); });
-    var rev = a.revision || {};
-    var revision = rev.current === null || rev.current === undefined ? 'The tool is no longer in the catalog'
-      : ui.text(rev.current) + (rev.boundToCurrent ? ', the definition this approval binds'
-        : ', changed since the request: this approval can no longer be used');
-    var expiry = ui.when(a.expiresAt) + (a.status === 'pending' ? ' (' + ui.remaining(a.expiresAt) + ')' : '');
-    box.appendChild(ui.kv([
-      ['Approval', a.id],
-      ['Connection', ui.text(t.connectionName || 'removed') + ' (' + ui.text(t.connectionId) + ')'],
-      ['Tool', ui.text(t.tool) + (t.toolTitle ? ' - ' + ui.text(t.toolTitle) : '')],
-      ['Risk', a.impact && a.impact.risk], ['Tool state', a.impact && a.impact.state],
-      ['Declared hints', hints.length > 0 ? hints.join(', ') : 'none'],
-      ['Current revision', revision],
-      ['Tool fingerprint', a.binding && a.binding.fingerprint], ['Arguments digest', a.binding && a.binding.argsDigest],
-      ['Requested by client', a.requesterClientId], ['Requested', ui.when(a.createdAt)], ['Expires', expiry],
-      ['Decided', ui.when(a.decidedAt)], ['Used', ui.when(a.consumedAt)]
-    ]));
-    if (a.approvalUrl) box.appendChild(ui.link('Review the arguments and decide on the approval page', a.approvalUrl));
-    if (!single) box.appendChild(ui.button('Details', 'observability_get_approval', { id: a.id }));
-    ui.root.appendChild(box);
-  });
+  cards.forEach(function (a) { if (a !== pinned) ui.root.appendChild(approvalCard(a, ui, single)); });
   if (!single && typeof data.nextOffset === 'number') {
     ui.root.appendChild(ui.button('Next page', 'observability_list_approvals', { status: data.status, offset: data.nextOffset }));
   }
   ui.root.appendChild(ui.button('Pending approvals', 'observability_list_approvals', {}));
   ui.root.appendChild(ui.button('All approvals', 'observability_list_approvals', { status: 'all' }));
+`;
+
+const ATTENTION_SUMMARY = `
+  if (data.functional) {
+    var att = data.attention || {};
+    return 'Health: your functions are ' + ui.text(data.functional.status) + ', ' + ui.plural(att.open, 'open incident');
+  }
+  if (Array.isArray(data.items)) {
+    // The result does not echo its filters, so an empty list says nothing about the whole inbox.
+    var kept = data.truncated ? '; more conditions hold than the inbox keeps' : '';
+    if (data.items.length === 0) return 'Attention Inbox: no incidents in this list' + kept;
+    return 'Attention Inbox: ' + ui.plural(data.items.length, 'incident') +
+      (typeof data.nextCursor === 'string' ? ' on this page' : '') + kept;
+  }
+  if (!data.incident) throw new Error('unknown result');
+  var i = data.incident;
+  return ui.text(i.title) + ' (' + ui.text(i.severity) + ', ' + ui.text(i.status) + ')';
 `;
 
 const ATTENTION_RENDER = `
@@ -231,7 +343,6 @@ const ATTENTION_RENDER = `
     });
   }
   if (data.functional) {
-    ui.root.appendChild(ui.el('h1', 'Health'));
     ui.root.appendChild(ui.el('p', 'Checked ' + ui.when(data.checkedAt) + ' - observed passively; no upstream was contacted', 'muted'));
     ui.root.appendChild(ui.badge('Your functions: ' + ui.text(data.functional.status), tones[data.functional.status]));
     ui.root.appendChild(ui.table(['Signal', 'Status', 'Items', 'Observed', 'Reason'], signalRows(data.functional.signals)));
@@ -244,9 +355,7 @@ const ATTENTION_RENDER = `
     return;
   }
   if (Array.isArray(data.items)) {
-    ui.root.appendChild(ui.el('h1', 'Attention Inbox (' + data.items.length + ')'));
-    if (data.items.length === 0) ui.root.appendChild(ui.el('p', 'Nothing needs your attention.', 'muted'));
-    else ui.root.appendChild(ui.table(['Severity', 'Status', 'Incident', 'Resource', 'Last seen', ''], data.items.map(function (i) {
+    if (data.items.length > 0) ui.root.appendChild(ui.table(['Severity', 'Status', 'Incident', 'Resource', 'Last seen', ''], data.items.map(function (i) {
       var r = i.resource || {};
       return [ui.badge(i.severity, tones[i.severity]), ui.badge(i.status, tones[i.status]), i.title,
         ui.text(r.type) + ' ' + ui.text(r.name || r.id), ui.when(i.lastSeenAt), ui.button('Open', 'observability_get_incident', { id: i.id })];
@@ -255,10 +364,8 @@ const ATTENTION_RENDER = `
     ui.root.appendChild(ui.button('Health', 'observability_get_health_snapshot', {}));
     return;
   }
-  if (!data.incident) throw new Error('unknown result');
   var i = data.incident;
   var r = i.resource || {};
-  ui.root.appendChild(ui.el('h1', i.title));
   ui.root.appendChild(ui.badge(i.severity, tones[i.severity]));
   ui.root.appendChild(ui.badge(i.status, tones[i.status]));
   ui.root.appendChild(ui.el('p', i.summary));
@@ -282,10 +389,23 @@ const ATTENTION_RENDER = `
   ui.root.appendChild(ui.button('Attention Inbox', 'observability_list_incidents', {}));
 `;
 
+const USAGE_SUMMARY = `
+  var partial = data.partial ? ' (partial)' : '';
+  var span = data.window ? new Date(data.window.until).getTime() - new Date(data.window.since).getTime() : NaN;
+  var over = isNaN(span) ? '' : ' in ' + (span >= 86400000
+    ? ui.plural(Math.round(span / 86400000), 'day') : ui.plural(Math.max(1, Math.round(span / 3600000)), 'hour'));
+  if (Array.isArray(data.figures)) {
+    var calls = data.figures.filter(function (f) { return f.measure === 'tools.invoke.attempted'; })[0];
+    return 'Usage: ' + (calls && typeof calls.value === 'number' ? ui.plural(calls.value, 'call') : 'calls unknown') + over + partial;
+  }
+  if (!Array.isArray(data.items)) throw new Error('unknown result');
+  return 'Usage by tool: ' + ui.plural(data.items.length, 'tool') +
+    (typeof data.nextCursor === 'string' ? ' on this page' : '') + over + partial;
+`;
+
 const USAGE_RENDER = `
   var range = data.window ? { since: data.window.since, until: data.window.until } : {};
-  function head(title) {
-    ui.root.appendChild(ui.el('h1', title));
+  function head() {
     if (data.window) {
       var note = data.partial ? ' (partial: ' + (data.partialReasons || []).join(', ') + ')' : '';
       ui.root.appendChild(ui.el('p', ui.when(data.window.since) + ' to ' + ui.when(data.window.until) + note, 'muted'));
@@ -298,7 +418,7 @@ const USAGE_RENDER = `
   }
   var TOOL_HEADERS = ['Connection', 'Tool', 'Attempts', 'Succeeded', 'Errors', 'Denied', 'Approval'];
   if (Array.isArray(data.figures)) {
-    head('Usage');
+    head();
     ui.root.appendChild(ui.table(['Measure', 'Value', 'Unit', 'Coverage'], data.figures.map(function (f) {
       var c = f.coverage || {};
       return [f.measure, f.value === null ? 'unknown' : f.value, f.unit, c.complete ? 'complete' : 'partial ' + (c.reasons || []).join(', ')];
@@ -323,17 +443,21 @@ const USAGE_RENDER = `
     ui.root.appendChild(ui.button('All tools', 'observability_list_usage_tools', range));
     return;
   }
-  if (!Array.isArray(data.items)) throw new Error('unknown result');
-  head('Usage by tool (' + data.items.length + ')');
+  head();
   ui.root.appendChild(ui.table(TOOL_HEADERS, toolRows(data.items)));
   if (typeof data.nextCursor === 'string') ui.root.appendChild(ui.button('Next page', 'observability_list_usage_tools', { cursor: data.nextCursor }));
   ui.root.appendChild(ui.button('Usage report', 'observability_get_usage', range));
 `;
 
+const ARTIFACTS_SUMMARY = `
+  if (Array.isArray(data.artifacts)) return 'Artifacts: ' + ui.text(data.total);
+  if (!data.artifact) throw new Error('unknown result');
+  return ui.text(data.artifact.filename) + ': ' + ui.text(data.artifact.status);
+`;
+
 const ARTIFACTS_RENDER = `
   var tones = { ready: 'ok', pending: 'unknown', quarantined: 'error' };
   if (Array.isArray(data.artifacts)) {
-    ui.root.appendChild(ui.el('h1', 'Artifacts (' + ui.text(data.total) + ')'));
     if (data.artifacts.length === 0) ui.root.appendChild(ui.el('p', 'This client has no artifact.', 'muted'));
     else ui.root.appendChild(ui.table(['File', 'Type', 'Bytes', 'Status', 'Expires', ''], data.artifacts.map(function (a) {
       return [a.filename, a.mimeType, a.size, ui.badge(a.status, tones[a.status]), ui.when(a.expiresAt),
@@ -342,9 +466,7 @@ const ARTIFACTS_RENDER = `
     if (typeof data.nextOffset === 'number') ui.root.appendChild(ui.button('Next page', 'artifact_list', { offset: data.nextOffset }));
     return;
   }
-  if (!data.artifact) throw new Error('unknown result');
   var a = data.artifact;
-  ui.root.appendChild(ui.el('h1', a.filename));
   ui.root.appendChild(ui.badge(a.status, tones[a.status]));
   ui.root.appendChild(ui.kv([
     ['Id', a.id], ['Type', a.mimeType], ['Bytes', a.size], ['SHA-256', a.sha256], ['Quarantine reason', a.quarantineReason],
@@ -353,6 +475,28 @@ const ARTIFACTS_RENDER = `
   ]));
   ui.root.appendChild(ui.el('p', 'Downloads are not offered here; ask for one with artifact_get and includeDownload.', 'muted'));
   ui.root.appendChild(ui.button('All artifacts', 'artifact_list', {}));
+`;
+
+const SUBSCRIPTIONS_SUMMARY = `
+  if (!Array.isArray(data.accounts)) throw new Error('unknown result');
+  if (typeof data.maxAgeSeconds !== 'number') return 'Subscription accounts: ' + data.accounts.length;
+  var lowest = null;
+  data.accounts.forEach(function (u) {
+    (u.pools || []).forEach(function (p) {
+      (p.windows || []).forEach(function (w) {
+        if (typeof w.remainingPercent !== 'number') return;
+        // An expired window says little about now, so it counts only when no other window has a number.
+        var old = w.freshness === 'expired';
+        var held = lowest && lowest.freshness === 'expired';
+        if (!lowest || (held && !old) || (held === old && w.remainingPercent < lowest.remainingPercent)) lowest = w;
+      });
+    });
+  });
+  var failed = Array.isArray(data.errors) ? data.errors.length : 0;
+  return 'Subscription quota: ' + ui.plural(data.accounts.length, 'account') +
+    (lowest ? ', lowest ' + lowest.remainingPercent + '% left' + (lowest.freshness === 'fresh' ? '' : ' (' + ui.text(lowest.freshness) + ')')
+      : ', remaining unknown') +
+    (failed ? ', ' + failed + ' not available' : '');
 `;
 
 const SUBSCRIPTIONS_RENDER = `
@@ -365,7 +509,6 @@ const SUBSCRIPTIONS_RENDER = `
   function percent(value) { return typeof value === 'number' ? value + '%' : 'unknown'; }
   function title(a) { return a.alias ? ui.text(a.alias) + ' (' + ui.text(a.provider) + ')' : ui.text(a.provider); }
   if (typeof data.maxAgeSeconds === 'number' && Array.isArray(data.accounts)) {
-    ui.root.appendChild(ui.el('h1', 'Subscription quota (' + data.accounts.length + ')'));
     ui.root.appendChild(ui.el('p', 'Stored observations only; a window reads stale after ' + data.maxAgeSeconds +
       ' s. Unknown is never zero or unlimited. Resets are in your local time.', 'muted'));
     if (data.accounts.length === 0) ui.root.appendChild(ui.el('p', 'No account is shared with this client.', 'muted'));
@@ -397,8 +540,6 @@ const SUBSCRIPTIONS_RENDER = `
     ui.root.appendChild(ui.button('All accounts', 'subscription_list', {}));
     return;
   }
-  if (!Array.isArray(data.accounts)) throw new Error('unknown result');
-  ui.root.appendChild(ui.el('h1', 'Subscription accounts (' + data.accounts.length + ')'));
   if (data.accounts.length === 0) ui.root.appendChild(ui.el('p', 'No account is shared with this client.', 'muted'));
   else ui.root.appendChild(ui.table(['Account', 'Plan', 'Identity', ''], data.accounts.map(function (a) {
     return [title(a), a.plan || 'unknown', a.identity, ui.button('Quota', 'subscription_usage', { accountIds: [a.id] })];
@@ -415,8 +556,10 @@ export const APP_VIEWS: readonly AppView[] = [
     description:
       'Read-only browser of this gateway: modules, extensions, tools, your scopes and the skills you can read.',
     tools: ['server_info', 'skills_list_available', 'skills_search'],
+    linksTools: false,
     appTools: ['skills_list_available'],
     allowed: signedIn,
+    summary: CAPABILITIES_SUMMARY,
     render: CAPABILITIES_RENDER,
   },
   {
@@ -425,8 +568,10 @@ export const APP_VIEWS: readonly AppView[] = [
     title: 'Connections and health',
     description: 'Read-only view of your connected MCP servers and the health of each one.',
     tools: ['mcp_list_servers', 'mcp_diagnose'],
+    linksTools: false,
     appTools: ['mcp_list_servers', 'mcp_diagnose'],
     allowed: (principal) => hasScope(principal, SCOPES.mcpDiscover),
+    summary: CONNECTIONS_SUMMARY,
     render: CONNECTIONS_RENDER,
   },
   {
@@ -436,8 +581,10 @@ export const APP_VIEWS: readonly AppView[] = [
     description:
       'Read-only review of upstream tools: input and output schema, annotations, fingerprint, revision, risk and state.',
     tools: ['mcp_list_tools', 'mcp_search_tools', 'mcp_get_tool'],
+    linksTools: false,
     appTools: ['mcp_list_tools', 'mcp_get_tool'],
     allowed: (principal) => hasScope(principal, SCOPES.mcpDiscover),
+    summary: TOOL_REVIEW_SUMMARY,
     render: TOOL_REVIEW_RENDER,
   },
   {
@@ -449,6 +596,7 @@ export const APP_VIEWS: readonly AppView[] = [
     tools: ['observability_get_overview', 'observability_list_errors', 'observability_get_log'],
     appTools: ['observability_get_overview', 'observability_list_errors', 'observability_get_log'],
     allowed: (principal) => hasScope(principal, SCOPES.observabilityRead),
+    summary: OPERATIONS_SUMMARY,
     render: OPERATIONS_RENDER,
   },
   {
@@ -461,6 +609,8 @@ export const APP_VIEWS: readonly AppView[] = [
     tools: ['observability_list_approvals', 'observability_get_approval'],
     appTools: ['observability_list_approvals', 'observability_get_approval'],
     allowed: (principal) => hasScope(principal, SCOPES.observabilityRead),
+    helpers: APPROVALS_HELPERS,
+    summary: APPROVALS_SUMMARY,
     render: APPROVALS_RENDER,
   },
   {
@@ -471,6 +621,7 @@ export const APP_VIEWS: readonly AppView[] = [
     tools: ['observability_get_health_snapshot', 'observability_list_incidents', 'observability_get_incident'],
     appTools: ['observability_get_health_snapshot', 'observability_list_incidents', 'observability_get_incident'],
     allowed: (principal) => hasScope(principal, SCOPES.observabilityRead),
+    summary: ATTENTION_SUMMARY,
     render: ATTENTION_RENDER,
   },
   {
@@ -481,6 +632,7 @@ export const APP_VIEWS: readonly AppView[] = [
     tools: ['observability_get_usage', 'observability_list_usage_tools'],
     appTools: ['observability_get_usage', 'observability_list_usage_tools'],
     allowed: (principal) => hasScope(principal, SCOPES.observabilityRead),
+    summary: USAGE_SUMMARY,
     render: USAGE_RENDER,
   },
   {
@@ -491,6 +643,7 @@ export const APP_VIEWS: readonly AppView[] = [
     tools: ['artifact_list', 'artifact_get'],
     appTools: ['artifact_list', 'artifact_get'],
     allowed: (principal) => hasScope(principal, SCOPES.mcpDiscover),
+    summary: ARTIFACTS_SUMMARY,
     render: ARTIFACTS_RENDER,
   },
   {
@@ -503,6 +656,7 @@ export const APP_VIEWS: readonly AppView[] = [
     tools: ['subscription_usage', 'subscription_list'],
     appTools: ['subscription_usage', 'subscription_list'],
     allowed: (principal) => hasScope(principal, SCOPES.subscriptionsRead),
+    summary: SUBSCRIPTIONS_SUMMARY,
     render: SUBSCRIPTIONS_RENDER,
   },
 ];

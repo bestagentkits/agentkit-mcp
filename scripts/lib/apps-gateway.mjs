@@ -195,3 +195,94 @@ export function checks() {
   };
   return { failures, check };
 }
+
+/** The views no tool links (ADR 0024); the checks read them by these URIs, as a cached tool list would. */
+export const UNLINKED_VIEWS = [
+  'ui://agentkit-mcp/capabilities',
+  'ui://agentkit-mcp/connections',
+  'ui://agentkit-mcp/tool-review',
+];
+
+/** The width of a phone-sized chat column, and the most a result may open with there. */
+export const VIEW_WIDTH = 390;
+export const MAX_OPENING_HEIGHT = 120;
+/** The most a result with a pinned pending approval may open with. */
+export const MAX_PENDING_HEIGHT = 220;
+/** The most any opened view may ask for. */
+export const MAX_OPENED_HEIGHT = 520;
+
+/**
+ * Checks a rendered view's disclosure with the keyboard and leaves it open: the frame the host was
+ * asked for is at most {@link MAX_OPENING_HEIGHT} px while closed ({@link MAX_PENDING_HEIGHT} with a
+ * pending approval), grows on "Show details" to at most {@link MAX_OPENED_HEIGHT} px and shrinks back
+ * on "Hide details". `height` reads the last
+ * height the host received in `ui/notifications/size-changed`.
+ */
+export async function checkDisclosure({ uri, frame, height, check, pending = false }) {
+  const toggle = frame.locator('button.toggle');
+  const content = () => frame.evaluate(() => Math.ceil(document.body.getBoundingClientRect().height));
+  const expanded = () => toggle.getAttribute('aria-expanded');
+  await waitFor(async () => (await toggle.count()) === 1 && (await height()) === (await content()), `${uri} to open`);
+  const closed = await height();
+  check((await expanded()) === 'false', `${uri}: opens with its details closed`);
+  const most = pending ? MAX_PENDING_HEIGHT : MAX_OPENING_HEIGHT;
+  check(closed <= most, `${uri}: opens ${closed} px high (at most ${most}) at ${VIEW_WIDTH} px wide`);
+  await toggle.focus();
+  await toggle.press('Enter');
+  const open = await waitFor(async () => {
+    const value = await height();
+    return value > closed && value === (await content()) ? value : 0;
+  }, `${uri} to grow`);
+  check((await expanded()) === 'true', `${uri}: "Show details" grows the frame from ${closed} to ${open} px`);
+  check(open <= MAX_OPENED_HEIGHT, `${uri}: opens to ${open} px, at most ${MAX_OPENED_HEIGHT}`);
+  await checkScrolling({ uri, frame, check });
+  check(
+    await frame.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth),
+    `${uri}: the opened view does not overflow sideways`,
+  );
+  await toggle.press('Enter');
+  await waitFor(async () => (await height()) === closed, `${uri} to shrink`);
+  check((await expanded()) === 'false', `${uri}: "Hide details" shrinks the frame back to ${closed} px`);
+  await toggle.press('Enter');
+  await waitFor(async () => (await height()) === open, `${uri} to open again`);
+  return { closed, open };
+}
+
+/** The details are the only block that scrolls, and it is keyboard reachable and named once it does. */
+export async function checkScrolling({ uri, frame, check }) {
+  const { nested, overflows, tabIndex, role, name } = await frame.evaluate(() => {
+    const panel = document.getElementById('ak-details');
+    const scrolls = (node) =>
+      /auto|scroll/.test(getComputedStyle(node).overflowY) && node.scrollHeight > node.clientHeight;
+    return {
+      nested: [...panel.querySelectorAll('*')].filter(scrolls).length,
+      overflows: panel.scrollHeight > panel.clientHeight,
+      tabIndex: panel.tabIndex,
+      role: panel.getAttribute('role'),
+      name: panel.getAttribute('aria-label'),
+    };
+  });
+  check(nested === 0, `${uri}: nothing scrolls inside the details`);
+  check(
+    overflows ? tabIndex === 0 && role === 'region' && Boolean(name) : tabIndex === -1 && !role,
+    `${uri}: the details ${overflows ? 'scroll as one named, focusable region' : 'add no tab stop'}`,
+  );
+}
+
+/** Narrowing the frame rewraps the content, and the view reports the new height without a click. */
+export async function checkRewrap({ uri, page, frame, height, check }) {
+  const before = await height();
+  const width = (value) =>
+    page.evaluate((v) => {
+      document.querySelector('iframe').style.width = `${v}px`;
+    }, value);
+  const content = () => frame.evaluate(() => Math.ceil(document.body.getBoundingClientRect().height));
+  await width(240);
+  const narrow = await waitFor(async () => {
+    const value = await height();
+    return value > before && value === (await content()) ? value : 0;
+  }, `${uri} to report the rewrapped height`);
+  await width(VIEW_WIDTH);
+  await waitFor(async () => (await height()) === before, `${uri} to report the height at ${VIEW_WIDTH} px again`);
+  check(true, `${uri}: a narrower frame reports ${narrow} px, and ${before} px again at ${VIEW_WIDTH} px`);
+}
