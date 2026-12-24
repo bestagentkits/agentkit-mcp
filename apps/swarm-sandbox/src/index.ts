@@ -1,7 +1,14 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { type Result, refuse } from '@agentkit-mcp/swarm';
+import { type OutputCursor, type Result, refuse } from '@agentkit-mcp/swarm';
 import { type EgressPolicy, forward } from './egress.js';
-import type { ExecRequest, OpenRequest, SandboxServiceRpc, WorkspaceRpc, WorkspaceTimeRpc } from './protocol.js';
+import type {
+  ExecRequest,
+  OpenRequest,
+  SandboxServiceRpc,
+  WorkspaceOutputRpc,
+  WorkspaceRpc,
+  WorkspaceTimeRpc,
+} from './protocol.js';
 import type { SandboxEnv } from './sandbox.js';
 
 export { SwarmSandbox } from './sandbox.js';
@@ -9,7 +16,10 @@ export { SwarmSandbox } from './sandbox.js';
 type ServiceEnv = SandboxEnv & { SANDBOXES: { getByName(key: string): WorkspaceRpc } };
 
 /** The only way in: a service binding to this entrypoint. The Worker has no public route. */
-export class SandboxService extends WorkerEntrypoint<ServiceEnv> implements SandboxServiceRpc, WorkspaceTimeRpc {
+export class SandboxService
+  extends WorkerEntrypoint<ServiceEnv>
+  implements SandboxServiceRpc, WorkspaceTimeRpc, WorkspaceOutputRpc
+{
   open(key: string, request: OpenRequest) {
     return answer(this.env.SANDBOXES.getByName(key).open(request));
   }
@@ -39,6 +49,9 @@ export class SandboxService extends WorkerEntrypoint<ServiceEnv> implements Sand
   }
   fund(key: string, paidMs: number) {
     return answer(this.env.SANDBOXES.getByName(key).fund(paidMs));
+  }
+  output(key: string, cursor: OutputCursor | null) {
+    return answer(this.env.SANDBOXES.getByName(key).output(cursor));
   }
 }
 

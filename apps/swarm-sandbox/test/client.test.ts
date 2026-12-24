@@ -1,6 +1,12 @@
 import { exampleAssignment } from '@agentkit-mcp/swarm/testing';
 import { expect, test, vi } from 'vitest';
-import { createSandboxProvider, SandboxError, type SandboxServiceRpc, type WorkspaceTimeRpc } from '../src/client.js';
+import {
+  createSandboxProvider,
+  SandboxError,
+  type SandboxServiceRpc,
+  type WorkspaceOutputRpc,
+  type WorkspaceTimeRpc,
+} from '../src/client.js';
 import { SandboxService } from '../src/index.js';
 
 const SPEC = {
@@ -78,7 +84,8 @@ test('passes an abort on and reports the answer, which proves that the command e
 
 test('the service hands every call to the workspace of its key', async () => {
   const names = [
-    ...(['open', 'exec', 'cancel', 'readFile', 'writeFile', 'diff', 'snapshot', 'stop', 'destroy', 'fund'] as const),
+    ...(['open', 'exec', 'cancel', 'readFile', 'writeFile', 'diff', 'snapshot', 'stop', 'destroy'] as const),
+    ...(['fund', 'output'] as const),
   ];
   const workspace = Object.fromEntries(names.map((name) => [name, vi.fn(async (...input: unknown[]) => input)]));
   const getByName = vi.fn(() => workspace);
@@ -86,7 +93,7 @@ test('the service hands every call to the workspace of its key', async () => {
     SandboxService as unknown as new (
       ctx: unknown,
       env: unknown,
-    ) => SandboxServiceRpc & WorkspaceTimeRpc
+    ) => SandboxServiceRpc & WorkspaceTimeRpc & WorkspaceOutputRpc
   )({}, { SANDBOXES: { getByName } });
   for (const name of names) {
     const call = entrypoint[name] as unknown as (...input: unknown[]) => Promise<unknown>;
@@ -111,6 +118,27 @@ test.each([
 ])('says that time cannot be paid for when the sandbox %s', async (_, older) => {
   const provider = createSandboxProvider({ service: { ...service(), ...older }, loadPatch: async () => null });
   await expect(provider.fund('key-1', 5)).rejects.toMatchObject({ error: { code: 'sandbox_unavailable' } });
+});
+
+test('reads the latest output, with and without a cursor', async () => {
+  const live = { epoch: 'epoch-1', from: 0, next: 3, text: 'ok\n', missed: false, command: null };
+  const output = vi.fn(async () => ({ ok: true as const, output: live }));
+  const provider = createSandboxProvider({ service: { ...service(), output }, loadPatch: async () => null });
+  expect(await provider.output('key-1')).toEqual(live);
+  expect(output).toHaveBeenLastCalledWith('key-1', null);
+  const cursor = { epoch: 'epoch-1', after: 3 };
+  await provider.output('key-1', cursor);
+  expect(output).toHaveBeenLastCalledWith('key-1', cursor);
+  output.mockResolvedValueOnce({ ok: true, output: null as never });
+  expect(await provider.output('key-1', cursor)).toBeNull();
+});
+
+test.each([
+  ['has no such call', {}],
+  ['refuses the unknown call', { output: () => Promise.reject(new TypeError('no such method')) }],
+])('says that the output cannot be shown when the sandbox %s', async (_, older) => {
+  const provider = createSandboxProvider({ service: { ...service(), ...older }, loadPatch: async () => null });
+  await expect(provider.output('key-1')).rejects.toMatchObject({ error: { code: 'sandbox_unavailable' } });
 });
 
 test('the service answers for a workspace that ends during a call', async () => {

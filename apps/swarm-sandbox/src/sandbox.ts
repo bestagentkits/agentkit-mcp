@@ -2,11 +2,15 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   type Capability,
   type Checkpoint,
+  type LiveOutput,
+  OutputBuffer,
+  type OutputCursor,
   type RepositoryTarget,
   RepositoryTargetSchema,
   type Result,
   refuse,
   type SandboxCommandResult,
+  type StoredOutput,
 } from '@agentkit-mcp/swarm';
 import { PACKAGE_HOSTS, REPOSITORY_HOST, type RepositoryCredentials } from './egress.js';
 import { deleteSnapshot } from './native-snapshots.js';
@@ -104,6 +108,8 @@ interface RunOptions {
   stdin?: Uint8Array | undefined;
   /** Called as soon as the command has ended, before anything else is asked of the container. */
   onExit?: () => void;
+  /** Gets all output as it arrives, also what is too much for the result. */
+  onOutput?: (bytes: Uint8Array) => void;
 }
 
 interface Finished {
@@ -135,6 +141,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private changing = 0;
   /** Whether this object ended the last container, whose end `running` may report late. */
   private ended = false;
+  /** What the commands printed last. Loaded by `liveOutput`; null when there is nothing. */
+  private live: OutputBuffer | null | undefined;
   /** While the alarm saves, no other call may ask for the save again. */
   private savingAtPaidEnd = false;
 
@@ -217,6 +225,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     const { commandId, argv, cwd, timeoutMs, maxOutputBytes } = request;
     if ((this.cancelledEarly.get(commandId) ?? 0) > Date.now()) return Promise.resolve(failure(commandCancelled()));
     this.commands.set(commandId, 'queued');
+    const { generation } = this;
     return this.operation(async () => {
       if (this.commands.get(commandId) === 'unpaid') throw paidTimeOver();
       const { capabilities } = await this.readyLedger();
@@ -233,24 +242,42 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         throw new SandboxError('invalid_request', `maxOutputBytes must be from 0 to ${MAX_OUTPUT_BYTES}`);
       }
       const directory = cwd === undefined ? ROOT : new TextDecoder().decode(await this.files(DIRECTORY, cwd));
+      const live = (await this.liveOutput()) ?? new OutputBuffer();
       if (this.commands.get(commandId) === 'unpaid') throw paidTimeOver();
       if (this.commands.get(commandId) === 'cancelled') throw commandCancelled();
       this.commands.set(commandId, 'running');
       let state: ReturnType<typeof this.commands.get>;
-      const finished = await this.run(argv, {
-        cwd: directory,
-        timeoutMs,
-        maxBytes: maxOutputBytes,
-        stderr: 'combined',
-        onExit: () => {
-          state = this.commands.get(commandId);
-          // Also ends the rounds of `cancel`.
-          this.commands.delete(commandId);
-        },
-      }).catch((error) => {
+      let finished: Finished | undefined;
+      let ended = false;
+      live.begin(Date.now());
+      if (generation === this.generation) this.live = live;
+      try {
+        finished = await this.run(argv, {
+          cwd: directory,
+          timeoutMs,
+          maxBytes: maxOutputBytes,
+          stderr: 'combined',
+          onExit: () => {
+            state = this.commands.get(commandId);
+            // Also ends the rounds of `cancel`.
+            this.commands.delete(commandId);
+          },
+          // A lost command may still print after its end, which must not mix with the next one.
+          onOutput: (bytes) => {
+            if (!ended) live.write(bytes, Date.now());
+          },
+        });
+      } catch (error) {
         // The container may have ended with the command, and then its end may never be reported.
         throw (state ?? this.commands.get(commandId)) === 'unpaid' ? paidTimeOver() : error;
-      });
+      } finally {
+        ended = true;
+        live.finish(finished?.exitCode ?? null, Date.now());
+        // Not awaited, because no command may wait for its display. After a `destroy` nothing may stay.
+        if (generation === this.generation) {
+          void this.ctx.storage.put('live', live.toStore()).catch(() => console.warn('the output was not stored'));
+        }
+      }
       // A last round still under way would end the next operation instead.
       await this.reaping;
       if (state === 'unpaid') throw paidTimeOver();
@@ -357,11 +384,32 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     }
   }
 
+  async output(cursor: OutputCursor | null): Promise<Result<{ output: LiveOutput | null }>> {
+    try {
+      return { ok: true, output: (await this.liveOutput())?.read(cursor, Date.now()) ?? null };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  private async liveOutput(): Promise<OutputBuffer | null> {
+    if (this.live === undefined) {
+      const destroying = await this.ctx.storage.get('destroying');
+      const stored = await this.ctx.storage.get<StoredOutput>('live');
+      // Another call may have set it meanwhile.
+      if (this.live === undefined) this.live = stored && !destroying ? new OutputBuffer(stored) : null;
+    }
+    return this.live;
+  }
+
   async destroy(): Promise<Result<object>> {
     this.generation += 1;
+    this.live = null;
     // Written first: if this instance dies now, the alarm finds the mark and finishes the work.
     await this.ctx.storage.put('destroying', true);
     await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
+    // At once, because the rest of the cleanup may need several rounds.
+    await this.ctx.storage.delete('live');
     try {
       // Ends the running operation, which the cleanup would otherwise wait for.
       if (this.ctx.container?.running) await this.end(this.ctx.container, 'workspace destroyed');
@@ -772,6 +820,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   }
 
   private async cleanUp(): Promise<void> {
+    this.live = null;
     if (this.ctx.container?.running) await this.end(this.ctx.container, 'workspace destroyed');
     await this.observe();
     this.meter ??= newMeter(false);
@@ -882,6 +931,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       // Reads to the end even when full, because a command blocks on a pipe nobody reads.
       for (let next = await reader?.read(); next && !next.done; next = await reader?.read()) {
         this.seen();
+        options.onOutput?.(next.value);
         const part = next.value.subarray(0, room);
         truncated ||= part.byteLength < next.value.byteLength;
         room -= part.byteLength;
