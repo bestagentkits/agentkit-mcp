@@ -25,14 +25,15 @@ export interface Gate {
 
 /**
  * A database whose next statement matching `next.sql`, alone or in a batch, runs and then loses its answer;
- * `next.times` of them when more than one.
+ * `next.times` of them when more than one. With `next.early` it never gets to run.
  */
 export function losingDatabase() {
-  const next: { sql: RegExp | null; times?: number } = { sql: null };
+  const next: { sql: RegExp | null; times?: number; early?: boolean } = { sql: null };
   const wrap = (db: SqlDatabase): SqlDatabase => {
     type Wrapped = SqlStatement & { inner: SqlStatement; sql: string };
-    const lose = <T>(sql: string, value: T): T => {
-      if (!next.sql?.test(sql)) return value;
+    const lose = async <T>(sql: string, run: () => Promise<T>): Promise<T> => {
+      if (!next.sql?.test(sql)) return run();
+      if (!next.early) await run();
       next.times = (next.times ?? 1) - 1;
       if (next.times <= 0) {
         next.sql = null;
@@ -44,16 +45,15 @@ export function losingDatabase() {
       inner,
       sql,
       bind: (...values) => statement(sql, inner.bind(...values)),
-      first: async <T>() => lose(sql, await inner.first<T>()),
-      all: async <T>() => lose(sql, await inner.all<T>()),
-      run: async () => lose(sql, await inner.run()),
+      first: async <T>() => lose(sql, () => inner.first<T>()),
+      all: async <T>() => lose(sql, () => inner.all<T>()),
+      run: async () => lose(sql, () => inner.run()),
     });
     return {
       prepare: (sql) => statement(sql, db.prepare(sql)),
       batch: async (statements) => {
         const wrapped = statements as Wrapped[];
-        const results = await db.batch(wrapped.map(({ inner }) => inner));
-        return lose(wrapped.map(({ sql }) => sql).join(';\n'), results);
+        return lose(wrapped.map(({ sql }) => sql).join(';\n'), () => db.batch(wrapped.map(({ inner }) => inner)));
       },
     };
   };

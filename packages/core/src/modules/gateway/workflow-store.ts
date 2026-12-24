@@ -407,12 +407,17 @@ export async function startRun(
 const jobGoesOn = (id: string) =>
   `EXISTS (SELECT 1 FROM jobs WHERE id = ${id} AND status = 'working' AND cancel_requested_at IS NULL)`;
 
-/** Forget a run whose job was taken back before any attempt of it. */
-export async function dropUnstartedRun(db: SqlDatabase, owner: string, runId: string, jobId: string): Promise<void> {
+/** Forget a run that nothing was done for: its job was taken back, or its request does not carry it out. */
+export async function dropUnstartedRun(
+  db: SqlDatabase,
+  owner: string,
+  runId: string,
+  jobId: string | null,
+): Promise<void> {
   await db
     .prepare(
       `DELETE FROM gateway_workflow_runs
-       WHERE owner = ? AND id = ? AND job_id = ? AND status = 'running' AND attempt IS NULL`,
+       WHERE owner = ? AND id = ? AND job_id IS ? AND status = 'running' AND attempt IS NULL`,
     )
     .bind(owner, runId, jobId)
     .run();

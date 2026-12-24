@@ -563,7 +563,8 @@ async function execute(
     const { index, position, pending } = entry;
     if (request.mcpReq.signal.aborted) return failed('cancelled', pending[0]?.step.id ?? null);
     if (deadline.signal.aborted || Date.now() >= deadline.at) return failed('timeout', pending[0]?.step.id ?? null);
-    const lapsed = await authorityLapsed(ctx, principal);
+    const askAuthority = () => authorityLapsed(ctx, principal);
+    const lapsed = await askAuthority().catch(askAuthority);
     if (lapsed) return failed(lapsed, pending[0]?.step.id ?? null);
     background?.report({ progress: position, total: allSteps(workflow.definition).length });
     // Every member settles before the run goes on or stops, so no step of a group keeps running
@@ -841,7 +842,10 @@ async function runNotice(
   );
 }
 
-/** Record how a running run ended, and tell the owner's webhooks. */
+/**
+ * Record how a running run ended, and tell the owner's webhooks. False when it had another end already, or
+ * somebody else holds it.
+ */
 async function endRun(
   ctx: GatewayContext,
   owner: string,
@@ -849,15 +853,30 @@ async function endRun(
   ending: RunEnding,
   holder: RunHolder,
 ): Promise<boolean> {
-  return finishRun(
-    ctx.db,
-    owner,
-    run.id,
-    ending,
-    holder,
-    ctx.now(),
-    await runNotice(ctx, owner, run, ending, 'running', holder),
-  );
+  const store = async () =>
+    finishRun(
+      ctx.db,
+      owner,
+      run.id,
+      ending,
+      holder,
+      ctx.now(),
+      await runNotice(ctx, owner, run, ending, 'running', holder),
+    );
+  try {
+    return await store();
+  } catch (error) {
+    logFailure('gateway.workflow', 'ending_not_confirmed', error);
+    if (await store()) return true;
+    // The first time may have counted.
+    const stored = await getRunToCarryOn(ctx.db, owner, run.id);
+    return (
+      stored?.status === ending.status &&
+      stored.errorCode === ending.errorCode &&
+      stored.jobId === holder.jobId &&
+      stored.attempt === holder.attempt
+    );
+  }
 }
 
 /** Record the ending, audit it and answer the caller. */
@@ -1040,7 +1059,11 @@ export async function runWorkflow(
     if (handed) return handed;
     if (key) return NO_KEY();
   }
-  await startRun(ctx.db, owner, run, ctx.now());
+  await startRun(ctx.db, owner, run, ctx.now()).catch(async (error: unknown) => {
+    // It may be stored all the same.
+    await dropUnstartedRun(ctx.db, owner, runId, null).catch(() => undefined);
+    throw error;
+  });
   const deadline = startDeadline(timeWithin(REQUEST_TIMES.run, workflow.definition.deadlineMs));
   // Every step call of the run shares one trace id and nests under the run's span (ADR 0046).
   const chain = openChain(request, 'workflow_run', runId);
@@ -1082,8 +1105,8 @@ const NO_KEY = () =>
   );
 
 /**
- * End a run the gateway could not carry on, best effort: its row, its record and its open requests. False when
- * it had an end already, or somebody else has it: `error` then came after that.
+ * End a run the gateway could not carry on, best effort: its row, its record and its open requests. Nothing
+ * happens when it had an end already, or somebody else has it.
  */
 async function abandonRun(
   ctx: GatewayContext,
@@ -1093,11 +1116,11 @@ async function abandonRun(
   resumed: boolean,
   holder: RunHolder,
   error: unknown,
-): Promise<boolean> {
+): Promise<void> {
   const step = error instanceof NotRecorded ? error.step : null;
   const ending = failure('internal_error', step, step !== null);
   const ended = await endRun(ctx, principal.subject, run, ending, holder).catch(() => null);
-  if (ended === false) return false;
+  if (ended === false) return;
   await ctx.audit
     .record(principal, {
       action: 'gateway.workflow.run',
@@ -1114,7 +1137,6 @@ async function abandonRun(
     .catch(() => undefined);
   // Not when the database did not say: the run may wait for them.
   if (ended) await withdrawRequests(ctx, principal, run.id, Object.values(state.blocked));
-  return true;
 }
 
 function failure(errorCode: string, failedStep: string | null = null, outcomeUnknown = false): RunEnding {
@@ -1272,8 +1294,9 @@ export async function continueWorkflow(
   const { workflow, state, reports, start, deadlineAt } = ready;
   const deadline = startDeadline(Math.max(0, deadlineAt - ctx.now()));
   const chain = openChain(request, 'workflow_run', runId, { 'gateway.workflow.resumed': resumed });
+  let outcome: Outcome | null;
   try {
-    const outcome = await execute(
+    outcome = await execute(
       ctx,
       principal,
       chain.request,
@@ -1289,18 +1312,30 @@ export async function continueWorkflow(
     chain.end(outcome?.ending.status === 'failed' ? 'error' : 'ok', outcome?.ending.status ?? 'paused');
     // Another attempt has the job, and with it the word on how the run ends.
     if (hasLostLease(request.mcpReq.signal)) throw new RunTaken();
-    return outcome && (await conclude(ctx, principal, runId, workflow, outcome, resumed, holder));
   } catch (error) {
     chain.end('error', 'error');
-    if (error instanceof RunTaken) throw error;
-    const at = { id: runId, workflowId: workflow.id };
-    if (await abandonRun(ctx, principal, at, state, resumed, holder, error)) throw error;
-    // Its end was stored before: the next attempt answers with that.
-    logFailure('gateway.workflow', 'answer_not_given', error);
-    return null;
+    if (error instanceof RunTaken || hasLostLease(request.mcpReq.signal)) return takenRun(ctx, owner, runId);
+    await abandonRun(ctx, principal, { id: runId, workflowId: workflow.id }, state, resumed, holder, error);
+    throw error;
   } finally {
     deadline.dispose();
   }
+  if (outcome === null) return null;
+  try {
+    return await conclude(ctx, principal, runId, workflow, outcome, resumed, holder);
+  } catch (error) {
+    if (error instanceof RunTaken) return takenRun(ctx, owner, runId);
+    // The next attempt ends it, from what is stored of its steps, or finds it ended and answers with that.
+    logFailure('gateway.workflow', 'run_not_concluded', error);
+    await sleep(NOT_BEGUN_WAIT_MS, request.mcpReq.signal);
+    return null;
+  }
+}
+
+/** For an attempt that does not hold its run any more: whoever does has the word on it, unless it is gone. */
+async function takenRun(ctx: GatewayContext, owner: string, runId: string): Promise<CallToolResult> {
+  if ((await getRunToCarryOn(ctx.db, owner, runId)) === null) return DELETED();
+  throw new RunTaken();
 }
 
 /** A run ready to go on from entry `start`. */

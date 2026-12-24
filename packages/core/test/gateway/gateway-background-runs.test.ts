@@ -4,6 +4,7 @@ import { MAX_BACKGROUND_CALLS } from '../../src/modules/gateway/limits.js';
 import { WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { MAX_RESUME_STATE_BYTES } from '../../src/modules/gateway/workflow-limits.js';
 import { endRunsStatements, purgeWorkflowRuns } from '../../src/modules/gateway/workflow-store.js';
+import { JOB_HEARTBEAT_MS } from '../../src/tasks/job-runner.js';
 import {
   AGENT,
   idlePlace,
@@ -64,6 +65,8 @@ const CHECKPOINT = /SET next_entry = \?, resume_state/;
 const ENDING = /SET status = \?, error_code/;
 /** The statement that lets a blocked run go on. */
 const RESUMING = /SET status = 'running', resume_expires_at/;
+/** The statement that stores the end of a job. */
+const SETTLING = /UPDATE jobs SET status = \?/;
 const STARTING = /INSERT INTO gateway_workflow_runs/;
 
 const runs = (h: Parameters<typeof countRows>[0], where = '1 = 1') =>
@@ -389,15 +392,21 @@ describe('a workflow run whose runtime stopped', () => {
     expect(h.sent).toHaveLength(2);
   });
 
-  it.each([
-    ['its checkpoint', CHECKPOINT],
-    ['how it ended', ENDING],
-    ['its answer', /UPDATE jobs SET status = \?/],
-  ])('goes on when the database does not confirm %s', async (_what, sql) => {
+  it.each(
+    [
+      { what: 'its checkpoint', sql: CHECKPOINT },
+      { what: 'how it ended', sql: ENDING },
+      { what: 'its answer', sql: SETTLING },
+    ].flatMap((one) => [
+      { ...one, early: false, times: 1 },
+      { ...one, early: true, times: 1 },
+      ...(one.sql === CHECKPOINT ? [] : [{ ...one, early: true, times: 2 }]),
+    ]),
+  )('goes on when the database does not store $what (early: $early, times: $times)', async ({ sql, early, times }) => {
     const lossy = losingDatabase();
     const h = await setup([write('one'), write('two')], { callBackground: idlePlace() }, { wrapDb: lossy.wrap });
     const { callId, runId } = await h.run();
-    lossy.next.sql = sql;
+    Object.assign(lossy.next, { sql, early, times });
     await drive(h, callId);
     expect(lossy.next.sql).toBeNull();
     const done = await h.result(callId);
@@ -405,6 +414,22 @@ describe('a workflow run whose runtime stopped', () => {
     expect(statuses(done)).toEqual({ one: 'completed', two: 'completed' });
     expect((await h.row(runId))?.status).toBe('completed');
     expect(h.sent).toHaveLength(2);
+  });
+
+  it.each([false, true])('leaves the run alone once another runner has its job (failing: %s)', async (failing) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const lossy = losingDatabase();
+    const h = await setup([read('one')], { callBackground: idlePlace() }, { wrapDb: lossy.wrap });
+    const { callId, runId } = await h.run();
+    h.hold();
+    const attempt = h.runJob(callId);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    await h.db.prepare("UPDATE jobs SET lease_id = 'another' WHERE id = ?").bind(callId).run();
+    if (failing) Object.assign(lossy.next, { sql: CHECKPOINT, times: 2 });
+    await vi.advanceTimersByTimeAsync(JOB_HEARTBEAT_MS);
+    h.gate.open();
+    expect(await attempt).toEqual({ again: false });
+    expect(await h.row(runId)).toMatchObject({ status: 'running', attempt_live: 1 });
   });
 
   it('says that a write it could not record may have happened', async () => {
@@ -514,6 +539,17 @@ describe('stopping a workflow run in the background', () => {
     await drive(h, resumed.callId);
     expect(await h.result(resumed.callId)).toMatchObject({ status: 'completed' });
     expect(h.sent).toHaveLength(1);
+  });
+
+  it('ends the run also when the end of its job was not confirmed', async () => {
+    const lossy = losingDatabase();
+    const h = await setup([read('one'), read('two')], { callBackground: idlePlace() }, { wrapDb: lossy.wrap });
+    const { callId, runId } = await h.run();
+    await h.db.prepare('UPDATE jobs SET attempts = 40 WHERE id = ?').bind(callId).run();
+    lossy.next.sql = SETTLING;
+    await h.runJob(callId);
+    expect(lossy.next.sql).toBeNull();
+    expect(await h.row(runId)).toMatchObject({ status: 'failed', error_code: 'internal_error', resume_state: null });
   });
 
   it('ends any number of runs with as many statements as they need', async () => {
@@ -767,6 +803,48 @@ describe('a workflow run that waits for an approval', () => {
     const { callId } = await h.resume(runId, approvalId);
     await drive(h, callId);
     expect(await h.result(callId)).toMatchObject({ status: 'completed' });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it.each([true, false])('asks for nothing any more once it failed (stored: %s)', async (stored) => {
+    const lossy = losingDatabase();
+    const h = await setup(
+      [write('gate'), read('free', { independent: true })],
+      { callBackground: idlePlace() },
+      {
+        wrapDb: lossy.wrap,
+        intercept: async (request) =>
+          request.method === 'POST' && (await request.clone().text()).includes('"method":"tools/call"')
+            ? new Response(null, { status: 500 })
+            : undefined,
+      },
+      true,
+    );
+    const { callId, runId } = await h.run();
+    Object.assign(lossy.next, { sql: ENDING, early: !stored });
+    await drive(h, callId);
+    expect(lossy.next.sql).toBeNull();
+    expect(await h.result(callId)).toMatchObject({ status: 'failed', failedStep: 'free' });
+    expect((await h.row(runId))?.status).toBe('failed');
+    const open = `SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending' AND expires_at > ${h.clock.at}`;
+    expect(await countRows(h, open)).toBe(0);
+    expect(await auditRows(h, 'gateway.workflow.run')).toHaveLength(1);
+  });
+
+  it('can be resumed again when its job was taken back unconfirmed', async () => {
+    const lossy = losingDatabase();
+    const place = idlePlace();
+    let broken = false;
+    const start = async (jobId: string) => {
+      if (!broken) return place.start(jobId);
+      lossy.next.sql = /Cancelled before it started/;
+      throw new Error('no object');
+    };
+    const h = await setup([write('one')], { callBackground: { ...place, start } }, { wrapDb: lossy.wrap }, true);
+    const { runId, approvalId } = await blockedRun(h);
+    broken = true;
+    expect(await h.resume(runId, approvalId)).toMatchObject({ status: 'completed' });
+    expect(lossy.next.sql).toBeNull();
     expect(h.sent).toHaveLength(1);
   });
 

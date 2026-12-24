@@ -41,6 +41,8 @@ import { type InvokeInput, invokeTool, isUpstreamAnswer } from './invoke-tool.js
 import { BACKGROUND_CALL_TIMEOUT_MS, DAY_MS, MAX_BACKGROUND_CALLS, MINUTE_MS } from './limits.js';
 import { guarded } from './meta-shared.js';
 import { serviceScopedContext } from './service-access.js';
+import { recordedAnswer } from './workflow-runner.js';
+import { getRunToCarryOn } from './workflow-store.js';
 
 /**
  * Tool calls that outlive the request that made them (ADR 0064). A call expected to take long runs as a
@@ -239,6 +241,13 @@ function lostRun(job: Job): CallToolResult {
   );
 }
 
+/** The answer of a run that got further than its job could tell. */
+async function furtherRun(ctx: GatewayContext, job: Job): Promise<CallToolResult | null> {
+  const run = await getRunToCarryOn(ctx.db, job.owner, String(job.params.runId));
+  if (run?.jobId !== job.id || (run.status !== 'completed' && run.status !== 'blocked')) return null;
+  return recordedAnswer(ctx, job.owner, run);
+}
+
 /** What there is for a caller that came back for its call, once a call whose runtime stopped goes on. */
 export async function comeBack(
   ctx: GatewayContext,
@@ -313,7 +322,8 @@ async function answerOf(ctx: GatewayContext, job: Job, request?: ServerContext):
     return kept ?? own(lostResult());
   }
   const run = job.kind === WORKFLOW_RUN_JOB;
-  if (run && (job.status === 'failed' || job.status === 'cancelled')) return own(lostRun(job));
+  if (run && (job.status === 'failed' || job.status === 'cancelled'))
+    return own((await furtherRun(ctx, job)) ?? lostRun(job));
   const read = job.params.read === true;
   if (job.status === 'failed') {
     if (!read) return own(lostResult());

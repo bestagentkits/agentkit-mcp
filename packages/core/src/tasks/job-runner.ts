@@ -3,6 +3,7 @@ import type { SqlDatabase } from '../store/sql.js';
 import {
   claimJob,
   endCancelledJob,
+  findOwnedJob,
   type Job,
   type JobMaintenanceResult,
   type JobSettlement,
@@ -293,10 +294,18 @@ export function createJobRunner(options: {
     [...kinds.values()].filter((kind) => !kind.long).map((kind) => [kind.kind, kind.maxAttempts]),
   );
 
-  /** Asked again when the database did not answer: only the first can count, and the result is known here only. */
-  const settle = (job: Job, leaseId: string, settlement: JobSettlement) => {
+  /** Store how a job ended; once more when the database did not answer, because it is known here only. */
+  const settle = async (job: Job, leaseId: string, settlement: JobSettlement): Promise<Job | undefined> => {
     const store = () => settleJob(db, job.id, leaseId, settlement, now());
-    return store().catch(store);
+    try {
+      return await store();
+    } catch {
+      const settled = await store();
+      if (settled) return settled;
+      // The first time may have counted.
+      const found = await findOwnedJob(db, job.owner, job.id, now());
+      return found.found && found.job.status === settlement.status ? found.job : undefined;
+    }
   };
 
   /** Tell the kind of an attempt that may have applied its change and whose outcome nobody will learn. */

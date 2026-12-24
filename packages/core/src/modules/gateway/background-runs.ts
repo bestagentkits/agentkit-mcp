@@ -143,11 +143,6 @@ export async function comeBackToRun(
   if (run.jobId === null) return null;
   const found = await findJobForPrincipal(ctx.db, jobPrincipal(principal), run.jobId, ctx.now());
   if (!found.found || found.job.kind !== WORKFLOW_RUN_JOB || found.job.params.runId !== run.id) return null;
-  // The run got further than its job could tell.
-  const cutOff = found.job.status === 'failed' || found.job.status === 'cancelled';
-  if (cutOff && (run.status === 'completed' || run.status === 'blocked')) {
-    return recordedAnswer(ctx, principal.subject, run);
-  }
   return (await comeBack(ctx, principal, found.job, request)).result;
 }
 
@@ -196,10 +191,18 @@ export async function runInTheBackground(
   };
   /** Whether the job is certain never to run, so that the request may carry the run out. */
   const takeBack = async () => {
+    const withdraw = () => withdrawJob(ctx.db, id, ctx.now());
     try {
-      return await withdrawJob(ctx.db, id, ctx.now());
+      return await withdraw();
     } catch (error) {
       logFailure('gateway.workflow', 'background_run_not_withdrawn', error, { jobId: id });
+    }
+    try {
+      if (await withdraw()) return true;
+      // The first time may have counted.
+      const found = await findJobForPrincipal(ctx.db, jobPrincipal(principal), id, ctx.now());
+      return found.found && found.job.status === 'cancelled' && found.job.attempts === 0;
+    } catch {
       return false;
     }
   };
