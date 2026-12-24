@@ -2,7 +2,7 @@ import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parsePatch } from '../src/patch.js';
-import { checkChange, checkSymlink, pullRequestText } from '../src/policy.js';
+import { checkChange, checkSymlink, commitMessage, isCommitOf, pullRequestText } from '../src/policy.js';
 import { type DeliverRequest, Failure } from '../src/protocol.js';
 import { deliverable, start } from './support/fixture.js';
 
@@ -150,6 +150,18 @@ describe('a delivery', () => {
     const { delivery, request } = start({ 'old.txt': `keep\n${secrets.github}\nkeep\n`, 'tool.sh': secrets.aws });
     const wanted = request({ 'old.txt': 'keep\nkeep\n' }, (work) => chmodSync(join(work, 'tool.sh'), 0o755));
     expect(await delivery().deliver(deliverable(wanted))).toMatchObject({ ok: true });
+  });
+});
+
+describe('the commit of a delivery', () => {
+  it('is recognised under any subject, also the one that earlier versions wrote', () => {
+    const wanted = deliverable(start().request({ 'a.txt': 'a\n' }));
+    const message = commitMessage('Total is wrong', wanted);
+    const [subject = ''] = message.split('\n');
+    expect(isCommitOf(message, wanted)).toBe(true);
+    expect(isCommitOf(message.replace(subject, 'Changes for issue #12'), wanted)).toBe(true);
+    expect(isCommitOf(message, { ...wanted, assignmentId: 'other' })).toBe(false);
+    expect(isCommitOf(`${message}\nmore`, wanted)).toBe(false);
   });
 });
 

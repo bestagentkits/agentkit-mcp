@@ -17,9 +17,12 @@ export function marker({ runId, assignmentId, patchSha256 }: ReconcileRequest): 
   return `agentkit-delivery run=${runId} assignment=${assignmentId} patch=${patchSha256}`;
 }
 
-/** Without square brackets, because `[skip ci]` in a commit message switches the checks off. */
+/** Changes `[skip ci]` and `***NO_CI***`, because they switch the checks of a commit off. */
 export function commitMessage(title: string, request: ReconcileRequest): string {
-  return `${title.replaceAll('[', '(').replaceAll(']', ')')}\n\n${marker(request)}`;
+  return `${title
+    .replaceAll('[', '(')
+    .replaceAll(']', ')')
+    .replace(/\*{3,}/g, '')}\n\n${marker(request)}`;
 }
 
 /** Only the marker identifies a delivery: the title follows the issue, which people may rename. */

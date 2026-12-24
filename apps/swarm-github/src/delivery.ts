@@ -378,8 +378,8 @@ async function planTree(access: Access, baseTree: string, changes: FileChange[])
 }
 
 /**
- * Writes the objects of the commit. They stay invisible until a branch points at them, and the same
- * request always gives the same ids, so an interrupted call can simply be repeated.
+ * Writes the objects of the commit. They stay invisible until a branch points at them, so an interrupted
+ * call can simply be repeated. After a renamed issue that leaves an unused commit; the branch decides.
  */
 async function writeCommit(
   access: Access,

@@ -441,10 +441,10 @@ describe('repeating a delivery', () => {
 
   it('never switches the checks off through the name of an issue', async () => {
     const { github, delivery, request } = start();
-    github.issues.set(12, { title: 'Total is wrong [skip ci]', body: null, state: 'open' });
+    github.issues.set(12, { title: 'Total is wrong [skip ci] ***NO_CI***', body: null, state: 'open' });
     expect(await delivery().deliver(deliverable(request(FIX)))).toMatchObject({ created: true });
-    expect(github.pulls[0]?.title).toBe('Total is wrong [skip ci]');
-    expect(github.show('-s', '--format=%s', BRANCH)).toBe('Total is wrong (skip ci)');
+    expect(github.pulls[0]?.title).toBe('Total is wrong [skip ci] ***NO_CI***');
+    expect(github.show('-s', '--format=%s', BRANCH)).toBe('Total is wrong (skip ci) NO_CI');
   });
 
   it('finds its own branch after the issue was renamed', async () => {

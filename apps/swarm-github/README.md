@@ -136,8 +136,8 @@ delivery works when the container is long gone.
 3. Rebuild every file from the base commit. The lines that the patch shows as unchanged or removed must be
    those of the base, and the Git object id of each result must be the one in the patch. Then calculate
    the id of the whole new tree.
-4. Write the objects. Nobody sees them yet. The commit is named after the issue, and the hidden marker in its
-   message tells whose it is, so a renamed issue changes nothing.
+4. Write the objects. Nobody sees them yet. The commit is named after the issue, and the marker in its
+   message tells whose it is, so renaming the issue does not break a repeated delivery.
 5. Create the branch `agentkit/<run>-<assignment>`, then the draft. GitHub must have built the same tree.
 
 The installation and the repository are confirmed again before every write. Before the branch and before the
