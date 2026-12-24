@@ -114,6 +114,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         ...(options.preset ? { preset: options.preset } : {}),
         ...(config.swarmRetention ? { retention: config.swarmRetention } : {}),
         ...(config.swarmOperatorLimits ? { operatorLimits: config.swarmOperatorLimits } : {}),
+        ...(config.swarmIssuesPerRun ? { issuesPerRun: config.swarmIssuesPerRun } : {}),
       }),
       rateLimiter: createRateLimiter(db, { now }),
       ...(options.callWaitMs === undefined ? {} : { callWaitMs: options.callWaitMs }),

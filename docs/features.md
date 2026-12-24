@@ -904,7 +904,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   person with an `mcp:manage` token (a person acting directly, not a service principal or delegated token, and without `mcp:invoke`)
   subscribes an `https` endpoint to `approval.required`, `mcp.tool.schema_changed`,
   `mcp.server.disconnected`, `run.finished` and `run.stuck` (a saved workflow or Swarm run ended, or waits
-  for a person; [ADR 0062](adr/0062-what-agents-did.md)) and (with observability on)
+  for a person, told for each waiting issue of a run with several; [ADR 0062](adr/0062-what-agents-did.md)) and (with observability on)
   `attention.incident.opened` under `/api/v1/events/subscriptions`. The signing secret and the full
   URL are answered once, at creation; later reads show the URL as scheme, host and port with
   `/REDACTED` in place of its path and query, which may carry the receiver's token. The endpoint
@@ -1033,14 +1033,21 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     tools go in as `files`. Files with an obvious credential are refused by name, ZIP and HTML files
     are quarantined, and run files have a quota of their own. A file has an `artifactId` once it is
     ready, and shows as deleted after the caller deleted it or it expired.
+  - One request can hold several issues of a repository, or several research tasks, up to
+    `SWARM_ISSUES_PER_RUN` (1 by default, at most 10;
+    [ADR 0065](adr/0065-several-issues-in-one-swarm-request.md)). The free preview shows the plan. One
+    refusal lists every problem with a corrected call. Each issue gets its own agent and draft pull request,
+    `after` sets the order, and a closing review reads all results. One spending limit covers everything.
+    One issue can be stopped alone. The result says what came of each and how to continue the
+    unfinished ones, without paying again for finished ones.
   - The limit covers what the AI model costs; sandbox time is not counted yet. A repeated request
     keeps the terms its approval showed, where it needed one. If the gateway's model, prices or limits changed so that they
     no longer run, it is refused before anything starts, and the agent asks again with a new key.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
-    page. A coding request then names only `owner/name` and, if wanted, an issue and a base branch;
+    page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run
     starts. Not connected, the agent gets a link to pass on. A successful coding run opens
-    one draft pull request; connecting GitHub is the consent for it, and disconnecting ends coding runs
+    one draft pull request for each issue; connecting GitHub is the consent for it, and disconnecting ends coding runs
     that still work. If that is not possible, the person gets the patch
     file and the reason.
   - `privacy` is chosen before the start; the preview and an approval show retention and who sees the content.

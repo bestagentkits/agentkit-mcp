@@ -2649,6 +2649,13 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
+    id: '0075_swarm_stuck_told',
+    // Which pieces of a Swarm run the owner was told wait for them, as a JSON list, for as long as
+    // each of them waits (ADR 0062). Null until the run is next looked at. Additive.
+    statements: [],
+    columns: [{ table: 'swarm_runs', column: 'stuck_told', definition: 'TEXT' }],
+  },
+  {
     id: '0076_background_runs',
     // Workflow runs that go on without their request (ADR 0066): the entry a run goes on from (its sealed
     // state is `resume_state`), its latest job, that job's last attempt to take it, whether that one still

@@ -23,6 +23,7 @@ import {
   whyDeleted,
   whyNotOpen,
 } from '../swarm.js';
+import { tasksOf } from '../swarm-tasks.js';
 import { ConfirmButton, DiffView, OutputView } from './swarm-parts.js';
 
 /** The date first: how long files stay is what a person plans with. */
@@ -45,7 +46,7 @@ function FileRow({
   file: SwarmFile;
   /** Its own time, or null when the one the panel gives holds for it. */
   until: number | null;
-  /** The task that handed it over, in a run with several. */
+  /** The task that handed it over or goes on with it, in a run with several. */
   madeBy: string | null;
   now: number;
   onGone: () => void;
@@ -93,7 +94,11 @@ function FileRow({
         <strong>{name}</strong>
         {file.state === 'ready' ? null : <Status tone={status.tone}>{status.label}</Status>}
       </div>
-      {madeBy ? <p class="meta">From: {madeBy}</p> : null}
+      {madeBy ? (
+        <p class="meta">
+          {file.direction === 'input' ? 'Saved work for' : 'From'}: {madeBy}
+        </p>
+      ) : null}
       <p class="meta">
         {outputLabel(file.kind)}, {sizeLabel(file.bytes)}
         {until === null ? null : (
@@ -282,7 +287,7 @@ export function FilesPanel({
   const files = result.last?.data.files ?? [];
   const untilOf = (file: SwarmFile) => fileUntil(file, { privacy: run.privacy, availableUntil });
   const makerOf = ({ assignmentId }: SwarmFile) => {
-    const maker = run.assignments.length > 1 ? run.assignments.find(({ id }) => id === assignmentId) : undefined;
+    const maker = run.assignments.length > 1 ? tasksOf(run).find(({ id }) => id === assignmentId) : undefined;
     return maker ? titleOf(maker.title) : null;
   };
   const row = {

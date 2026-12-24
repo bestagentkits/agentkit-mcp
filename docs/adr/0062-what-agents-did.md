@@ -25,7 +25,11 @@ done. The audit log, the inbox and the webhooks hold the facts, one call at a ti
    workflow, function or code run that was refused or failed is a problem of its own, even when it called no
    tool.
    Above the runs stands what waits for the person now: approvals, sign-ins, and Swarm requests and limits,
-   each with its page.
+   each with its page. A Swarm run with several issues counts as working while any of its agents works, so
+   both the need and the sentence of the run name the ones that wait, by number (`#12`, `task 2`, the
+   closing review), never by title. The `state` of the run in the summary says that it waits too, while
+   `swarm_status` keeps `active`. A run that is being ended waits for nobody. A piece without enough money counts as waiting only when no other work of
+   the run goes on or sleeps until a set time, because that work may still leave enough.
 3. **Changed, or may have.** The audit record of a call now names its `effect`: `read`, `write`,
    `destructive` or `unknown`, from the tool's stored risk and what its server declares. A server that
    declares nothing leaves `unknown`, and the summary then says that the call may have changed something. The
@@ -41,7 +45,10 @@ done. The audit log, the inbox and the webhooks hold the facts, one call at a ti
 6. **A notice only at an end or a standstill.** Two webhook events ([ADR 0015](0015-mcp-events-webhook-gateway.md)):
    `run.finished` (`kind`, `runId`, `workflowId`, `status`, `errorCode`) when a saved workflow or Swarm run
    ended, and `run.stuck` (`kind`, `runId`, `workflowId`, `reason`) when one waits for an approval or reached
-   its limit. Each commits in the same batch as the change it reports and is sent once per change.
+   its limit. In a Swarm run with several issues, `run.stuck` is sent once for each one that begins to wait,
+   with its number in `task`, and not again when the whole run stops for it, is paused and resumed, or other
+   work goes on for a while: the run remembers whom it told about until that one stops waiting. Each
+   commits in the same batch as the change it reports and is sent once per change.
 
 ## Limits
 

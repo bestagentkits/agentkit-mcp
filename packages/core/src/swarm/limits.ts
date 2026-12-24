@@ -15,6 +15,13 @@ export const SWARM_LIMITS = {
   stopGraceMs: 30_000,
   /** Longest a run may work. */
   runCeilingMs: 2 * HOUR_MS,
+  /**
+   * What one request for several issues or tasks may be. `issues` is the most an operator can allow with
+   * SWARM_ISSUES_PER_RUN; the other two apply to every run of two or more.
+   */
+  team: { issues: 10, workers: 3, runMs: 8 * HOUR_MS },
+  /** Issues or tasks one request may hold where the operator set nothing. */
+  issuesPerRun: 1,
   /** How long its records stay readable after that. */
   retentionMs: 24 * HOUR_MS,
   /** The amount a person is asked about when the caller named none, and what a run needs left of the day. */
@@ -52,6 +59,8 @@ export const SWARM_LIMITS = {
   purgeBatch: 50,
   /** Files and bytes one run may hand over, and what the Swarm files of one owner may take up. */
   filesPerRun: 40,
+  /** A run of several agents may hand over this many files for each of them, where that is more. */
+  filesPerAgent: 10,
   fileBytesPerRun: 50 * 1024 * 1024,
   fileQuota: { maxCount: 500, maxBytes: 500 * 1024 * 1024 },
   /** Longest one step of storing or deleting content may take before another caller may repeat it. */

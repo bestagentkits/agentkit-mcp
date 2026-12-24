@@ -1,5 +1,6 @@
 import { batchRows, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
 import type { RunFilter } from '../swarm/store.js';
+import { WAIT_REASON_SQL, WAITS_SQL, type WaitReason, waitingName } from '../swarm/waits.js';
 import { DIAGNOSTICS_SCHEMA, detailFieldSql, ERROR_CODE_SQL, neutralizeText } from './envelope.js';
 import { resolveWindow } from './query-service.js';
 import {
@@ -202,11 +203,15 @@ interface SwarmRow {
   active_at: number;
   spent_micros: number | null;
   cap_micros: number;
+  /** JSON list of the assignments that wait for the person, each with why. */
+  waits: string;
 }
 
 interface NeedRow {
   kind: RunNeed['kind'];
   name: string | null;
+  /** JSON list of the assignments of a Swarm run it is about. */
+  assignments: string | null;
   n: number;
 }
 
@@ -296,19 +301,23 @@ function swarmWhere(filter: RunFilter): { sql: string; params: SqlValue[] } {
 /** What waits for the person now: one row per kind and name. */
 function needsStatement(db: SqlDatabase, reader: RunReader, now: number): SqlStatement {
   const parts = [
-    `SELECT 'approval' AS kind, a.tool_name AS name, COUNT(*) AS n FROM approvals a
+    `SELECT 'approval' AS kind, a.tool_name AS name, NULL AS assignments, COUNT(*) AS n FROM approvals a
       WHERE a.owner = ? AND a.status = 'pending' AND a.expires_at > ? GROUP BY a.tool_name`,
-    `SELECT 'sign_in' AS kind, c.name AS name, 1 AS n FROM upstream_connections c
+    `SELECT 'sign_in' AS kind, c.name AS name, NULL AS assignments, 1 AS n FROM upstream_connections c
       WHERE c.owner = ? AND c.enabled = 1 AND c.status = 'auth_required'`,
   ];
   const params: SqlValue[] = [reader.owner, now, reader.owner];
   if (typeof reader.swarm === 'object') {
     const where = swarmWhere(reader.swarm);
     parts.push(
-      `SELECT CASE state WHEN 'waiting_budget' THEN 'swarm_budget' ELSE 'swarm_approval' END AS kind, NULL AS name,
-              COUNT(*) AS n FROM swarm_runs
-        WHERE ${where.sql} AND phase = 'running' AND state IN ('waiting_budget', 'waiting_approval') GROUP BY state`,
-      `SELECT 'swarm_approval' AS kind, NULL AS name, COUNT(*) AS n FROM swarm_approvals
+      // Each question is answered on its own, but one higher limit lets all work of a run go on.
+      `SELECT 'swarm_' || ${WAIT_REASON_SQL} AS kind, NULL AS name,
+              json_group_array(json_extract(a.value, '$.id')) AS assignments,
+              CASE ${WAIT_REASON_SQL} WHEN 'budget' THEN 1 ELSE COUNT(*) END AS n
+         FROM (SELECT id, snapshot FROM swarm_runs WHERE ${where.sql} AND phase = 'running' AND state <> 'paused' AND ending IS NULL) r,
+              json_each(r.snapshot, '$.assignments') a
+        WHERE ${WAITS_SQL} GROUP BY r.id, 1`,
+      `SELECT 'swarm_approval' AS kind, NULL AS name, NULL AS assignments, COUNT(*) AS n FROM swarm_approvals
         WHERE ${where.sql} AND state = 'pending' AND expires_at > ? HAVING COUNT(*) > 0`,
     );
     params.push(...where.params, ...where.params, now);
@@ -332,7 +341,13 @@ function needsOf(rows: readonly NeedRow[], consoleUrl: string | null): RunNeed[]
     const count = mine.reduce((sum, row) => sum + row.n, 0);
     if (count === 0) return [];
     const { path, message } = NEEDS[kind];
-    const names = mine.flatMap((row) => (row.name === null ? [] : [neutralizeText(row.name)]));
+    const names = mine.flatMap(({ name, assignments }) =>
+      assignments !== null
+        ? (JSON.parse(assignments) as string[]).flatMap((id) => waitingName(id) ?? [])
+        : name === null
+          ? []
+          : [neutralizeText(name)],
+    );
     return [
       {
         kind,
@@ -429,10 +444,14 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
           db
             .prepare(
               // The row changes whenever the gateway looks at the run; its snapshot says when the run did something.
+              // A run that is being ended needs nobody, though its last snapshot may still say so.
               `SELECT * FROM (
-                 SELECT id, state, created_at, cap_micros, json_extract(snapshot, '$.spend.actualMicros') AS spent_micros,
-                        COALESCE(json_extract(snapshot, '$.updatedAt'), created_at) AS active_at
-                   FROM swarm_runs WHERE ${swarm.sql} AND updated_at >= ? AND created_at < ?)
+                 SELECT id, CASE WHEN ending IS NOT NULL AND state LIKE 'waiting_%' THEN 'active' ELSE state END AS state,
+                        created_at, cap_micros, json_extract(snapshot, '$.spend.actualMicros') AS spent_micros,
+                        COALESCE(json_extract(snapshot, '$.updatedAt'), created_at) AS active_at,
+                        (SELECT json_group_array(json_object('id', json_extract(a.value, '$.id'), 'reason', ${WAIT_REASON_SQL}))
+                           FROM json_each(r.snapshot, '$.assignments') a WHERE r.ending IS NULL AND ${WAITS_SQL}) AS waits
+                   FROM swarm_runs r WHERE ${swarm.sql} AND updated_at >= ? AND created_at < ?)
                 WHERE active_at >= ? ORDER BY active_at DESC, id LIMIT ?`,
             )
             .bind(...swarm.params, window.since, window.until, window.since, limit + 1),
@@ -548,15 +567,50 @@ function workflowsOf(run: Run): AgentRun['workflows'] {
     .map(({ entry }) => entry);
 }
 
+/** Names as a sentence lists them. */
+const listed = (names: readonly string[]) =>
+  names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+
+/** What a run with several pieces of work needs from the person, or null when its state says it all. */
+function waitingHeadline(row: SwarmRow): string | null {
+  const waits = JSON.parse(row.waits) as { id: string; reason: WaitReason }[];
+  // Its state names work without enough money before work that sleeps and may still leave some.
+  if (row.state === 'waiting_budget' && waits.length === 0) return 'A Swarm run is working.';
+  const named = (reason: WaitReason) =>
+    waits.flatMap((wait) => (wait.reason === reason ? (waitingName(wait.id) ?? []) : []));
+  const [asked, broke] = [named('approval'), named('budget')];
+  const first = asked.length > 0 ? asked : broke;
+  if (first.length === 0) return null;
+  const verb = first.length === 1 ? 'waits' : 'wait';
+  const limit = 'a higher spending limit';
+  const needs = asked.length > 0 ? 'your approval' : limit;
+  const more = asked.length > 0 && broke.length > 0 ? `, and ${listed(broke)} for ${limit}` : '';
+  const rest = row.state.startsWith('waiting_') ? '' : ' while other work goes on';
+  const text = `${listed(first)} of a Swarm run ${verb} for ${needs}${more}${rest}.`;
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** The state as the person should read it: any piece that waits for them counts, and nothing else does. */
+function shownState(row: SwarmRow): string {
+  if (SWARM_ENDED.includes(row.state) || row.state === 'paused') return row.state;
+  const waits = JSON.parse(row.waits) as { reason: WaitReason }[];
+  if (waits.some(({ reason }) => reason === 'approval')) return 'waiting_approval';
+  if (waits.length > 0) return 'waiting_budget';
+  return row.state === 'waiting_budget' ? 'active' : row.state;
+}
+
 function swarmRun(row: SwarmRow, consoleUrl: string | null): SwarmRunSummary {
   const ended = SWARM_ENDED.includes(row.state);
   return {
     kind: 'swarm',
-    headline: SWARM_HEADLINES[row.state] ?? 'A Swarm run is working.',
+    headline:
+      (ended || row.state === 'paused' ? null : waitingHeadline(row)) ??
+      SWARM_HEADLINES[row.state] ??
+      'A Swarm run is working.',
     startedAt: iso(row.created_at),
     lastActivityAt: iso(row.active_at),
     ongoing: !ended,
-    state: row.state,
+    state: shownState(row),
     // Never more than the limit of the run, as its own page shows it. 0 is a run without one.
     spentMicros:
       row.spent_micros === null || row.cap_micros === 0 ? row.spent_micros : Math.min(row.spent_micros, row.cap_micros),

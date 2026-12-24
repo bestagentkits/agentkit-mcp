@@ -93,6 +93,17 @@ export function StopApp({ busy, onConfirm }: { busy: boolean; onConfirm: () => v
   );
 }
 
+/** What a run with several issues or tasks does, in order. Titles in it are plain text of other people. */
+export function Plan({ lines }: { lines: readonly string[] }) {
+  return (
+    <ul>
+      {lines.map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+    </ul>
+  );
+}
+
 /** Spent, reserved and left of the limit. What is unknown is said, never counted as free. */
 export function Budget({ spend }: { spend: SwarmRunView['spend'] }) {
   const { capMicros, unknownMicros, remainingMicros } = spend;

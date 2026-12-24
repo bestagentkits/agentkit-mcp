@@ -113,9 +113,28 @@ const LINKED = [
   },
 ];
 
+/** Two issues of one request: one is finished with a draft, the other works until the person stops it. */
+const HANDED_OVER = {
+  30: [
+    { do: 'model', worstMicros: 200_000, actualMicros: 150_000 },
+    {
+      do: 'effect',
+      key: 'pr-30',
+      capability: 'sandbox.exec',
+      kind: 'pull_request',
+      target: 'acme/shop',
+      receipt: 'https://github.com/acme/shop/pull/30',
+    },
+    { do: 'finish', summary: 'The cart keeps its items.' },
+  ],
+  31: [{ do: 'say', text: 'Reading the receipt code.' }, { do: 'hang' }],
+};
+
 /** A coding agent that needs the person twice, one that ends at once, and one that works until it is stopped. */
 const script = ({ goal, assignment }) =>
   LINKED.find(({ id }) => id === assignment.id)?.steps ??
+  HANDED_OVER[assignment.target?.issue] ??
+  (assignment.id === 'review' ? [{ do: 'finish', summary: 'The cart fix is sound.' }] : null) ??
   (goal.startsWith('Fix')
     ? [
         { do: 'say', text: 'Read the issue and the login code.' },
@@ -163,7 +182,7 @@ const submit = fake.runtime.submit.bind(fake.runtime);
 fake.runtime.submit = async (request) => {
   for (const file of filesOf(request.goal)) await outputs.put({ runId: request.runId, assignmentId: 'main' }, file);
   if (!request.goal.startsWith('Work through')) return submit(request);
-  // The gateway starts runs of one task so far; the runtime and the pages take several.
+  // More states at once than real requests reach, so that the page shows each of them.
   const [first] = request.assignments;
   const assignments = LINKED.map(({ id, title, dependsOn = [] }) => ({ ...first, id, title, dependsOn }));
   return submit({ ...request, assignments });
@@ -185,6 +204,11 @@ setInterval(() => void fake.settle(), 100).unref();
 createInterface({ input: process.stdin }).on('line', () => fake.executor.resume());
 
 const people = { 'smoke-code': [101, 'smoke-person'], 'smoke-other': [102, 'smoke-other'] };
+const ISSUE_TITLES = {
+  30: 'The cart forgets its items',
+  31: 'The receipt shows the wrong day <b>not markup</b> for every customer who paid shortly before midnight',
+  32: 'Print the receipt',
+};
 /** GitHub, for a person with two accounts. Its sign-in page is answered by the browser test. */
 const github = {
   authorizeUrl: async ({ state }) => ({ ok: true, url: `https://github.com/login/oauth/authorize?state=${state}` }),
@@ -203,7 +227,10 @@ const github = {
       baseBranch: baseBranch ?? 'main',
       baseSha: 'b'.repeat(40),
     },
-    issue: issue === null ? null : { title: 'Signed in too long', body: 'One second too long.', truncated: false },
+    issue:
+      issue === null
+        ? null
+        : { title: ISSUE_TITLES[issue] ?? 'Signed in too long', body: 'One second too long.', truncated: false },
   }),
   confirm: async () => ({ ok: true, repository: 'acme/shop', login: 'smoke-person' }),
 };

@@ -2,7 +2,6 @@ import type { SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { Status } from '../components.js';
 import {
   effectLink,
-  formatMoney,
   lastActivity,
   lastCheckpointAt,
   progressLabel,
@@ -10,8 +9,11 @@ import {
   type SwarmEvent,
   titleOf,
 } from '../swarm.js';
-import { type Task, taskCounts, taskStatus } from '../swarm-tasks.js';
-import { Ago, OutputView } from './swarm-parts.js';
+import { costLabel, overlapsOf, stopOffer, type Task, taskCounts, taskStatus } from '../swarm-tasks.js';
+import { Ago, ConfirmButton, OutputView } from './swarm-parts.js';
+
+/** Ends one issue or task for good. */
+export type StopTask = (what: string, number: number) => void;
 
 const anchorOf = (task: Pick<Task, 'id'>) => `task-${task.id}`;
 
@@ -50,13 +52,19 @@ function TaskCard({
   run,
   events,
   now,
+  busy,
+  onStop,
 }: {
   task: Task;
   tasks: Task[];
   run: SwarmRunView;
   events: SwarmEvent[];
   now: number;
+  busy: boolean;
+  onStop: StopTask | null;
 }) {
+  const stop = onStop && stopOffer(task, tasks, run);
+  const cost = costLabel(task);
   const { label, tone, note, on } = taskStatus(task, tasks, run);
   const title = titleOf(task.title);
   const own = events.filter(({ assignmentId }) => assignmentId === task.id);
@@ -93,12 +101,30 @@ function TaskCard({
           Progress saved <Ago value={savedAt} now={now} />
         </p>
       )}
-      {task.actualMicros === null ? null : <p class="meta">Cost: {formatMoney(task.actualMicros)}</p>}
+      {cost ? <p class="meta">{cost}</p> : null}
       {output ? (
         <details class="swarm-more">
           <summary aria-label={`Output of ${title}`}>Output</summary>
           <OutputView label={`Output of ${title}`} text={output} />
         </details>
+      ) : null}
+      {stop && task.number !== undefined ? (
+        <div class="actions">
+          <ConfirmButton
+            label={stop.label}
+            keepLabel="Keep it running"
+            busy={busy}
+            consequences={
+              <>
+                {stop.consequences}
+                {stop.waits.length > 0
+                  ? ` Without its result, this does not start: ${stop.waits.map((other) => titleOf(other.title)).join(', ')}.`
+                  : ''}
+              </>
+            }
+            onConfirm={() => onStop(stop.what, task.number as number)}
+          />
+        </div>
       ) : null}
     </li>
   );
@@ -110,11 +136,16 @@ export function Tasks({
   tasks,
   events,
   now,
+  busy,
+  onStop,
 }: {
   run: SwarmRunView;
   tasks: Task[];
   events: SwarmEvent[];
   now: number;
+  busy: boolean;
+  /** Null while nothing can be sent. */
+  onStop: StopTask | null;
 }) {
   return (
     <>
@@ -126,9 +157,21 @@ export function Tasks({
           </li>
         ))}
       </ul>
+      {overlapsOf(run).map((overlap) => (
+        <p key={overlap}>{overlap}</p>
+      ))}
       <ul class="swarm-list swarm-tasks">
         {tasks.map((task) => (
-          <TaskCard key={task.id} task={task} tasks={tasks} run={run} events={events} now={now} />
+          <TaskCard
+            key={task.id}
+            task={task}
+            tasks={tasks}
+            run={run}
+            events={events}
+            now={now}
+            busy={busy}
+            onStop={onStop}
+          />
         ))}
       </ul>
     </>

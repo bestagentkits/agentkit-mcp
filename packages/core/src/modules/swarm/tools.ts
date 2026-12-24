@@ -1,4 +1,4 @@
-import type { CallToolResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
+import type { CallToolResult, McpServer, ServerContext, StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { AuditSink } from '../../audit/audit.js';
 import { SCOPES, type Scope } from '../../auth/scopes.js';
@@ -31,8 +31,47 @@ const RunOutput = z.looseObject({ runId: z.string(), state: z.string(), finished
 
 function answer<T extends object>(result: SwarmResult<T>, more: Record<string, unknown> = {}): CallToolResult {
   if (result.ok) return jsonResult({ ...result.value, ...more });
-  const { code, message, remediation, retryable } = result.error;
-  return toolError(code, message, remediation, { retryable });
+  const { code, message, remediation, retryable, problems, correctedCall } = result.error;
+  return toolError(code, message, remediation, {
+    retryable,
+    ...(problems ? { problems } : {}),
+    ...(correctedCall ? { correctedCall } : {}),
+  });
+}
+
+/** What `swarm_start` already lists about each field. */
+const SAID_ONCE = new Set(
+  '$schema description minLength maxLength minItems maxItems minimum maximum exclusiveMinimum pattern'.split(' '),
+);
+/**
+ * The same input, listed with its fields and types only: hosts read the listing in every session, and
+ * `swarm_start` says the rest. The call is checked in full, and what it means to leave out the spending
+ * limit is said in both.
+ */
+function listedBriefly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown, T> {
+  const standard = schema['~standard'];
+  const brief = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(brief);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([key, inner]) =>
+        SAID_ONCE.has(key) ? [] : [[key, key === 'capMicros' ? saying(inner) : brief(inner)]],
+      ),
+    );
+  };
+  const saying = (field: unknown) => {
+    const { description } = field as { description?: string };
+    return { description, ...(brief(field) as object) };
+  };
+  return {
+    '~standard': {
+      ...standard,
+      jsonSchema: {
+        input: (options) => brief(standard.jsonSchema.input(options)) as Record<string, unknown>,
+        output: (options) => standard.jsonSchema.output(options),
+      },
+    },
+  };
 }
 
 export function swarmScopeChallenge({ authInfo, request }: ScopeChallengeContext): ScopeChallenge | undefined {
@@ -66,8 +105,8 @@ export function registerSwarmTools(
       {
         title: 'Preview a Swarm run',
         description:
-          'Show what a Swarm run would do, its spending limit and whether a person is asked first. Starts nothing.',
-        inputSchema: inputs.preview,
+          'Show its plan, its limit and whether a person is asked first. Free; starts nothing. Same input as swarm_start, without `idempotencyKey`.',
+        inputSchema: listedBriefly(inputs.preview),
         outputSchema: z.looseObject({ blockedBy: z.string().nullable() }),
         annotations: READS,
       },
@@ -81,7 +120,7 @@ export function registerSwarmTools(
       'swarm_status',
       {
         title: 'Check Swarm runs',
-        description: 'Read the state, progress and spend of one Swarm run, or list the latest runs.',
+        description: 'Read the state, progress and spend of one Swarm run, or list the latest.',
         inputSchema: StatusInput,
         outputSchema: z.looseObject({ state: z.string().optional(), runs: z.array(RunOutput).optional() }),
         annotations: READS,
@@ -98,10 +137,9 @@ export function registerSwarmTools(
       'swarm_events',
       {
         title: 'Read Swarm run events',
-        description:
-          'Read what a Swarm run did, in order, after a cursor. Pass `nextAfter` back as `after` to continue, also after a lost connection.',
+        description: 'Read what a Swarm run did, in order.',
         inputSchema: EventsInput,
-        outputSchema: z.looseObject({ events: z.array(z.looseObject({})), nextAfter: z.number() }),
+        outputSchema: z.looseObject({ events: z.array(z.unknown()), nextAfter: z.number() }),
         annotations: READS,
       },
       ({ runId, ...page }) => guarded(async () => answer(await (await load()).service.events(principal, runId, page))),
@@ -111,7 +149,7 @@ export function registerSwarmTools(
       {
         title: 'Get a Swarm run result',
         description:
-          'Read the outcome of a finished Swarm run: summaries, files, external effects and final spend; `chargedMicros` never passes its limit. A partial run lists what is missing. Fetch ready `files` with artifact_get by `artifactId`.',
+          'Read the outcome of a finished Swarm run: summaries, files, drafts and spend. For several issues, `outcome` lists each with its next step. Fetch ready `files` with artifact_get by `artifactId`.',
         inputSchema: RunInput,
         outputSchema: z.looseObject({ state: z.string() }),
         annotations: READS,
@@ -126,7 +164,7 @@ export function registerSwarmTools(
       {
         title: 'Spending limits',
         description:
-          'Read what Swarm runs may cost, each and per day, and what is left today. With an amount, lower that limit at once, only when the person asks for it. Only the person can raise or remove one, at `settingsUrl`.',
+          'Read what Swarm runs may cost, each and per day, and what is left today. An amount lowers that limit at once, only when the person asks. Only they can raise it, at `settingsUrl`.',
         inputSchema: LimitsToolInput,
         outputSchema: z.looseObject({ leftTodayMicros: z.number().nullable() }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -145,8 +183,8 @@ export function registerSwarmTools(
         title: 'Start a Swarm run',
         description:
           'Hand a goal to an agent that works on its own, also after you disconnect.\n\n' +
-          'It starts at once when it fits the spending limits. Otherwise it answers `approval_required`: tell the person `message`, and repeat the same call once they decided. ' +
-          'Repeating it later returns the same run and never starts a second one.',
+          'Starts at once within the spending limits. Otherwise answers `approval_required`: tell the person `message`, and repeat the same call once they decided. ' +
+          'Repeating never starts a second run.',
         inputSchema: inputs.start,
         outputSchema: z.looseObject({ status: z.enum(['approval_required', 'started']) }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
@@ -157,8 +195,8 @@ export function registerSwarmTools(
           const waits = started.ok && started.value.status === 'approval_required';
           return answer(started, {
             next: waits
-              ? 'Tell the person `message`. Once they decided, repeat this call unchanged.'
-              : 'Tell the person `message`. Follow it with swarm_status; read swarm_result once it is finished.',
+              ? 'Tell the person `message`, and `plan` if there is one. Once they decided, repeat this call unchanged.'
+              : 'Tell the person `message`, and `run.plan` if there is one. Follow it with swarm_status; read swarm_result once it is finished.',
           });
         }),
     );
@@ -167,18 +205,22 @@ export function registerSwarmTools(
       {
         title: 'Control a Swarm run',
         description:
-          'Pause, resume, cancel or steer a Swarm run you started, or purge the content of a finished one for good. Raising its limit is up to a person.',
+          'Pause, resume, cancel or steer a Swarm run you started, stop one of its issues for good, or purge the content of a finished one.',
         inputSchema: ControlToolInput,
         outputSchema: RunOutput,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       },
-      ({ runId, action, text, requestId }, request) =>
+      ({ runId, action, text, issue, requestId }, request) =>
         change(request, async ({ service }) =>
           answer(
             await service.control(
               principal,
               runId,
-              action === 'steer' ? { action, text: text ?? '', requestId } : { action, requestId },
+              action === 'steer'
+                ? { action, text: text ?? '', issue, requestId }
+                : action === 'stop_issue'
+                  ? { action, issue: issue ?? 0, requestId }
+                  : { action, requestId },
             ),
           ),
         ),

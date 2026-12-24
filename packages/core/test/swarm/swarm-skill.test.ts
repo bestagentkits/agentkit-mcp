@@ -18,7 +18,7 @@ import { SWARM_RESPONSE_SCHEMAS } from '../../src/openapi/swarm-operations.js';
 import { builtinSkillFiles } from '../../src/skills/builtin-skills.js';
 import { createStaticSkillProvider } from '../../src/skills/skill-provider.js';
 import { SWARM_SKILL_FILES } from '../../src/skills/swarm-skill-files.js';
-import { SWARM_FAILURE_CODES } from '../../src/swarm/failure.js';
+import { PROBLEM_CODES, SWARM_FAILURE_CODES } from '../../src/swarm/failure.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { inputsFor, PreviewInput, StartInput } from '../../src/swarm/terms.js';
 import { SKILL_COMPAT_TOOL_NAMES, scoreSkill, sha256Hex } from '../../src/tools/skill-compat-tools.js';
@@ -151,6 +151,9 @@ async function vocabulary(): Promise<Set<string>> {
     'swarm',
     ...EVENT_TYPES,
     ...SWARM_FAILURE_CODES,
+    ...PROBLEM_CODES,
+    'problems',
+    'correctedCall',
     ...Object.values(SWARM_TOOL_SCOPES),
     SCOPES.mcpDiscover,
     SCOPES.mcpInvoke,
@@ -161,6 +164,8 @@ async function vocabulary(): Promise<Set<string>> {
     known.add(tool.name);
     collect([tool.inputSchema, tool.outputSchema], known);
   }
+  // With GitHub connections, a repository is named in another form.
+  collect(z.toJSONSchema(inputsFor(true).preview), known);
   for (const schema of Object.values(SWARM_RESPONSE_SCHEMAS)) collect(z.toJSONSchema(schema), known);
   return known;
 }
@@ -169,7 +174,7 @@ async function vocabulary(): Promise<Set<string>> {
 function unknownNames(text: string, known: ReadonlySet<string>): string[] {
   // A path into an answer is known when it starts at an object of an answer and each of its parts is known.
   const isPath = (term: string) =>
-    /^(content|terms)\.[A-Za-z]+$/.test(term) && term.split('.').every((part) => known.has(part));
+    /^(content|terms|limits|repository)\.[A-Za-z]+$/.test(term) && term.split('.').every((part) => known.has(part));
   const prose = withoutBlocks(text);
   const named = code(prose).filter((term) => !/^skill:\/\/|^\/console\/swarm$|^(swarm|artifact)_\*$/.test(term));
   const loose = prose
@@ -253,11 +258,11 @@ ${entries.join('')}};
 
   it('has every ready sentence in English and in Vietnamese with its diacritics', () => {
     const vietnamese = /[ăâđêôơưạảấầẩậắằặẹẻếềểệỉịọỏốồổộớờởợụủứừửựỳỹ]/i;
-    const parts = ['references/messages.md', 'references/deletion.md'].flatMap((path) =>
+    const parts = ['references/messages.md', 'references/deletion.md', 'references/several-issues.md'].flatMap((path) =>
       file(path)
         .split(/^(?=## )/m)
         .slice(1)
-        .filter((part) => path !== 'references/deletion.md' || part.includes('\n> ')),
+        .filter((part) => path === 'references/messages.md' || part.includes('\n> ')),
     );
     expect(parts.length).toBeGreaterThan(19);
     for (const part of parts) {
@@ -280,10 +285,11 @@ ${entries.join('')}};
       'swarm_events',
       'swarm_preview',
       'swarm_preview',
+      'swarm_preview',
       'swarm_start',
     ]);
     const byName = calls.filter((call) => call.arguments.repository && !call.arguments.repository.repositoryId);
-    expect(byName).toHaveLength(1);
+    expect(byName).toHaveLength(2);
     for (const call of calls) {
       const { name, arguments: input } = call;
       const accepts = byName.includes(call) ? inputsFor(true).preview : TOOL_INPUTS[name];
@@ -303,8 +309,11 @@ ${entries.join('')}};
     expect(values).toEqual([
       `${SWARM_LIMITS.runningRunsPerOwner}`,
       `${SWARM_LIMITS.maxConcurrentWorkers}`,
+      `${SWARM_LIMITS.team.workers}`,
+      `${SWARM_LIMITS.team.issues}`,
       `${SWARM_LIMITS.maxAttempts}`,
       hours(SWARM_LIMITS.runCeilingMs),
+      hours(SWARM_LIMITS.team.runMs),
       hours(SWARM_LIMITS.retentionMs),
       usd(SWARM_LIMITS.defaultCapMicros),
       `${SWARM_LIMITS.approvalTtlMs / 60_000} minutes`,
@@ -323,6 +332,8 @@ ${entries.join('')}};
     expect(file('SKILL.md')).toContain(poll);
     expect(file('references/monitoring.md')).toContain(poll);
     expect(file('SKILL.md')).toContain(`at most ${hours(SWARM_LIMITS.runCeilingMs)}`);
+    expect(file('SKILL.md')).toContain(`with several issues at most ${SWARM_LIMITS.team.runMs / 3_600_000}.`);
+    expect(section('references/planning.md', 'Limits')).toContain(`or ${SWARM_LIMITS.filesPerAgent} for each agent`);
     // The operator sets how long content stays, so the skill reads the time and never names one.
     expect(section('SKILL.md', 'What it can do today')).toContain('until the time in `content.availableUntil`');
     expect(section('references/files.md', 'How long it stays')).toContain('Never say one from memory');
@@ -337,8 +348,8 @@ ${entries.join('')}};
     const nothingFound = section('references/messages.md', 'Nothing found / Không thấy việc nào');
     expect(nothingFound).toContain(`within ${comeBack} minutes`);
     expect(nothingFound).toContain(`trong ${comeBack} phút`);
-    // Every other number: the three above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch. UTF-8 is a name.
-    const allowed = ['0', '15', '2', '30', '1000000', '1', '50', '80', '95', '1970'];
+    // Every other number: the four above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch. UTF-8 is a name.
+    const allowed = ['0', '15', '2', '8', '30', '1000000', '1', '50', '80', '95', '1970'];
     for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
       const prose = withoutBlocks(text)
         .replaceAll('UTF-8', '')
@@ -930,7 +941,7 @@ describe('Swarm skill walkthrough', () => {
       expect(text).toContain('normally at most');
       expect(text).toContain('A cancel can take some minutes');
       expect(text).toContain(
-        `If it still blocks after those ${SWARM_LIMITS.runCeilingMs / 3_600_000} hours, or 30 minutes after a cancel`,
+        `or ${SWARM_LIMITS.team.runMs / 3_600_000} with several issues. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel`,
       );
       expect(text).toContain('whoever runs the gateway has to check the Swarm service');
     }
