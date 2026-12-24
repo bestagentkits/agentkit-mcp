@@ -163,6 +163,15 @@ describe('the commit of a delivery', () => {
     expect(isCommitOf(message, { ...wanted, assignmentId: 'other' })).toBe(false);
     expect(isCommitOf(`${message}\nmore`, wanted)).toBe(false);
   });
+
+  it('never joins or empties a title when it takes a switch for the checks out', () => {
+    const wanted = deliverable(start().request({ 'a.txt': 'a\n' }));
+    const subject = (title: string) => commitMessage(title, wanted).split('\n')[0];
+    expect(subject('Total wrong, fix***es #5')).toBe('Total wrong, fix**es #5');
+    expect(subject('Thanks @***octocat')).toBe('Thanks @**octocat');
+    expect(subject('****')).toBe('**');
+    expect(subject('***NO_CI***')).toBe('**NO_CI**');
+  });
 });
 
 describe('pull request text', () => {

@@ -1,11 +1,11 @@
 # Handoff: AgentKit Swarm (#246)
 
-State on 2026-12-24, 10:40 UTC. The issues own the acceptance criteria and GitHub owns the live state, so
+State on 2026-12-24, 11:00 UTC. The issues own the acceptance criteria and GitHub owns the live state, so
 check both before you rely on this page. The [plan](plan.md) records order and ownership.
 
 ## Where it stands
 
-- `dev` is at `f4c844c`. Everything before the open pull request below is merged.
+- Everything up to the change below is merged into `dev`.
 - First milestone reached: one request from a chat app became one draft pull request on staging.
 - A run with three issues also worked: three drafts in 4 min 46 s for 0.041 USD, with a closing review.
   Evidence: [#246](https://github.com/bestagentkits/agentkit-mcp/issues/246#issuecomment-8028677340) and
@@ -16,37 +16,26 @@ check both before you rely on this page. The [plan](plan.md) records order and o
 Not shown on real infrastructure yet: recovery after a killed container during a run, a run overnight, ten
 issues in one run, and a deployment while an agent works.
 
-## Open pull request
+## Last change
 
 [#357](https://github.com/bestagentkits/agentkit-mcp/pull/357) fixes the three findings of
 [#356](https://github.com/bestagentkits/agentkit-mcp/issues/356): the final cost came late, drafts described
-steps of the system as gaps, and commits were named "Changes for issue #2".
-
-| Check                                             | Result                                                                  |
-| ------------------------------------------------- | ----------------------------------------------------------------------- |
-| Independent reviews                               | Approved. The four minor points of the last review are fixed since then |
-| `swarm-github`                                    | 124 delivery and policy tests pass after the last change; 145 before it |
-| `core` 4853 and `swarm-runtime` 369               | Passed before the commit, with the same code in these packages          |
-| Lint                                              | Passes                                                                  |
-| `pnpm test:changed`                               | **Not finished.** It was stopped on request while `core` was running    |
-| CI `checks`                                       | Was still running at the time of writing                                |
-| Whether a real model follows the new instructions | Not shown. The next staging run has to show it                          |
+steps of the system as gaps, and commits were named "Changes for issue #2". Its evidence is on the pull
+request. The next staging run has to show whether a real model follows the new instructions.
 
 ## Next steps, in this order
 
-1. Finish #357: read CI and comments, run `pnpm test:changed`, post the review evidence on the pull request,
-   mark it ready and merge it. Then label #356 `done`.
-2. Deploy to staging. CI deploys the gateway after the push to `dev`. Deploy the GitHub, sandbox and runtime
+1. Deploy to staging. CI deploys the gateway after the push to `dev`. Deploy the GitHub, sandbox and runtime
    Workers by hand with `pnpm deploy:swarm:staging`. Check first that no `dev` run is in progress and that no
    staging run is active.
-3. Wait until [#255](https://github.com/bestagentkits/agentkit-mcp/issues/255) says that the counted benchmark
+2. Wait until [#255](https://github.com/bestagentkits/agentkit-mcp/issues/255) says that the counted benchmark
    series ended. It uses the same model account. Post there before and after every staging run.
-4. Test recovery: kill the container while an agent works on a longer issue. Prepare the watcher first,
+3. Test recovery: kill the container while an agent works on a longer issue. Prepare the watcher first,
    because agents finish small issues within minutes.
-5. Run the MVP scenario: ten issues from one request, one shared limit of 20 USD, computer off, review from a
+4. Run the MVP scenario: ten issues from one request, one shared limit of 20 USD, computer off, review from a
    phone the next morning. A run of 20 USD needs the whole daily allowance of the owner, so use a UTC day
    without another run, or a slightly smaller limit.
-6. After the MVP: live terminal output in gateway and console, Live Preview (ADR 0069), #310, then the G3 and
+5. After the MVP: live terminal output in gateway and console, Live Preview (ADR 0069), #310, then the G3 and
    G4 work.
 
 ## Decisions that stay valid

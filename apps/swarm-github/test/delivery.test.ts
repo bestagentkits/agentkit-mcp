@@ -444,7 +444,7 @@ describe('repeating a delivery', () => {
     github.issues.set(12, { title: 'Total is wrong [skip ci] ***NO_CI***', body: null, state: 'open' });
     expect(await delivery().deliver(deliverable(request(FIX)))).toMatchObject({ created: true });
     expect(github.pulls[0]?.title).toBe('Total is wrong [skip ci] ***NO_CI***');
-    expect(github.show('-s', '--format=%s', BRANCH)).toBe('Total is wrong (skip ci) NO_CI');
+    expect(github.show('-s', '--format=%s', BRANCH)).toBe('Total is wrong (skip ci) **NO_CI**');
   });
 
   it('finds its own branch after the issue was renamed', async () => {

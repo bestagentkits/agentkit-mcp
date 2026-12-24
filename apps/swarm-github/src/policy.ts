@@ -17,12 +17,15 @@ export function marker({ runId, assignmentId, patchSha256 }: ReconcileRequest): 
   return `agentkit-delivery run=${runId} assignment=${assignmentId} patch=${patchSha256}`;
 }
 
-/** Changes `[skip ci]` and `***NO_CI***`, because they switch the checks of a commit off. */
+/**
+ * Changes `[skip ci]` and `***NO_CI***`, because they switch the checks of a commit off. The stars become
+ * fewer instead of none: without them `fix***es #5` would close an issue, and a title could end up empty.
+ */
 export function commitMessage(title: string, request: ReconcileRequest): string {
   return `${title
     .replaceAll('[', '(')
     .replaceAll(']', ')')
-    .replace(/\*{3,}/g, '')}\n\n${marker(request)}`;
+    .replace(/\*{3,}/g, '**')}\n\n${marker(request)}`;
 }
 
 /** Only the marker identifies a delivery: the title follows the issue, which people may rename. */
