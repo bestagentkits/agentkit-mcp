@@ -407,9 +407,9 @@ const noRequestAuth: ModuleServices['authenticate'] = async () =>
  * where they are.
  */
 export class BackgroundCalls extends CallObject<Env> {
-  protected async run(env: Env, jobId: string, attempt: { takeover: boolean }): Promise<void> {
+  protected async run(env: Env, jobId: string, attempt: { takeover: boolean }): Promise<{ again: boolean }> {
     if (!env.DB) throw new Error('background calls need the DB binding');
-    await workerGatewayModule.runJob(servicesFor(env, env.DB, configFor(env)), jobId, attempt);
+    return workerGatewayModule.runJob(servicesFor(env, env.DB, configFor(env)), jobId, attempt);
   }
 }
 

@@ -109,6 +109,8 @@ interface Setup {
   storage?: ArtifactStorage;
   /** Runs before an outbound `tools/call` reaches the fake upstream, with the called tool's name. */
   duringToolCall?: (tool: string) => Promise<void>;
+  /** Options of the gateway module. */
+  options?: Parameters<typeof createGatewayHarness>[1];
 }
 
 /**
@@ -154,6 +156,7 @@ async function emaHarness(setup: Setup = {}) {
         return clock.last;
       },
       ...(hook ? { enterprise: { checkEntitlement: hook } } : {}),
+      ...setup.options,
     },
     {
       ...(setup.storage ? { artifactStorage: setup.storage } : {}),
@@ -571,10 +574,14 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     expect((await auditRows(h, 'ema.grant.revoke'))[0]?.detail).toEqual({ grant: latest });
   });
 
-  it('stops a workflow run at its next step once its grant is revoked mid-run', async () => {
+  it.each([
+    ['its request', {}],
+    ['the background', { callBackground: 'in-process', callBackgroundWaitMs: 1 } as const],
+  ])('stops a workflow run in %s at its next step once its grant is revoked mid-run', async (_where, options) => {
     const revoke: { current: (() => Promise<void>) | null } = { current: null };
     const t = await emaHarness({
       env: { GATEWAY_WORKFLOWS_ENABLED: 'true' },
+      options,
       duringToolCall: async (tool) => {
         const run = revoke.current;
         revoke.current = null;
@@ -601,16 +608,29 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     const admin = await h.token(MANAGE, 'admin-a', 'console');
     const grant = ((await h.api('GET', `/ema/orgs/${org.orgId}/grants`, admin)).json.items as { id: string }[])[0]
       ?.id as string;
+    const run = async () => {
+      const { runId, status } = payload(
+        await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'two_reads' } }),
+      );
+      if ('callBackground' in options) expect(status).toBe('running');
+      // The owner sees how it ends, also once the client's own token is refused.
+      return vi.waitFor(async () => {
+        const manager = await h.token(MANAGE, 'user-1', 'console');
+        const { json } = await h.api('GET', `/workflows/${saved.json.workflow.id}/runs/${runId}`, manager);
+        expect(json.run.status).not.toBe('running');
+        return json;
+      });
+    };
     // Unrevoked, the run completes.
-    const done = payload(await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'two_reads' } }));
-    expect(done.status).toBe('completed');
+    const done = await run();
+    expect(done.run.status).toBe('completed');
 
     revoke.current = async () => {
       expect((await h.api('POST', `/ema/orgs/${org.orgId}/grants/${grant}/revoke`, admin)).status).toBe(200);
     };
-    const stopped = payload(await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'two_reads' } }));
-    expect(stopped).toMatchObject({ status: 'failed', errorCode: 'grant_revoked', failedStep: 'second' });
-    expect(stopped.steps.map((step: { id: string; status: string }) => [step.id, step.status])).toEqual([
+    const stopped = await run();
+    expect(stopped.run).toMatchObject({ status: 'failed', errorCode: 'grant_revoked', failedStep: 'second' });
+    expect(stopped.steps.map((step: { stepId: string; status: string }) => [step.stepId, step.status])).toEqual([
       ['first', 'completed'],
     ]);
     // The second step never reached the governed call path.

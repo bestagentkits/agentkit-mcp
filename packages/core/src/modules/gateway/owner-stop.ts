@@ -8,7 +8,13 @@ import { ownerScope } from '../../store/owner-scope.js';
 import { batchChanges, batchRows } from '../../store/sql.js';
 import { stopRunsStatements } from '../../swarm/store.js';
 import { abortAttempts } from '../../tasks/job-runner.js';
-import { cancelOwnerJobsStatement, findOwnedJob, isCallJob, TOOL_CALL_JOB } from '../../tasks/job-store.js';
+import {
+  cancelOwnerJobsStatement,
+  findOwnedJob,
+  isCallJob,
+  TOOL_CALL_JOB,
+  WORKFLOW_RUN_JOB,
+} from '../../tasks/job-store.js';
 import { toolError } from '../../tools/tool-results.js';
 import { gatewayJobRunner } from './catalog-refresh-jobs.js';
 import type { GatewayContext } from './context.js';
@@ -77,7 +83,9 @@ export async function stopAgents(ctx: GatewayContext, principal: Principal): Pro
   // A call whose runtime had stopped before is ended here, so what is unknown about it is recorded here.
   const dead = tasks.filter(
     ({ id, kind, status, attempts, read }) =>
-      kind === TOOL_CALL_JOB && status === 'cancelled' && attempts > 0 && read === 0 && !here.has(id),
+      status === 'cancelled' &&
+      !here.has(id) &&
+      (kind === WORKFLOW_RUN_JOB || (kind === TOOL_CALL_JOB && attempts > 0 && read === 0)),
   );
   if (dead.length > MAX_RECORDED) {
     logFailure('gateway.stop', 'interrupted_calls_not_recorded', new Error(`${dead.length - MAX_RECORDED} left out`));
@@ -85,7 +93,7 @@ export async function stopAgents(ctx: GatewayContext, principal: Principal): Pro
   await Promise.allSettled(
     dead.slice(0, MAX_RECORDED).map(async ({ id, owner: of }) => {
       const found = await findOwnedJob(ctx.db, of, id, now);
-      if (found.found) await gatewayJobRunner(ctx).recordInterrupted(found.job);
+      if (found.found) await gatewayJobRunner(ctx).recordCancelled(found.job);
     }),
   );
   const swarmRuns = batchChanges(results[2]);

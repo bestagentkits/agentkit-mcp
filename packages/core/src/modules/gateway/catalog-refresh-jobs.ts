@@ -9,16 +9,17 @@ import {
   type CreateJobResult,
   createJob,
   findJobForPrincipal,
+  hasCallResult,
   isCallJob,
   type Job,
   type JobOrigin,
   type JobPrincipal,
-  TOOL_CALL_JOB,
 } from '../../tasks/job-store.js';
 import { clientDeclaresTasks, createTaskResult, runInBackground, type TaskAccess } from '../../tasks/mcp-tasks.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { approvedCallKind, openCallResult, resumeCall, toolCallKind } from './background-calls.js';
+import { workflowRunKind } from './background-runs.js';
 import type { GatewayContext } from './context.js';
 import { diagnosticsExportKind } from './diagnostics-export.js';
 import { lostResult } from './held-call.js';
@@ -276,6 +277,7 @@ export function gatewayJobRunner(gateway: GatewayContext): JobRunner {
         diagnosticsExportKind(gateway),
         toolCallKind(gateway),
         approvedCallKind(gateway),
+        workflowRunKind(gateway),
         ...(gateway.config.swarmEnabled ? [swarmRunKind] : []),
       ],
       now: gateway.now,
@@ -377,7 +379,7 @@ export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGrac
         isCallJob(job.kind) ? resumeCall(gateway, job.id) : runInBackground(authInfo, () => runner.execute(job.id)),
       );
       // A call's answer is kept sealed; its caller gets it as the call would have answered.
-      if (polled.status !== 'completed' || polled.kind !== TOOL_CALL_JOB) return polled;
+      if (polled.status !== 'completed' || !hasCallResult(polled.kind)) return polled;
       const { result } = (await openCallResult(gateway, polled)) ?? { result: lostResult() };
       return { ...polled, result: result as unknown as Record<string, unknown> };
     },

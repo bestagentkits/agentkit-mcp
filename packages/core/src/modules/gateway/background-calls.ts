@@ -20,10 +20,12 @@ import {
   createJob,
   findJobForPrincipal,
   findRunningCall,
+  hasCallResult,
   isTerminal,
   type Job,
   newJobId,
   TOOL_CALL_JOB,
+  WORKFLOW_RUN_JOB,
   withdrawJob,
 } from '../../tasks/job-store.js';
 import { clientDeclaresTasks, createTaskResult, runDetached } from '../../tasks/mcp-tasks.js';
@@ -54,23 +56,38 @@ const ASKED_WAIT_MS = 2_000;
 /** The wait after asking a running call to stop. */
 const CANCEL_WAIT_MS = 5_000;
 /** How long a result waits to be collected, from the start of its call. */
-const CALL_TTL_MS = DAY_MS;
+export const CALL_TTL_MS = DAY_MS;
 /** Suggested wait between looks at a running call. */
-const POLL_INTERVAL_MS = 5_000;
+export const POLL_INTERVAL_MS = 5_000;
 /** How long a tool counts as slow after a slow call. */
 const SLOW_FOR_MS = 30 * DAY_MS;
 
 const PURPOSE = 'gateway.background_call';
 const BINDING = 'background-call';
 
+/** Who a job acts for: everything a later check needs of the principal, and no token. */
+export type Requester = Pick<Principal, 'clientId' | 'kind' | 'grantId' | 'actors' | 'serviceOwner' | 'agentAccess'>;
+
+export const requesterFields = (principal: Principal): Requester => ({
+  clientId: principal.clientId,
+  kind: principal.kind,
+  ...(principal.grantId === undefined ? {} : { grantId: principal.grantId }),
+  ...(principal.actors === undefined ? {} : { actors: principal.actors }),
+  ...(principal.serviceOwner === undefined ? {} : { serviceOwner: principal.serviceOwner }),
+  ...(principal.agentAccess === undefined ? {} : { agentAccess: principal.agentAccess }),
+});
+
 /** The call as its job keeps it, sealed: who made it, with what, and the ids its records carry. */
 interface SealedCall {
   v: 1;
   input: InvokeInput;
-  requester: Pick<Principal, 'clientId' | 'kind' | 'grantId' | 'actors' | 'serviceOwner' | 'agentAccess'>;
+  requester: Requester;
   invocationId: string;
   alias?: string;
 }
+
+/** Whether an attempt ended only to go on in another one. */
+export const goesOn = (job: Job | undefined): boolean => job?.status === 'working';
 
 /** The background of a process that outlives its requests: Node, or the Durable Object of a call. */
 export function inProcessBackground(
@@ -78,7 +95,10 @@ export function inProcessBackground(
   keep: ((work: Promise<unknown>) => void) | undefined,
 ): CallBackground {
   return {
-    start: async (jobId) => runDetached(() => runner().execute(jobId), keep),
+    start: async (jobId) =>
+      runDetached(async () => {
+        while (goesOn(await runner().execute(jobId)));
+      }, keep),
     watch: watchAttempt,
     cancel: async (jobId) => {
       abortAttempts([jobId]);
@@ -133,14 +153,7 @@ export async function callInBackground(
   const sealed: SealedCall = {
     v: 1,
     input: made,
-    requester: {
-      clientId: principal.clientId,
-      kind: principal.kind,
-      ...(principal.grantId === undefined ? {} : { grantId: principal.grantId }),
-      ...(principal.actors === undefined ? {} : { actors: principal.actors }),
-      ...(principal.serviceOwner === undefined ? {} : { serviceOwner: principal.serviceOwner }),
-      ...(principal.agentAccess === undefined ? {} : { agentAccess: principal.agentAccess }),
-    },
+    requester: requesterFields(principal),
     invocationId: call.invocationId,
     ...(call.alias === undefined ? {} : { alias: call.alias }),
   };
@@ -214,8 +227,20 @@ export async function runningCall(
   return job ? comeBack(ctx, principal, job, request) : null;
 }
 
+/** What is known of a run that left no answer: it was cancelled, or its runtime could not go on. */
+function lostRun(job: Job): CallToolResult {
+  if (job.attempts === 0) return toolError('cancelled', 'The run was cancelled before it started');
+  const cancelled = job.status === 'cancelled';
+  return toolError(
+    cancelled ? 'cancelled' : 'outcome_unknown',
+    `The run ${cancelled ? 'was cancelled' : 'stopped without an answer'}; the step it was at may have taken effect`,
+    'Check what its steps changed before you start it again.',
+    { outcome: 'unknown', retryable: false },
+  );
+}
+
 /** What there is for a caller that came back for its call, once a call whose runtime stopped goes on. */
-async function comeBack(
+export async function comeBack(
   ctx: GatewayContext,
   principal: Principal,
   job: Job,
@@ -228,7 +253,7 @@ async function comeBack(
 }
 
 /** Wait for the call to end, passing its progress on to the caller, and answer with what there is. */
-async function awaitCall(
+export async function awaitCall(
   ctx: GatewayContext,
   principal: Principal,
   job: Job,
@@ -287,6 +312,8 @@ async function answerOf(ctx: GatewayContext, job: Job, request?: ServerContext):
     const kept = await openCallResult(ctx, job);
     return kept ?? own(lostResult());
   }
+  const run = job.kind === WORKFLOW_RUN_JOB;
+  if (run && (job.status === 'failed' || job.status === 'cancelled')) return own(lostRun(job));
   const read = job.params.read === true;
   if (job.status === 'failed') {
     if (!read) return own(lostResult());
@@ -318,12 +345,12 @@ async function answerOf(ctx: GatewayContext, job: Job, request?: ServerContext):
     jsonResult({
       status: 'running',
       callId: job.id,
-      tool: job.params.tool,
+      ...(run ? { workflow: job.params.workflow, runId: job.params.runId } : { tool: job.params.tool }),
       startedAt: new Date(job.createdAt).toISOString(),
       state: job.statusMessage,
       retryAfterSeconds: POLL_INTERVAL_MS / 1000,
       message:
-        'The call goes on without you. Do not make it again: get its result with mcp_get_call_result and this ' +
+        `The ${run ? 'run' : 'call'} goes on without you. Do not ${run ? 'start' : 'make'} it again: get its result with mcp_get_call_result and this ` +
         'callId, now or within 24 hours, even after a disconnect.',
     }),
   );
@@ -527,7 +554,7 @@ export function registerCallResultTool(
     {
       title: 'Get the result of a long call',
       description:
-        'Get the result of a call that answered {status:"running", callId}. Waits up to 20 seconds; if the call ' +
+        'Get the result of a call or run that answered {status:"running", callId}. Waits up to 20 seconds; if the call ' +
         'still runs it says so, and you ask again. cancel stops it.',
       inputSchema: z
         .object({
@@ -541,15 +568,16 @@ export function registerCallResultTool(
       guarded(async () => {
         const ctx = await load();
         const found = await findJobForPrincipal(ctx.db, jobPrincipal(principal), callId, ctx.now());
-        if (!found.found || found.job.kind !== TOOL_CALL_JOB) return NO_SUCH_CALL();
-        if (!(await toolCallKind(ctx).visible(found.job))) return NO_SUCH_CALL();
+        if (!found.found || !hasCallResult(found.job.kind)) return NO_SUCH_CALL();
         const { job } = found;
+        const runner = gatewayJobRunner(ctx);
+        if (!(await runner.kinds.get(job.kind)?.visible(job))) return NO_SUCH_CALL();
         if (cancel && !isTerminal(job.status)) {
-          const left = await gatewayJobRunner(ctx).cancel(job.id);
+          const left = await runner.cancel(job.id);
           await ctx.audit.record(principal, {
             action: 'gateway.job.cancel',
             outcome: 'success',
-            target: `${job.target}/${job.params.tool}`,
+            target: job.kind === WORKFLOW_RUN_JOB ? String(job.target) : `${job.target}/${job.params.tool}`,
           });
           if (left && isTerminal(left.status)) return (await answerOf(ctx, left)).result;
           return (await awaitCall(ctx, principal, left ?? job, request, CANCEL_WAIT_MS)).result;

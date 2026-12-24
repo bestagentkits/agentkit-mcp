@@ -71,6 +71,17 @@ export class JobDeferred extends Error {
   }
 }
 
+/**
+ * Thrown by a long kind that stored how far it got and wants a fresh attempt: the job stays `working`,
+ * and whoever runs it starts it again at once.
+ */
+export class JobPaused extends Error {
+  constructor() {
+    super('The task goes on in another attempt');
+    this.name = 'JobPaused';
+  }
+}
+
 /** One kind of long operation. */
 export interface JobKind {
   readonly kind: string;
@@ -105,6 +116,8 @@ export interface JobKind {
   run(job: Job, signal: AbortSignal, context: JobAttemptContext): Promise<Record<string, unknown>>;
   /** Records what is known of an attempt that was interrupted and is not repeated. Best effort. */
   interrupted?(job: Job): Promise<void>;
+  /** Ends what the job stands for when it was cancelled while no attempt ran. Best effort. */
+  cancelled?(job: Job): Promise<void>;
 }
 
 export interface JobRunner {
@@ -123,8 +136,8 @@ export interface JobRunner {
    * skipped, left for a poll's unbounded attempt.
    */
   recover(limit: number, options?: { bounded?: boolean }): Promise<{ recovered: number; deferred: number }>;
-  /** Record a job that was cancelled after its runner had stopped, when its attempt may have applied a change. */
-  recordInterrupted(job: Job): Promise<void>;
+  /** Record a job that was cancelled while no attempt ran, when its kind has something to say about it. */
+  recordCancelled(job: Job): Promise<void>;
   /** Expire, settle and purge (see {@link maintainJobs}). */
   maintain(options?: { limit?: number; purgeLimit?: number }): Promise<JobMaintenanceResult>;
 }
@@ -147,6 +160,8 @@ export const JOB_PAID_PURGE_LIMIT = 2_000;
 interface Attempted {
   job: Job | undefined;
   deferred: boolean;
+  /** It goes on at once in another attempt, so whoever watches it goes on watching. */
+  paused?: true;
 }
 
 /** Attempts in flight in this runtime, so a local cancellation aborts at once. */
@@ -286,6 +301,16 @@ export function createJobRunner(options: {
     });
   }
 
+  async function recordCancelled(job: Job): Promise<void> {
+    if (job.attempts > 0) await recordInterrupted(job);
+    await kinds
+      .get(job.kind)
+      ?.cancelled?.(job)
+      .catch((error: unknown) => {
+        console.error('cancelled job not recorded', error instanceof Error ? error.name : 'unknown');
+      });
+  }
+
   async function attempt(job: Job, leaseId: string, bounded: boolean): Promise<Attempted> {
     const done = async (settlement: JobSettlement): Promise<Attempted> => ({
       job: await settle(job, leaseId, settlement),
@@ -389,6 +414,9 @@ export function createJobRunner(options: {
       }
       // Another runner took the job over and settles it.
       if (reason instanceof Abort && reason.reason === 'lost') return { job: undefined, deferred: false };
+      if (error instanceof JobPaused) {
+        return { job: await releaseJob(db, job.id, leaseId, 'Running', now()), deferred: true, paused: true };
+      }
       if (error instanceof JobDeferred && bounded) {
         const released = await releaseJob(
           db,
@@ -418,10 +446,12 @@ export function createJobRunner(options: {
     const claimed = await claimJob(db, jobId, { id: leaseId, until: at + JOB_LEASE_MS }, at, takeover);
     if (!claimed) return undefined;
     ended.delete(jobId);
+    let attempted: Attempted | undefined;
     try {
-      return await attempt(claimed, leaseId, bounded);
+      attempted = await attempt(claimed, leaseId, bounded);
+      return attempted;
     } finally {
-      noteEnded(jobId);
+      if (!attempted?.paused) noteEnded(jobId);
     }
   }
 
@@ -430,7 +460,7 @@ export function createJobRunner(options: {
     if (attempted) return attempted.job;
     // Nothing to claim: it ended, runs elsewhere, or its runner stopped while it was being cancelled.
     const cancelled = await endCancelledJob(db, jobId, now(), attemptOptions.takeover);
-    if (cancelled) await recordInterrupted(cancelled);
+    if (cancelled) await recordCancelled(cancelled);
     return cancelled;
   }
 
@@ -441,8 +471,8 @@ export function createJobRunner(options: {
       const job = await requestCancel(db, jobId, now());
       // An attempt of this runtime that only lost its lease still ends by itself and records how.
       const here = abortAttempts([jobId]).has(jobId);
-      // Cancelled at once although an attempt began: its runner is gone.
-      if (!here && job?.status === 'cancelled' && job.attempts > 0) await recordInterrupted(job);
+      // Cancelled at once: it never began, waits for its next attempt, or its runner is gone.
+      if (!here && job?.status === 'cancelled') await recordCancelled(job);
       if (job && job.status === 'working') {
         await options.abortElsewhere?.(job).catch((error: unknown) => {
           console.error('running job not told of its cancellation', error instanceof Error ? error.name : 'unknown');
@@ -466,7 +496,7 @@ export function createJobRunner(options: {
       }
       return { recovered, deferred };
     },
-    recordInterrupted,
+    recordCancelled,
     maintain(maintenance = {}) {
       return maintainJobs(db, now(), {
         purgeGraceMs: JOB_PURGE_GRACE_MS,

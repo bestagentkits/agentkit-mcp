@@ -2648,6 +2648,17 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'call_keys', column: 'invocation_id', definition: 'TEXT' },
     ],
   },
+  {
+    id: '0075_background_runs',
+    // Workflow runs that go on without their request (ADR 0065): the entry a run goes on from (its sealed
+    // state is `resume_state`), the attempt that holds it, and when it ends at the latest. Additive.
+    statements: [],
+    columns: [
+      { table: 'gateway_workflow_runs', column: 'next_entry', definition: 'INTEGER' },
+      { table: 'gateway_workflow_runs', column: 'attempt', definition: 'INTEGER' },
+      { table: 'gateway_workflow_runs', column: 'deadline_at', definition: 'INTEGER' },
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
