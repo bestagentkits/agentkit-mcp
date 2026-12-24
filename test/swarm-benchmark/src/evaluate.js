@@ -101,8 +101,8 @@ export function frozenBatch(id) {
   }
 }
 
-/** @param {Plan} plan @param {(id: string) => FrozenBatch} lookup */
-function checkPlan(plan, lookup) {
+/** Refuses a plan that no series can pass or that costs too much. @param {Plan} plan @param {(id: string) => FrozenBatch} lookup */
+export function checkPlan(plan, lookup) {
   const limits = LIMITS[plan.gate];
   must(plan.batches.length === limits.batches, `${plan.gate} needs exactly ${limits.batches} batches.`);
   must(new Set(plan.batches.map(({ id }) => id)).size === limits.batches, 'A repeated batch does not count.');

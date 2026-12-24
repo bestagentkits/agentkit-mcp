@@ -59,7 +59,8 @@ nothing and has to end with ten accepted patches. Run the other commands from `t
 
 1. **Plan.** Write `plan.json` and commit it where its date can be proven, before anything runs. It names
    the batches, their hashes, the id of every run, the shared configuration and which arm goes first. The
-   arms take turns at going first. The runner refuses a plan whose runtime commit is not the code it runs.
+   arms take turns at going first. Before it spends anything, the runner refuses a plan that `evaluate` would
+   refuse, and one whose runtime commit is not the code it runs.
 2. **Run.** Start both arms of a batch one after the other, and finish one batch before the next one
    starts: runs at the same time would compete for the provider's quota.
 
@@ -69,13 +70,16 @@ nothing and has to end with ten accepted patches. Run the other commands from `t
 
    The runner reads the key of the model from `OPENCODE_API_KEY` and keeps it out of everything it writes.
    The hidden checks are public in this repository, so the agents get no web tools, no packages and no
-   other repository. Do not help either arm. If you must, record it as an intervention. A machine that is
-   taken away before the deadline needs `BENCHMARK_MACHINE_MINUTES`: the runner then breaks the run off in
-   time to record it.
+   other repository. Do not help either arm. If you must, record it as an intervention.
+   `BENCHMARK_EVIDENCE` is the place where the evidence will be kept; it goes into the record. A machine
+   that is taken away before the deadline needs `BENCHMARK_MACHINE_MINUTES`, the minutes it has left when
+   the command starts: the runner then breaks the run off 45 minutes earlier to record it. A control that
+   used up its cap and is broken off like that is missing data.
 3. **Check.** The runner does this in the sandbox image without network:
    `node src/cli.js check batch-1 <task> <patch>` runs the submitted tests, the original tests and the
-   hidden checks. This runs code an agent wrote, so never do it directly on your machine. Let nothing else run there during a check: some
-   tests wait for a timeout, and a busy machine can turn a correct patch into a failure.
+   hidden checks. This runs code an agent wrote, so never do it directly on your machine. Let nothing else
+   run there during a check: some tests wait for a timeout, and a busy machine can turn a correct patch
+   into a failure.
 4. **Review.** An AI grades every delivery that passed the checks, with the questions of `rubric.txt` in the
    directory of the batch ([`batches`](../test/swarm-benchmark/batches)). `pnpm benchmark blind` writes one
    directory per batch with the repository, the issues and the patches of both arms in two groups. Chance

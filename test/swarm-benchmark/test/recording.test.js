@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { batchDir, readBatch, verifyBatch } from '../src/batch.js';
+import { batchDir, checkPatch, readBatch, verifyBatch } from '../src/batch.js';
 import { recordRun } from '../src/recording.js';
 import { ARMS, runSchema } from '../src/records.js';
+import { redactor } from '../src/redact.js';
 import { prepareReview, recordReview } from '../src/review.js';
 
 const START = Date.parse('2030-01-01T00:00:00Z');
@@ -32,7 +33,7 @@ const call = (attemptId, more) => ({
   kind: 'model',
   state: 'settled',
   actual: 1_000,
-  usage: { resolvedModel: 'synthetic-model' },
+  usage: { resolvedModel: null },
   ...more,
 });
 
@@ -126,9 +127,26 @@ describe('record of a run', () => {
     expect(task.attempts[0]).toMatchObject({ sandboxMicros: 12_000, chargedMicros: 3 * 7_000 });
   });
 
-  it('names every model that answered', () => {
-    const { task } = only(input({ calls: [call('a1'), call('a1', { usage: { resolvedModel: 'other' } })] }));
-    expect(task.attempts[0]?.servedModel).toBe('synthetic-model and other');
+  it('names every model that answered, the planned one when the runtime saw no other', () => {
+    const other = call('a1', { usage: { resolvedModel: 'other' } });
+    const servedBy = (/** @type {Input['calls']} */ calls) => only(input({ calls })).task.attempts[0]?.servedModel;
+    expect(servedBy([call('a1')])).toBe('synthetic-model');
+    expect(servedBy([call('a1'), other])).toBe('synthetic-model and other');
+    expect(servedBy([call('a1', { state: 'unknown' })])).toBeNull();
+  });
+
+  it('starts when the run was asked for, so its deadline is not reached early', () => {
+    const { snapshot } = input();
+    const assignments = [{ id: 'one', state: 'cancelled', reason: null }];
+    const { run, task } = only(
+      input({
+        snapshot: { ...snapshot, createdAt: START + 300, assignments },
+        events: [state(480, 'one', 'cancelled')],
+        deliveries: new Map(),
+      }),
+    );
+    expect(run).toMatchObject({ startedAt: at(0), configuration: { deadlineMinutes: 480 } });
+    expect(task).toMatchObject({ outcome: 'timed_out', finishedAt: at(480) });
   });
 
   it('counts a lost attempt, not one that a pause replaced, and keeps the pause', () => {
@@ -196,6 +214,35 @@ describe('record of a run', () => {
     const { task } = only(input({ events, snapshot: { ...snapshot, assignments }, deliveries: new Map() }));
     expect(task).toMatchObject({ outcome: null, finishedAt: null, attempts: [{ outcome: 'failed', endedAt: at(5) }] });
   });
+});
+
+it('takes a secret out of a text, also when it was cut short', () => {
+  const secret = 'synthetic-secret-0123456789-abcdefghij';
+  const redact = redactor([secret, 'another-value-9876543210-zyx']);
+  expect(redact(`a ${secret} b "${secret.slice(0, 20)}..." c another-value-9876543210-zyx`)).toBe(
+    'a [redacted] b "[redacted]..." c [redacted]',
+  );
+  expect(redact('synthetic-s is only a word')).toBe('synthetic-s is only a word');
+  expect(() => redactor(['short'])).toThrow('too short');
+});
+
+it('answers for a patch that swaps files and directories', async () => {
+  const add = (/** @type {string} */ path) =>
+    `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+x\n`;
+  const dir = batchDir('batch-1');
+  const files = readdirSync(join(dir, 'fixture/scripts'));
+  const remove = (/** @type {string} */ path) => {
+    const lines = readFileSync(join(dir, 'fixture', path), 'utf8')
+      .trimEnd()
+      .split('\n');
+    const text = lines.map((line) => `-${line}\n`).join('');
+    const header = `diff --git a/${path} b/${path}\ndeleted file mode 100644\n--- a/${path}\n+++ /dev/null\n`;
+    return `${header}@@ -1${lines.length > 1 ? `,${lines.length}` : ''} +0,0 @@\n${text}`;
+  };
+  const patch = `${files.map((file) => remove(`scripts/${file}`)).join('')}${remove('test/csv.test.js')}${add('scripts')}${add('test/csv.test.js/inner.txt')}`;
+  const result = await checkPatch(dir, ['csv-titles'], patch);
+  expect(result).toMatchObject({ ok: false, applies: true, originalTests: true });
+  expect(result.changedChecks).toEqual(expect.arrayContaining(['test/csv.test.js', `scripts/${files[0]}`]));
 });
 
 describe('blind review', () => {

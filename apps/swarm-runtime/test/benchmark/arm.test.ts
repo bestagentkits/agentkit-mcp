@@ -4,7 +4,7 @@
  */
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,9 +23,10 @@ import {
 } from '@agentkit-mcp/swarm';
 import { expect, test } from 'vitest';
 import { agentInput, batchDir, exportInput, verifyBatch } from '../../../../test/swarm-benchmark/src/batch.js';
-import { CAP_MICROS, LIMITS } from '../../../../test/swarm-benchmark/src/evaluate.js';
-import { type Delivery, recordRun } from '../../../../test/swarm-benchmark/src/recording.js';
-import { planSchema, runSchema } from '../../../../test/swarm-benchmark/src/records.js';
+import { CAP_MICROS, checkPlan, frozenBatch, LIMITS } from '../../../../test/swarm-benchmark/src/evaluate.js';
+import { type Call, type Delivery, recordRun, TERMINAL } from '../../../../test/swarm-benchmark/src/recording.js';
+import { type Plan, planSchema, runSchema } from '../../../../test/swarm-benchmark/src/records.js';
+import { redactor } from '../../../../test/swarm-benchmark/src/redact.js';
 import { docker, searchContainer, startStack } from '../../../swarm-sandbox/test/docker/stack.js';
 import { startScriptedModel } from './scripted-model.js';
 
@@ -34,32 +35,40 @@ const MINUTE = 60_000;
 const REPOSITORY = 'benchmark/fixture';
 /** The one whose key it is. Only a name inside this run: it is compared with itself. */
 const OWNER = 'benchmark';
+/** What the runtime stored about a run at one moment. */
+interface State {
+  run: RunSnapshot;
+  events: SwarmEvent[];
+  calls: Call[];
+}
 const CAPABILITIES = ['sandbox.exec', 'repo.read'] as const;
 
-const { BENCHMARK_PLAN, BENCHMARK_EVIDENCE = 'rehearsal', OPENCODE_API_KEY } = process.env;
-const batch = process.env.BENCHMARK_BATCH ?? 'batch-1';
-const arm = process.env.BENCHMARK_ARM === 'control' ? 'control' : 'swarm';
+/** What the runner needs at the end to stop the agents, settle the costs, check the patches and write the record. */
+const RESERVE_MS = 45 * MINUTE;
+
+const { BENCHMARK_PLAN, BENCHMARK_EVIDENCE, BENCHMARK_MACHINE_MINUTES, OPENCODE_API_KEY } = process.env;
+const { BENCHMARK_BATCH: batch = 'batch-1', BENCHMARK_ARM: arm = 'swarm' } = process.env;
 const out = resolve(ROOT, process.env.BENCHMARK_OUT ?? mkdtempSync(join(tmpdir(), 'swarm-benchmark-out-')));
 /** A hosted machine is taken away after some hours. The run has to end and be recorded before that. */
-const machineMs = Number(process.env.BENCHMARK_MACHINE_MINUTES ?? 480) * MINUTE;
+const machineMs = BENCHMARK_MACHINE_MINUTES ? Number(BENCHMARK_MACHINE_MINUTES) * MINUTE : Number.POSITIVE_INFINITY;
+const breakOffAt = Date.now() + machineMs - RESERVE_MS;
 
 test(`${batch}, ${arm} arm`, async () => {
+  if (arm !== 'swarm' && arm !== 'control') throw new Error('BENCHMARK_ARM is swarm or control');
+  if (!(machineMs > RESERVE_MS)) throw new Error(`BENCHMARK_MACHINE_MINUTES must be above ${RESERVE_MS / MINUTE}`);
   const dir = batchDir(batch);
   const sha256 = verifyBatch(dir);
-  const plan = BENCHMARK_PLAN
-    ? planSchema.parse(JSON.parse(readFileSync(resolve(ROOT, BENCHMARK_PLAN), 'utf8')))
-    : rehearsalPlan(sha256);
+  const plan = BENCHMARK_PLAN ? readPlan(BENCHMARK_PLAN) : rehearsalPlan(sha256);
   const planned = plan.batches.find(({ id }) => id === batch);
   if (planned?.sha256 !== sha256) throw new Error('The plan does not name this batch as it is');
   const { configuration, maxConcurrent, deadlineMinutes, capMicros } = plan;
-  if (BENCHMARK_PLAN) expect(configuration).toEqual(currentConfiguration(configuration.runtimeCommit));
-  const apiKey = BENCHMARK_PLAN ? OPENCODE_API_KEY : ['synthetic', 'provider', 'key'].join('-');
+  const apiKey = BENCHMARK_PLAN ? OPENCODE_API_KEY : ['synthetic', 'provider', 'key', randomUUID()].join('-');
   if (!apiKey) throw new Error('OPENCODE_API_KEY is not set');
+  if (BENCHMARK_PLAN && !BENCHMARK_EVIDENCE) throw new Error('BENCHMARK_EVIDENCE says where the evidence will be kept');
 
   const evidence = join(out, 'evidence', `${batch}-${arm}`);
+  if (existsSync(evidence)) throw new Error(`${evidence} exists already, and a planned run is never repeated`);
   const work = mkdtempSync(join(tmpdir(), 'swarm-benchmark-'));
-  mkdirSync(evidence, { recursive: true });
-  mkdirSync(join(out, 'records'), { recursive: true });
   const { commit } = await exportInput(dir, join(work, 'export'));
   const bare = join(work, 'fixture.git');
   execFileSync('git', ['clone', '-q', '--bare', join(work, 'export/repository'), bare]);
@@ -69,7 +78,9 @@ test(`${batch}, ${arm} arm`, async () => {
 
   const key = randomBytes(48).toString('base64');
   const secrets = [apiKey, key];
-  const redact = (text: string) => secrets.reduce((all, secret) => all.replaceAll(secret, '[redacted]'), text);
+  const redact = redactor(secrets);
+  // Before anything costs money: without the image no patch can be checked.
+  const image = docker('build', '-q', fileURLToPath(new URL('../../../swarm-sandbox/', import.meta.url)));
   const classes = ['BenchmarkRun', 'BenchmarkAgent'];
   const stack = await startStack(
     {
@@ -79,31 +90,67 @@ test(`${batch}, ${arm} arm`, async () => {
         bindings: ['SWARM_RUN', 'SWARM_AGENT'].map((name, i) => ({ name, class_name: classes[i] })),
       },
       migrations: [{ tag: 'v1', new_sqlite_classes: classes }],
-      vars: {
-        SWARM_RUNTIME_KEY: key,
-        OPENCODE_API_KEY: apiKey,
-        SWARM_OPENCODE_OWNER: OWNER,
-        ...(model ? { MODEL_URL: model.url } : {}),
-      },
+      vars: { SWARM_OPENCODE_OWNER: OWNER, ...(model ? { MODEL_URL: model.url } : {}) },
+      secrets: { SWARM_RUNTIME_KEY: key, OPENCODE_API_KEY: apiKey },
     },
     undefined,
     { name: REPOSITORY, directory: bare, allows: () => true },
   ).catch((error) => {
-    // The log of `wrangler dev` shows variables, so it is never printed as it is.
     throw new Error(redact(String(error)));
   });
 
+  mkdirSync(evidence, { recursive: true });
+  mkdirSync(join(out, 'records'), { recursive: true });
   const client = createRuntimeClient({ url: stack.url, key, fetch });
   const principal = { owner: OWNER, clientId: 'benchmark', grantId: null };
   const access: RunAccess = { as: 'client', principal };
   const runId = planned.runIds[arm];
   const events: SwarmEvent[] = [];
-  const eventsAfter = async () => {
-    const page = await client.events(access, runId, { after: events.at(-1)?.seq ?? 0, limit: 200 });
-    if (page.ok) events.push(...page.events);
-    return page.ok ? page.events : [];
+  let answeredAt = Date.now();
+  const save = (name: string, value: unknown) =>
+    writeFileSync(
+      join(evidence, name),
+      redact(`${typeof value === 'string' ? value : JSON.stringify(value, null, 1)}\n`),
+    );
+  /** The run, its events and its ledger at one moment, or null when it changed meanwhile or gave no answer. */
+  const readState = async (): Promise<State | null> => {
+    const before = await client.inspect(access, runId);
+    if (!before.ok) return null;
+    answeredAt = Date.now();
+    const { lastSeq, revision } = before.run;
+    while ((events.at(-1)?.seq ?? 0) < lastSeq) {
+      const page = await client.events(access, runId, { after: events.at(-1)?.seq ?? 0, limit: 200 });
+      if (!page.ok || page.events.length === 0) return null;
+      events.push(...page.events);
+      for (const event of page.events) if (event.type !== 'activity') console.log(redact(line(event)));
+    }
+    const calls = await fetch(`${stack.url}/calls/${runId}`, { signal: AbortSignal.timeout(30_000) })
+      .then((response) => response.json() as Promise<Call[]>)
+      .catch(() => null);
+    const after = await client.inspect(access, runId);
+    const isSame = after.ok && after.run.revision === revision && after.run.lastSeq === lastSeq;
+    return calls && isSame ? { run: after.run, events: [...events], calls } : null;
   };
-  let isolationFailure = 0;
+  let [isolationFailure, lostCheckpoint] = [0, 0];
+  const saved = new Set<string>();
+  const unsaved = ({ assignments }: RunSnapshot) =>
+    assignments.filter(
+      ({ id, state, checkpoint }) => TERMINAL.includes(state) && checkpoint?.patch?.bytes && !saved.has(id),
+    );
+  /** Keeps the patch of every task that ended, so nothing that happens later can lose it. */
+  const savePatches = async (run: RunSnapshot) => {
+    for (const { id, summary, checkpoint } of unsaved(run)) {
+      const patch = checkpoint?.patch;
+      const file = patch && (await client.files?.readFile(access, runId, patch.id));
+      if (!file || (!file.ok && file.error.code !== 'not_found')) continue;
+      saved.add(id);
+      save(`${id}.txt`, summary ?? '');
+      const content = file.ok ? Buffer.from(file.content) : null;
+      if (!content || createHash('sha256').update(content).digest('hex') !== patch.sha256) lostCheckpoint += 1;
+      else if (redact(content.toString('latin1')) !== content.toString('latin1')) isolationFailure += 1;
+      else writeFileSync(join(evidence, `${id}.patch`), content);
+    }
+  };
   try {
     const createdAt = Date.now();
     const deadlineAt = createdAt + deadlineMinutes * MINUTE;
@@ -144,60 +191,54 @@ test(`${batch}, ${arm} arm`, async () => {
       deadlineAt,
       expiresAt: deadlineAt + 24 * 60 * MINUTE,
     };
-    let { run } = must(await client.submit(request));
-    let [looked, cancelled] = [0, false];
+    let state: State = { run: must(await client.submit(request)).run, events: [], calls: [] };
+    let [lookedAt, cancelled] = [0, false];
+    const commandId = randomUUID();
     // After the end, the time of the last workspaces still has to be settled.
-    const isOpen = ({ state, spend, updatedAt }: RunSnapshot) =>
-      !isTerminalRunState(state) || (spend.heldMicros > 0 && Date.now() < updatedAt + 5 * MINUTE);
-    while (isOpen(run)) {
+    const isOpen = (run: RunSnapshot) =>
+      !isTerminalRunState(run.state) ||
+      ((run.spend.heldMicros > 0 || unsaved(run).length > 0) && Date.now() < run.updatedAt + 5 * MINUTE);
+    while (isOpen(state.run)) {
       await new Promise((done) => setTimeout(done, model ? 1_000 : 5_000));
-      const read = await client.inspect(access, runId);
-      if (read.ok) run = read.run;
-      for (const event of await eventsAfter()) {
-        if (event.type !== 'activity') console.log(redact(line(event, createdAt)));
+      const read = await readState();
+      if (read) {
+        state = read;
+        await savePatches(read.run);
       }
-      if (Date.now() > looked + MINUTE) {
-        looked = Date.now();
-        // A container can end while it is searched; the runner must not fail with it.
-        for (const container of stack.workspaces()) {
-          if (searchContainer(container, secrets.join('\n'))) isolationFailure += 1;
+      if (Date.now() > lookedAt + MINUTE) {
+        lookedAt = Date.now();
+        for (const [name, value] of Object.entries({ snapshot: state.run, events, calls: state.calls })) {
+          save(`${name}.json`, value);
         }
-        const { actualMicros, heldMicros, unknownMicros } = run.spend;
+        try {
+          for (const container of stack.workspaces()) {
+            if (searchContainer(container, secrets.join('\n'))) isolationFailure += 1;
+          }
+        } catch (error) {
+          console.log(redact(`The containers were not searched this time: ${error}`));
+        }
+        const { actualMicros, heldMicros, unknownMicros } = state.run.spend;
         console.log(`${minutes(createdAt)} spent ${actualMicros}, held ${heldMicros}, unknown ${unknownMicros}`);
       }
-      if (!cancelled && Date.now() > createdAt + machineMs) {
-        cancelled = true;
+      if (!cancelled && Date.now() > breakOffAt) {
         console.log('This machine is about to be taken away, so the run is broken off');
-        await client.command(access, runId, { commandId: randomUUID(), kind: 'cancel' });
+        cancelled = (await client.command(access, runId, { commandId, kind: 'cancel' })).ok;
+      }
+      // What was read last is recorded: tasks without an end get no outcome.
+      if (Date.now() > Math.min(answeredAt, breakOffAt, deadlineAt) + 10 * MINUTE) {
+        console.log('The runtime does not answer or does not end the run');
+        break;
       }
     }
-    while ((await eventsAfter()).length > 0);
-    const calls = await (await fetch(`${stack.url}/calls/${runId}`)).json();
-    const save = (name: string, value: unknown) =>
-      writeFileSync(
-        join(evidence, name),
-        redact(`${typeof value === 'string' ? value : JSON.stringify(value, null, 1)}\n`),
-      );
+    const { run, calls } = state;
     save('snapshot.json', run);
-    save('events.json', events);
+    save('events.json', state.events);
     save('calls.json', calls);
-
-    const image = docker('build', '-q', fileURLToPath(new URL('../../../swarm-sandbox/', import.meta.url)));
     const deliveries = new Map<string, Delivery>();
-    let lostCheckpoint = 0;
-    for (const { id, state, summary, checkpoint } of run.assignments) {
-      save(`${id}.txt`, summary ?? '');
-      if (!checkpoint?.patch) continue;
-      const file = await client.files?.readFile(access, runId, checkpoint.patch.id);
-      const patch = file?.ok ? Buffer.from(file.content) : null;
-      if (!patch || createHash('sha256').update(patch).digest('hex') !== checkpoint.patch.sha256) {
-        lostCheckpoint += 1;
-        continue;
-      }
-      writeFileSync(join(evidence, `${id}.patch`), patch);
-      if (state === 'succeeded' && patch.length > 0) {
-        deliveries.set(id, { checks: await check(image, evidence, id), sha256: checkpoint.patch.sha256 });
-      }
+    for (const { id, state, checkpoint } of run.assignments) {
+      if (state !== 'succeeded' || !checkpoint?.patch?.bytes) continue;
+      const checks = existsSync(join(evidence, `${id}.patch`)) ? await check(image, evidence, id) : null;
+      deliveries.set(id, { checks, sha256: checkpoint.patch.sha256 });
     }
     const isAsked = (url: string) => url.startsWith(`https://github.com/${REPOSITORY}.git/`);
     const record = recordRun({
@@ -205,10 +246,10 @@ test(`${batch}, ${arm} arm`, async () => {
       sha256,
       arm,
       runId,
-      evidence: [BENCHMARK_EVIDENCE],
+      evidence: [BENCHMARK_EVIDENCE ?? 'rehearsal'],
       configuration: { ...configuration, maxConcurrent: maxConcurrent[arm] },
       snapshot: run,
-      events,
+      events: state.events,
       calls,
       deliveries,
       slice: { micros: workspaceSliceMicros(configuration.priceVersion) ?? 0, ms: WORKSPACE_SLICE_MS },
@@ -218,8 +259,8 @@ test(`${batch}, ${arm} arm`, async () => {
         lostCheckpoint,
       },
     });
+    writeFileSync(join(out, 'records', `${batch}-${arm}.json`), redact(`${JSON.stringify(record, null, 2)}\n`));
     const { tasks, ledger, incidents } = runSchema.parse(record);
-    writeFileSync(join(out, 'records', `${batch}-${arm}.json`), `${JSON.stringify(record, null, 2)}\n`);
     for (const { id, outcome, reason, checks } of tasks) {
       const why = reason ? `, ${redact(reason)}` : '';
       console.log(`${id}: ${outcome ?? 'no outcome'}${why} ${checks ? JSON.stringify(checks) : ''}`);
@@ -251,16 +292,30 @@ function instructionsFor(number: number, issue: string): string {
   );
 }
 
-/** Runs the hidden checks in the workspace image, without network. */
+/** Runs the hidden checks in the workspace image, without network. null: they gave no answer. */
 async function check(image: string, evidence: string, id: string): Promise<Delivery['checks']> {
   const args = ['run', '--rm', '--network', 'none', '--user', 'node'];
   args.push('-v', `${join(ROOT, 'test/swarm-benchmark')}:/benchmark:ro`, '-v', `${evidence}:/evidence:ro`);
   args.push(image, 'node', '/benchmark/src/cli.js', 'check', batch, id, `/evidence/${id}.patch`);
   // A failed check ends with code 1 and still prints its answer.
-  const { stdout } = await promisify(execFile)('docker', args).catch((error: { stdout?: string }) => ({
-    stdout: error.stdout ?? '',
-  }));
-  return JSON.parse(stdout).checks;
+  const { stdout, stderr } = await promisify(execFile)('docker', args).catch(
+    (error: { stdout?: string; stderr?: string }) => ({ stdout: error.stdout ?? '', stderr: error.stderr ?? '' }),
+  );
+  try {
+    return JSON.parse(stdout).checks;
+  } catch {
+    console.log(`${id} was not checked: ${stderr.slice(-500)}`);
+    return null;
+  }
+}
+
+/** The plan of a series, refused before it costs anything when its records would be refused later. */
+function readPlan(path: string): Plan {
+  const plan = planSchema.parse(JSON.parse(readFileSync(resolve(ROOT, path), 'utf8')));
+  if (plan.synthetic || Date.parse(plan.createdAt) > Date.now()) throw new Error('This is not a plan for a real run');
+  checkPlan(plan, frozenBatch);
+  expect(plan.configuration).toEqual(currentConfiguration(plan.configuration.runtimeCommit));
+  return plan;
 }
 
 function currentConfiguration(runtimeCommit: string) {
@@ -283,7 +338,7 @@ function currentConfiguration(runtimeCommit: string) {
   };
 }
 
-function rehearsalPlan(sha256: string) {
+function rehearsalPlan(sha256: string): Omit<Plan, 'synthetic' | 'gate' | 'createdAt'> {
   const id = () => `swr_${randomUUID()}`;
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
   return {
@@ -291,7 +346,7 @@ function rehearsalPlan(sha256: string) {
     maxConcurrent: { swarm: 3, control: 1 },
     deadlineMinutes: LIMITS.G2.deadlineMinutes,
     capMicros: CAP_MICROS,
-    batches: [{ id: batch, sha256, runIds: { swarm: id(), control: id() } }],
+    batches: [{ id: batch, sha256, first: 'swarm', runIds: { swarm: id(), control: id() } }],
   };
 }
 
@@ -305,8 +360,8 @@ function solutionsOf(dir: string, issues: { id: string; title: string }[]) {
 function minutes(since: number): string {
   return `${((Date.now() - since) / MINUTE).toFixed(1)} min`;
 }
-function line({ type, assignmentId, data }: SwarmEvent, since: number): string {
-  return `${minutes(since)} ${type} ${assignmentId ?? ''} ${data.state ?? ''} ${data.reason ?? ''}`.trimEnd();
+function line({ at, type, assignmentId, data }: SwarmEvent): string {
+  return `${new Date(at).toISOString().slice(11, 19)} ${type} ${assignmentId ?? ''} ${data.state ?? ''} ${data.reason ?? ''}`.trimEnd();
 }
 
 function must<T>(result: Result<T>): T {

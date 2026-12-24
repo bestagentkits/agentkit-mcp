@@ -115,7 +115,7 @@ export const runSchema = z.strictObject({
   sha256,
   arm: z.enum(ARMS),
   runId: text,
-  /** When the run was created. Its deadline counts from here. */
+  /** When the run was asked for. Its deadline counts from here. */
   startedAt: time,
   endedAt: time,
   /** As observed during the run, not copied from the plan. */

@@ -10,22 +10,22 @@
  */
 /** @typedef {{ id: string, state: string, reason: { code: string, message: string } | null }} Assignment */
 /** @typedef {{ createdAt: number, deadlineAt: number, spend: { capMicros: number | null, actualMicros: number, heldMicros: number, unknownMicros: number }, assignments: Assignment[] }} Snapshot */
-/** @typedef {{ checks: NonNullable<TaskResult['checks']>, sha256: string }} Delivery What came of the patch of a task. */
+/** @typedef {{ checks: TaskResult['checks'], sha256: string }} Delivery The patch of a task. Its checks are null when they gave no answer. */
 
 /** The simulated price, as a multiple of the direct cost. */
 export const PRICE_FACTOR = 3;
 /** States in which an assignment uses no agent slot, but its attempt goes on. */
 const PARKED = ['waiting_approval', 'waiting_budget', 'paused', 'sleeping'];
-const TERMINAL = ['succeeded', 'failed', 'blocked', 'cancelled'];
+export const TERMINAL = ['succeeded', 'failed', 'blocked', 'cancelled'];
 
 const iso = (/** @type {number} */ ms) => new Date(ms).toISOString();
 const sum = (/** @type {number[]} */ values) => values.reduce((total, value) => total + value, 0);
 
 /**
  * What an attempt cost. A call whose cost is not known makes the whole amount unknown.
- * @param {Call[]} calls @param {string} priceVersion @param {number} sliceMicros @param {number} sliceMs
+ * @param {Call[]} calls @param {{ model: string, priceVersion: string }} planned @param {{ micros: number, ms: number }} slice
  */
-function costOf(calls, priceVersion, sliceMicros, sliceMs) {
+function costOf(calls, planned, slice) {
   const amount = (/** @type {string} */ kind) => {
     const own = calls.filter((call) => call.kind === kind && call.state !== 'released');
     const isKnown = own.every(({ state, usage }) => state === 'settled' && usage?.complete !== false);
@@ -33,10 +33,11 @@ function costOf(calls, priceVersion, sliceMicros, sliceMs) {
   };
   const [modelMicros, sandboxMicros] = [amount('model'), amount('compute')];
   const answered = calls.filter(({ kind, state }) => kind === 'model' && state === 'settled');
-  const models = new Set(answered.map(({ usage }) => usage?.resolvedModel ?? null));
+  // The runtime names the model of an answer only when it is another one than it asked for.
+  const models = new Set(answered.map(({ usage }) => usage?.resolvedModel ?? planned.model));
   // Time that failed on the platform's side is a cost, but no customer pays for it.
   const failedMs = Math.max(0, ...calls.map(({ usage }) => usage?.platformMs ?? 0));
-  const failed = Math.min(Math.ceil((failedMs * sliceMicros) / sliceMs), sandboxMicros ?? 0);
+  const failed = Math.min(Math.ceil((failedMs * slice.micros) / slice.ms), sandboxMicros ?? 0);
   const isKnown = modelMicros !== null && sandboxMicros !== null;
   return {
     modelMicros,
@@ -44,7 +45,7 @@ function costOf(calls, priceVersion, sliceMicros, sliceMs) {
     chargedMicros: isKnown ? PRICE_FACTOR * (modelMicros + sandboxMicros - failed) : null,
     // Several models in one attempt are not one planned model, so nobody may read it as such.
     servedModel: models.size > 1 ? [...models].join(' and ') : ([...models][0] ?? null),
-    priceVersion: calls.length > 0 ? priceVersion : null,
+    priceVersion: calls.length > 0 ? planned.priceVersion : null,
   };
 }
 
@@ -76,6 +77,9 @@ function outcomeOf({ state, reason }, { endedAt, deadline, hasPatch }) {
 export function recordRun(input) {
   const { snapshot, events, calls, configuration, deliveries, slice } = input;
   const { spend, createdAt, deadlineAt } = snapshot;
+  const deadlineMinutes = Math.round((deadlineAt - createdAt) / 60_000);
+  // The run was asked for a moment before the runtime stored it, and its deadline counts from then.
+  const startedAt = deadlineAt - deadlineMinutes * 60_000;
   const ended = events.findLast(({ type }) => type === 'run.state');
   const endedAt = Math.max(
     ended?.at ?? 0,
@@ -109,9 +113,8 @@ export function recordRun(input) {
         outcome: next || result.outcome === null ? /** @type {const} */ ('failed') : result.outcome,
         ...costOf(
           calls.filter(({ attemptId }) => attemptId === start.attemptId),
-          configuration.priceVersion,
-          slice.micros,
-          slice.ms,
+          configuration,
+          slice,
         ),
       };
     });
@@ -136,12 +139,12 @@ export function recordRun(input) {
     sha256: input.sha256,
     arm: input.arm,
     runId: input.runId,
-    startedAt: iso(createdAt),
+    startedAt: iso(startedAt),
     endedAt: iso(endedAt),
     configuration: {
       ...configuration,
       capMicros: spend.capMicros ?? Number.MAX_SAFE_INTEGER,
-      deadlineMinutes: Math.round((deadlineAt - createdAt) / 60_000),
+      deadlineMinutes,
     },
     chargeBasis: 'modeled',
     ledger: {
