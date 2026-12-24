@@ -1,11 +1,12 @@
 import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server';
 import type { Principal } from '../../auth/principal.js';
 import { SCOPES } from '../../auth/scopes.js';
+import { BACKGROUND_RETRY_MS } from '../../codemode/run-admission.js';
 import type { GatewayConfig } from '../../config.js';
 import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { JOB_HEARTBEAT_MS, type JobKind, type JobProgress } from '../../tasks/job-runner.js';
-import { CALL_START_WINDOW_MS, CODE_RUN_JOB, findJobByKey, type Job } from '../../tasks/job-store.js';
+import { CALL_START_WINDOW_MS, CODE_RUN_JOB, findRunByKey, freeKey, type Job } from '../../tasks/job-store.js';
 import { toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import {
@@ -18,14 +19,14 @@ import {
   requesterOf,
 } from './background-calls.js';
 import { jobPrincipal } from './catalog-refresh-jobs.js';
-import { codeRunCallLimit } from './code-mode-broker.js';
+import { CODE_CALL_FETCHES, codeRunCallLimit, MAX_CODE_CALLS } from './code-mode-broker.js';
 import { runCode } from './code-run.js';
-import { recordCutOff, stoppedCode } from './code-run-record.js';
+import { endedBeforeItsCalls, recordCutOff, stoppedCode } from './code-run-record.js';
 import type { GatewayContext } from './context.js';
 import { detachedRequest } from './detached-request.js';
 import { callFunction, type FunctionCall, functionToCall } from './function-call.js';
 import { isTooLargeToKeep, sealKeptResult } from './held-call.js';
-import { MAX_BACKGROUND_CALLS, MAX_BACKGROUND_CODE_MS, MINUTE_MS } from './limits.js';
+import { CALL_MAX_REDIRECTS, MAX_BACKGROUND_CALLS, MAX_BACKGROUND_CODE_MS, MINUTE_MS } from './limits.js';
 import { type RunCost, runBudgetFor, UNBOUNDED_RUN_BUDGET } from './run-budget.js';
 import { serviceScopedContext } from './service-access.js';
 import { sleep } from './workflow-runner.js';
@@ -37,8 +38,6 @@ import { sleep } from './workflow-runner.js';
  * the run had made.
  */
 
-/** Between two tries of a run to get a sandbox where it runs. */
-const ROOM_RETRY_MS = 2_000;
 /**
  * Longest it tries: what the 15 minutes of a Durable Object's alarm leave, and in a process, where a
  * person's long runs take turns, as long as a call may wait to start.
@@ -72,6 +71,10 @@ export interface BackgroundTurn {
   budget: RunCost;
   /** Wait a little for a sandbox to become free; false when it waited long enough. */
   waitForRoom(): Promise<boolean>;
+  /** Stream resumes left to all calls of the run, beyond the requests each is counted with. */
+  resumes: { left: number };
+  /** The run ended before its code ran. */
+  nothingRan(): void;
   /** Tell whoever waits that the code made another call. */
   called(): void;
 }
@@ -101,9 +104,14 @@ export async function codeOfKey(
   request: ServerContext,
   key: CodeKey,
 ): Promise<CallToolResult | null> {
-  const job = await findJobByKey(ctx.db, jobPrincipal(principal), key.name, ctx.now());
+  const job = await findRunByKey(ctx.db, jobPrincipal(principal), key.name, ctx.now());
   if (!job) return null;
   if (job.kind !== CODE_RUN_JOB || job.params.about !== key.about) return KEY_CONFLICT();
+  if (job.result?.ran === false || (await endedBeforeItsCalls(ctx, job))) {
+    // It did nothing, so its key protects nothing any more: the repeat is the run.
+    await freeKey(ctx.db, job.id);
+    return null;
+  }
   return (await comeBack(ctx, principal, job, request)).result;
 }
 
@@ -112,14 +120,6 @@ const KEY_CONFLICT = () =>
     'idempotency_conflict',
     'This idempotencyKey already stands for another call',
     'Use a new idempotencyKey for a new run, or repeat the first one exactly.',
-  );
-
-/** Refuses a key where nothing could keep its promise. */
-export const KEY_WITHOUT_BACKGROUND = () =>
-  toolError(
-    'invalid_arguments',
-    'This run cannot go on in the background, so its idempotencyKey would protect nothing',
-    'Nothing ran. Start it without idempotencyKey, and look at its result before you start it again.',
   );
 
 /** For a run that needs the background and did not get it. */
@@ -181,16 +181,21 @@ function backgroundTurn(
   gateway: GatewayContext,
   signal: AbortSignal,
   report: (progress: JobProgress) => void,
-): BackgroundTurn {
+): BackgroundTurn & { ran: boolean } {
   const until = Date.now() + roomWaitMs(gateway);
   const plan = inProcess(gateway) ? UNBOUNDED_RUN_BUDGET : runBudgetFor(gateway.config.scheduledRunBudget);
   const upkeep = CODE_ATTEMPT_QUERIES + Math.ceil(attemptMs(gateway) / JOB_HEARTBEAT_MS);
   let calls = 0;
   return {
+    ran: true,
+    nothingRan() {
+      this.ran = false;
+    },
+    resumes: { left: Math.floor((plan.fetches - MAX_CODE_CALLS * CODE_CALL_FETCHES) / (CALL_MAX_REDIRECTS + 1)) },
     budget: { queries: Math.max(0, plan.queries - upkeep), fetches: plan.fetches },
     async waitForRoom() {
-      if (signal.aborted || Date.now() + ROOM_RETRY_MS > until) return false;
-      await sleep(ROOM_RETRY_MS, signal);
+      if (signal.aborted || Date.now() + BACKGROUND_RETRY_MS > until) return false;
+      await sleep(BACKGROUND_RETRY_MS, signal);
       return !signal.aborted;
     },
     called() {
@@ -219,7 +224,10 @@ async function carryOut(
   }
   // Read again: the version may have been withdrawn since.
   const target = await functionToCall(ctx, principal, id, work.input);
-  if (!target.ok) return target.refusal;
+  if (!target.ok) {
+    turn.nothingRan();
+    return target.refusal;
+  }
   return callFunction(ctx, principal, request, { callId: id, input: work.input, found: target.found }, turn);
 }
 
@@ -235,8 +243,10 @@ export function codeRunKind(gateway: GatewayContext): JobKind {
     async run(job, signal, { report, handOver }) {
       const late = gateway.now() - job.createdAt > CALL_START_WINDOW_MS;
       const opened = late ? null : await openCode(gateway, job);
+      const turn = backgroundTurn(gateway, signal, report);
       let result: CallToolResult;
       if (opened === null) {
+        turn.nothingRan();
         result = toolError(
           'unavailable',
           late ? 'The gateway could not start this run in time' : 'The gateway could not read this run',
@@ -252,7 +262,7 @@ export function codeRunKind(gateway: GatewayContext): JobKind {
             detachedRequest(signal),
             String(job.params.codeRun),
             work,
-            backgroundTurn(gateway, signal, report),
+            turn,
           );
         } catch (error) {
           logFailure('gateway.code', 'background_code_failed', error, { jobId: job.id });
@@ -263,6 +273,7 @@ export function codeRunKind(gateway: GatewayContext): JobKind {
       return {
         sealed: await sealKeptResult(gateway, job.owner, job.id, result, false),
         isError: result.isError === true,
+        ran: turn.ran,
       };
     },
     async interrupted(job) {

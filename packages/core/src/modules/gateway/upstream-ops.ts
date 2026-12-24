@@ -157,6 +157,8 @@ export function requestBudget(
     onAnswer?: (init: RequestInit | undefined) => void;
     /** Resumes of a broken response stream allowed on top of `maxRequests`. */
     maxResumes?: number;
+    /** What the calls of one run may resume together, when they share the fetches of an invocation. */
+    sharedResumes?: { left: number } | undefined;
   } = {},
 ): RequestBudget {
   let used = 0;
@@ -172,9 +174,13 @@ export function requestBudget(
     caused: (error) => upstreamFailureCausedBy(error, (cause) => cause instanceof Error && refusals.has(cause)),
     used: () => used,
     wrap: (inner) => async (input, init) => {
-      const extra = resumes < (options.maxResumes ?? 0) && new Headers(init?.headers).has('last-event-id');
-      if (extra) resumes += 1;
-      else if (used - resumes >= allowance) {
+      const shared = options.sharedResumes;
+      const mayResume = resumes < (options.maxResumes ?? 0) && (shared === undefined || shared.left > 0);
+      const extra = mayResume && new Headers(init?.headers).has('last-event-id');
+      if (extra) {
+        resumes += 1;
+        if (shared) shared.left -= 1;
+      } else if (used - resumes >= allowance) {
         const refusal = new Error('upstream request budget exceeded');
         refusals.add(refusal);
         throw refusal;

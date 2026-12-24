@@ -72,11 +72,13 @@ export async function runCode(
   if (outcome.status === 'error' && outcome.error.code === 'runtime_busy') {
     // Nothing ran: the charge is given back, and the refusal is recorded as one.
     if (!background) await releaseToolCall(ctx, principal);
+    background?.nothingRan();
+    const reason = background && request.mcpReq.signal.aborted ? 'cancelled' : 'runtime_busy';
     await ctx.audit.record(principal, {
       action: 'gateway.code.run',
       outcome: 'denied',
       target: runId,
-      detail: { runId, reason: 'runtime_busy' },
+      detail: { runId, reason, calls: 0, ...(background ? { background: 'true' } : {}) },
     });
     return runFailure(runId, outcome.error, null);
   }

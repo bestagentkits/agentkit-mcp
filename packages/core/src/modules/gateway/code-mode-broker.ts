@@ -169,7 +169,7 @@ export function gatewayBroker(
   principal: Principal,
   request: ServerContext,
   runId: string,
-  background?: Pick<BackgroundTurn, 'called'>,
+  background?: Pick<BackgroundTurn, 'called' | 'resumes'>,
 ): Broker {
   return {
     async call(call, signal) {
@@ -198,7 +198,12 @@ export function gatewayBroker(
         // The call sees the run's signal but none of the caller's continuation state, input
         // responses, client capabilities or progress channel: it is always its own plain call.
         stepRequest(request, signal),
-        { batchItem: true, codeRun: runId, invocationId, ...(background ? { detached: true } : {}) },
+        {
+          batchItem: true,
+          codeRun: runId,
+          invocationId,
+          ...(background ? { detached: true, sharedResumes: background.resumes } : {}),
+        },
       );
       return { ...brokerAnswer(result, call), invocationId };
     },

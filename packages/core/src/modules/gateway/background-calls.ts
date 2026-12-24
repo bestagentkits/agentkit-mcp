@@ -291,6 +291,8 @@ export async function comeBack(
   const polled = await pollJob(gatewayJobRunner(ctx), job, ctx.now(), JOB_START_GRACE_MS, () =>
     resumeCall(ctx, job.id),
   );
+  // Found by its key: the callId works only for the sign-in that started the run.
+  if (!isTerminal(polled.status) && polled.grantId !== jobPrincipal(principal).grantId) return own(RUNS_ELSEWHERE(job));
   return isTerminal(polled.status) ? answerOf(ctx, polled) : awaitCall(ctx, principal, polled, request, CALL_WAIT_MS);
 }
 
@@ -347,6 +349,16 @@ function namesOf({ kind, params }: Job): Record<string, unknown> {
   if (kind !== CODE_RUN_JOB || params.function === undefined) return { tool: params.tool };
   return { tool: params.tool, function: params.function };
 }
+
+const RUNS_ELSEWHERE = (job: Job) =>
+  jsonResult({
+    status: 'running',
+    ...namesOf(job),
+    startedAt: new Date(job.createdAt).toISOString(),
+    retryAfterSeconds: POLL_INTERVAL_MS / 1000,
+    message:
+      'The run was started before you signed in again, and goes on. Get its result by repeating this same request with the same idempotencyKey; that does not start it again.',
+  });
 
 const NO_SUCH_CALL = () =>
   toolError(

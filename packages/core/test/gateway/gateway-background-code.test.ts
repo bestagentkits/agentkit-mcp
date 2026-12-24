@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CODE_ATTEMPT_QUERIES } from '../../src/modules/gateway/background-code.js';
 import { CODE_CALL_QUERIES } from '../../src/modules/gateway/code-mode-broker.js';
 import { MAX_BACKGROUND_CALLS, MAX_BACKGROUND_CODE_MS } from '../../src/modules/gateway/limits.js';
+import { requestBudget } from '../../src/modules/gateway/upstream-ops.js';
+import { modern } from '../tasks/modern-request.js';
 import { AGENT, idlePlace, losingDatabase, MANAGE, MINUTE, setup as setupCalls } from './background-harness.js';
 import { auditRows, countingDatabase, countRows, type Payload, payload } from './gateway-harness.js';
 
@@ -168,6 +170,94 @@ describe('a long run that is cut off or stopped', () => {
     expect((await h.result(callId)).error.code).toBe('cancelled');
   });
 
+  const AT_ONCE = `await Promise.all(['a', 'b', 'c'].map((text) => tools.upstream.hop_meta({ text })));`;
+
+  it('says how many calls may have been on their way when it was cut off', async () => {
+    const h = await setup({}, { callBackground: idlePlace() });
+    const { callId } = await h.run(AT_ONCE);
+    h.gate.at = 1;
+    h.work.push(h.runJob(callId).catch(() => undefined));
+    await vi.waitFor(() => expect(h.sent).toHaveLength(3));
+    h.abandon();
+    await h.runJob(callId, { takeover: true });
+    const { error } = await h.result(callId);
+    expect(error).toMatchObject({ code: 'outcome_unknown', calls: [] });
+    expect(error.remediation).toContain('up to 4 more');
+  });
+
+  it('names the calls that were on their way when it was cancelled', async () => {
+    const h = await setup();
+    h.gate.at = 1;
+    const { callId } = await h.run(`${read('first')} ${AT_ONCE}`);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    h.gate.at = 2;
+    h.gate.open();
+    await vi.waitFor(() => expect(h.sent).toHaveLength(4));
+    await h.result(callId, { cancel: true });
+    await h.release();
+    const { error } = await h.result(callId);
+    expect(error.calls.map((call: Payload) => call.outcome).sort()).toEqual([
+      'success',
+      'unknown',
+      'unknown',
+      'unknown',
+    ]);
+    expect(error.calls.find((call: Payload) => call.outcome === 'success').code).toBeNull();
+    expect(error.remediation).not.toContain('more');
+  });
+
+  it('says that nothing was sent when it was cancelled while it waited for a sandbox', async () => {
+    const h = await setup();
+    h.hold();
+    await h.run(read('one'));
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    const second = await h.run(write('two'), { idempotencyKey: 'k' });
+    await h.result(second.callId, { cancel: true });
+    await vi.waitFor(async () => {
+      const [record] = await auditRows(h, 'gateway.code.run');
+      expect(record).toMatchObject({ outcome: 'denied', detail: { reason: 'cancelled', calls: 0 } });
+    });
+    expect((await h.result(second.callId)).error).toMatchObject({
+      code: 'cancelled',
+      remediation: 'Nothing was sent.',
+    });
+    await h.release();
+    expect(h.sent).toHaveLength(1);
+    // Its key is free: the repeat is the run.
+    const again = await h.run(write('two'), { idempotencyKey: 'k' });
+    expect(again.callId).not.toBe(second.callId);
+    await h.release();
+    expect(h.sent).toHaveLength(2);
+  }, 15_000);
+
+  it('tells an MCP Tasks client what it had done', async () => {
+    const h = await setup({ MCP_TASKS_ENABLED: 'true' }, { callBackground: idlePlace() });
+    const token = await h.token(AGENT, 'user-1', 'agent');
+    const start = async () =>
+      (
+        await modern(h.fetchApp, token, 'tools/call', {
+          name: 'mcp_run_code',
+          arguments: { code: `${write('one')} ${write('two')}`, timeoutMs: LONG },
+        })
+      ).body.result.taskId as string;
+    const got = async (taskId: string) => (await modern(h.fetchApp, token, 'tasks/get', { taskId })).body.result;
+    const cut = await start();
+    await cutOffAt(h, cut, 2);
+    await h.runJob(cut, { takeover: true });
+    const failed = await got(cut);
+    expect(failed).toMatchObject({
+      status: 'failed',
+      error: { data: { reason: 'outcome_unknown', calls: [{ tool: 'hop_meta', outcome: 'success' }] } },
+    });
+    expect(failed.error.message).toContain('may have taken effect');
+    const stopped = await start();
+    await h.result(stopped, { cancel: true });
+    expect(await got(stopped)).toMatchObject({
+      status: 'cancelled',
+      statusMessage: 'The run was cancelled before it started. Nothing ran.',
+    });
+  });
+
   it('says that nothing ran when it was cancelled before it started', async () => {
     const h = await setup({}, { callBackground: idlePlace() });
     const { callId } = await h.run(write('one'));
@@ -223,10 +313,58 @@ describe('a long run that is started again', () => {
     expect(h.sent).toHaveLength(1);
   });
 
-  it('refuses a key that would protect nothing', async () => {
+  it('is found by its key after its client signed in again', async () => {
+    const h = await setup();
+    const signIn = async (grant_id: string) => h.mcp(await h.token(AGENT, 'user-1', 'agent', { grant_id }));
+    const [before, after] = [await signIn('one'), await signIn('two')];
+    const code = `${write('one')} return 1;`;
+    h.hold();
+    const first = await h.run(code, { idempotencyKey: 'k' }, before);
+    const waiting = await h.run(code, { idempotencyKey: 'k' }, after);
+    expect(waiting).toMatchObject({ status: 'running', tool: 'mcp_run_code' });
+    // Only the sign-in that made the call can use its callId.
+    expect(waiting.callId).toBeUndefined();
+    expect(waiting.message).toContain('same idempotencyKey');
+    expect(payload(await h.resultRaw(first.callId, {}, after)).error.code).toBe('not_found');
+    await h.release();
+    expect(await h.run(code, { idempotencyKey: 'k' }, after)).toMatchObject({ result: 1 });
+    expect((await h.run('return 2;', { idempotencyKey: 'k' }, after)).error.code).toBe('idempotency_conflict');
+    expect(h.sent).toHaveLength(1);
+    await Promise.all([before, after].map((client) => h.run(code, { idempotencyKey: 'both' }, client)));
+    await h.release();
+    expect(h.sent).toHaveLength(2);
+    // Another client and another person have keys of their own.
+    const other = await h.mcp(await h.token(AGENT, 'user-1', 'another-agent'));
+    expect(await h.run('return 3;', { idempotencyKey: 'k' }, other)).toMatchObject({ result: 3 });
+  });
+
+  it('starts anew under the same key when nothing had run', async () => {
+    const h = await setup({}, { callBackground: idlePlace() });
+    const code = `${write('one')} return 1;`;
+    const late = await h.run(code, { idempotencyKey: 'k' });
+    h.clock.at += 16 * MINUTE;
+    await h.runJob(late.callId);
+    expect((await h.result(late.callId)).error).toMatchObject({ code: 'unavailable', retryable: true });
+    const cancelled = await h.run(code, { idempotencyKey: 'k' });
+    expect(cancelled.callId).not.toBe(late.callId);
+    await h.result(cancelled.callId, { cancel: true });
+    const last = await h.run(code, { idempotencyKey: 'k' });
+    expect(last.callId).not.toBe(cancelled.callId);
+    await h.runJob(last.callId);
+    expect(await h.run(code, { idempotencyKey: 'k' })).toMatchObject({ result: 1 });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('is not offered a key that would protect nothing', async () => {
     const h = await setup({ GATEWAY_BACKGROUND_CALLS_ENABLED: 'false' });
-    expect((await h.run('return 1;', { timeoutMs: 1_000, idempotencyKey: 'k' })).error.code).toBe('invalid_arguments');
-    expect((await h.callFunction({ idempotencyKey: 'k' })).error.code).toBe('invalid_arguments');
+    const { tools } = await h.agent.listTools();
+    for (const name of ['mcp_run_code', 'mcp_call_function']) {
+      const tool = tools.find((entry) => entry.name === name) as Payload;
+      expect(Object.keys(tool.inputSchema.properties)).not.toContain('idempotencyKey');
+      const args = name === 'mcp_run_code' ? { code: 'return 1;' } : { name: 'job' };
+      const refused = await h.agent.callTool({ name, arguments: { ...args, idempotencyKey: 'k' } });
+      expect(refused.isError).toBe(true);
+    }
   });
 });
 
@@ -325,6 +463,7 @@ describe('a function that runs long', () => {
     expect((await h.api('POST', path, reviewer, { digest })).status).toBe(200);
     const held = await h.callFunction();
     expect(held).toMatchObject({ status: 'approval_required' });
+    expect(held.message).toContain('a new idempotencyKey');
     const [approval] = held.approvals as { approvalId: string }[];
     const approved = await h.api('POST', `/approvals/${approval?.approvalId}/decision`, h.manager, {
       decision: 'approved',
@@ -348,6 +487,22 @@ describe('a function that runs long', () => {
     expect(await auditRows(h, 'gateway.function.call')).toMatchObject([
       { outcome: 'error', detail: { code: 'outcome_unknown', name: 'job' } },
     ]);
+  });
+});
+
+describe('the stream resumes of a long run', () => {
+  it('are shared by its calls', async () => {
+    const sharedResumes = { left: 3 };
+    const call = () => requestBudget(1, { maxResumes: 2, sharedResumes }).wrap(async () => new Response());
+    const resume = { headers: { 'last-event-id': '1' } };
+    const [one, two] = [call(), call()];
+    await one('https://upstream.example', resume);
+    await one('https://upstream.example', resume);
+    await two('https://upstream.example', resume);
+    expect(sharedResumes.left).toBe(0);
+    // Past that a resume is one of the requests the call itself may make.
+    await two('https://upstream.example', resume);
+    await expect(two('https://upstream.example', resume)).rejects.toThrow('budget');
   });
 });
 

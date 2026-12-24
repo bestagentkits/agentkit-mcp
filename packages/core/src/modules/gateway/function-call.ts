@@ -149,7 +149,9 @@ export async function callFunction(
   if (outcome.status === 'failed' && outcome.code === 'runtime_busy') {
     // Nothing ran: the charge is given back, and the refusal is recorded as one.
     if (!background) await releaseToolCall(ctx, principal);
-    await audit('denied', { reason: 'runtime_busy', name: fn.name, version: version.version });
+    background?.nothingRan();
+    const reason = background && request.mcpReq.signal.aborted ? 'cancelled' : 'runtime_busy';
+    await audit('denied', { reason, calls: 0, name: fn.name, version: version.version });
     return failure(outcome.code, outcome.message, outcome.remediation, {
       function: fn.name,
       version: version.version,
@@ -194,7 +196,8 @@ export async function callFunction(
       calls: outcome.calls,
       ...(outcome.continuation === undefined ? {} : { continuation: outcome.continuation }),
       message:
-        'A human must approve each held call at its approvalUrl; then call this function again with the same input, approvals: [approvalId, ...] and this continuation. ' +
+        'A human must approve each held call at its approvalUrl; then call this function again with the same input, approvals: [approvalId, ...] and this continuation' +
+        (background ? ', and a new idempotencyKey if you gave one. ' : '. ') +
         (outcome.approvals.some((held) => held.running)
           ? 'One marked running is approved already: call again in a few seconds for its answer. '
           : '') +

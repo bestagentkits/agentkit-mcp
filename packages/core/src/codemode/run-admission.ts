@@ -31,6 +31,11 @@ export interface RunOwner {
 /** The default share of one owner: one run at a time (`GATEWAY_SANDBOX_RUNS_PER_OWNER`). */
 export const DEFAULT_RUNS_PER_OWNER = 1;
 
+/** How long a run in the background waits before it asks for a place again. */
+export const BACKGROUND_RETRY_MS = 2_000;
+/** One that has not asked for this long gave up, or its runtime is gone. */
+const WAITS_NO_MORE_MS = 3 * BACKGROUND_RETRY_MS;
+
 export type Admission = { ok: true; release: () => void } | { ok: false; stop: BrokerStop };
 
 export interface RunAdmission {
@@ -76,6 +81,15 @@ export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
   const maxLong = Math.max(1, limits.maxRuns - (limits.keptForRequests ?? 0));
   const perOwner = new Map<string, number>();
   const queue: Waiter[] = [];
+  /** Owners whose long run found no place: since when, and when it last asked. */
+  const waiting = new Map<string, { since: number; asked: number }>();
+
+  /** Whether a long run of somebody else has waited longer than one of `key`, which then lets it go first. */
+  const othersFirst = (key: string, now: number) => {
+    for (const [owner, { asked }] of waiting) if (now - asked > WAITS_NO_MORE_MS) waiting.delete(owner);
+    const since = waiting.get(key)?.since ?? now;
+    return [...waiting].some(([owner, other]) => owner !== key && other.since < since);
+  };
 
   const hold = (owner: string | undefined) => {
     running += 1;
@@ -109,9 +123,12 @@ export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
       if (owner?.background) {
         // It never queues: a run in the background asks again by itself, and takes no place meanwhile.
         if ((perOwner.get(owner.key) ?? 0) >= owner.maxRuns) return { ok: false, stop: ownerBusy(owner.maxRuns) };
-        if (long >= maxLong || running >= limits.maxRuns || queue.length > 0) {
+        const now = Date.now();
+        if (long >= maxLong || running >= limits.maxRuns || queue.length > 0 || othersFirst(owner.key, now)) {
+          waiting.set(owner.key, { since: waiting.get(owner.key)?.since ?? now, asked: now });
           return { ok: false, stop: instanceBusy(limits.maxRuns) };
         }
+        waiting.delete(owner.key);
         hold(key);
         long += 1;
         const release = releaser(key, () => {

@@ -22,7 +22,8 @@ already run.
 2. **One attempt.** What code did lives in its interpreter, which cannot be stored, so a run that is cut off
    is never made again. It ends as `outcome_unknown`, and one that was cancelled as `cancelled`. Both answers
    name the calls the run had made, whether each could change something and how it ended, read from their audit
-   records. One more may have been on its way, and the answer says so.
+   records. The calls that were on their way at that moment, up to 4 of code and one of a function, may have
+   no record; the answer says how many. An MCP task tells the same.
 3. **The same calls.** Every call of the code passes the same checks as in a request, at that moment. The
    job names the client that asked and carries no token; the source and the input are sealed. A call that
    needs a person still ends the run, and a function called again with its continuation goes on after the
@@ -30,12 +31,15 @@ already run.
 4. **The version called is the version run**, even when a newer one is saved before the run starts. One that
    was withdrawn meanwhile does not run.
 5. **A repeat finds the run.** With an `idempotencyKey` the same code, or the same function and input, gives
-   the same run for 24 hours. A key always goes to the background; where there is none, it is refused.
+   the same run for 24 hours, also after its client signed in again; the `callId` works only for the sign-in
+   that started the run. A run that ended before it made a call frees its key, so a repeat starts it. A key
+   always goes to the background; where there is none, the tools do not offer one.
 6. **No half runs.** When the background has no room, a run that needs it is refused before it starts. In
    its request it would be cut off after some of its writes.
 7. **Its own sandboxes.** Long runs have a share of their own next to the owner's share for requests, and in
    a Node process they leave one thread to requests. A long run that finds no free sandbox waits for one:
-   up to 15 minutes in a process, 2 on Workers, where runs seldom meet.
+   up to 15 minutes in a process, 2 on Workers, where runs seldom meet. The owner whose run waited longest
+   goes first.
 
 ## Rejected alternatives
 

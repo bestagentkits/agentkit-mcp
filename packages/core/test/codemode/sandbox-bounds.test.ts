@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { quickJsRuntime } from '../../src/codemode/quickjs-sandbox.js';
 import { createRunAdmission } from '../../src/codemode/run-admission.js';
 import type {
@@ -243,6 +243,30 @@ describe('Code Mode sandbox: call reports and admission', () => {
     expect((await long('c')).ok).toBe(true);
     expect((await long('d')).ok).toBe(false);
     expect(admission.active()).toBe(3);
+  });
+
+  it('lets the owner whose long run waited longest go first', async () => {
+    const admission = createRunAdmission({ maxRuns: 2, queueMs: 0, maxQueued: 1, keptForRequests: 1 });
+    const { signal } = new AbortController();
+    const long = (key: string) => admission.admit({ key, maxRuns: 1, background: true }, signal);
+    vi.useFakeTimers();
+    try {
+      const first = await long('a');
+      expect((await long('b')).ok).toBe(false);
+      vi.advanceTimersByTime(1_000);
+      expect((await long('c')).ok).toBe(false);
+      if (first.ok) first.release();
+      expect((await long('a')).ok).toBe(false);
+      expect((await long('c')).ok).toBe(false);
+      const second = await long('b');
+      expect(second.ok).toBe(true);
+      if (second.ok) second.release();
+      // One that asks no more holds up nobody.
+      vi.advanceTimersByTime(10_000);
+      expect((await long('d')).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("admits one run per owner at a time, refused at once, and still runs another owner's", async () => {

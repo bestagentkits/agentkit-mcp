@@ -6,14 +6,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { type VisibleTool, visibleTools } from '../../catalog/index.js';
 import { type DeclaredTool, sdkDeclarations } from '../../codemode/type-declarations.js';
 import { toolError } from '../../tools/tool-results.js';
-import {
-  type CodeWork,
-  codeInBackground,
-  codeKey,
-  codeOfKey,
-  KEY_WITHOUT_BACKGROUND,
-  NO_ROOM_IN_BACKGROUND,
-} from './background-code.js';
+import { type CodeWork, codeInBackground, codeKey, codeOfKey, NO_ROOM_IN_BACKGROUND } from './background-code.js';
 import { IdempotencyKey } from './catalog-refresh-jobs.js';
 import {
   codeRunCallLimit,
@@ -64,8 +57,8 @@ const TypesInput = z
   })
   .strict();
 
-const runInput = (background: boolean) =>
-  z
+const runInput = (background: boolean) => {
+  const input = z
     .object({
       code: z
         .string()
@@ -81,9 +74,16 @@ const runInput = (background: boolean) =>
         .describe(
           `Stop the run after this many milliseconds, up to ${background ? `${MAX_BACKGROUND_CODE_MS}; over ${MAX_TIMEOUT_MS} it goes on in the background` : MAX_TIMEOUT_MS}\n\nDefault: ${DEFAULT_TIMEOUT_MS}.`,
         ),
-      idempotencyKey: IdempotencyKey.optional().describe('Names the run, so a repeat of it never starts it twice'),
     })
     .strict();
+  const keyed = input.extend({
+    idempotencyKey: IdempotencyKey.optional().describe(
+      'Names the run for 24 hours, so a repeat of it never starts it twice',
+    ),
+  });
+  // Only a run in the background can keep what a key promises.
+  return background ? keyed : (input as unknown as typeof keyed);
+};
 
 function declared(entry: VisibleTool, server: string): DeclaredTool {
   return {
@@ -201,7 +201,6 @@ export function registerCodeModeTools(
     },
     ({ code, timeoutMs, idempotencyKey }, request) =>
       guarded(async () => {
-        if (idempotencyKey !== undefined && !options.background) return KEY_WITHOUT_BACKGROUND();
         const ctx = await load();
         const runId = crypto.randomUUID();
         const work: CodeWork = { tool: 'mcp_run_code', input: { code, timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS } };

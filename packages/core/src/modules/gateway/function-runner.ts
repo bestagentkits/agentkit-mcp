@@ -406,7 +406,11 @@ export async function runFunction(
         ...(approvalId === undefined ? {} : { approvalId }),
       },
       stepRequest(liveRequest, signal),
-      { invocationId, functionCall: options.callId, ...(background ? { detached: true } : {}) },
+      {
+        invocationId,
+        functionCall: options.callId,
+        ...(background ? { detached: true, sharedResumes: background.resumes } : {}),
+      },
     );
     const hold = heldFor(result);
     if (hold) {

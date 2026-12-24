@@ -83,7 +83,7 @@ const definitionShape = {
     .max(FUNCTION_LIMITS.maxTimeoutMs)
     .optional()
     .describe(
-      `Longest one call may take; over ${FUNCTION_LIMITS.defaultTimeoutMs} it goes on in the background\n\nDefault: ${FUNCTION_LIMITS.defaultTimeoutMs}.`,
+      `Longest one call may take; over ${FUNCTION_LIMITS.defaultTimeoutMs} it goes on in the background; a gateway without one stops it at 120000\n\nDefault: ${FUNCTION_LIMITS.defaultTimeoutMs}.`,
     ),
   maxToolCalls: z.number().int().min(0).max(FUNCTION_LIMITS.maxToolCalls).optional(),
 };

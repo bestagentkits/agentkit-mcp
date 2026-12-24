@@ -51493,7 +51493,7 @@ components:
               - tool
             additionalProperties: false
         timeoutMs:
-          description: "Longest one call may take; over 30000 it goes on in the background\n\nDefault: 30000."
+          description: "Longest one call may take; over 30000 it goes on in the background; a gateway without one stops it at 120000\n\nDefault: 30000."
           type: integer
           minimum: 100
           maximum: 600000
@@ -51561,7 +51561,7 @@ components:
               - tool
             additionalProperties: false
         timeoutMs:
-          description: "Longest one call may take; over 30000 it goes on in the background\n\nDefault: 30000."
+          description: "Longest one call may take; over 30000 it goes on in the background; a gateway without one stops it at 120000\n\nDefault: 30000."
           type: integer
           minimum: 100
           maximum: 600000
@@ -51635,7 +51635,7 @@ components:
               - tool
             additionalProperties: false
         timeoutMs:
-          description: "Longest one call may take; over 30000 it goes on in the background\n\nDefault: 30000."
+          description: "Longest one call may take; over 30000 it goes on in the background; a gateway without one stops it at 120000\n\nDefault: 30000."
           type: integer
           minimum: 100
           maximum: 600000

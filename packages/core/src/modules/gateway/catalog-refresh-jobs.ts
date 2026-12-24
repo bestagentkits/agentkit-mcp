@@ -6,6 +6,7 @@ import { type Principal, principalOf } from '../../auth/verifier.js';
 import { swarmRunKind } from '../../swarm/job-kind.js';
 import { createJobRunner, JobDeferred, type JobKind, type JobRunner } from '../../tasks/job-runner.js';
 import {
+  CODE_RUN_JOB,
   type CreateJobResult,
   createJob,
   findJobForPrincipal,
@@ -21,6 +22,7 @@ import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { approvedCallKind, openCallResult, resumeCall, toolCallKind } from './background-calls.js';
 import { codeRunKind } from './background-code.js';
 import { workflowRunKind } from './background-runs.js';
+import { stoppedTask } from './code-run-record.js';
 import type { GatewayContext } from './context.js';
 import { diagnosticsExportKind } from './diagnostics-export.js';
 import { lostResult } from './held-call.js';
@@ -381,6 +383,9 @@ export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGrac
         isCallJob(job.kind) ? resumeCall(gateway, job.id) : runInBackground(authInfo, () => runner.execute(job.id)),
       );
       // A call's answer is kept sealed; its caller gets it as the call would have answered.
+      if (polled.kind === CODE_RUN_JOB && (polled.status === 'failed' || polled.status === 'cancelled')) {
+        return stoppedTask(gateway, polled);
+      }
       if (polled.status !== 'completed' || !hasCallResult(polled.kind)) return polled;
       const { result } = (await openCallResult(gateway, polled)) ?? { result: lostResult() };
       return { ...polled, result: result as unknown as Record<string, unknown> };

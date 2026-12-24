@@ -214,18 +214,30 @@ export type CreateJobResult =
 
 const SELECT_BY_KEY = 'SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND grant_id IS ? AND idempotency_key = ?';
 
-/** The principal's unexpired job made under this idempotency key. */
-export async function findJobByKey(
+/** Runs whose key holds for the client under every sign-in: a new one must not start the same run twice. */
+const KEYED_RUNS = `('${WORKFLOW_RUN_JOB}', '${CODE_RUN_JOB}')`;
+const isKeyedRun = (kind: string): boolean => kind === WORKFLOW_RUN_JOB || kind === CODE_RUN_JOB;
+
+/** The unexpired job a run's idempotency key stands for: a run of the client, or another job of this sign-in. */
+export async function findRunByKey(
   db: SqlDatabase,
   principal: JobPrincipal,
   key: string,
   now: number,
 ): Promise<Job | undefined> {
   const row = await db
-    .prepare(`${SELECT_BY_KEY} AND expires_at > ?`)
-    .bind(principal.owner, principal.clientId, principal.grantId, key, now)
+    .prepare(
+      `SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND idempotency_key = ? AND expires_at > ?
+         AND (kind IN ${KEYED_RUNS} OR grant_id IS ?) ORDER BY kind IN ${KEYED_RUNS} DESC LIMIT 1`,
+    )
+    .bind(principal.owner, principal.clientId, key, now, principal.grantId)
     .first<JobRow>();
   return row ? toJob(row) : undefined;
+}
+
+/** Free the idempotency key of an ended job that did nothing, so that a repeat starts it anew. */
+export async function freeKey(db: SqlDatabase, id: string): Promise<void> {
+  await db.prepare(`UPDATE jobs SET idempotency_key = NULL WHERE id = ? AND status NOT IN ${ACTIVE}`).bind(id).run();
 }
 
 /**
@@ -291,6 +303,11 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
     now,
     now - CALL_START_WINDOW_MS,
     input.maxActivePerOwner,
+    key !== null && isKeyedRun(input.kind) ? 0 : 1,
+    principal.owner,
+    principal.clientId,
+    key,
+    now,
   ];
   const row = await db
     .prepare(
@@ -300,12 +317,19 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
        WHERE (SELECT COUNT(*) FROM jobs WHERE owner = ? AND status IN ${ACTIVE} AND expires_at > ?
          AND (kind IN ${CALL_KINDS}) = ?
          AND (? OR lease_until > ? OR (attempts = 0 AND created_at > ?))) < ?
+         AND (? OR NOT EXISTS (SELECT 1 FROM jobs WHERE owner = ? AND client_id = ? AND idempotency_key = ?
+           AND kind IN ${KEYED_RUNS} AND expires_at > ?))
        ON CONFLICT DO NOTHING
        RETURNING *`,
     )
     .bind(...values)
     .first<JobRow>();
-  if (!row) return (await existing()) ?? { ok: false, reason: 'quota_exceeded' };
+  if (!row) {
+    const taken = await existing();
+    if (taken) return taken;
+    const elsewhere = key !== null && isKeyedRun(input.kind) && (await findRunByKey(db, principal, key, now));
+    return { ok: false, reason: elsewhere ? 'idempotency_conflict' : 'quota_exceeded' };
+  }
   return { ok: true, job: toJob(row), created: true };
 }
 
@@ -318,10 +342,12 @@ export async function findJobForPrincipal(
   principal: JobPrincipal,
   id: string,
   now: number,
+  /** For a run its client named by the idempotency key, which holds under every grant. */
+  anyGrant = false,
 ): Promise<JobLookup> {
   const row = await db
-    .prepare('SELECT * FROM jobs WHERE id = ? AND owner = ? AND client_id = ? AND grant_id IS ?')
-    .bind(id, principal.owner, principal.clientId, principal.grantId)
+    .prepare('SELECT * FROM jobs WHERE id = ? AND owner = ? AND client_id = ? AND (? OR grant_id IS ?)')
+    .bind(id, principal.owner, principal.clientId, anyGrant ? 1 : 0, principal.grantId)
     .first<JobRow>();
   if (!row) return { found: false, expired: false };
   if (row.expires_at <= now) return { found: false, expired: true };

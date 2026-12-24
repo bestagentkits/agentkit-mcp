@@ -7,14 +7,7 @@ import { FUNCTION_LIMITS, FunctionCreateBody, FunctionVersionBody } from '../../
 import { createFunctionStore } from '../../functions/store.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { dispatchManagement, managementResult } from './api-vault-manage-tools.js';
-import {
-  type CodeWork,
-  codeInBackground,
-  codeKey,
-  codeOfKey,
-  KEY_WITHOUT_BACKGROUND,
-  NO_ROOM_IN_BACKGROUND,
-} from './background-code.js';
+import { type CodeWork, codeInBackground, codeKey, codeOfKey, NO_ROOM_IN_BACKGROUND } from './background-code.js';
 import { IdempotencyKey } from './catalog-refresh-jobs.js';
 import type { GatewayContext } from './context.js';
 import { callFunction, type FunctionCall, functionToCall, notFound, noVersion, pinOf } from './function-call.js';
@@ -64,7 +57,6 @@ const CallInput = z
       .max(FUNCTION_LIMITS.maxCallApprovals)
       .optional()
       .describe('Approval ids from an earlier approval_required answer, once a person approved them'),
-    idempotencyKey: IdempotencyKey.optional().describe('Names the call, so a repeat of it never runs it twice'),
     continuation: z
       .string()
       .max(MAX_CONTINUATION_CHARS)
@@ -74,6 +66,12 @@ const CallInput = z
       ),
   })
   .strict();
+
+const KeyedCallInput = CallInput.extend({
+  idempotencyKey: IdempotencyKey.optional().describe(
+    'Names the call for 24 hours, so a repeat of it never runs it twice',
+  ),
+});
 
 const DescribeInput = z.object({ name: z.string().min(1).max(64), ...Pin }).strict();
 
@@ -209,7 +207,8 @@ export function registerFunctionTools(
           (background
             ? ' If status is "running", the call goes on without you: get its result with mcp_get_call_result.'
             : ''),
-        inputSchema: CallInput,
+        // Only a run in the background can keep what a key promises.
+        inputSchema: background ? KeyedCallInput : (CallInput as unknown as typeof KeyedCallInput),
         annotations: { readOnlyHint: false, openWorldHint: true },
       },
       (input, request) => guarded(async () => startFunction(await load(), principal, request, input, background)),
@@ -269,10 +268,9 @@ async function startFunction(
   ctx: GatewayContext,
   principal: Principal,
   request: ServerContext,
-  { idempotencyKey, ...input }: z.infer<typeof CallInput>,
+  { idempotencyKey, ...input }: z.infer<typeof KeyedCallInput>,
   background: boolean,
 ): Promise<CallToolResult> {
-  if (idempotencyKey !== undefined && !background) return KEY_WITHOUT_BACKGROUND();
   const callId = crypto.randomUUID();
   const asked: FunctionCall = input;
   const key =
