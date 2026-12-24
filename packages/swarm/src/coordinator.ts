@@ -263,7 +263,7 @@ export interface PublishTerms {
   github: NonNullable<RunRequest['github']>;
   /** What this assignment cost, without the rest of the run. */
   actualMicros: Micros;
-  /** False while a call's cost is unknown or workspace time is not settled, so that the real cost may be higher. */
+  /** False while a cost is unknown, or workspace time is not settled or not fully counted: it may be higher. */
   isCostKnown: boolean;
   deadlineAt: number;
   /** The run has a closing review that has not succeeded so far. */
@@ -658,7 +658,8 @@ export class SwarmCoordinator implements SwarmRuntime {
    *
    * `compute` buys the next slice of workspace time. It costs exactly the price of the run's price list,
    * and slices follow each other without a gap, so that all time used falls into one of them. For a slice
-   * the refusal of a repeated id means that it is already bought. {@link settleWorkspace} settles it.
+   * the refusal of a repeated id means that it is already bought. {@link settleWorkspace} settles it, and
+   * after the final meter there is no next slice.
    */
   beginCall(
     ref: AttemptRef,
@@ -670,7 +671,13 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (call.kind === 'compute') {
         const price = workspaceSliceMicros(this.request(run).budget.priceVersion);
         if (price === null) return refuse('invalid_request', 'The price list of this run does not count the workspace');
-        const next = workspaceSliceId(attempt.attempt_id, this.slices(attempt.attempt_id).length + 1);
+        const bought = this.slices(attempt.attempt_id);
+        // Only the final meter settles the last slice. If it came again it would charge a new one for old time.
+        const last = bought.at(-1);
+        if (last && last.state !== 'held') {
+          return refuse('invalid_request', 'The workspace of this attempt is gone');
+        }
+        const next = workspaceSliceId(attempt.attempt_id, bought.length + 1);
         if (call.callId !== next || call.worstMicros !== price) {
           return refuse('invalid_request', `The next slice of workspace time is ${next} for ${price} micro-USD`);
         }
@@ -933,7 +940,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         target: assignment.target,
         github,
         actualMicros,
-        isCostKnown: unknownMicros === 0 && this.openSliceMicros(run.run_id, assignment.id) === 0,
+        isCostKnown: unknownMicros === 0 && this.isWorkspaceTimeKnown(run.run_id, assignment.id),
         deadlineAt: run.deadline_at,
         isUnreviewed: this.isUnreviewed(run),
         overlaps: assignments
@@ -2135,15 +2142,23 @@ export class SwarmCoordinator implements SwarmRuntime {
   private slices(attemptId: string): (CallRow & { run_id: string })[] {
     return this.sql.all(`SELECT * FROM swarm_call WHERE attempt_id = ? AND kind = 'compute' ORDER BY rowid`, attemptId);
   }
-  /** Workspace time that is bought and not settled, of the whole run or of one assignment. */
-  private openSliceMicros(runId: string, assignmentId: string | null = null): Micros {
+  /** Workspace time of the run that is bought and not settled. */
+  private openSliceMicros(runId: string): Micros {
     const [row] = this.sql.all<{ total: number | null }>(
-      `SELECT SUM(reserved) AS total FROM swarm_call
-       WHERE run_id = ? AND assignment_id = COALESCE(?, assignment_id) AND kind = 'compute' AND state = 'held'`,
+      `SELECT SUM(reserved) AS total FROM swarm_call WHERE run_id = ? AND kind = 'compute' AND state = 'held'`,
+      runId,
+    );
+    return row?.total ?? 0;
+  }
+  /** Whether all workspace time of the assignment is settled, and none may have run without being counted. */
+  private isWorkspaceTimeKnown(runId: string, assignmentId: string): boolean {
+    const open = this.sql.all(
+      `SELECT 1 FROM swarm_call WHERE run_id = ? AND assignment_id = ? AND kind = 'compute'
+         AND (state = 'held' OR json_extract(usage, '$.complete') = 0) LIMIT 1`,
       runId,
       assignmentId,
     );
-    return row?.total ?? 0;
+    return open.length === 0;
   }
   private effect(runId: string, key: string): EffectRow | undefined {
     return this.sql.all<EffectRow>('SELECT * FROM swarm_effect WHERE run_id = ? AND effect_key = ?', runId, key)[0];

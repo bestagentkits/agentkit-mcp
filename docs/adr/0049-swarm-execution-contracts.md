@@ -168,7 +168,11 @@ tests own the details; this record owns the reasons.
    for slices that were counted in full. Every other slice becomes unknown instead of being given back,
    because nobody can say whether it was used. Charging it was rejected, as it would bill a guess, and so
    was giving it back, as it would claim that nothing ran. If all bought slices were counted in full, no
-   amount is left to call unknown, and only the run's usage says that the time may be higher.
+   amount is left to call unknown. Then the run's usage says that the time may be higher, and a pull
+   request does not call its cost final. After the final meter an attempt cannot buy more time.
+
+   A run can therefore end with an amount still reserved. Before the gateway submits runs under such a
+   price list, its `spendSettled` has to wait for reserved amounts too, not only for unknown ones.
 10. **Progress is a numbered log.** Each change appends an event with the next sequence number, and a
     reader continues from the last number it saw. References to results are ids, sizes and hashes;
     content stays in the artifact store. Notices for 50, 80 and 95 percent of the budget appear once.

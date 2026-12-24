@@ -7,7 +7,10 @@ import type { Micros } from './money.js';
  */
 export const DEEPSEEK_PRICE_VERSION = '2026-12-22';
 
-/** The same model prices, and the time of the workspaces counts too. */
+/**
+ * The same model prices, and the time of the workspaces counts too. A finished run under it can still hold
+ * money, so a gateway may submit one only once it calls a charge final when nothing is held or unknown.
+ */
 export const WORKSPACE_PRICE_VERSION = '2026-12-23';
 
 /**

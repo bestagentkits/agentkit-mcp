@@ -317,6 +317,23 @@ describe('settling workspace time', () => {
     expect(t.sql.all('SELECT * FROM swarm_event')).toEqual([]);
   });
 
+  it.each([
+    ['used up and more', final(10), [2 * SLICE]],
+    ['given back', final(0), ['released']],
+    ['not counted', final(0, { complete: false }), ['unknown']],
+  ] as const)(
+    'sells nothing after the final meter, so that repeating it changes nothing: %s',
+    async (_name, last, rows) => {
+      const t = await metered(1_000_000);
+      buy(t, t.ref(), 1);
+      t.runtime.settleWorkspace(t.ref(), last);
+      // Not `state_conflict`, which would say that this slice is already bought.
+      expect(code(buy(t, t.ref(), 2))).toBe('invalid_request');
+      t.runtime.settleWorkspace(t.ref(), last);
+      expect(slices(t)).toEqual(rows);
+    },
+  );
+
   it('refuses a foreign writer and a meter that makes no sense, and accepts one without a purchase', async () => {
     const t = await metered(1_000_000);
     expect(code(t.runtime.settleWorkspace(t.ref(), final(1)))).toBe('ok');
@@ -422,6 +439,16 @@ describe('what a run says about its use', () => {
     expect(t.runtime.publishTerms(t.ref())).toMatchObject({ isCostKnown: false });
     t.runtime.settleWorkspace(t.ref(), final(5));
     expect(t.runtime.publishTerms(t.ref())).toMatchObject({ isCostKnown: true, actualMicros: SLICE });
+  });
+
+  it('does not call the cost of a change known when a workspace of its work may have run uncounted', async () => {
+    const t = await metered(1_000_000, 1, { github: { installationId: 1, userId: 1 } });
+    buy(t, t.ref(), 1);
+    t.clock.now += LIMITS.attemptLeaseMs;
+    await t.settle();
+    t.runtime.settleWorkspace(t.ref(), final(5, { complete: false }));
+    expect((await t.run()).spend).toMatchObject({ actualMicros: SLICE, heldMicros: 0, unknownMicros: 0 });
+    expect(t.runtime.publishTerms(t.ref(1))).toMatchObject({ isCostKnown: false, actualMicros: SLICE });
   });
 });
 

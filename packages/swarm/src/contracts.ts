@@ -423,7 +423,7 @@ export const SpendSchema = z
     capMicros: micros.nullable(),
     /** Settled cost. */
     actualMicros: summedMicros,
-    /** Reserved for calls in flight. */
+    /** Reserved for calls in flight, and for workspace time that is not settled, also after the run has ended. */
     heldMicros: summedMicros,
     /** Reserved for calls whose cost is not known yet; it stays reserved until reconciled. */
     unknownMicros: summedMicros,
