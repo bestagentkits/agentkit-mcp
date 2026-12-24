@@ -26,6 +26,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall, type TranscriptContext } 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import sandboxSource from '../../swarm-sandbox/src/sandbox.ts?raw';
 import { SwarmAgent } from '../src/agent-object.js';
+import { ContentStore, MAX_ARTIFACT_BYTES } from '../src/artifacts.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
 import { SwarmRun } from '../src/run-object.js';
@@ -2639,6 +2640,261 @@ describe('tools', () => {
     await submit(run);
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Read true');
     expect(world.opened.map((open) => open.patch !== null)).toEqual([false, true]);
+  });
+
+  describe('saves the work by itself', () => {
+    const write = (path: string) => use('write_file', { path, content: path });
+    const read = () => use('read_file', { path: 'a.txt', offset: 0 });
+    const saves = async (runId: string) =>
+      (await events(runId)).filter(({ type }) => type === 'checkpoint.saved').length;
+
+    it('so a container that is lost without any checkpoint call loses none of it', async () => {
+      world.autosaveMs = 0;
+      const seen: string[] = [];
+      world.model = (context) => {
+        seen.push(toolResult(context) ?? '');
+        if (seen.length === 1) return write('a.txt');
+        if (seen.length === 2) {
+          world.workspaces.clear();
+          return read();
+        }
+        if (seen.length === 3) return read();
+        return use('finish', { summary: 'Done', completed: 'yes' });
+      };
+      const run = coding();
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect(world.opened.map((open) => open.patch)).toEqual([null, JSON.stringify([['a.txt', 'a.txt']])]);
+      expect([...(await patchOf(done)).keys()]).toEqual(['a.txt']);
+      // The agent hears nothing of the save, and no model request was made for it.
+      expect(seen).toHaveLength(4);
+      expect(seen[1]).toBe(JSON.stringify([{ type: 'text', text: 'Written' }]));
+      expect(seen[3]).toContain('a.txt');
+    });
+
+    it('once, and not again while nothing changed', async () => {
+      world.autosaveMs = 0;
+      let saved = 0;
+      let diffs = 0;
+      world.onDiff = async () => {
+        diffs += 1;
+      };
+      const run = coding();
+      world.model = async () => {
+        const { length } = world.requests;
+        if (length === 1) return write('a.txt');
+        if (length === 2) return read();
+        if (length === 3) {
+          expect(diffs).toBe(1);
+          return use('shell', { command: 'npm test', timeoutSeconds: 5 });
+        }
+        if (length === 4) return write('a.txt');
+        saved = await saves(run.runId);
+        return use('finish', { summary: 'Done', completed: 'yes' });
+      };
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]?.state).toBe('succeeded');
+      expect(saved).toBe(1);
+    });
+
+    it('not before the time has come, and the end then saves as ever', async () => {
+      const run = coding();
+      let saved = -1;
+      world.model = async (context) => {
+        if (!toolResult(context)) return write('a.txt');
+        saved = await saves(run.runId);
+        return use('finish', { summary: 'Done', completed: 'yes' });
+      };
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(saved).toBe(0);
+      expect(done.assignments[0]?.checkpoint?.summary).toBe('Done');
+    });
+
+    it('and keeps what the agent said at its own checkpoint for one that takes over', async () => {
+      world.autosaveMs = 0;
+      const run = coding();
+      let summary: string | undefined;
+      world.model = async () => {
+        const { length } = world.requests;
+        if (length === 1) return use('checkpoint', { summary: 'Half way' });
+        if (length < 4) return write(`${length}.txt`);
+        summary = (await inspect(run.runId)).assignments[0]?.checkpoint?.summary;
+        return use('finish', { summary: 'Done', completed: 'yes' });
+      };
+      await submit(run);
+      await ended(run.runId);
+      expect(summary).toMatch(/^Half way\nSaved automatically[^\n]*$/);
+    });
+
+    it('and still saves at the end what a command left running wrote after that', async () => {
+      world.autosaveMs = 0;
+      world.model = (context) => {
+        if (!toolResult(context)) return write('a.txt');
+        for (const files of world.workspaces.values()) files.set('b.txt', 'late');
+        return use('finish', { summary: 'Done', completed: 'yes' });
+      };
+      const run = coding();
+      await submit(run);
+      expect([...(await patchOf(await ended(run.runId))).keys()]).toEqual(['a.txt', 'b.txt']);
+    });
+
+    it('and goes on when that fails, without another try before the next time', async () => {
+      world.autosaveMs = 0;
+      let fails = true;
+      let diffs = 0;
+      const tried: number[] = [];
+      world.onDiff = async () => {
+        diffs += 1;
+        if (fails) throw new SandboxError('sandbox_unavailable', 'No answer');
+      };
+      const run = coding();
+      let saved = 0;
+      world.model = async (context) => {
+        const { length } = world.requests;
+        tried.push(diffs);
+        expect(transcript(context)).not.toContain('No answer');
+        if (length === 1) return write('a.txt');
+        if (length === 2) {
+          world.autosaveMs = 300_000;
+          return write('b.txt');
+        }
+        if (length === 3) {
+          world.autosaveMs = 0;
+          fails = false;
+          return read();
+        }
+        saved = await saves(run.runId);
+        return use('finish', { summary: 'Done', completed: 'yes' });
+      };
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect(tried.slice(0, 3)).toEqual([0, 1, 1]);
+      expect(saved).toBe(1);
+      expect([...(await patchOf(done)).keys()]).toEqual(['a.txt', 'b.txt']);
+    });
+
+    it('and leaves room in the storage of the run for its results', async () => {
+      const run = coding();
+      world.model = () => say('Done');
+      await submit(run);
+      await ended(run.runId);
+      const outcome = await runInDurableObject(runStub(run.runId), (_run, state) => {
+        const store = new ContentStore(state.storage);
+        for (let n = 0; n < 10; n += 1) store.put(`file-${n}`, new Uint8Array(MAX_ARTIFACT_BYTES));
+        const put = (isAutomatic: boolean) => {
+          try {
+            store.put('next', new Uint8Array(1), isAutomatic);
+            return 'stored';
+          } catch (error) {
+            return String(error);
+          }
+        };
+        const outcome = [put(true), put(false)];
+        store.clear();
+        return outcome;
+      });
+      expect(outcome).toEqual([expect.stringContaining('stores too much'), 'stored']);
+    });
+
+    it('and gives way to a pause that comes meanwhile', async () => {
+      world.autosaveMs = 0;
+      const slow = gate();
+      let diffs = 0;
+      world.onDiffRead = async () => {
+        diffs += 1;
+        if (diffs === 1) await slow.wait();
+      };
+      world.model = (context) => (toolResult(context) ? say('Done') : write('a.txt'));
+      const run = coding();
+      await submit(run);
+      await until(
+        () => diffs,
+        (count) => count === 1,
+        'the automatic save',
+      );
+      await command(run.runId, { kind: 'pause' });
+      const paused = await inState(run.runId, 'paused');
+      expect(paused.assignments[0]?.checkpoint?.patch).toBeTruthy();
+      slow.open();
+      await command(run.runId, { kind: 'resume' });
+      const done = await ended(run.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect([...(await patchOf(done)).keys()]).toEqual(['a.txt']);
+    });
+
+    it.each(['a pause', 'a restart'])('and %s meanwhile takes no result of a finished command', async (stop) => {
+      world.autosaveMs = 0;
+      world.heartbeatMs = SOON;
+      const slow = gate();
+      let diffs = 0;
+      world.onDiffRead = async () => {
+        diffs += 1;
+        // The first one only compares the workspace after the command.
+        if (diffs === 2) await slow.wait();
+      };
+      world.exec = async (_command, files) => {
+        files.set('a.txt', 'new');
+        return { exitCode: 0, output: 'DEPLOYED', truncated: false, timedOut: false };
+      };
+      const seen: string[] = [];
+      world.model = (context) => {
+        seen.push(transcript(context));
+        return seen.length === 1 ? use('shell', { command: 'deploy', timeoutSeconds: 5 }) : say('Done');
+      };
+      const run = coding();
+      await submit(run);
+      await until(
+        () => diffs,
+        (count) => count === 2,
+        'the automatic save',
+      );
+      if (stop === 'a pause') {
+        await command(run.runId, { kind: 'pause' });
+        await inState(run.runId, 'paused');
+        slow.open();
+        await command(run.runId, { kind: 'resume' });
+      } else {
+        await restartAll();
+        slow.open();
+        await runDurableObjectAlarm(await agentStub(run.runId));
+      }
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect(world.commands).toEqual(['deploy']);
+      expect(seen[1]).toContain('DEPLOYED');
+      expect(seen[1]).not.toContain('aborted');
+    });
+
+    it('and gives up one that hangs, with the next try counted from then', async () => {
+      world.autosaveMs = 0;
+      world.autosaveLimitMs = 1_500;
+      const hung = gate();
+      let diffs = 0;
+      const tried: number[] = [];
+      world.onDiffRead = async () => {
+        diffs += 1;
+        if (diffs === 1) await hung.wait();
+      };
+      world.model = async () => {
+        const { length } = world.requests;
+        tried.push(diffs);
+        if (length === 1) return write('a.txt');
+        if (length === 2) {
+          // Over since the start of the first try, but not since its end.
+          world.autosaveMs = 1_400;
+          return write('b.txt');
+        }
+        return use('finish', { summary: 'Done', completed: 'yes' });
+      };
+      const run = coding();
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
+      expect(tried).toEqual([0, 1, 1]);
+      expect([...(await patchOf(done)).keys()]).toEqual(['a.txt', 'b.txt']);
+    });
   });
 
   it('saves finished work again when a restart interrupts the saving', async () => {

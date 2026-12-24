@@ -364,7 +364,7 @@ export class SwarmRun extends DurableObject<Env> {
 
   async putArtifact(
     ref: AttemptRef,
-    artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
+    artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array; isAutomatic?: boolean },
   ): Promise<Result<{ artifact: ArtifactRef }>> {
     const stored = await describeArtifact(ref.attemptId, artifact);
     const paths = artifact.kind === 'patch' ? changedPaths(artifact.content) : [];
@@ -373,7 +373,7 @@ export class SwarmRun extends DurableObject<Env> {
       return this.ctx.storage.transactionSync((): Result<{ artifact: ArtifactRef }> => {
         const saved = this.coordinator.saveArtifact(ref, stored, paths);
         if (!saved.ok) return saved;
-        this.content.put(stored.id, artifact.content);
+        this.content.put(stored.id, artifact.content, artifact.isAutomatic);
         return { ok: true, artifact: stored };
       });
     } catch (error) {

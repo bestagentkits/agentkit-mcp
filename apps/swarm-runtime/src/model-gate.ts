@@ -5,8 +5,8 @@ import type { CallOutcome } from './ledger.js';
 import { type CatalogModel, settledCost, toUsage, worstCase } from './models.js';
 
 export interface Meter {
-  /** The id of a granted reservation, or null when the attempt must stop. */
-  begin(worstMicros: Micros): Promise<string | null>;
+  /** The id of a granted reservation, or null when the attempt must stop. `stop` ends what it waits for. */
+  begin(worstMicros: Micros, stop?: AbortSignal): Promise<string | null>;
   settle(callId: string, outcome: CallOutcome): Promise<void>;
   /** The model gave this answer to a request that showed it `context`. Called before anyone sees it. */
   answered(context: TranscriptContext, answer: AssistantMessage): Promise<void>;
@@ -50,7 +50,7 @@ export function meteredProvider(
       };
       const work = async () => {
         const headers = { ...own?.headers, ...(await options.headers?.()) };
-        const callId = await meter.begin(worstCase(entry, context));
+        const callId = await meter.begin(worstCase(entry, context), own?.signal);
         if (!callId) return end('error');
         if (own?.signal?.aborted) {
           await meter.settle(callId, { status: 'unsent' });
