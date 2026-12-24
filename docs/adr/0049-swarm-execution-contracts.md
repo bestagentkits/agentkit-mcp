@@ -173,6 +173,20 @@ tests own the details; this record owns the reasons.
 
    A run can therefore end with an amount still reserved. Before the gateway submits runs under such a
    price list, its `spendSettled` has to wait for reserved amounts too, not only for unknown ones.
+   **A price is simulated, never charged.** [`tariff.ts`](../../packages/swarm/src/tariff.ts) shows what a
+   run would earn under a versioned tariff. It only reads the ledger, so it cannot reserve, settle or stop
+   anything. The factor of three times the useful cost is a hypothesis to test, not a decided price. Only
+   settled cost earns: held and unknown amounts count as cost, never as revenue. The platform bears
+   workspace time that was certainly its own failure and what a run cost above its limit. Failed time is
+   taken off first, because it can be the very cost that crossed the limit and must not count twice. Both
+   still count toward the limit, which is about direct cost and has one meaning. Work that a replaced agent
+   repeats is not called a failure, because the ledger cannot prove which part was repeated.
+
+   Network, storage, Workers and Durable Objects are not measured and are reported as that. A 0 would look
+   like a fact, and while a cost is missing, the margin of a settled run is "at most". Payment fees,
+   operations and support have no default either: without all three there is no fully loaded margin. A
+   tariff reads only ledgers of its own price list, since it cannot tell how amounts of another one were
+   made. Wallets, payments, refunds and settlement with money stay in private infrastructure.
 10. **Progress is a numbered log.** Each change appends an event with the next sequence number, and a
     reader continues from the last number it saw. References to results are ids, sizes and hashes;
     content stays in the artifact store. Notices for 50, 80 and 95 percent of the budget appear once.

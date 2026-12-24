@@ -1,0 +1,173 @@
+import type { AttemptUsage, RunSnapshot } from './contracts.js';
+import { isMicros, type Micros } from './money.js';
+import { WORKSPACE_PRICE_VERSION } from './prices.js';
+import { WORKSPACE_SLICE_MS } from './workspace-meter.js';
+
+/**
+ * What a finished or running run would earn under a tariff, next to what it cost. This is a simulation:
+ * it only reads amounts that the run's ledger already holds, and nobody is charged by it. Wallets,
+ * payments, refunds and settlement with money are private infrastructure and not part of this package.
+ */
+
+/** How a price is made from the cost of a run. A changed value needs a new `version`. */
+export interface ResourceTariff {
+  version: string;
+  /** The price list of the ledgers it reads. The amounts of another list mean something else. */
+  priceVersion: string;
+  /** What one slice of workspace time costs in that price list. */
+  workspaceSliceMicros: Micros;
+  /** The price in percent of the useful cost, as a whole number. */
+  factorPercent: number;
+  /** False when a tool may cost something that the ledger does not hold. */
+  countsTools: boolean;
+}
+
+/**
+ * Three times the useful cost. The factor is a hypothesis to be tested, not a price that was decided or
+ * offered to anyone. The runtime ships without a tool that costs anything, so the ledger holds all of that.
+ */
+export const SIMULATED_TARIFF: ResourceTariff = {
+  version: 'simulated-2026-12-24',
+  priceVersion: WORKSPACE_PRICE_VERSION,
+  workspaceSliceMicros: 6_168,
+  factorPercent: 300,
+  countsTools: true,
+};
+
+/** Cost that belongs to more than one run. Null when nobody has a figure with a source: there is no default. */
+export interface AllocatedCost {
+  paymentFeesMicros: Micros | null;
+  operationsMicros: Micros | null;
+  supportMicros: Micros | null;
+}
+
+/** `workers` is the time and storage of the Workers and Durable Objects that run the agents. */
+export type DirectPart = 'model' | 'workspace' | 'tools' | 'network' | 'storage' | 'workers';
+
+export interface Margin {
+  /** Negative when the run cost more than it would earn. */
+  profitMicros: number;
+  /** The profit as a part of the revenue, from 1 downwards. Null when there is no revenue. */
+  share: number | null;
+}
+
+export interface SimulatedRun {
+  tariffVersion: string;
+  /** Settled cost by resource. Null means not measured, which is not 0. */
+  direct: Record<DirectPart, Micros | null>;
+  /**
+   * The parts of which some or all cost is missing above. While there are any, call the margins "at most",
+   * and only once nothing is held or unknown: an amount that settles later may still earn.
+   */
+  incomplete: DirectPart[];
+  /** Units of answered model calls. Their prices differ by hour, so only their common cost is known. */
+  modelUnits: { input: number; cachedInput: number; output: number };
+  /** Settled cost that the platform does not bear. Only this earns anything. */
+  usefulMicros: Micros;
+  /** Settled cost that the platform bears. With `usefulMicros` it adds up to all settled cost. */
+  platformPaid: {
+    /** Workspace time that was certainly the platform's failure. */
+    failureMicros: Micros;
+    /** What the rest cost above the limit of the run. */
+    overLimitMicros: Micros;
+  };
+  /** Reserved, and not settled yet. Counted as cost in full and never as revenue, like `unknownMicros`. */
+  heldMicros: Micros;
+  /** Reserved for calls whose cost nobody knows. */
+  unknownMicros: Micros;
+  /** The simulated price. */
+  revenueMicros: Micros;
+  /** After all direct cost that is known, with held and unknown amounts. */
+  gross: Margin;
+  /** After the allocated cost too. Null while a part of that is not known. */
+  fullyLoaded: Margin | null;
+}
+
+/**
+ * Apply a tariff to the ledger of one run. `priceVersion` is the one the run was approved with, because its
+ * snapshot does not name it. Amounts are whole micro-USD: failed time is rounded up once for the run, and
+ * the price is rounded down once, after the factor.
+ *
+ * @throws RangeError when the ledger was priced by another list or its amounts do not add up.
+ */
+export function simulateTariff(
+  tariff: ResourceTariff,
+  run: { priceVersion: string; spend: RunSnapshot['spend']; usage: readonly AttemptUsage[] },
+  allocated: AllocatedCost,
+): SimulatedRun {
+  const { spend, usage } = run;
+  if (run.priceVersion !== tariff.priceVersion) {
+    throw new RangeError(`The tariff ${tariff.version} is for the price list ${tariff.priceVersion}`);
+  }
+  const shared = [allocated.paymentFeesMicros, allocated.operationsMicros, allocated.supportMicros];
+  if (!shared.every((amount) => amount === null || isMicros(amount))) {
+    throw new RangeError('Allocated cost must be whole micro-USD, or null when it is not known');
+  }
+  const sum = (pick: (attempt: AttemptUsage) => number) => usage.reduce((total, each) => total + pick(each), 0);
+  const model = sum((each) => each.model.actualMicros);
+  const workspace = sum((each) => each.workspace.actualMicros);
+  const tools = sum((each) => each.toolMicros);
+  const settled = model + workspace + tools;
+  const open = spend.heldMicros + spend.unknownMicros;
+  if (settled !== spend.actualMicros || sum((each) => each.openMicros) !== open) {
+    throw new RangeError('The use of the attempts does not add up to the spending of the run');
+  }
+
+  const failureMicros = failedCost(tariff, usage);
+  // Failed time is taken off first. It may be the very cost that crossed the limit, and counts once.
+  const rest = settled - failureMicros;
+  const usefulMicros = Math.min(rest, spend.capMicros ?? rest);
+  const revenueMicros = Number((BigInt(usefulMicros) * BigInt(tariff.factorPercent)) / 100n);
+  const margin = (cost: number): Margin => {
+    const profitMicros = revenueMicros - cost;
+    return { profitMicros, share: revenueMicros > 0 ? profitMicros / revenueMicros : null };
+  };
+  const known = shared.filter((amount) => amount !== null);
+  const isTimeComplete = usage.every((each) => each.workspace.isComplete);
+  return {
+    tariffVersion: tariff.version,
+    direct: {
+      model,
+      workspace,
+      tools: tariff.countsTools || tools > 0 ? tools : null,
+      network: null,
+      storage: null,
+      workers: null,
+    },
+    incomplete: [
+      ...(isTimeComplete ? [] : (['workspace'] as const)),
+      ...(tariff.countsTools ? [] : (['tools'] as const)),
+      'network',
+      'storage',
+      'workers',
+    ],
+    modelUnits: {
+      input: sum((each) => each.model.inputUnits),
+      cachedInput: sum((each) => each.model.cachedInputUnits),
+      output: sum((each) => each.model.outputUnits),
+    },
+    usefulMicros,
+    platformPaid: { failureMicros, overLimitMicros: rest - usefulMicros },
+    heldMicros: spend.heldMicros,
+    unknownMicros: spend.unknownMicros,
+    revenueMicros,
+    gross: margin(settled + open),
+    fullyLoaded:
+      known.length === shared.length ? margin(known.reduce((total, amount) => total + amount, settled + open)) : null,
+  };
+}
+
+/**
+ * The settled cost of failed workspace time. Of an attempt it is never more than its workspace cost: failed
+ * time in a slice that is still open or unknown is no settled cost.
+ */
+function failedCost(tariff: ResourceTariff, usage: readonly AttemptUsage[]): Micros {
+  const slice = BigInt(WORKSPACE_SLICE_MS);
+  let scaled = 0n;
+  for (const { workspace } of usage) {
+    const failed = BigInt(workspace.platformMs) * BigInt(tariff.workspaceSliceMicros);
+    const settled = BigInt(workspace.actualMicros) * slice;
+    scaled += failed < settled ? failed : settled;
+  }
+  return Number((scaled + slice - 1n) / slice);
+}
