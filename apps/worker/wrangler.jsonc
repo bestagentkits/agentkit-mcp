@@ -90,10 +90,10 @@
         // CONSOLE_OAUTH_CLIENT_ID above (startup refuses the flag without it). Staging only;
         // SUBSCRIPTION_SCHEDULING_ENABLED and SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED stay unset (off).
         "SUBSCRIPTIONS_ENABLED": "true",
-        // SWARM_ENABLED (ADR 0049) stays unset everywhere: it needs the SWARM_RUNTIME service binding
-        // and the SWARM_RUNTIME_KEY secret, and startup refuses the flag without them.
-        // SWARM_GITHUB_ENABLED stays unset too: coding runs also need a SWARM_GITHUB service binding to
-        // the entrypoint GitHubConnection of apps/swarm-github, and are refused without it.
+        // SWARM_ENABLED (ADR 0049) stays unset everywhere. Staging has the service bindings below, so
+        // SWARM_ENABLED, with SWARM_GITHUB_ENABLED for coding runs, is all that turns it on here, once
+        // `pnpm check:swarm:staging` finds nothing missing. Startup refuses the flag without the secret
+        // SWARM_RUNTIME_KEY; see docs/release-and-deploy.md, "Swarm on staging".
         // SWARM_ISSUES_PER_RUN stays unset, so one request takes one issue, until a supervised staging run
         // with several issues has passed (ADR 0065).
         // What Swarm runs may cost here in US dollars per UTC day, per person and for everyone. We pay
@@ -141,6 +141,12 @@
       // and CONTRIBUTOR_API_AUDIENCE before they can be enabled.
       // Artifact bytes; the scheduled GC removes expired objects, so the bucket has no lifecycle rule.
       "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "agentkit-mcp-artifacts-staging" }],
+      // The Swarm Workers, bound while Swarm is off and unused until SWARM_ENABLED is set. Both have to
+      // exist, or Cloudflare refuses the deploy and the version that serves now stays.
+      "services": [
+        { "binding": "SWARM_RUNTIME", "service": "agentkit-swarm-runtime-staging" },
+        { "binding": "SWARM_GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubConnection" }
+      ],
       "d1_databases": [
         {
           "binding": "DB",

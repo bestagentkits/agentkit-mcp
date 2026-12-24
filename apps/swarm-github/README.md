@@ -6,8 +6,8 @@ the GitHub App private key, so neither the gateway nor a container ever has a cr
 to a repository.
 
 > **Not tested against GitHub or on Cloudflare.** Everything below was proven with a fake of the GitHub
-> API that stores its objects with real Git, in Node and in `wrangler dev`. This Worker has never been
-> deployed, and no GitHub App has been created for it. See [Not verified](#not-verified).
+> API that stores its objects with real Git, in Node and in `wrangler dev`. This Worker has not
+> handled a real GitHub request yet. See [Not verified](#not-verified).
 
 ## Use it from another Worker
 
@@ -109,15 +109,16 @@ sandbox asks with the installation id that was approved with the run.
    | Metadata        | Read           | GitHub always adds it                  |
 
    Metadata also covers the question whether a person may push. Do not grant Workflows. Without it GitHub itself refuses changes to workflow files.
-2. Set the App id as the variable `GITHUB_APP_ID` and the client id as `GITHUB_APP_CLIENT_ID` of the
-   environment.
+2. Set the App id as the variable `GITHUB_APP_ID` and the client id as `GITHUB_APP_CLIENT_ID` in the
+   Cloudflare dashboard of the Worker, as type Text. A deploy keeps them (`keep_vars`).
 3. Generate a private key in the App settings and store it from this folder with
    `npx wrangler secret put GITHUB_APP_PRIVATE_KEY --env staging`. Paste the downloaded file as it is,
    then delete the file. Use a different App for production.
    Generate a client secret and store it the same way as `GITHUB_APP_CLIENT_SECRET`. Without the client id
    and secret nobody can connect GitHub; everything else works.
-4. Check the build with `npx wrangler deploy --dry-run --env staging`. Deploy only through the repository's
-   [release path](../../docs/release-and-deploy.md), which does not include this Worker yet.
+4. Check the build with `npx wrangler deploy --dry-run --env staging`. Deploy staging with
+   `pnpm deploy:swarm:staging`, see [Swarm on staging](../../docs/release-and-deploy.md#swarm-on-staging).
+   Production has no release path yet.
 
 To replace the key, generate a second one, store it, check `resolve`, and only then delete the first one
 in the App settings.

@@ -39,6 +39,47 @@ adds a price version, such as the one that counts workspace time, is therefore d
 - Roll back in reverse. Roll back the runtime and the sandbox only after the runs under the new version have
   ended and their cost is settled.
 
+## Swarm on staging
+
+Four Workers make up Swarm: the GitHub Worker, the sandbox, the runtime and the gateway.
+
+```sh
+pnpm deploy:swarm:staging   # deploys the GitHub Worker, the sandbox and the runtime, in this order
+pnpm deploy:staging         # deploys the gateway; CI does this on every push to dev
+pnpm check:swarm:staging    # only reads: what exists and what is missing before the first run
+```
+
+- **Order.** Each Worker is bound only to Workers before it, so a first deploy needs no second pass.
+  [`scripts/deploy-swarm.mjs`](../scripts/deploy-swarm.mjs) accepts staging only. It needs Docker and
+  `CLOUDFLARE_API_TOKEN` with the right to edit Workers and Containers. `--dry-run` prints its plan.
+- **CI deploys only the gateway**, never the other three. After a change to them, run the first command.
+- **A missing Worker is safe.** Cloudflare refuses a gateway bound to a Worker that does not exist
+  ([service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)).
+  The version that served before goes on serving. Deploy the missing Worker and repeat.
+- **Values set for a Worker survive a deploy.** The three Swarm Workers set `keep_vars`, so Wrangler keeps
+  the [variables from the dashboard](https://developers.cloudflare.com/workers/wrangler/configuration/#source-of-truth).
+  It never deletes secrets. Do not add these names to `vars`: a declared value wins. The gateway does not
+  set `keep_vars`; its settings belong in `apps/worker/wrangler.jsonc`.
+
+The check names what is missing and where to set it. It ends with a list of what it cannot see, to check by
+hand. One of these is easy to miss: `AGENTKIT_MCP_CONSOLE_CLIENT_ID` of the staging authorization server must
+equal the gateway's `CONSOLE_OAUTH_CLIENT_ID`, or nobody gets the scope `swarm:manage`.
+
+**Turn on.** Wait until the check reports nothing missing. Then merge a reviewed change that sets
+`"SWARM_ENABLED": "true"` in `env.staging.vars` of `apps/worker/wrangler.jsonc`, and
+`"SWARM_GITHUB_ENABLED": "true"` for coding runs. The deploy refuses it while a binding or
+`SWARM_RUNTIME_KEY` is missing, and refuses any other spelling. Sign in to the console again afterwards.
+
+**Turn off.** Cancel the running runs in the console first: turning Swarm off hides them, but the runtime
+works on until their deadline or cap. Then remove both settings, never only the first, and deploy the gateway. If the console
+does not answer, use "Stop everything" in the [runtime's README](../apps/swarm-runtime/README.md#operate-it),
+with `--env staging`.
+
+**Roll back.** Turn Swarm off, then run `npx wrangler rollback --env staging` in the folder of the Worker.
+An earlier version brings back its own bindings, variables and secrets, so run the check afterwards. The
+first version of a Worker cannot be rolled back, nor can a change of its Durable Object classes: keep Swarm
+off and deploy corrected code.
+
 ## Production deploy
 
 `env.production` in `apps/worker/wrangler.jsonc` deploys the Worker `agentkit-mcp` on the custom
