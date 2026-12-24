@@ -11,6 +11,8 @@ import { logFailure } from '../../observability/log-line.js';
 import { POLLED_ATTRIBUTE } from '../../observability/trace-store.js';
 import { fail, notFound, type SwarmResult, statusOf } from '../../swarm/failure.js';
 import { inputsFor } from '../../swarm/terms.js';
+import { GITHUB_WEBHOOK_PATH, receiveGitHubWebhook, TriggersUnavailable } from '../../swarm/triggers/route.js';
+import { TriggerInput } from '../../swarm/triggers/service.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import { auditRateLimited, type RateLimitBucket, rateLimitMessage } from '../gateway/rate-limit.js';
@@ -65,6 +67,8 @@ const isPerson = (principal: Principal) =>
     !hasScope(principal, SCOPES.swarmRun) &&
     !hasScope(principal, SCOPES.mcpInvoke));
 
+const NO_APP = 'SWARM_GITHUB_TRIGGERS_ENABLED is on but this deployment has no GitHub App (SWARM_GITHUB binding)';
+
 /**
  * The Swarm API under `/api/v1/swarm`: the twin of the MCP tools, plus what only a person may do
  * (approvals, higher limits, stopping an app or everything). Every route needs a bearer token; the service decides what
@@ -74,6 +78,18 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
   const api = new Hono<SwarmEnv>();
   const github = services.config.swarmGitHubEnabled;
   const inputs = inputsFor(github);
+
+  // Public: GitHub signs each delivery, and no token is involved. Off, the path does not exist.
+  const webhookSecret = services.config.swarmGitHubWebhookSecret;
+  if (services.config.swarmGitHubTriggersEnabled && webhookSecret) {
+    app.post(GITHUB_WEBHOOK_PATH, (c) =>
+      receiveGitHubWebhook(c, webhookSecret, async () => {
+        const { triggers } = await load();
+        if (!triggers) throw new TriggersUnavailable(NO_APP);
+        return triggers;
+      }),
+    );
+  }
 
   api.use('*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
@@ -91,6 +107,7 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     }
     c.set('principal', auth);
     c.set('swarm', await load());
+    await c.var.swarm.triggers?.seen(auth);
     await next();
     c.res = await withStructuredError(c.res);
   });
@@ -115,6 +132,34 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     await auditRateLimited(services.audit, principal, 'swarm.api', limited, new URL(c.req.url).pathname);
     c.header('Retry-After', String(limited.retryAfter));
     return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
+  }
+
+  // Triggers are for the person on the console; the service refuses every other token.
+  if (services.config.swarmGitHubTriggersEnabled) {
+    const triggersOf = (c: Context<SwarmEnv>) => c.var.swarm.triggers;
+    const unavailable = () => fail('coding_unavailable', NO_APP);
+    api.post('/triggers', async (c) => {
+      const body = await change(c, TriggerInput);
+      if (body instanceof Response) return body;
+      const triggers = triggersOf(c);
+      return reply(c, triggers ? await triggers.create(c.var.principal, body) : unavailable());
+    });
+    api.get('/triggers', async (c) => {
+      const query = parseQuery(c, ListQuery);
+      if (query instanceof Response) return query;
+      const triggers = triggersOf(c);
+      return reply(c, triggers ? await triggers.list(c.var.principal, query) : unavailable());
+    });
+    for (const action of ['pause', 'resume', 'revoke'] as const) {
+      api.post(`/triggers/:triggerId/${action}`, async (c) => {
+        // Pausing and revoking only take authority away, so no limit holds them up.
+        const body = await (action === 'resume' ? change(c, EmptyBody) : readBody(c, EmptyBody));
+        if (body instanceof Response) return body;
+        const triggers = triggersOf(c);
+        const id = c.req.param('triggerId') ?? '';
+        return reply(c, triggers ? await triggers.change(c.var.principal, id, action) : unavailable());
+      });
+    }
   }
 
   api.post('/quotes', async (c) => {

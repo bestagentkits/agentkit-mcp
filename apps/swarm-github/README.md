@@ -67,7 +67,8 @@ none, stops the delivery there. A write that is already on its way to GitHub can
 
 A person may use a repository when the App is installed for it and GitHub reports Write, Maintain or Admin
 for their user id right now. Until that is proven, every refusal reads the same (`repository_unavailable`),
-so nobody learns whether a private repository exists.
+so nobody learns whether a private repository exists. `confirm` is asked about a stored choice and also
+says when the installation is suspended or lacks a permission.
 
 `RepositoryCredentials.token({ installationId, repositoryId })` returns a read token for that repository or
 throws. It never answers "no token", so a clone stops instead of going on without the right to do so. The
@@ -94,8 +95,13 @@ sandbox asks with the installation id that was approved with the run.
    | Callback URL                                   | `https://<your gateway>/console/swarm/github`, exactly  |
    | Expire user authorization tokens               | On                                                      |
    | Request user authorization during installation | Off                                                     |
-   | Device flow, Setup URL, Webhook                | Off or empty                                            |
+   | Device flow, Setup URL, Webhook                | Off or empty, except for triggers (below)               |
    | Where can this App be installed                | Any account, or only yours when nobody else will use it |
+
+   Triggers ([ADR 0070](../../docs/adr/0070-github-events-start-swarm-runs.md), off by default) need the
+   webhook on: URL `https://<your gateway>/webhooks/github/swarm`, content type `application/json`, a secret
+   that the gateway has as `SWARM_GITHUB_WEBHOOK_SECRET`, and the events **Issues** and **Issue comment**.
+   The webhook goes to the gateway; this Worker stays without a route.
 
    Give it these repository permissions and no others, and no account permissions:
 

@@ -93,6 +93,7 @@ import {
   type WorkStart,
   workersOf,
 } from './terms.js';
+import { purgeTriggerRecords } from './triggers/store.js';
 import { actsAsAgent } from './viewer.js';
 
 /** The owner used the stop of Swarm or the stop of every agent (ADR 0061). */
@@ -330,6 +331,16 @@ export interface LimitsLoweredView extends LimitsView {
   /** What the change means, in plain words. */
   message: string;
 }
+/** What a start without a person at it must still match. It never asks for an approval. */
+export interface Unattended {
+  repositoryId: number;
+  installationId: number;
+  model: string;
+}
+const fitsRule = (rule: Unattended, ready: { terms: SwarmTerms; installationId: number | null }) =>
+  ready.installationId === rule.installationId &&
+  ready.terms.repository?.repositoryId === rule.repositoryId &&
+  ready.terms.model.model === rule.model;
 export interface PageInput {
   limit: number;
   offset: number;
@@ -778,7 +789,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
      * can change between reading and storing is checked again as the run is stored: then nothing is
      * written, and everything is worked out anew.
      */
-    async start(principal: Principal | undefined, sent: WorkStart, origin: JobOrigin): Promise<SwarmResult<StartView>> {
+    async start(
+      principal: Principal | undefined,
+      sent: WorkStart,
+      origin: JobOrigin,
+      unattended?: Unattended,
+    ): Promise<SwarmResult<StartView>> {
       const input = asSingle(sent);
       const viewer = agentGate(principal, SCOPES.swarmRun);
       if ('ok' in viewer || !principal) {
@@ -826,9 +842,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         } else {
           const plan = planStart(allowance, input.capMicros, leastOf(input));
           if (!plan.ok) return plan;
+          if (unattended && plan.value.asks) {
+            return fail('limit_reached', `Nothing was started: ${plan.value.why}. A trigger never asks`);
+          }
           if (plan.value.asks && asked) return useless ? useless : ok(askedView(asked, plan.value.why));
           ready = await freshTerms(principal, viewer, input, plan.value.capMicros);
           if (!ready.ok) return ready;
+          if (unattended && !fitsRule(unattended, ready.value)) {
+            return fail(
+              'repository_not_allowed',
+              'The repository, installation or model differs from the trigger rule',
+            );
+          }
           if (plan.value.asks) {
             const { terms, installationId } = ready.value;
             const id = `swa_${bareUuid()}`;
@@ -1453,6 +1478,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (budget.canAfford(SWARM_DUE_COST)) {
         budget.charge(SWARM_DUE_COST);
         done.purged += await purgeGitHubSignIns(db, now(), SWARM_LIMITS.purgeBatch);
+      }
+      // Two statements in one batch, one for each table.
+      const triggerPurge = { ...SWARM_DUE_COST, queries: 2 };
+      if (budget.canAfford(triggerPurge)) {
+        budget.charge(triggerPurge);
+        done.purged += await purgeTriggerRecords(db, now(), SWARM_LIMITS.purgeBatch);
       }
       return done;
     },

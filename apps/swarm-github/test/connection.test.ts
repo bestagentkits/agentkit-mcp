@@ -154,6 +154,18 @@ it('refuses a forged installation or repository id and a person who was removed'
   expect(await connection.confirm({ userId: ADA, ...confirmed })).toMatchObject(refused);
 });
 
+it('names a failing App when it confirms a stored choice, but not when it resolves a name', async () => {
+  for (const [change, reason] of [
+    [{ suspended: true }, 'installation_suspended'],
+    [{ permissions: { metadata: 'read' } }, 'permission_missing'],
+  ] as const) {
+    const { github, connection } = open();
+    Object.assign(github, change);
+    expect(await connection.confirm({ userId: ADA, ...confirmed })).toMatchObject({ ok: false, reason });
+    expect(await connection.resolve({ userId: ADA, ...wanted })).toMatchObject({ reason: 'repository_unavailable' });
+  }
+});
+
 it('follows a renamed repository and login by their ids', async () => {
   const { github, connection } = open();
   github.name = 'acme/store';
