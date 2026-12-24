@@ -1480,7 +1480,7 @@ const countsWorkspace = (run: StoredRun) =>
 /** Whether the runtime reported how the run ended. What it says about money then is all there is to know. */
 const isReported = ({ snapshot }: StoredRun) => snapshot !== null && isTerminalRunState(snapshot.state);
 
-/** The runtime refused the run and never had it, so it cost nothing. */
+/** The runtime refused the run and never had it, so it cost nothing. The sums of a day in spend-limits.ts agree. */
 const wasRefused = ({ snapshot, reason }: StoredRun) =>
   snapshot === null && reason !== null && !reason.retryable && reason.code !== 'expired';
 
@@ -1525,8 +1525,8 @@ function spendOf(run: StoredRun): RunView['spend'] {
 function isSpendSettled(run: StoredRun): boolean {
   if (run.phase !== 'ended') return false;
   const { capMicros, heldMicros, unknownMicros } = spendOf(run);
-  // Without a cap nothing bounds what a run spent after its last report, so only a final report settles it.
-  if (capMicros === null && run.submittedAt !== null && !isReported(run)) return false;
+  // Without a cap nothing bounds what a run spent after its last report, so only a final report or a refusal settles it.
+  if (capMicros === null && run.submittedAt !== null && !isReported(run) && !wasRefused(run)) return false;
   return heldMicros === 0 && unknownMicros === 0;
 }
 

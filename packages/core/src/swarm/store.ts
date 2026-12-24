@@ -601,11 +601,15 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         .run();
     },
 
-    /** Note a check that changed nothing, and why the run is not further along. */
+    /**
+     * Note a check that changed nothing, and why the run is not further along. A run that is over keeps
+     * the reason it ended with: what it cost is read from that, and a failed check says nothing about it.
+     */
     async touch(run: StoredRun, reason: SwarmError | null, now: number): Promise<void> {
       await db
         .prepare(
-          `UPDATE swarm_runs SET checked_at = ?, reason = CASE WHEN ${HOLDS_CONTENT} THEN ? ELSE ? END
+          `UPDATE swarm_runs SET checked_at = ?, reason = CASE
+             WHEN phase IN ('reconciling', 'ended') THEN reason WHEN ${HOLDS_CONTENT} THEN ? ELSE ? END
            WHERE owner = ? AND id = ?`,
         )
         .bind(now, json(reason), json(bareReason(reason)), run.owner, run.id)

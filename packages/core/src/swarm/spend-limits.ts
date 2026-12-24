@@ -45,6 +45,9 @@ const REPORTED = ['actualMicros', 'heldMicros', 'unknownMicros']
   .map((field) => `json_extract(r.snapshot, '$.spend.${field}')`)
   .join(' + ');
 const NEVER_SENT = `r.phase = 'ended' AND r.submitted_at IS NULL`;
+/** The runtime refused the run and never had it: `wasRefused` in service.ts is the same rule. */
+const REFUSED = `r.phase = 'ended' AND r.snapshot IS NULL
+  AND json_extract(r.reason, '$.retryable') = 0 AND json_extract(r.reason, '$.code') <> 'expired'`;
 const CAPPED = `COALESCE(${ON_LEDGER}, CASE WHEN ${NEVER_SENT} THEN 0 ELSE r.cap_micros END)`;
 /**
  * The most a run can have cost, where `capped` is that of a run with a cap. A run without one (cap
@@ -54,6 +57,7 @@ const CAPPED = `COALESCE(${ON_LEDGER}, CASE WHEN ${NEVER_SENT} THEN 0 ELSE r.cap
 const runMicros = (capped: string) => `CASE
   WHEN r.cap_micros > 0 THEN ${capped}
   WHEN ${NEVER_SENT} THEN 0
+  WHEN ${REFUSED} THEN 0
   WHEN r.phase IN ('reconciling', 'ended')
     AND json_extract(r.snapshot, '$.state') IN (${TERMINAL_RUN_STATES.map((state) => `'${state}'`).join(', ')})
     THEN MAX(COALESCE(${ON_LEDGER}, 0), ${REPORTED})

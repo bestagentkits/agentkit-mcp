@@ -442,9 +442,16 @@ describe('the final cost of a run with a cap', () => {
     const { runId } = await h.started(agent(), h.input);
     const lost = { state: 'failed', spendSettled: false, spend: { actualMicros: 0, unknownMicros: CAP } };
     expect(await h.result(runId)).toMatchObject(lost);
-    // Later the runtime may not even remember that the run expired.
-    h.answers('not_found');
+    // A later check may fail for its own reasons, and the runtime may not even remember that the run expired.
+    for (const error of ['unauthenticated', 'not_found', 'unauthenticated'] as const) {
+      h.answers(error);
+      await h.maintain();
+      expect(await h.result(runId), error).toMatchObject(lost);
+    }
+    const [row] = await h.rows<{ expires_at: number }>('SELECT expires_at FROM swarm_runs');
+    h.clock.now = row?.expires_at ?? 0;
     await h.maintain();
+    expect(await h.rows('SELECT phase FROM swarm_runs')).toEqual([{ phase: 'ended' }]);
     expect(await h.result(runId)).toMatchObject(lost);
     expect(await h.ledger(runId)).toMatchObject({ unknown: CAP, open: 0 });
   });
@@ -560,6 +567,33 @@ describe('a run without a cap', () => {
     h.link.runtime.inspect = async () => ({ ok: false, error: swarmError('expired', 'This run has expired') });
     expect(await h.status()).toMatchObject({ state: 'failed', finished: true });
     expect((await h.result()).spendSettled).toBe(false);
+    expect(value(await h.service.limits(owner())).usedTodayMicros).toBeNull();
+  });
+
+  it('costs nothing, also of the day, when the runtime refused it', async () => {
+    const h = await uncapped([{ do: 'hang' }]);
+    h.link.runtime.submit = async () => ({
+      ok: false,
+      error: swarmError('invalid_request', 'budget.priceVersion: this runtime charges by 2026-12-22'),
+    });
+    expect(await h.status()).toMatchObject({ state: 'failed', finished: true, spend: { chargedMicros: 0 } });
+    expect((await h.result()).spendSettled).toBe(true);
+    expect(value(await h.service.limits(owner())).usedTodayMicros).toBe(0);
+  });
+
+  it('stays unknown when it was sent and no check of it ever succeeded', async () => {
+    const h = await uncapped([{ do: 'hang' }]);
+    const denied = async () => ({ ok: false as const, error: swarmError('unauthenticated', 'Wrong secret') });
+    h.link.runtime.submit = denied;
+    h.link.runtime.inspect = denied;
+    await h.status();
+    const [row] = await h.rows<{ expires_at: number }>('SELECT expires_at FROM swarm_runs');
+    h.clock.now = row?.expires_at ?? 0;
+    expect(await h.status()).toMatchObject({ state: 'failed', finished: true });
+    expect((await h.result()).spendSettled).toBe(false);
+    // The sum of its own day, which is over by now.
+    h.clock.now = T0;
+    expect(value(await h.service.limits(owner())).usedTodayMicros).toBeNull();
   });
 
   it('settles at nothing when it ended before it was sent', async () => {
