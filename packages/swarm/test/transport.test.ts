@@ -38,6 +38,24 @@ function setup() {
 }
 
 describe('the runtime over HTTP', () => {
+  it('says which search provider the runtime uses, and none for a runtime that cannot say', async () => {
+    const { fake, client } = setup();
+    expect(await client().web?.()).toEqual({ ok: true, search: null });
+    const configured = createRuntimeHandler({
+      key,
+      runtime: () => fake.runtime,
+      web: () => ({ search: 'Tavily' }),
+      now: () => NOW,
+    });
+    expect(await client({ fetch: (request) => configured(request) }).web?.()).toEqual({ ok: true, search: 'Tavily' });
+    const older = async () =>
+      Response.json(
+        { ok: false, error: { code: 'not_found', message: 'Unknown operation', retryable: false } },
+        { status: 404 },
+      );
+    expect(await client({ fetch: older }).web?.()).toEqual({ ok: true, search: null });
+  });
+
   it('behaves like the runtime itself', async () => {
     const { client, fake } = setup();
     const remote = client();

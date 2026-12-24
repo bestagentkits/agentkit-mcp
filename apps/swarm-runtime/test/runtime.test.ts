@@ -2545,7 +2545,7 @@ describe('tools', () => {
     const run = request();
     await submit(run);
     await inState(run.runId, 'sleeping');
-    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Got it');
+    expect((await ended(run.runId)).assignments[0]?.summary).toContain('Got it');
     expect(world.busy).toBe(0);
   });
 
@@ -3617,7 +3617,7 @@ describe('tools', () => {
     };
     const run = request();
     await submit(run);
-    expect((await ended(run.runId)).assignments[0]?.summary).toBe('No web');
+    expect((await ended(run.runId)).assignments[0]?.summary).toContain('No web');
     const told = transcript(world.requests.at(-1));
     expect(told).toContain('Nothing was looked up');
     expect(told).toContain('Never name a source you did not read');
@@ -5771,7 +5771,8 @@ describe('files', () => {
     const research = await submit(request());
     await ended(research.runId);
     await quiet(research.runId);
-    expect(await evidence(research.runId)).toEqual({ ...nothing, history: 'deleted' });
+    // Research has its result files, also when it found nothing.
+    expect(await evidence(research.runId)).toEqual({ ...nothing, files: 'deleted', history: 'deleted' });
   });
 });
 

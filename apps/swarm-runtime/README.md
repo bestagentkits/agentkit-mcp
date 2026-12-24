@@ -93,6 +93,22 @@ stays the provider of everyone else. Set two secrets here, and the second one on
 
 No model ever falls back to another one.
 
+## Web search and reading pages
+
+Off until you configure it. Without it the tools of a research run say that nothing was read, and so does
+its result. Set both secrets on this Worker, from `apps/swarm-runtime`:
+
+```sh
+npx wrangler secret put SWARM_SEARCH_PROVIDER --env <staging|production>   # enter: tavily
+npx wrangler secret put TAVILY_API_KEY --env <staging|production>
+```
+
+Each search costs one Tavily credit, is counted as 0.008 USD toward the run's limit and is billed to your
+Tavily account, and Tavily's [terms](https://www.tavily.com/terms) let it keep queries and train on them.
+Reading a page is free. The gateway uses the price list that counts searches only while this Worker says
+that search is configured, so either can be deployed first. What is sent and what the result files hold:
+[ADR 0071](../../docs/adr/0071-research-runs-search-and-read-the-web.md).
+
 ## Money
 
 Each model request is reserved at the peak price and the largest possible answer before it is sent,
@@ -296,7 +312,7 @@ in memory. It makes no provider call.
 | OpenCode Go                                     | Untested live. Tested against a scripted provider          |
 | Sandbox Worker                                  | A fake in `pnpm test`, real containers in the local demo   |
 | Containers on Cloudflare                        | The sandbox Worker ran there alone, not with this Worker   |
-| Web search and fetch                            | No provider included; the tools say that nothing was read  |
+| Web search and fetch                            | Untested live. Tested against a scripted provider and site |
 | A deployment, upgrade or rollback on Cloudflare | Untested. `pnpm bundle` checks only that the Worker builds |
 
 ### Local demo

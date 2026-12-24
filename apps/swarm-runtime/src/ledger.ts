@@ -1,8 +1,8 @@
 import { type AttemptRef, type Result, refuse, type SwarmError } from '@agentkit-mcp/swarm';
-import type { WorstCase } from './models.js';
 import type { RunPort } from './run-port.js';
 
 export type CallOutcome = Parameters<RunPort['settleCall']>[2];
+export type PaidCall = Omit<Parameters<RunPort['beginCall']>[1], 'callId'>;
 interface CallRow {
   id: string;
   state: 'held' | 'sent' | 'closed';
@@ -21,11 +21,11 @@ export class CallLedger {
     this.sql = sql;
   }
 
-  /** Reserve one model request. After ok it counts as sent, whatever happens next. */
+  /** Reserve one paid request, a model call or a tool. After ok it counts as sent, whatever happens next. */
   async begin(
     run: RunPort,
     ref: AttemptRef,
-    worst: WorstCase,
+    call: PaidCall,
   ): Promise<Result<{ callId: string }> | { ok: false; error: SwarmError; needTokens: number }> {
     for (let tries = 0; tries < 3; tries += 1) {
       const callId = crypto.randomUUID();
@@ -33,12 +33,7 @@ export class CallLedger {
       this.live.add(callId);
       this.sql.exec(`INSERT INTO swarm_call_log VALUES (?, 'held', NULL)`, callId);
       try {
-        const granted = await run.beginCall(ref, {
-          callId,
-          kind: 'model',
-          worstMicros: worst.micros,
-          worstTokens: worst.tokens,
-        });
+        const granted = await run.beginCall(ref, { callId, ...call });
         if (!granted.ok) {
           this.forget(callId);
           return granted;

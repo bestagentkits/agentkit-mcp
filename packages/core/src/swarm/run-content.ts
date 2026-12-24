@@ -25,7 +25,7 @@ import { type JobPrincipal, jobError } from '../tasks/job-store.js';
 import { fail, notFound, type SwarmResult } from './failure.js';
 import { type RetentionSettings, SWARM_LIMITS } from './limits.js';
 import { bareReason, type ContentState, type RunRow, type StoredRun, toRun } from './store.js';
-import { artifactIdOf, modelInWords, retentionOf, type SwarmTerms, type TermsFile } from './terms.js';
+import { artifactIdOf, MAIN_ID, modelInWords, retentionOf, type SwarmTerms, type TermsFile } from './terms.js';
 
 export interface RunContentDeps {
   db: SqlDatabase;
@@ -137,11 +137,20 @@ const EXTENSIONS: Partial<Record<ArtifactMimeType, string>> = {
   'text/markdown': 'md',
   'text/plain': 'txt',
 };
-/** The runtime gives no names: these say what the file is and never quote the work. */
+/** The result files of research say in their media type which of the two fixed names they have. */
+const RESEARCH_FILES = /;\s*name=(report|sources)\.(md|json)$/;
+/** The runtime gives no other names: these say what the file is and never quote the work. */
 function nameOf(assignmentId: string, ref: ArtifactRef, version: number): string {
   const extension =
     ref.kind === 'patch' ? 'patch' : ref.kind === 'log' ? 'log' : (EXTENSIONS[mimeTypeOf(ref.mediaType)] ?? 'bin');
   const assignment = assignmentId.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 100);
+  const result = RESEARCH_FILES.exec(ref.mediaType);
+  if (result) {
+    const [, stem, ending] = result;
+    // The only piece of work of a run needs no prefix.
+    const owner = assignment === MAIN_ID ? '' : `${assignment}-`;
+    return `${owner}${stem}${version === 1 ? '' : `-${version}`}.${ending}`;
+  }
   return `${assignment}-${ref.kind.replace('_', '-')}-${version}.${extension}`;
 }
 

@@ -985,6 +985,18 @@ describe('turns', () => {
   });
 });
 
+describe('a paid tool call that was cut off', () => {
+  it('keeps its price set aside and says that it is not sent again', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    expect(code(t.runtime.beginCall(t.ref(), { callId: 'search', kind: 'tool', worstMicros: 8_000 }))).toBe('ok');
+    t.runtime.settleCall(t.ref(), 'search', { status: 'unknown', cutOff: true });
+    const told = (await t.events()).filter((event) => event.text?.includes('paid tool call'));
+    expect(told).toEqual([expect.objectContaining({ data: { possibleMicros: 8_000 } })]);
+    expect(told[0]?.text).toContain('not sent again by itself');
+  });
+});
+
 describe('model requests that were cut off', () => {
   const model = (callId: string) => ({ callId, kind: 'model' as const, worstMicros: 10_000 });
   const cutOff = { status: 'unknown', cutOff: true } as const;

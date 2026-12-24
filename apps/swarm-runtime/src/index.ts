@@ -7,6 +7,7 @@ import {
   swarmError,
 } from '@agentkit-mcp/swarm';
 import type { Env } from './env.js';
+import { webProvider } from './web/provider.js';
 
 export { SwarmAgent } from './agent-object.js';
 export { SwarmRun } from './run-object.js';
@@ -43,6 +44,7 @@ export default {
       handle = createRuntimeHandler({
         key: env.SWARM_RUNTIME_KEY ?? '',
         runtime: (runId) => runtimeOf(env, runId),
+        web: () => ({ search: webProvider(env)?.name ?? null }),
       });
     } catch {
       const error = swarmError('runtime_unavailable', 'This runtime has no valid SWARM_RUNTIME_KEY');
