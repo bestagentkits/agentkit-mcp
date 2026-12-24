@@ -9,7 +9,7 @@
 - `files`: only when the agent needs the person's own files. See [files.md](files.md#attach-files).
 - `privacy`: leave it out, unless the person wants the content deleted soon after the run. When they only say that the work is confidential, [explain both choices and ask](files.md#private-runs). `private` can be [refused](recovery.md#refusals).
 
-One run has one goal. For several pieces of work, ask which comes first, and start the next one after it ends.
+For several issues or research tasks, see [several-issues.md](several-issues.md). Other separate work: ask which comes first, and start the next one after it ends.
 
 ## Research
 
@@ -29,14 +29,14 @@ One run has one goal. For several pieces of work, ask which comes first, and sta
 
 `profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
 
-When `capabilities` in the answer of `swarm_preview` has `repo.publish_draft`, a successful run also opens one draft pull request. The person agreed to that when they connected GitHub, so do not ask again. Say it when you start the run: everyone who can read the repository sees the change, the start of the goal and the agent's summary, checks, open points and cost. It is never merged. Without that entry there is only the patch: say so when the person expects a pull request.
+When `capabilities` in the answer of `swarm_preview` has `repo.publish_draft`, a successful run also opens one draft pull request, or one for each issue. The person agreed to that when they connected GitHub, so do not ask again. Say it when you start the run: everyone who can read the repository sees the change, the start of the goal (with several issues only their numbers) and the agent's summary, checks, open points and cost. It is never merged. Without that entry there is only the patch: say so when the person expects a pull request.
 
 Look at the input of `swarm_preview`: gateways take `repository` in one of two forms.
 
 **By name.** When `repository` has no `repositoryId`, send only what the person told you. The gateway finds the rest, and the person must be able to push there:
 
 - `repository`: owner and name
-- `issue`: the number of an open issue, if there is one
+- `issue`: the number of an open issue, if there is one; for several, [`issues`](several-issues.md#ask-for-it)
 - `baseBranch`: only when it is not the default branch
 
 ```json
@@ -84,9 +84,9 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 
 `swarm_preview` starts nothing and spends nothing. `terms` is what the run would get, `approvalRequired` tells whether a person is asked first, and `dataHandling` says who sees the content and when it is deleted. Send the same work to `swarm_start`.
 
-`blockedBy` tells why a start would be refused now:
+`blockedBy` tells why a start would be refused now. For a repository, the last two can come as a refusal with the same code instead:
 
-- `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, say that [cancelling a private run deletes everything](deletion.md#cancel-a-run), attached files included, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits, normally at most 2 hours. A cancel can take some minutes to end the block. If it still blocks after those 2 hours, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service.
+- `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, say that [cancelling a private run deletes everything](deletion.md#cancel-a-run), attached files included, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits, normally at most 2 hours, or 8 with several issues. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service.
 - `emergency_stopped`: the owner stopped Swarm, or all their agents. Only they can allow new runs, in the console.
 - `app_stopped`: the person stopped this app. Only they can allow it again, on the Swarm page of the console.
 
@@ -95,9 +95,12 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 | Limit | Value |
 | --- | --- |
 | Runs working at the same time | 1 |
-| Agents in a run | 1 |
+| Agents working at the same time in a run | 1 |
+| The same with several issues or tasks | 3 |
+| Issues or tasks in one request, at most, where the gateway allows it | 10 |
 | Tries after a lost agent, the first included | 2 |
 | Working time of a run | 2 hours |
+| The same with several issues or tasks | 8 hours |
 | Step-by-step events readable after that, at most | 24 hours |
 | Amount a person is asked for when you name none, at most | 5 USD |
 | Time to approve, and again to start | 30 minutes |
@@ -108,7 +111,7 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 | Files attached to a run | 10 |
 | One attached file | 2 MiB |
 | All attached files together | 8 MiB |
-| Files a run hands over | 40 |
+| Files a run hands over, or 10 for each agent when that is more | 40 |
 | One file it hands over | 10 MiB |
 | All of those together | 50 MiB |
 

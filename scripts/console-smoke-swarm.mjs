@@ -30,6 +30,13 @@ const LINKED = {
   profile: 'coding',
   repository: { repository: 'acme/shop' },
 };
+const HANDED_OVER = {
+  idempotencyKey: 'three-issues',
+  goal: 'Clear the open cart issues',
+  capMicros: 2_000_000,
+  profile: 'coding',
+  repository: { repository: 'acme/shop', issues: [{ issue: 30 }, { issue: 31 }, { issue: 32, after: [31] }] },
+};
 const RESEARCH = {
   idempotencyKey: 'compare',
   goal: 'Compare three billing providers for a small shop',
@@ -79,6 +86,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       SWARM_ENABLED: 'true',
       SWARM_LIMITS_CLIENT_ID: 'smoke-account-page',
       SWARM_GITHUB_ENABLED: 'true',
+      SWARM_ISSUES_PER_RUN: '10',
       SWARM_RUNTIME_KEY: randomBytes(32).toString('hex'),
     },
   });
@@ -928,6 +936,51 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       'the result holds what the tasks wrote, and each draft is linked once',
     );
     await shoot('swarm-tasks-result');
+
+    // Several issues handed over at once: the plan before any spending, stopping one, and what came of each.
+    await api('/runs', HANDED_OVER);
+    await page.goto(`${origin}/console/swarm`);
+    await page.getByRole('heading', { name: HANDED_OVER.goal }).waitFor();
+    const offered = await page.locator('.swarm-card', { hasText: HANDED_OVER.goal }).first().textContent();
+    const planned = [
+      '#30 "The cart forgets its items"',
+      '#32 "Print the receipt", after #31',
+      'Up to 3 draft pull requests, one for each issue',
+      'A closing review reads all results at the end.',
+      'Spending limit: 2.00 USD for everything together.',
+    ];
+    const unsaid = planned.filter((text) => !offered.includes(text));
+    check(
+      unsaid.length === 0 && (await page.locator('main b').count()) === 0,
+      `the approval shows the whole plan, with issue titles as plain text (${unsaid.join('; ') || 'all'})`,
+    );
+    await shoot('swarm-several-approval');
+    await pressed('Approve');
+    await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
+    const several = (await api('/runs', HANDED_OVER)).run.runId;
+    await page.goto(`${origin}/console/swarm/${several}`);
+    await cardOf(30).getByText('Done', { exact: true }).waitFor({ timeout: 20_000 });
+    await cardOf(31).getByText('Working', { exact: true }).waitFor({ timeout: 20_000 });
+    check(
+      (await page.getByRole('region', { name: 'Plan' }).textContent()).includes(planned[1]) &&
+        (await page.getByText('of the limit is kept for the closing review', { exact: false }).isVisible()),
+      'the run shows its plan and what is kept for the closing review',
+    );
+    await shoot('swarm-several');
+    await pressed('Stop issue #31');
+    await cardOf(31).getByText('this does not start: #32', { exact: false }).waitFor();
+    check(await focused('Keep it running'), 'stopping one issue asks first, with the harmless answer in focus');
+    await shoot('swarm-several-stop');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    const outcome = page.getByRole('region', { name: 'Result' });
+    await outcome.getByText('1 of 3 issues finished.', { exact: false }).waitFor({ timeout: 30_000 });
+    const came = await outcome.textContent();
+    check(
+      ['Review its draft pull request.', 'It was stopped.'].every((text) => came.includes(text)),
+      'after one issue was stopped, the result says what came of each issue and what to do next',
+    );
+    await shoot('swarm-several-result');
 
     // Losing access is said, not shown as an old page that looks live.
     await page.goto(`${origin}/console/swarm/${runId}`);

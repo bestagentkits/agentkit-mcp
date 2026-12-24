@@ -68,8 +68,8 @@ export const EVENT_TYPES = {
   'run.stuck': {
     version: EVENT_SCHEMA_VERSION,
     description:
-      'A saved workflow run or a Swarm run cannot go on without a person: it waits for an approval, or reached its spending limit',
-    dataFields: ['kind', 'runId', 'workflowId', 'reason'],
+      'A saved workflow run, a Swarm run or one issue or task of it cannot go on without a person: it waits for an approval, or reached its spending limit',
+    dataFields: ['kind', 'runId', 'workflowId', 'reason', 'task'],
     subjectVisibleSql: RUN_VISIBLE_SQL,
   },
 } as const satisfies Record<string, EventTypeDefinition>;
@@ -127,6 +127,8 @@ export interface RunFinishedData extends RunRef {
 
 export interface RunStuckData extends RunRef {
   reason: 'approval' | 'budget';
+  /** Only in a Swarm run with several issues or tasks: the number of the one that waits, never its title. */
+  task?: string;
 }
 
 /** The public catalog `GET /api/v1/events/types` answers with. */

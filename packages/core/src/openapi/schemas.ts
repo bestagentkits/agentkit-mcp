@@ -324,6 +324,20 @@ export const ErrorEnvelope = z
       .int()
       .optional()
       .describe('Seconds to wait before retrying (with `rate_limited`, next to the Retry-After header)'),
+    problems: z
+      .array(
+        z.object({
+          issue: z.number().int().positive().optional().describe('The issue, or the position of the task'),
+          code: z.string(),
+          message: z.string(),
+        }),
+      )
+      .optional()
+      .describe('With `request_not_usable`: everything that is wrong with the request'),
+    correctedCall: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe('With `request_not_usable`: the same request without what cannot be used, when that is enough'),
   })
   .describe('Management API error envelope');
 

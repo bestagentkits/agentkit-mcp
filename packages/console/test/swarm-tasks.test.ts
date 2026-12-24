@@ -1,7 +1,16 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
 import { groupRuns, neededFrom, needsBudget, progressLabel, runStatus, type SwarmEvent } from '../src/app/swarm.js';
-import { latestDiffs, requestsOf, taskCounts, taskStatus, tasksOf } from '../src/app/swarm-tasks.js';
+import {
+  costLabel,
+  latestDiffs,
+  overlapsOf,
+  requestsOf,
+  stopOffer,
+  taskCounts,
+  taskStatus,
+  tasksOf,
+} from '../src/app/swarm-tasks.js';
 
 type Assignment = SwarmRunView['assignments'][number];
 
@@ -72,6 +81,21 @@ describe('The tasks of a run in words', () => {
     expect(said(stuck, 'a')).toEqual(['Needs more budget', 'It goes on when you raise the limit.', []]);
     // Both are for the person: the answer does not hide the money.
     expect([needsBudget(stuck), neededFrom(stuck)]).toEqual([true, 'answer']);
+  });
+
+  it.each(['running', 'recovering', 'paused'] as const)('asks for no money beside a task that is %s', (state) => {
+    const view = run([task('a', 'waiting_budget'), task('b', state)]);
+    expect([needsBudget(view), neededFrom(view)]).toEqual([false, null]);
+  });
+
+  it('asks for no money while another task sleeps and may still leave some', () => {
+    const waiting = task('a', 'waiting_budget', { reason: reason('budget_exhausted') });
+    const view = run([waiting, task('b', 'sleeping')], { state: 'waiting_budget' });
+    expect([needsBudget(view), neededFrom(view)]).toEqual([false, null]);
+    expect(runStatus(view)).toEqual(runStatus(run([task('b', 'sleeping')], { state: 'sleeping' })));
+    expect(groupRuns([view]).active).toHaveLength(1);
+    const alone = run([waiting, task('b', 'succeeded')], { state: 'waiting_budget' });
+    expect([needsBudget(alone), neededFrom(alone)]).toEqual([true, 'budget']);
   });
 
   it('says that a run needs the person also while its other tasks work', () => {
@@ -188,6 +212,73 @@ describe('The tasks of a run in words', () => {
       task('b', 'blocked', { dependsOn: ['a'], reason: reason('dependency_failed') }),
     ]);
     expect(said(loop, 'a')).toEqual(['Blocked', 'Work it depended on did not finish.', []]);
+  });
+
+  it('says what may still be charged, until the settled cost is known', () => {
+    const view = run([task('a', 'succeeded', { actualMicros: 120_000, unknownMicros: 50_000 })], { runId: 'run_1' });
+    const label = (result?: unknown) => costLabel(tasksOf(view, result as SwarmResultView)[0] as Assignment);
+    expect(label()).toBe('Cost: $0.12. Up to $0.05 more may have been charged');
+    const settled = { runId: 'run_1', assignments: [{ id: 'a', actualMicros: 170_000, unknownMicros: 0 }] };
+    expect(label(settled)).toBe('Cost: $0.17');
+    expect(costLabel({ actualMicros: null })).toBeNull();
+  });
+
+  it('says that finished work is being published, and when paused work goes on by itself', () => {
+    const view = run([
+      task('a', 'running', { delivering: true }),
+      task('b', 'recovering', { retryAt: Date.UTC(2026, 0, 1), reason: reason('unheard_of', 'The provider is busy.') }),
+    ]);
+    expect(said(view, 'a')).toEqual(['Publishing', 'Its work is done and is being published.', []]);
+    expect(said(view, 'b')[1]).toMatch(/It goes on by itself at .+\.$/);
+    expect(taskCounts(view).map(({ label }) => label)).toEqual(['2 working']);
+    expect(said({ ...view, cancelRequested: true }, 'b')[1]).toBeNull();
+  });
+
+  it('offers to stop one issue, names what waits for it and what stays', () => {
+    const draft = { kind: 'pull_request', target: 'acme/shop', state: 'applied' as const, receipt: null };
+    const view = run(
+      [
+        task('a', 'running', { number: 12, effects: [draft] }),
+        task('b', 'pending', { number: 13, dependsOn: ['a'] }),
+        task('c', 'succeeded', { number: 14 }),
+        task('review', 'pending', { dependsOn: ['a', 'b', 'c'] }),
+      ],
+      { repository: 'acme/shop' },
+    );
+    const offer = (id: string, more: Partial<SwarmRunView> = {}) => {
+      const now = { ...view, ...more };
+      const tasks = tasksOf(now);
+      return stopOffer(tasks.find((other) => other.id === id) as (typeof tasks)[number], tasks, now);
+    };
+    expect(offer('a')).toMatchObject({
+      label: 'Stop issue #12',
+      consequences:
+        'It stops for good, and the others go on. What it saved is kept. Its draft pull request stays open.',
+      waits: [{ id: 'b' }],
+    });
+    expect(offer('b', { repository: null })).toMatchObject({ label: 'Stop task 13', waits: [] });
+    expect([
+      offer('c'),
+      offer('review'),
+      offer('a', { cancelRequested: true }),
+      offer('a', { finished: true }),
+    ]).toEqual([null, null, null, null]);
+  });
+
+  it('names an issue by its number too, and a task by its title alone', () => {
+    const tasks = [task('a', 'running', { number: 12 }), task('review', 'pending')];
+    const titles = (repository: string | null) => tasksOf(run(tasks, { repository })).map(({ title }) => title);
+    expect(titles('acme/shop')).toEqual(['#12 Task a', 'Task review']);
+    expect(titles(null)).toEqual(['Task a', 'Task review']);
+  });
+
+  it('names the issues that change the same file', () => {
+    const tasks = [task('a', 'succeeded', { number: 12 }), task('b', 'succeeded', { number: 13 })];
+    const overlaps = [{ path: 'src/a.ts', assignmentIds: ['a', 'b'] }];
+    expect(overlapsOf(run(tasks, { repository: 'acme/shop', overlaps }))).toEqual([
+      '#12 and #13 change the same file, src/a.ts. Their drafts may conflict.',
+    ]);
+    expect(overlapsOf(run(tasks))).toEqual([]);
   });
 
   it('keeps the latest code changes of each task apart', () => {

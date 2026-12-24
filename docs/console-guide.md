@@ -77,6 +77,8 @@ service before you ask an agent to repeat it. The page never shows what was sent
 
 You can also ask an agent in chat what your agents did. To be told when a saved workflow or a Swarm run
 ends or waits for you, subscribe a webhook to `run.finished` and `run.stuck`.
+When some issues of one Swarm run wait for you while others go on, the page and the webhook
+name the waiting ones by number.
 
 ## Discover and add MCP servers
 
@@ -219,6 +221,10 @@ nothing is charged.
    continue. When a run has several tasks, **Tasks** counts them by state and shows for each what it does
    or waits for, its draft pull request and its cost. Work that waits for another task or is blocked by one
    links to it, and the timeline can show one task alone.
+   If you handed over several issues, **Plan** shows their order and what is kept for the closing review.
+   **Stop issue** ends one of them for good, and the others go on. A draft that is already open stays open.
+   The result says for each issue what to do next. To go on with the rest, tell your agent "Continue what is
+   unfinished in this run"; finished work is not paid for again.
 5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
    **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
    keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under
@@ -228,9 +234,11 @@ nothing is charged.
 
 If the page shows **GitHub**, your agents can also work on your code. Choose **Connect GitHub** once and
 agree at GitHub; you come back to the same page. Agents can then only work on repositories you can push
-to. By connecting, you allow them to open draft pull requests there without asking you again. Everyone who
+to. By connecting, you allow them to open draft pull requests there without asking you again: one for each
+issue you name, so one request may open up to ten. Everyone who
 can read the repository sees a draft, with the start of the goal and the agent's summary,
-checks, open points and cost. Its link is in the result of the run, or the result says why there is none; the
+checks, open points and cost. With several issues, each draft is called "Issue #" and its number instead of the
+goal; you can rename it on GitHub before you merge. Its link is in the result of the run, or the result says why there is none; the
 change is then still under **Files**. Nothing is merged for you. When an agent says that GitHub is not connected, open the
 link it gives you. **Disconnect GitHub** ends this at once: coding runs that still work stop, and open drafts
 stay on GitHub. So does connecting another account. If your console session ends while you are at

@@ -1,9 +1,8 @@
 # What to say / Nói gì với người dùng
 
-Sentences about cancelling and deleting are in [deletion.md](deletion.md).
-Câu về hủy và xóa nằm trong [deletion.md](deletion.md).
+Cancelling and deleting / Hủy và xóa: [deletion.md](deletion.md). Several issues / Nhiều issue: [several-issues.md](several-issues.md).
 
-Fill in the parts in brackets, and leave out what you do not know. Adapt the tone to the person.
+Fill in the brackets, and leave out what you do not know. Adapt the tone to the person.
 Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưng hô hợp với người dùng.
 
 ## Ask for approval / Xin duyệt

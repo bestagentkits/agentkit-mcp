@@ -32,7 +32,7 @@ import {
 } from '../swarm.js';
 import { RUNS_PAGE, readRuns } from '../swarm-feed.js';
 import { GitHubPanel } from './swarm-github.js';
-import { Ago, APP_STOPPED, ConfirmButton, MANAGE_SWARM, STOP_APP, StopApp } from './swarm-parts.js';
+import { Ago, APP_STOPPED, ConfirmButton, MANAGE_SWARM, Plan, STOP_APP, StopApp } from './swarm-parts.js';
 import { SpendingPanel } from './swarm-spending.js';
 
 const REFRESH_MS = 30_000;
@@ -91,13 +91,14 @@ function StartRequest({
     <li class="swarm-card">
       <h3>{titleOf(terms.goal)}</h3>
       {titleOf(terms.goal) === terms.goal ? null : <p class="swarm-text">{terms.goal}</p>}
+      {approval.plan ? <Plan lines={approval.plan} /> : null}
       <KeyValues
         items={[
           [
             'Repository',
             repository ? `${repository.repository}, from ${repository.baseBranch}` : 'None: it only researches',
           ],
-          ...(repository
+          ...(repository && !terms.tasks
             ? [['Issue', repository.issue === null ? 'None' : `#${repository.issue}`] as [string, string]]
             : []),
           ['Limit', `${limitAmount(terms.capMicros)}${approval.simulated ? ' (test prices, no charge)' : ''}`],
@@ -108,7 +109,15 @@ function StartRequest({
           ['Asked by', approval.clientId],
         ]}
       />
-      {terms.instructions && terms.instructions !== terms.goal ? (
+      {terms.tasks?.map(({ id, title, instructions }) =>
+        instructions ? (
+          <details key={id} class="swarm-more">
+            <summary>What the agent gets: {titleOf(title)}</summary>
+            <p class="swarm-text">{instructions}</p>
+          </details>
+        ) : null,
+      )}
+      {terms.instructions && terms.instructions !== terms.goal && !terms.tasks ? (
         <details class="swarm-more">
           <summary>Full instructions</summary>
           <p class="swarm-text">{terms.instructions}</p>
@@ -116,8 +125,10 @@ function StartRequest({
       ) : null}
       {repository && terms.capabilities.includes('repo.publish_draft') ? (
         <p class="meta">
-          The draft pull request shows the change, the start of the goal and the agent’s summary, checks, open points
-          and cost to everyone who can read {repository.repository}.
+          {terms.tasks
+            ? 'Each draft pull request is named “Issue #” and its number, links to the issue and shows its change'
+            : 'The draft pull request shows the change, the start of the goal'}{' '}
+          and the agent’s summary, checks, open points and cost to everyone who can read {repository.repository}.
         </p>
       ) : null}
       <p class="meta">The limit covers what the AI model costs. Sandbox time is not counted yet.</p>

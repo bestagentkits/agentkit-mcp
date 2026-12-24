@@ -1,5 +1,5 @@
-import type { PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
-import { type EventGuard, runEvent } from '../events/outbox.js';
+import type { AssignmentView, PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
+import { type EventGuard, piecesStuckStatements, runEvent } from '../events/outbox.js';
 import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
@@ -14,7 +14,8 @@ import {
   ownerCostSql,
   ownerSpentSql,
 } from './spend-limits.js';
-import { artifactIdOf, retentionOf, type SwarmTerms, type TermsRetention } from './terms.js';
+import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile, type TermsRetention } from './terms.js';
+import { NEWLY_WAITS_SQL, toldSql, type WaitReason, waitingName } from './waits.js';
 
 /**
  * How far the gateway got with a run: `starting` until the runtime confirmed it stored the run,
@@ -238,8 +239,8 @@ function filterSql(filter: RunFilter): { sql: string; params: SqlValue[] } {
     : { sql: 'owner = ?', params: [filter.owner] };
 }
 
-/** States of a run that goes on only once a person did something. */
-const STUCK_STATES: Partial<Record<RunState, 'approval' | 'budget'>> = {
+/** States of a run, or of one of its assignments, that goes on only once a person did something. */
+const STUCK_STATES: Partial<Record<RunState | AssignmentView['state'], WaitReason>> = {
   waiting_approval: 'approval',
   waiting_budget: 'budget',
 };
@@ -309,7 +310,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
     run: StoredRun,
     fact:
       | { type: 'run.finished'; status: string; errorCode: string | null }
-      | { type: 'run.stuck'; reason: 'approval' | 'budget' },
+      | { type: 'run.stuck'; reason: WaitReason },
     moves: EventGuard,
     now: number,
   ): Promise<SqlStatement[]> {
@@ -324,6 +325,29 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       },
     );
     return statements;
+  }
+
+  /** `run.stuck` for a snapshot about to replace an older one, when somebody waits who did not before. */
+  async function stuckNotices(run: StoredRun, snapshot: RunSnapshot, now: number): Promise<SqlStatement[]> {
+    const replaces = `${WORKING} AND (snapshot IS NULL OR json_extract(snapshot, '$.revision') <= ?)`;
+    if (!run.request.closing) {
+      const reason = STUCK_STATES[snapshot.state];
+      if (!reason) return [];
+      const moves = { sql: `state <> ? AND ${replaces}`, values: [snapshot.state, snapshot.revision] };
+      return notices(run, { type: 'run.stuck', reason }, moves, now);
+    }
+    if (!options.events) return [];
+    const pieces = snapshot.assignments.flatMap(({ id, state }) => {
+      const reason = STUCK_STATES[state];
+      const task = waitingName(id);
+      return reason && task ? [{ assignmentId: id, reason, task }] : [];
+    });
+    if (pieces.length === 0) return [];
+    // Compared with what the run remembers when the batch runs, so looks that overlap tell it once.
+    return piecesStuckStatements(db, { owner: run.owner, runId: run.id, at: now }, pieces, {
+      sql: `EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ? AND id = ? AND ${replaces} AND ${NEWLY_WAITS_SQL})`,
+      values: [run.owner, run.id, snapshot.revision, JSON.stringify(snapshot)],
+    });
   }
 
   return {
@@ -351,6 +375,30 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         .bind(...where.params, page.limit, page.offset)
         .all<RunRow>();
       return results.map(toRun);
+    },
+
+    /** The pull requests runs of this owner opened, or may have, for these issues. Latest first. */
+    async draftsFor(
+      owner: string,
+      repositoryId: number,
+      issues: readonly number[],
+    ): Promise<{ issue: number; url: string; state: string }[]> {
+      const { results } = await db
+        .prepare(
+          `SELECT json_extract(asked.value, '$.target.issue') AS issue, json_extract(effect.value, '$.state') AS state,
+             COALESCE(json_extract(effect.value, '$.receipt'), json_extract(effect.value, '$.target')) AS url
+           FROM swarm_runs r, json_each(r.request, '$.assignments') asked, json_each(r.snapshot, '$.assignments') done,
+             json_each(done.value, '$.effects') effect
+           WHERE r.owner = ?1 AND r.installation_id IS NOT NULL AND r.snapshot IS NOT NULL
+             AND json_extract(asked.value, '$.target.repositoryId') = ?2
+             AND json_extract(asked.value, '$.target.issue') IN (SELECT value FROM json_each(?3))
+             AND json_extract(done.value, '$.id') = json_extract(asked.value, '$.id')
+             AND json_extract(effect.value, '$.kind') = 'pull_request'
+           ORDER BY r.created_at DESC, r.id`,
+        )
+        .bind(owner, repositoryId, JSON.stringify(issues))
+        .all<{ issue: number; url: string; state: string }>();
+      return results;
     },
 
     /** Runs whose outcome is not recorded, for one owner or one of their clients. */
@@ -396,6 +444,8 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         /** The question that was asked about this run, answered or not. */
         askedId: string | null;
         retention: TermsRetention;
+        /** The files of the request, as its terms describe them. */
+        files: readonly TermsFile[];
         installationId: number | null;
         allowance: Pick<Allowance, 'owner' | 'operator'>;
       },
@@ -478,9 +528,9 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
           ...(request.inputs ?? []).map((input) =>
             db
               .prepare(
-                `INSERT INTO swarm_files (owner, run_id, ref, direction, runtime_id, kind, name, media_type, bytes,
-                   sha256, version, artifact_id, state, created_at, updated_at)
-                 SELECT ?1, ?2, ?3, 'input', ?3, 'file', ?4, ?5, ?6, ?7, 1, ?8, 'ready', ?9, ?9
+                `INSERT INTO swarm_files (owner, run_id, ref, direction, assignment_id, runtime_id, kind, name,
+                   media_type, bytes, sha256, version, artifact_id, state, created_at, updated_at)
+                 SELECT ?1, ?2, ?3, 'input', ?10, ?3, 'file', ?4, ?5, ?6, ?7, 1, ?8, 'ready', ?9, ?9
                  WHERE EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?1 AND id = ?2)
                  ON CONFLICT DO NOTHING`,
               )
@@ -494,6 +544,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                 input.sha256,
                 artifactIdOf(input),
                 now,
+                run.files.find(({ id }) => id === artifactIdOf(input))?.assignmentId ?? null,
               ),
           ),
         ],
@@ -563,25 +614,13 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
 
     /** Keep the newest snapshot; an answer that arrives late never replaces a newer one. */
     async saveSnapshot(run: StoredRun, snapshot: RunSnapshot, now: number): Promise<void> {
-      const reason = STUCK_STATES[snapshot.state];
-      const stuck = reason
-        ? await notices(
-            run,
-            { type: 'run.stuck', reason },
-            {
-              sql: `${WORKING} AND state <> ?
-                AND (snapshot IS NULL OR json_extract(snapshot, '$.revision') <= ?)`,
-              values: [snapshot.state, snapshot.revision],
-            },
-            now,
-          )
-        : [];
+      const stuck = await stuckNotices(run, snapshot, now);
       const update = db
         .prepare(
           `UPDATE swarm_runs SET phase = CASE phase WHEN 'starting' THEN 'running' ELSE phase END,
              snapshot = CASE WHEN ${HOLDS_CONTENT} THEN ?1 ELSE ?9 END,
              state = ?2, reason = CASE WHEN ${HOLDS_CONTENT} THEN ?3 ELSE ?10 END, last_seq = ?4, checked_at = ?5, updated_at = ?5,
-             submitted_at = COALESCE(submitted_at, ?5)
+             submitted_at = COALESCE(submitted_at, ?5), stuck_told = ${toldSql('?1')}
            WHERE owner = ?6 AND id = ?7
              AND (snapshot IS NULL OR json_extract(snapshot, '$.revision') <= ?8)`,
         )

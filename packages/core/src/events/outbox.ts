@@ -60,7 +60,6 @@ export interface EventGuard {
  */
 export function eventStatements(db: SqlDatabase, event: OutboxEvent, guard?: EventGuard): SqlStatement[] {
   const where = guard ? `WHERE ${guard.sql}` : '';
-  const pending = `(SELECT COUNT(*) FROM event_deliveries p WHERE p.subscription_id = s.id AND p.status = 'pending')`;
   return [
     db
       .prepare(
@@ -78,19 +77,30 @@ export function eventStatements(db: SqlDatabase, event: OutboxEvent, guard?: Eve
         event.expiresAt,
         ...(guard?.values ?? []),
       ),
-    db
-      .prepare(
-        `INSERT OR IGNORE INTO event_deliveries (id, event_id, subscription_id, owner, status, attempts, next_attempt_at,
-           last_error_code, created_at, updated_at, expires_at)
-         SELECT 'msg_' || lower(hex(randomblob(16))), o.id, s.id, s.owner,
-           CASE WHEN ${pending} >= ? THEN 'dead' ELSE 'pending' END, 0, o.occurred_at,
-           CASE WHEN ${pending} >= ? THEN 'quota_exceeded' END, o.occurred_at, o.occurred_at, o.expires_at
-         FROM event_subscriptions s JOIN event_outbox o ON o.id = ? AND o.owner = s.owner
-         WHERE s.owner = ? AND s.status = 'active' AND s.verified_at <= o.occurred_at
-           AND EXISTS (SELECT 1 FROM json_each(s.types) t WHERE t.value = o.type)`,
-      )
-      .bind(MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION, MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION, event.id, event.owner),
+    fanOut(db, event.owner, [event.id]),
   ];
+}
+
+/** Queues the recorded ones of these events for every subscription of the owner that takes them. */
+function fanOut(db: SqlDatabase, owner: string, eventIds: readonly string[]): SqlStatement {
+  const pending = `(SELECT COUNT(*) FROM event_deliveries p WHERE p.subscription_id = s.id AND p.status = 'pending')`;
+  return db
+    .prepare(
+      `INSERT OR IGNORE INTO event_deliveries (id, event_id, subscription_id, owner, status, attempts, next_attempt_at,
+         last_error_code, created_at, updated_at, expires_at)
+       SELECT 'msg_' || lower(hex(randomblob(16))), o.id, s.id, s.owner,
+         CASE WHEN ${pending} >= ? THEN 'dead' ELSE 'pending' END, 0, o.occurred_at,
+         CASE WHEN ${pending} >= ? THEN 'quota_exceeded' END, o.occurred_at, o.occurred_at, o.expires_at
+       FROM event_subscriptions s JOIN event_outbox o ON o.id IN (SELECT value FROM json_each(?)) AND o.owner = s.owner
+       WHERE s.owner = ? AND s.status = 'active' AND s.verified_at <= o.occurred_at
+         AND EXISTS (SELECT 1 FROM json_each(s.types) t WHERE t.value = o.type)`,
+    )
+    .bind(
+      MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION,
+      MAX_PENDING_DELIVERIES_PER_SUBSCRIPTION,
+      JSON.stringify(eventIds),
+      owner,
+    );
 }
 
 /** The pending approval a newly stored `approvals` row describes. */
@@ -250,4 +260,57 @@ export async function runEvent(db: SqlDatabase, fact: RunFact, guard: EventGuard
     expiresAt: at + DEFAULT_EVENT_TTL_MS,
   };
   return { eventId: event.id, statements: eventStatements(db, event, guard) };
+}
+
+/** One of several pieces of a Swarm run that may wait for a person. */
+export interface WaitingPiece {
+  assignmentId: string;
+  reason: RunStuckData['reason'];
+  /** How the notice names it. */
+  task: string;
+}
+
+/**
+ * `run.stuck` for each of these pieces, before the update that stores their state and in its batch. The
+ * guard decides for each one, as `c.assignment`. Always two statements, however many wait:
+ * the run is looked at within a fixed number of queries.
+ */
+export async function piecesStuckStatements(
+  db: SqlDatabase,
+  run: { owner: string; runId: string; at: number },
+  pieces: readonly WaitingPiece[],
+  guard: EventGuard,
+): Promise<SqlStatement[]> {
+  const { owner, runId, at } = run;
+  const events = await Promise.all(
+    pieces.map(async ({ assignmentId, reason, task }) => {
+      const data: RunStuckData = { kind: 'swarm', runId, workflowId: null, reason, task };
+      const id = await deriveEventId('run.stuck', owner, 'swarm', runId, String(at), assignmentId);
+      return { id, assignment: assignmentId, data: JSON.stringify(data) };
+    }),
+  );
+  const field = (name: string) => `json_extract(value, '$.${name}') AS ${name}`;
+  return [
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO event_outbox (id, owner, type, version, subject, data, occurred_at, expires_at)
+         SELECT c.id, ?, 'run.stuck', ?, ?, c.data, ?, ?
+         FROM (SELECT ${['id', 'assignment', 'data'].map(field).join(', ')} FROM json_each(?)) c
+         WHERE ${guard.sql}`,
+      )
+      .bind(
+        owner,
+        EVENT_TYPES['run.stuck'].version,
+        `runs/${runId}`,
+        at,
+        at + DEFAULT_EVENT_TTL_MS,
+        JSON.stringify(events),
+        ...guard.values,
+      ),
+    fanOut(
+      db,
+      owner,
+      events.map(({ id }) => id),
+    ),
+  ];
 }

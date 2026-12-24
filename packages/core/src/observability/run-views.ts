@@ -93,7 +93,7 @@ export type AgentRun = z.infer<typeof AgentRun>;
 export const SwarmRunSummary = z.object({
   kind: z.literal('swarm'),
   ...runFields,
-  state: z.string(),
+  state: z.string().describe('waiting_approval or waiting_budget as soon as any of its work waits for the person'),
   spentMicros: Count.nullable().describe('Simulated cost in micro-dollars, nobody is charged; null while unknown'),
   url: z.string().nullable().describe('Its console page, for the person'),
 });

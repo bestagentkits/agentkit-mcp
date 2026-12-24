@@ -2648,6 +2648,13 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'call_keys', column: 'invocation_id', definition: 'TEXT' },
     ],
   },
+  {
+    id: '0075_swarm_stuck_told',
+    // Which pieces of a Swarm run the owner was told wait for them, as a JSON list, for as long as
+    // each of them waits (ADR 0062). Null until the run is next looked at. Additive.
+    statements: [],
+    columns: [{ table: 'swarm_runs', column: 'stuck_told', definition: 'TEXT' }],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
