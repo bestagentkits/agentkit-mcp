@@ -33,7 +33,7 @@ const EXPIRES_KEY = 'expiresAt';
 const RUN_KEY = 'run';
 /** With the attempt id: an attempt that bought workspace time which is not settled for good. */
 const TIME_KEY = 'workspaceTime:';
-/** Both charge the same for models. Only the newer one counts the time of the workspaces. */
+/** Both charge the same for models. Only the newer one counts the time of the workspaces. A new version is added. */
 const PRICE_VERSIONS = [DEEPSEEK_PRICE_VERSION, WORKSPACE_PRICE_VERSION];
 const DELIVERY_TIMEOUT_MS = 60_000;
 /** Well below the time that the gateway waits for its answer. */

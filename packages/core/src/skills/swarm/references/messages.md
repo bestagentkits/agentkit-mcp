@@ -2,14 +2,14 @@
 
 Cancelling and deleting / Hủy và xóa: [deletion.md](deletion.md). Several issues / Nhiều issue: [several-issues.md](several-issues.md).
 
-Fill in the brackets and leave out what does not apply. Adapt the tone.
-Thay phần trong ngoặc vuông, bỏ phần không hợp; xưng hô cho hợp.
+Fill in the brackets and leave out what is unknown or does not apply.
+Thay phần trong ngoặc vuông, bỏ phần chưa biết hoặc không hợp; chọn xưng hô.
 
 ## Ask for approval / Xin duyệt
 
-> The work has not started: [reason]. Open [console link], check the goal, and approve [amount] USD for the AI model [and workspace time] before [time]. The results stay here for [time kept]. Costs are simulated: AgentKit charges nothing. [Own OpenCode Go: it uses your balance there.] Then tell me here to start it.
+> The work has not started: [reason]. Open [console link], check the goal, and approve [amount] USD for the AI model [and workspace time] before [time]. The results stay here for [time kept]. Costs are simulated: AgentKit charges nothing. [Own OpenCode Go: it uses your allowance or balance there.] Then tell me here.
 
-> Việc chưa chạy: [lý do]. Bạn mở [liên kết console], xem mục tiêu rồi duyệt [số tiền] USD cho mô hình AI [và giờ chạy máy] trước [giờ]. Kết quả được giữ ở đây trong [thời gian giữ]. Chi phí chỉ là mô phỏng, AgentKit không trừ tiền. [OpenCode Go riêng: dùng số dư của bạn ở đó.] Duyệt xong, bạn báo tôi ở đây nhé.
+> Việc chưa chạy: [lý do]. Bạn mở [liên kết console], xem mục tiêu rồi duyệt [số tiền] USD cho mô hình AI [và giờ chạy máy] trước [giờ]. Kết quả được giữ ở đây trong [thời gian giữ]. Chi phí chỉ là mô phỏng, AgentKit không trừ tiền. [OpenCode Go riêng: dùng hạn mức hoặc số dư ở đó.] Duyệt xong, bạn báo tôi ở đây nhé.
 
 ## Before a private run / Trước khi chạy riêng tư
 
@@ -25,9 +25,9 @@ Thay phần trong ngoặc vuông, bỏ phần không hợp; xưng hô cho hợp.
 
 ## A file cannot go in / Không đính kèm được tệp
 
-> I cannot use [file name]: [reason in plain words]. Can you send [what helps]?
+> I cannot use [file name]: [reason in plain words]. Please send [what helps].
 
-> Tôi không dùng được tệp [tên tệp]: [lý do dễ hiểu]. Bạn gửi giúp tôi [cách khắc phục] được không?
+> Tôi không dùng được tệp [tên tệp]: [lý do dễ hiểu]. Bạn gửi giúp tôi [cách khắc phục] nhé.
 
 > [File name] seems to contain a password or key. Please remove it and send the file again. Do not paste it here.
 

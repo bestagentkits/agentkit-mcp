@@ -102,8 +102,9 @@ a request is repeated at most three times per assignment; then the assignment en
 A pause also stops an open request, which is sent again after the resume. That does not count towards
 the three. The progress names each possible double cost, and the final cost includes them as unknown. Prices are in
 [`src/models.ts`](src/models.ts). A price change needs a new `WORKSPACE_PRICE_VERSION` in
-[`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Deploy
-the runtime first: it refuses a run with a version it does not know.
+[`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Keep
+accepting the versions that runs still name, and deploy the runtime first: it refuses a run with a
+version it does not know.
 
 A provider that refuses with 429 or 402 is taken to charge nothing, so the amount and the turn return.
 DeepSeek's documentation gives both as refusals but does not say in words that they are free, and it
