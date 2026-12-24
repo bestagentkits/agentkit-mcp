@@ -729,7 +729,12 @@ turns them on; anything marked "off by default" does nothing until an operator e
   `mcp_call_tool` (policy, approvals, rate limits, argument checks, audit), a step that needs approval
   blocks the run until it is resumed with `runId` and `approvalId` (later steps marked `independent`
   still run), only read-only steps are retried,
-  and a write whose outcome is unknown stops the run with `outcomeUnknown`. `GET
+  and a write whose outcome is unknown stops the run with `outcomeUnknown`. A run that takes long goes on
+  in the background for up to 60 minutes (30 unless `deadlineMs` says otherwise; a step 5, at most 10),
+  even when the agent disconnects or the gateway restarts: past 20 seconds it answers
+  `{status: "running", callId}` and `mcp_get_call_result` gives the answer. It goes on from the last
+  finished step, and never repeats a step that may have changed something. The same `idempotencyKey` finds
+  the same run again ([ADR 0065](adr/0065-workflow-runs-go-on-in-the-background.md)). `GET
 /api/v1/workflows/{id}/skill` exports a workflow as SKILL.md text; run history keeps statuses, codes,
   digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)).
 
