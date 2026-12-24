@@ -314,7 +314,7 @@ function needsStatement(db: SqlDatabase, reader: RunReader, now: number): SqlSta
       `SELECT 'swarm_' || ${WAIT_REASON_SQL} AS kind, NULL AS name,
               json_group_array(json_extract(a.value, '$.id')) AS assignments,
               CASE ${WAIT_REASON_SQL} WHEN 'budget' THEN 1 ELSE COUNT(*) END AS n
-         FROM (SELECT id, snapshot FROM swarm_runs WHERE ${where.sql} AND phase = 'running' AND state <> 'paused') r,
+         FROM (SELECT id, snapshot FROM swarm_runs WHERE ${where.sql} AND phase = 'running' AND state <> 'paused' AND ending IS NULL) r,
               json_each(r.snapshot, '$.assignments') a
         WHERE ${WAITS_SQL} GROUP BY r.id, 1`,
       `SELECT 'swarm_approval' AS kind, NULL AS name, NULL AS assignments, COUNT(*) AS n FROM swarm_approvals
@@ -444,11 +444,13 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
           db
             .prepare(
               // The row changes whenever the gateway looks at the run; its snapshot says when the run did something.
+              // A run that is being ended needs nobody, though its last snapshot may still say so.
               `SELECT * FROM (
-                 SELECT id, state, created_at, cap_micros, json_extract(snapshot, '$.spend.actualMicros') AS spent_micros,
+                 SELECT id, CASE WHEN ending IS NOT NULL AND state LIKE 'waiting_%' THEN 'active' ELSE state END AS state,
+                        created_at, cap_micros, json_extract(snapshot, '$.spend.actualMicros') AS spent_micros,
                         COALESCE(json_extract(snapshot, '$.updatedAt'), created_at) AS active_at,
                         (SELECT json_group_array(json_object('id', json_extract(a.value, '$.id'), 'reason', ${WAIT_REASON_SQL}))
-                           FROM json_each(r.snapshot, '$.assignments') a WHERE ${WAITS_SQL}) AS waits
+                           FROM json_each(r.snapshot, '$.assignments') a WHERE r.ending IS NULL AND ${WAITS_SQL}) AS waits
                    FROM swarm_runs r WHERE ${swarm.sql} AND updated_at >= ? AND created_at < ?)
                 WHERE active_at >= ? ORDER BY active_at DESC, id LIMIT ?`,
             )

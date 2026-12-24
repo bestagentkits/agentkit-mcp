@@ -83,6 +83,11 @@ describe('The tasks of a run in words', () => {
     expect([needsBudget(stuck), neededFrom(stuck)]).toEqual([true, 'answer']);
   });
 
+  it.each(['running', 'recovering', 'paused'] as const)('asks for no money beside a task that is %s', (state) => {
+    const view = run([task('a', 'waiting_budget'), task('b', state)]);
+    expect([needsBudget(view), neededFrom(view)]).toEqual([false, null]);
+  });
+
   it('asks for no money while another task sleeps and may still leave some', () => {
     const waiting = task('a', 'waiting_budget', { reason: reason('budget_exhausted') });
     const view = run([waiting, task('b', 'sleeping')], { state: 'waiting_budget' });

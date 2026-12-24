@@ -27,7 +27,8 @@ done. The audit log, the inbox and the webhooks hold the facts, one call at a ti
    Above the runs stands what waits for the person now: approvals, sign-ins, and Swarm requests and limits,
    each with its page. A Swarm run with several issues counts as working while any of its agents works, so
    both the need and the sentence of the run name the ones that wait, by number (`#12`, `task 2`, the
-   closing review), never by title. One without enough money counts as waiting only when no other work of
+   closing review), never by title. The `state` of the run in the summary says that it waits too, while
+   `swarm_status` keeps `active`. A run that is being ended waits for nobody. A piece without enough money counts as waiting only when no other work of
    the run goes on or sleeps until a set time, because that work may still leave enough.
 3. **Changed, or may have.** The audit record of a call now names its `effect`: `read`, `write`,
    `destructive` or `unknown`, from the tool's stored risk and what its server declares. A server that

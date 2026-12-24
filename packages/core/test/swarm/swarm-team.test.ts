@@ -508,6 +508,7 @@ describe('while some of several wait for their owner', () => {
     const both = [h.about('#12'), h.about('#13')];
     expect(await h.stuck()).toEqual(both);
     expect(await h.summary()).toMatchObject({
+      state: 'waiting_approval',
       headline: '#12 and #13 of a Swarm run wait for your approval while other work goes on.',
       needsYou: [{ kind: 'swarm_approval', count: 2, names: ['#12', '#13'], message: 'Answer 2 Swarm requests.' }],
     });
@@ -517,6 +518,12 @@ describe('while some of several wait for their owner', () => {
     expect((await h.look(2)).state).toBe('waiting_approval');
     expect(await h.stuck()).toEqual(both);
     expect((await h.summary()).headline).toBe('#12 and #13 of a Swarm run wait for your approval.');
+    // Nobody is asked while the run is being ended, though its last snapshot still says that it waits.
+    const ending = (value: string | null) =>
+      h.db.prepare('UPDATE swarm_runs SET ending = ? WHERE id = ?').bind(value, h.runId).run();
+    await ending('cancel');
+    expect(await h.summary()).toEqual({ state: 'active', headline: 'A Swarm run is working.', needsYou: [] });
+    await ending(null);
 
     // A pause and its end are no new question either, and while it is paused the person has nothing to answer.
     value(await h.service.control(agent(), h.runId, { action: 'pause' }));

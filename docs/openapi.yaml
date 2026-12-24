@@ -36384,6 +36384,7 @@ components:
                     description: "Not known to have ended: a Swarm run still at work, or an app active in the last 30 minutes"
                   state:
                     type: string
+                    description: "waiting_approval or waiting_budget as soon as any of its work waits for the person"
                   spentMicros:
                     anyOf:
                       - type: integer
