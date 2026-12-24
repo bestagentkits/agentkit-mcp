@@ -31,8 +31,9 @@ already run.
 4. **The version called is the version run**, even when a newer one is saved before the run starts. One that
    was withdrawn meanwhile does not run.
 5. **A repeat finds the run.** With an `idempotencyKey` the same code, or the same function and input, gives
-   the same run for 24 hours, also after its client signed in again; the `callId` works only for the sign-in
-   that started the run. A run that ended before it made a call frees its key, so a repeat starts it. A key
+   the same run for 24 hours, also after the person signed in again with the same client; the `callId` works only for the sign-in
+   that started the run. A run that found no place, or was cancelled before it made a call, frees its key, so a repeat
+   starts it. A key
    always goes to the background; where there is none, the tools do not offer one.
 6. **No half runs.** When the background has no room, a run that needs it is refused before it starts. In
    its request it would be cut off after some of its writes.

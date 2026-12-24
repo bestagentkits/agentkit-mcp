@@ -258,6 +258,19 @@ describe('a long run that is cut off or stopped', () => {
     });
   });
 
+  it('tells an MCP Tasks client that cancelled it which calls it had made', async () => {
+    const h = await setup({ MCP_TASKS_ENABLED: 'true' });
+    h.gate.at = 2;
+    const { callId } = await h.run(`${write('one')} ${write('two')}`);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(2));
+    const token = await h.token(AGENT, 'user-1', 'agent');
+    await modern(h.fetchApp, token, 'tasks/cancel', { taskId: callId });
+    await h.release();
+    const { status, statusMessage } = (await modern(h.fetchApp, token, 'tasks/get', { taskId: callId })).body.result;
+    expect(status).toBe('cancelled');
+    expect(statusMessage).toMatch(/Calls: hop_meta \(success\), hop_meta \(unknown\)\.$/);
+  });
+
   it('says that nothing ran when it was cancelled before it started', async () => {
     const h = await setup({}, { callBackground: idlePlace() });
     const { callId } = await h.run(write('one'));
@@ -333,8 +346,10 @@ describe('a long run that is started again', () => {
     await Promise.all([before, after].map((client) => h.run(code, { idempotencyKey: 'both' }, client)));
     await h.release();
     expect(h.sent).toHaveLength(2);
-    // Another client and another person have keys of their own.
+    // Another client has keys of its own.
     const other = await h.mcp(await h.token(AGENT, 'user-1', 'another-agent'));
+    await h.run('return 3;', { idempotencyKey: 'k' }, other);
+    await Promise.all(h.work);
     expect(await h.run('return 3;', { idempotencyKey: 'k' }, other)).toMatchObject({ result: 3 });
   });
 
@@ -474,6 +489,30 @@ describe('a function that runs long', () => {
     expect(done.calls.map((call: Payload) => call.status)).toEqual(['replayed', 'ok']);
     expect(h.sent).toHaveLength(2);
   });
+
+  it('keeps its key when it was cancelled during a call that ended late', async () => {
+    // The records of the call are stored later than the sandbox waits for the call to end.
+    let slow = false;
+    const wrapDb: NonNullable<NonNullable<Options[2]>['wrapDb']> = (inner) => ({
+      prepare: (sql) => inner.prepare(sql),
+      batch: async (statements) => {
+        if (slow) await new Promise((resolve) => setTimeout(resolve, 1_600));
+        return inner.batch(statements);
+      },
+    });
+    const h = await setup({}, {}, { wrapDb });
+    await h.save("await tools.call('upstream', 'hop_meta', { text: 'a' }); return { said: 'done' };");
+    h.hold();
+    const { callId } = await h.callFunction({ idempotencyKey: 'k' });
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    slow = true;
+    await h.result(callId, { cancel: true });
+    await h.release();
+    slow = false;
+    const { error } = await h.callFunction({ idempotencyKey: 'k' });
+    expect(error).toMatchObject({ code: 'cancelled', outcome: 'unknown' });
+    expect(h.sent).toHaveLength(1);
+  }, 15_000);
 
   it('names its calls when it was cut off', async () => {
     const h = await setup({}, { callBackground: idlePlace() });

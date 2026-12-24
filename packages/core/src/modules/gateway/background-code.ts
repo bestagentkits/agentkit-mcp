@@ -75,8 +75,10 @@ export interface BackgroundTurn {
   resumes: { left: number };
   /** The run ended before its code ran. */
   nothingRan(): void;
-  /** Tell whoever waits that the code made another call. */
+  /** Note that the code makes another call, and tell whoever waits. */
   called(): void;
+  /** Calls the code made so far. */
+  readonly calls: number;
 }
 
 /**
@@ -188,6 +190,9 @@ function backgroundTurn(
   let calls = 0;
   return {
     ran: true,
+    get calls() {
+      return calls;
+    },
     nothingRan() {
       this.ran = false;
     },

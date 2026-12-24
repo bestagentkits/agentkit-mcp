@@ -263,7 +263,17 @@ describe('Code Mode sandbox: call reports and admission', () => {
       if (second.ok) second.release();
       // One that asks no more holds up nobody.
       vi.advanceTimersByTime(10_000);
-      expect((await long('d')).ok).toBe(true);
+      const third = await long('d');
+      expect(third.ok).toBe(true);
+      // Nor does it keep its turn: it asks anew, behind one that waited meanwhile.
+      expect((await long('e')).ok).toBe(false);
+      vi.advanceTimersByTime(60_000);
+      expect((await long('f')).ok).toBe(false);
+      vi.advanceTimersByTime(1_000);
+      expect((await long('e')).ok).toBe(false);
+      if (third.ok) third.release();
+      expect((await long('e')).ok).toBe(false);
+      expect((await long('f')).ok).toBe(true);
     } finally {
       vi.useRealTimers();
     }

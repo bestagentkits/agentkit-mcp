@@ -165,7 +165,8 @@ export async function callFunction(
     major: version.major,
     digest: version.digest,
     runtime: functionRuntimeOf(ctx).id,
-    calls: outcome.calls.length,
+    // One still on its way when the run was stopped has no report.
+    calls: Math.max(outcome.calls.length, background?.calls ?? 0),
     invocations: outcome.calls
       .map((call: CallReport) => call.invocationId)
       .filter((id): id is string => id !== undefined)

@@ -84,9 +84,11 @@ export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
   /** Owners whose long run found no place: since when, and when it last asked. */
   const waiting = new Map<string, { since: number; asked: number }>();
 
+  const forgetTheGone = (now: number) => {
+    for (const [owner, { asked }] of waiting) if (now - asked > WAITS_NO_MORE_MS) waiting.delete(owner);
+  };
   /** Whether a long run of somebody else has waited longer than one of `key`, which then lets it go first. */
   const othersFirst = (key: string, now: number) => {
-    for (const [owner, { asked }] of waiting) if (now - asked > WAITS_NO_MORE_MS) waiting.delete(owner);
     const since = waiting.get(key)?.since ?? now;
     return [...waiting].some(([owner, other]) => owner !== key && other.since < since);
   };
@@ -124,6 +126,7 @@ export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
         // It never queues: a run in the background asks again by itself, and takes no place meanwhile.
         if ((perOwner.get(owner.key) ?? 0) >= owner.maxRuns) return { ok: false, stop: ownerBusy(owner.maxRuns) };
         const now = Date.now();
+        forgetTheGone(now);
         if (long >= maxLong || running >= limits.maxRuns || queue.length > 0 || othersFirst(owner.key, now)) {
           waiting.set(owner.key, { since: waiting.get(owner.key)?.since ?? now, asked: now });
           return { ok: false, stop: instanceBusy(limits.maxRuns) };

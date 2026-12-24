@@ -67,8 +67,10 @@ async function recordsOf(ctx: GatewayContext, job: Job): Promise<RunRecords> {
 /** Whether the cancelled run had made no call yet, so that a repeat of it does nothing twice. */
 export async function endedBeforeItsCalls(ctx: GatewayContext, job: Job): Promise<boolean> {
   if (job.status !== 'cancelled') return false;
-  return job.attempts === 0 || (await recordsOf(ctx, job)).made === 0;
+  return job.attempts === 0 || madeNone(await recordsOf(ctx, job));
 }
+
+const madeNone = ({ made, calls }: RunRecords): boolean => made === 0 && calls.length === 0;
 
 /** Why a run ended without an answer, and the calls it had made. */
 async function whyStopped(ctx: GatewayContext, job: Job) {
@@ -78,7 +80,7 @@ async function whyStopped(ctx: GatewayContext, job: Job) {
   }
   // Unread, it says so instead of saying that there were none.
   const records = await recordsOf(ctx, job).catch(() => null);
-  if (cancelled && records?.made === 0) {
+  if (cancelled && records && madeNone(records)) {
     return {
       code: 'cancelled',
       message: 'The run was cancelled before it made a call',
@@ -87,7 +89,10 @@ async function whyStopped(ctx: GatewayContext, job: Job) {
   }
   const calls = records?.calls;
   const atOnce = isFunction(job) ? 1 : MAX_CODE_IN_FLIGHT;
-  const unnamed = Math.min(atOnce, records?.made == null ? atOnce : Math.max(0, records.made - records.calls.length));
+  // Those that ended with the run were on their way with any that has no record.
+  const ended = calls?.filter(({ code }) => code === 'cancelled').length ?? 0;
+  const unnamed =
+    records?.made == null ? atOnce : Math.max(0, Math.min(atOnce - ended, records.made - records.calls.length));
   const more = unnamed === 0 ? '' : unnamed === 1 ? ', and one more' : `, and up to ${unnamed} more`;
   return {
     code: cancelled ? 'cancelled' : 'outcome_unknown',
@@ -109,7 +114,11 @@ export async function stoppedCode(ctx: GatewayContext, job: Job): Promise<CallTo
 export async function stoppedTask(ctx: GatewayContext, job: Job): Promise<Job> {
   const { code, message, remediation, details } = await whyStopped(ctx, job);
   const told = `${message}. ${remediation}`;
-  if (job.status === 'cancelled') return { ...job, statusMessage: told };
+  if (job.status === 'cancelled') {
+    // A cancelled task has no place for data.
+    const calls = details?.calls?.map(({ tool, outcome }) => `${tool} (${outcome})`).join(', ');
+    return { ...job, statusMessage: calls === undefined ? told : `${told} Calls: ${calls || 'none recorded'}.` };
+  }
   return { ...job, error: { code: job.error?.code ?? -32603, message: told, data: { ...details, reason: code } } };
 }
 

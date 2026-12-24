@@ -38,7 +38,8 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
    checked live, which is why its runs may go to the background although its single calls may not. Every step
    passes the policy, the approval, the owner's stop and the connection's state as they are at that moment.
 6. **A repeat finds the run.** With an `idempotencyKey`, the same workflow, revision and inputs give the
-   same run for 24 hours, running or ended, also after the client signed in again; other inputs are refused.
+   same run for 24 hours, running or ended, also after the person signed in again; other inputs are refused.
+   An organization's sign-in finds only its own runs.
    A run cancelled before it started frees its key. A key that could protect nothing is refused before
    anything runs. The key is looked up before any check of a new run, so a repeat finds its
    run also when a new one could not start. The run's latest job has its answer: a resume whose reply got
