@@ -6,6 +6,7 @@ import {
   PurgeEvidenceSchema,
   RepositoryTargetSchema,
   RUN_STATES,
+  RunOutputSchema,
   RunSnapshotSchema,
   SwarmEventSchema,
 } from '@agentkit-mcp/swarm';
@@ -382,6 +383,7 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmRunList: z.object({ runs: z.array(SwarmRun) }),
   SwarmStart,
   SwarmEventPage,
+  SwarmRunOutput: RunOutputSchema,
   SwarmRunResult,
   SwarmControls: z.object({
     stoppedAt,
@@ -412,6 +414,20 @@ export const SWARM_QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: '`nextAfter` of the previous page; 0 reads from the start',
     schema: { type: 'integer', minimum: 0, default: 0 },
+  },
+  swarmOutputEpoch: {
+    name: 'epoch',
+    in: 'query',
+    required: false,
+    description: '`output.epoch` of the previous answer; send it with `after`, or neither for the latest text',
+    schema: { type: 'string' },
+  },
+  swarmOutputAfter: {
+    name: 'after',
+    in: 'query',
+    required: false,
+    description: '`output.next` of the previous answer',
+    schema: { type: 'integer', minimum: 0 },
   },
 };
 
@@ -545,6 +561,18 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     query: ['swarmAfter', 'swarmEventsLimit'],
     ok: { 200: 'SwarmEventPage' },
     errors: errors(...RUN_ERRORS, 'runtime_unavailable', 'content_deleted'),
+  },
+  {
+    ...person,
+    method: 'get',
+    path: '/swarm/runs/{runId}/assignments/{assignmentId}/output',
+    operationId: 'getSwarmRunOutput',
+    summary: 'Watch what the commands of one assignment print',
+    description:
+      "For the person on the console only; no agent token and no MCP tool reads it. Not served with `SWARM_LIVE_OUTPUT_ENABLED=false`. `text` is what the agent's commands printed, cleaned of control sequences and known secrets: it is untrusted and may still hold an unusual secret, so show it only as plain text. It never says what was run. Ask again with `epoch` and `after` for what came since. `missed`, or another `epoch`, means text was lost. `output` is null when there is nothing to show; `state` says why. The first read without a cursor that answers with output writes an audit entry. `capability_denied`: this run shows no live output.",
+    query: ['swarmOutputEpoch', 'swarmOutputAfter'],
+    ok: { 200: 'SwarmRunOutput' },
+    errors: errors(...RUN_ERRORS, 'capability_denied', 'content_deleted', 'limit_reached', 'runtime_unavailable'),
   },
   {
     ...agent(SCOPES.swarmRead),

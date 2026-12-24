@@ -378,6 +378,8 @@ export interface ConsoleSessionView {
   sharedSkills?: { builtin: string[]; configured: string[] };
   /** Present with SWARM_GITHUB_ENABLED: the Swarm page then offers to connect GitHub. */
   swarmGitHub?: true;
+  /** Present unless SWARM_LIVE_OUTPUT_ENABLED is off: the run page then offers to watch coding agents. */
+  swarmLiveOutput?: true;
   /**
    * Whether the access token must be renewed (`POST /console/session/refresh`) before the next API
    * request; always false for a session without a refresh token.
@@ -402,6 +404,7 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
     },
   }),
   ...(config.swarmGitHubEnabled && { swarmGitHub: true as const }),
+  ...(config.swarmLiveOutputEnabled && { swarmLiveOutput: true as const }),
   refreshRequired,
 });
 

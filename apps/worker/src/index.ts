@@ -184,6 +184,8 @@ export interface Env {
   SWARM_RUNTIME?: ServiceBinding;
   /** `true` lets a person connect GitHub and coding runs name a repository (needs `SWARM_ENABLED` and the `SWARM_GITHUB` binding); off when unset. */
   SWARM_GITHUB_ENABLED?: string;
+  /** `false` stops the owner from watching the output of coding agents (within `SWARM_ENABLED`); on when unset. */
+  SWARM_LIVE_OUTPUT_ENABLED?: string;
   /** Service binding to the `GitHubConnection` entrypoint of `apps/swarm-github`. */
   SWARM_GITHUB?: GitHubConnector;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
@@ -342,6 +344,7 @@ function appFor(env: Env): Promise<App> {
     Boolean(env.SWARM_RUNTIME),
     env.SWARM_GITHUB_ENABLED,
     Boolean(env.SWARM_GITHUB),
+    env.SWARM_LIVE_OUTPUT_ENABLED,
     // Kept in memory only.
     env.SWARM_OPENCODE_OWNER,
     env.SWARM_OWNER_ONLY,

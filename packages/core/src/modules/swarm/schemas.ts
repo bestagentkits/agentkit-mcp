@@ -1,4 +1,4 @@
-import { CONTRACT_LIMITS } from '@agentkit-mcp/swarm';
+import { CONTRACT_LIMITS, OutputCursorSchema } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { SWARM_LIMITS } from '../../swarm/limits.js';
 import { RunId } from '../../swarm/terms.js';
@@ -21,6 +21,17 @@ const eventsPage = {
   limit: z.number().int().min(1).max(SWARM_LIMITS.eventsPageMax).default(SWARM_LIMITS.eventsPageDefault),
 };
 export const EventsQuery = z.object(eventsPage).strict();
+/** Where to go on reading output: both values of the last answer, or neither for the latest text. */
+export const OutputQuery = z
+  .object({
+    epoch: OutputCursorSchema.shape.epoch.optional(),
+    after: OutputCursorSchema.shape.after.optional(),
+  })
+  .strict()
+  .superRefine(({ epoch, after }, context) => {
+    if ((epoch === undefined) === (after === undefined)) return;
+    context.addIssue({ code: 'custom', path: [epoch === undefined ? 'epoch' : 'after'], message: 'Send both' });
+  });
 export const EventsInput = z.object({ runId: RunId, ...eventsPage }).strict();
 export const RunInput = z.object({ runId: RunId }).strict();
 export const StatusInput = z.object({ runId: RunId.optional() }).strict();
