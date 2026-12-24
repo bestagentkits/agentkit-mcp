@@ -7,6 +7,7 @@ import type { GatewayContext } from './context.js';
 import { DAY_MS, HOUR_MS } from './limits.js';
 import type { RunCost } from './run-budget.js';
 import { revokeConnectionGrant } from './upstream-ops.js';
+import { MAX_RUN_DEADLINE_MS } from './workflow-limits.js';
 
 /**
  * Service principal tenants. A service client's tenant is keyed by its client ID, so the gateway
@@ -96,20 +97,20 @@ export async function touchServiceTenant(db: SqlDatabase, principal: Principal, 
     await db
       .prepare(
         `INSERT INTO service_tenants
-           (subject, service_owner, owned_since, first_seen_at, last_seen_at, agent_hosts, agent_mode, client_name,
+           (subject, service_owner, owned_by, owned_since, first_seen_at, last_seen_at, agent_hosts, agent_mode, client_name,
             agent_hosts_exp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (subject) DO UPDATE SET
            last_seen_at = MAX(service_tenants.last_seen_at, excluded.last_seen_at),
            ${newest(
              'owned_since',
-             `CASE WHEN service_tenants.service_owner IS excluded.service_owner
+             `CASE WHEN service_tenants.owned_by IS excluded.owned_by
                THEN COALESCE(service_tenants.owned_since, excluded.owned_since) ELSE excluded.owned_since END`,
            )},
-           ${['service_owner', 'agent_hosts', 'agent_mode', 'client_name'].map((column) => newest(column)).join(', ')},
+           ${['service_owner', 'owned_by', 'agent_hosts', 'agent_mode', 'client_name'].map((column) => newest(column)).join(', ')},
            agent_hosts_exp = MAX(COALESCE(service_tenants.agent_hosts_exp, 0), excluded.agent_hosts_exp)`,
       )
-      .bind(principal.subject, owner, now, now, now, hosts, mode, name, exp)
+      .bind(principal.subject, owner, owner, now, now, now, hosts, mode, name, exp)
       .run();
   } catch (error) {
     logFailure('gateway.service_tenant', 'touch_failed', error);
@@ -134,14 +135,14 @@ export async function ownedClients(
   const { results } = await db
     .prepare(
       `SELECT subject, client_name AS name, owned_since AS ownedSince FROM service_tenants
-        WHERE service_owner = ? AND owned_since < ? AND last_seen_at >= ? AND subject <> ?
+        WHERE service_owner = ? AND owned_by = service_owner AND owned_since < ? AND last_seen_at >= ? AND subject <> ?
         ORDER BY last_seen_at DESC, subject LIMIT ?`,
     )
-    // When a client was last seen is written once in a while, so it lags behind its calls.
+    // When a client was last seen is written once in a while, and its work may go on without a request.
     .bind(
       serviceOwnerLabel({ type: 'user', id: person }),
       until,
-      since - SERVICE_TENANT_TOUCH_INTERVAL_MS,
+      since - SERVICE_TENANT_TOUCH_INTERVAL_MS - MAX_RUN_DEADLINE_MS,
       person,
       limit,
     )

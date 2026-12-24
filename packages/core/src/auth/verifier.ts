@@ -130,7 +130,8 @@ function agentAccessOf(mode: unknown, hosts: unknown): AgentAccess | null {
 
 /** The name of a service client, or undefined when it is none: a label never makes a token invalid. */
 function serviceNameOf(name: unknown): string | undefined {
-  return typeof name === 'string' && /^[^\p{Cc}]{1,100}$/u.test(name) && name.trim() !== '' ? name : undefined;
+  const isName = typeof name === 'string' && /^\P{Cc}{1,100}$/u.test(name) && /[\p{L}\p{N}\p{P}\p{S}]/u.test(name);
+  return isName ? name : undefined;
 }
 
 /**

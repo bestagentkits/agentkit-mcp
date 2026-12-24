@@ -22,17 +22,20 @@ runs overnight is most often exactly such a client.
    The person's token names no client, and nothing a client sends besides its token is believed.
 3. **A change of owner.** The gateway keeps since when the tokens name the present owner. That person sees
    the runs from then on and never earlier ones, and the owner before sees none any more. An older token
-   that is still in use changes nothing back.
+   that is still in use changes nothing back. A change is noticed with the new token's first request, or
+   within an hour when tokens of both owners were in use.
 4. **After a client is deleted.** The gateway is not told, the client only stops calling. Its runs stay
    visible, because what it did last is what the person wants to check, until its tenant is deleted after 30
-   days of silence. No window reaches back that far.
+   days of silence. A window about an earlier time then lacks them. The console asks about the last 7 days at
+   most, so there it cannot happen.
 5. **What is shown.** The same as for an app: counts, tools, workflows and problems, never arguments,
    results or the client's id. A run says that a service client did it and gives the name from the token's
    `client_name`, a label the person chose on the account page. A token without a readable name is not
    refused; the summary then says "A service client of yours".
 6. **Bounds.** At most 20 clients, as many as the authorization server lets one person have, and the newest
    2,000 records of each. The answer says when something was left out. They are read with the person's own
-   in one batch, after one query that finds them.
+   in one batch, after one query that finds them: one statement for the calls of each, and one for the
+   workflows of all.
 
 ## Limits
 
@@ -40,6 +43,9 @@ runs overnight is most often exactly such a client.
 - What a service client waits for is not under "Needs you": nobody can sign in or approve as it. A call it
   may not make is among the problems of its run.
 - The clients of a team need a rule for who in the team may look, which the gateway cannot check offline.
+
+- An older build that runs beside this one changes the owner without the time. The client's runs are then
+  shown to nobody until it calls this build.
 
 ## Rejected alternatives
 

@@ -114,8 +114,8 @@ export function RunSummaryPanel({ generation }: { generation: number }) {
                 </p>
               ) : (
                 <ul class="run-list">
-                  {runs.slice(0, all ? undefined : FIRST).map((run) => (
-                    <li key={`${run.kind} ${run.startedAt} ${run.kind === 'agent' ? run.app : run.url}`}>
+                  {runs.slice(0, all ? undefined : FIRST).map((run, n) => (
+                    <li key={`${run.kind} ${run.startedAt} ${run.kind === 'agent' ? `${run.app} ${n}` : run.url}`}>
                       <RunItem run={run} now={now} />
                     </li>
                   ))}
@@ -132,7 +132,7 @@ export function RunSummaryPanel({ generation }: { generation: number }) {
                   {retentionDays === 1 ? '' : 's'}.
                 </p>
               ) : null}
-              {partialReasons.includes('group_limit') ? (
+              {runs.length > 0 && partialReasons.includes('group_limit') ? (
                 <p class="meta">Only the latest {runs.length} runs are listed.</p>
               ) : null}
               {partialReasons.includes('record_limit') ? (

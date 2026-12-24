@@ -51,6 +51,18 @@ export interface OwnedClient {
   ownedSince: number;
 }
 
+/** Whose records one answer reads: the person's own, or those of one service client. */
+interface Tenant {
+  id: string;
+  /** Where the window begins for it. */
+  since: number;
+  /** Nothing from before this is shown, also where it ended later. */
+  ownedSince: number;
+  /** The newest records read of it. */
+  records: number;
+  service?: OwnedClient;
+}
+
 export interface RunReader {
   owner: string;
   /** Whose stop covers the reader; null when nobody can stop it. */
@@ -195,16 +207,20 @@ interface Run {
  * Workflow runs whose state no record tells: at work, waiting, or ended by the scheduled pass because
  * their process died or their approval came too late.
  */
-const OPEN_WORKFLOWS_SQL = `SELECT r.client_id, w.name, r.status, r.error_code, r.claimed_at, r.finished_at
-    FROM gateway_workflows w JOIN gateway_workflow_runs r ON r.owner = w.owner AND r.workflow_id = w.id
-   WHERE w.owner = ?1 AND (r.status IN ('running', 'blocked') OR r.error_code = 'interrupted'
+const OPEN_WORKFLOWS_SQL = `SELECT w.owner, r.client_id, w.name, r.status, r.error_code, r.claimed_at, r.finished_at
+    FROM (SELECT key AS place, json_extract(value, '$.id') AS id, json_extract(value, '$.since') AS since,
+                 json_extract(value, '$.ownedSince') AS owned_since FROM json_each(?1)) t
+      CROSS JOIN gateway_workflows w ON w.owner = t.id
+      JOIN gateway_workflow_runs r ON r.owner = w.owner AND r.workflow_id = w.id
+   WHERE r.claimed_at >= t.owned_since AND (r.status IN ('running', 'blocked') OR r.error_code = 'interrupted'
        OR (r.error_code = 'resume_expired' AND NOT EXISTS (
-         SELECT 1 FROM audit_events WHERE subject = ?1 AND at BETWEEN r.finished_at - 60000 AND r.finished_at + 60000
+         SELECT 1 FROM audit_events WHERE subject = t.id AND at BETWEEN r.finished_at - 60000 AND r.finished_at + 60000
            AND action = 'gateway.workflow.run' AND ${detailFieldSql('$.runId')} = r.id)))
-     AND ((r.claimed_at >= ?2 AND r.claimed_at < ?3) OR (r.finished_at >= ?2 AND r.finished_at < ?3))
-   ORDER BY r.claimed_at DESC, r.id LIMIT ${MAX_WORKFLOW_ROWS}`;
+     AND ((r.claimed_at >= t.since AND r.claimed_at < ?2) OR (r.finished_at >= t.since AND r.finished_at < ?2))
+   ORDER BY t.place, r.claimed_at DESC, r.id LIMIT ${MAX_WORKFLOW_ROWS}`;
 
 interface WorkflowRow {
+  owner: string;
   client_id: string;
   name: string;
   status: 'running' | 'blocked' | 'failed';
@@ -452,18 +468,24 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
   const swarm = typeof reader.swarm === 'object' ? swarmWhere(reader.swarm) : null;
   const found = (await reader.serviceClients?.(window.since, window.until)) ?? [];
   const clients = found.slice(0, MAX_SERVICE_CLIENTS);
-  /** What one tenant did: the calls and the workflows no record tells the end of. */
-  const work = (tenant: string, since: number, records: number) => [
-    db.prepare(RUNS_SQL).bind(tenant, since, window.until, records, tenant, tenant, tenant, limit + 1),
-    db.prepare(OPEN_WORKFLOWS_SQL).bind(tenant, since, window.until),
+  /** The person first, so that the work of clients never crowds out theirs. */
+  const tenants: Tenant[] = [
+    { id: owner, since: window.since, ownedSince: 0, records: MAX_RUN_RECORDS },
+    ...clients.map((service) => ({
+      id: service.subject,
+      since: Math.max(window.since, service.ownedSince),
+      ownedSince: service.ownedSince,
+      records: MAX_SERVICE_RUN_RECORDS,
+      service,
+    })),
   ];
-  const workOf = clients.map((client) => ({
-    client,
-    since: Math.max(window.since, client.ownedSince),
-  }));
   const results = await db.batch([
-    ...work(owner, window.since, MAX_RUN_RECORDS),
-    ...workOf.flatMap(({ client, since }) => work(client.subject, since, MAX_SERVICE_RUN_RECORDS)),
+    ...tenants.map(({ id, since, records }) =>
+      db.prepare(RUNS_SQL).bind(id, since, window.until, records, id, id, id, limit + 1),
+    ),
+    db
+      .prepare(OPEN_WORKFLOWS_SQL)
+      .bind(JSON.stringify(tenants.map(({ id, since, ownedSince }) => ({ id, since, ownedSince }))), window.until),
     needsStatement(db, reader, now),
     db.prepare('SELECT stopped_at FROM owner_stops WHERE owner = ?').bind(reader.stopOwner),
     ...(swarm
@@ -485,22 +507,20 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
         ]
       : []),
   ]);
+  const [workflowRows, needRows, stopRows, swarmRows] = results.slice(tenants.length);
+  const workflows = batchRows<WorkflowRow>(workflowRows);
   let recordLimit = false;
-  const take = (at: number, since: number, records: number, service?: OwnedClient): Run[] => {
-    const rows = batchRows<RunRow>(results[at]);
+  const agentRuns = tenants.flatMap(({ id, since, records, service }, n) => {
+    const rows = batchRows<RunRow>(results[n]);
     const isLimited = (rows[0]?.records ?? 0) >= records;
     recordLimit ||= isLimited;
     const runs = runsOf(rows);
     // Where runs are left out, what a workflow belongs to may be among them.
     const from = runs.length > limit || isLimited ? Math.min(...runs.map((run) => run.startedAt)) : 0;
-    placeWorkflows(runs, batchRows<WorkflowRow>(results[at + 1]), since, from);
+    const open = workflows.filter((workflow) => workflow.owner === id);
+    placeWorkflows(runs, open, since, from);
     return runs.map((run) => ({ ...run, service }));
-  };
-  const agentRuns = [
-    ...take(0, window.since, MAX_RUN_RECORDS),
-    ...workOf.flatMap(({ client, since }, n) => take(2 + 2 * n, since, MAX_SERVICE_RUN_RECORDS, client)),
-  ];
-  const [needRows, stopRows, swarmRows] = results.slice(2 + 2 * workOf.length);
+  });
   const all = [
     ...agentRuns.map((run) => ({ at: run.lastAt, run: agentRun(run, now, deps.consoleClientId) })),
     ...batchRows<SwarmRow>(swarmRows).map((row) => ({ at: row.active_at, run: swarmRun(row, consoleUrl) })),

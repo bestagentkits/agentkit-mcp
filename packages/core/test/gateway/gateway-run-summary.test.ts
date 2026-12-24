@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { ownedClients, touchServiceTenant } from '../../src/modules/gateway/service-tenants.js';
+import { isPersonOnConsole } from '../../src/swarm/viewer.js';
 import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
 
 const ON = { OBSERVABILITY_ENABLED: 'true' };
@@ -186,6 +188,13 @@ describe('runs of service clients', () => {
     expect((await h.api('GET', '/observability/runs', await h.service({}, `${READ} ${AGENT}`))).status).toBe(403);
     expect(await h.runs('user-2')).toMatchObject({ serviceClients: 'included', runs: [] });
     expect((await h.runs()).runs).toHaveLength(1);
+    const person = { subject: 'user-1', clientId: 'console', scopes: [READ], kind: 'user' as const, expiresAt: 0 };
+    expect(isPersonOnConsole(person, 'console')).toBe(true);
+    for (const kind of ['delegated', 'service', 'enterprise', 'system'] as const) {
+      expect(isPersonOnConsole({ ...person, kind }, 'console')).toBe(false);
+    }
+    expect(isPersonOnConsole({ ...person, scopes: ['swarm:run'] }, 'console')).toBe(false);
+    expect(isPersonOnConsole(person, undefined)).toBe(false);
   });
 
   it('leaves out the clients of a team and those that name no owner', async () => {
@@ -212,7 +221,7 @@ describe('runs of service clients', () => {
 
   it('takes a name it cannot show for none, and does not refuse the token for it', async () => {
     const h = await setup();
-    for (const [n, client_name] of [7, '', '  ', 'two\nlines', 'x'.repeat(101)].entries()) {
+    for (const [n, client_name] of [7, '', ' \u200b', 'two\nlines', 'x'.repeat(101)].entries()) {
       const id = `aksvc_${String(n).repeat(22)}`;
       expect((await h.work({ sub: id, client_id: id, client_name })).isError).toBeFalsy();
     }
@@ -223,10 +232,13 @@ describe('runs of service clients', () => {
     const h = await setup();
     const at = Date.now();
     await h.work();
-    const rows = Array.from({ length: 20 }, (_, n) => `('aksvc_${n}', 'user:user-1', 0, ${at - 1000}, 0)`);
+    const rows = Array.from(
+      { length: 20 },
+      (_, n) => `('aksvc_${n}', 'user:user-1', 'user:user-1', 0, ${at - 1000}, 0)`,
+    );
     await h.db
       .prepare(
-        `INSERT INTO service_tenants (subject, service_owner, first_seen_at, last_seen_at, owned_since) VALUES ${rows.join(', ')}`,
+        `INSERT INTO service_tenants (subject, service_owner, owned_by, first_seen_at, last_seen_at, owned_since) VALUES ${rows.join(', ')}`,
       )
       .run();
     expect(await h.runs()).toMatchObject({
@@ -234,6 +246,57 @@ describe('runs of service clients', () => {
       partialReasons: ['group_limit'],
       runs: [{ calls: { total: 1 } }],
     });
+  });
+
+  it('keeps apart what each client did, and what it did before over later requests', async () => {
+    const h = await setup();
+    const names = ['one', 'two', 'three'];
+    const claims = (n: number) => {
+      const id = `aksvc_${String(n).repeat(22)}`;
+      return { sub: id, client_id: id, client_name: names[n] };
+    };
+    for (const [n] of names.entries()) for (let i = 0; i <= n; i += 1) await h.work(claims(n));
+    // Another runtime, or an hour later: the time since when they are the person's does not move.
+    const before = await ownedClients(h.db, 'user-1', 0, Date.now() + 1, 9);
+    for (const [n, name] of names.entries()) {
+      const { sub } = claims(n);
+      const principal = {
+        subject: sub,
+        clientId: sub,
+        scopes: [],
+        kind: 'service' as const,
+        serviceOwner: { type: 'user' as const, id: 'user-1' },
+        serviceName: `${name} renamed`,
+        expiresAt: Math.floor(Date.now() / 1000) + 60,
+      };
+      await touchServiceTenant(h.db, principal, Date.now() + 5000);
+    }
+    const after = await ownedClients(h.db, 'user-1', 0, Date.now() + 1, 9);
+    expect(new Map(after.map((client) => [client.subject, client.ownedSince]))).toEqual(
+      new Map(before.map((client) => [client.subject, client.ownedSince])),
+    );
+    // One that became the person's after the window is not of it.
+    expect(await ownedClients(h.db, 'user-1', 0, Math.min(...after.map((client) => client.ownedSince)), 9)).toEqual([]);
+    const { runs } = await h.runs();
+    expect(new Map(runs.map((run: Payload) => [run.app, run.calls.total]))).toEqual(
+      new Map([
+        ['one renamed', 1],
+        ['two renamed', 2],
+        ['three renamed', 3],
+      ]),
+    );
+  });
+
+  it('shows nobody a client whose owner an older build changed, or never recorded', async () => {
+    const h = await setup();
+    await h.work();
+    await h.db.prepare("UPDATE service_tenants SET service_owner = 'user:user-2'").run();
+    expect((await h.runs('user-1')).runs).toEqual([]);
+    expect((await h.runs('user-2')).runs).toEqual([]);
+    await h.db
+      .prepare("UPDATE service_tenants SET service_owner = 'user:user-1', owned_by = NULL, owned_since = NULL")
+      .run();
+    expect((await h.runs('user-1')).runs).toEqual([]);
   });
 
   it('gives a new owner only what the client did since, and the one before nothing more', async () => {
