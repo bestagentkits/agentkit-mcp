@@ -132,8 +132,12 @@ export function RunSummaryPanel({ generation }: { generation: number }) {
                   {retentionDays === 1 ? '' : 's'}.
                 </p>
               ) : null}
-              {runs.length > 0 && partialReasons.includes('group_limit') ? (
-                <p class="meta">Only the latest {runs.length} runs are listed.</p>
+              {partialReasons.includes('group_limit') ? (
+                <p class="meta">
+                  {runs.length > 0
+                    ? `Only the latest ${runs.length} runs are listed.`
+                    : 'You have more service clients than this page reads, so some of their work may be missing.'}
+                </p>
               ) : null}
               {partialReasons.includes('record_limit') ? (
                 <p class="meta">Too much happened to read all of it: the oldest activity is left out.</p>

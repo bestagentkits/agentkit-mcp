@@ -217,7 +217,7 @@ const OPEN_WORKFLOWS_SQL = `SELECT w.owner, r.client_id, w.name, r.status, r.err
          SELECT 1 FROM audit_events WHERE subject = t.id AND at BETWEEN r.finished_at - 60000 AND r.finished_at + 60000
            AND action = 'gateway.workflow.run' AND ${detailFieldSql('$.runId')} = r.id)))
      AND ((r.claimed_at >= t.since AND r.claimed_at < ?2) OR (r.finished_at >= t.since AND r.finished_at < ?2))
-   ORDER BY t.place, r.claimed_at DESC, r.id LIMIT ${MAX_WORKFLOW_ROWS}`;
+   ORDER BY t.place, r.claimed_at DESC, r.id LIMIT ${MAX_WORKFLOW_ROWS + 1}`;
 
 interface WorkflowRow {
   owner: string;
@@ -509,7 +509,7 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
   ]);
   const [workflowRows, needRows, stopRows, swarmRows] = results.slice(tenants.length);
   const workflows = batchRows<WorkflowRow>(workflowRows);
-  let recordLimit = false;
+  let recordLimit = workflows.length > MAX_WORKFLOW_ROWS;
   const agentRuns = tenants.flatMap(({ id, since, records, service }, n) => {
     const rows = batchRows<RunRow>(results[n]);
     const isLimited = (rows[0]?.records ?? 0) >= records;
@@ -517,7 +517,7 @@ export async function summarizeRuns(deps: RunSummaryDeps, reader: RunReader, inp
     const runs = runsOf(rows);
     // Where runs are left out, what a workflow belongs to may be among them.
     const from = runs.length > limit || isLimited ? Math.min(...runs.map((run) => run.startedAt)) : 0;
-    const open = workflows.filter((workflow) => workflow.owner === id);
+    const open = workflows.slice(0, MAX_WORKFLOW_ROWS).filter((workflow) => workflow.owner === id);
     placeWorkflows(runs, open, since, from);
     return runs.map((run) => ({ ...run, service }));
   });

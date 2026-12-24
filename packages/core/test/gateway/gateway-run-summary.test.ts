@@ -287,6 +287,45 @@ describe('runs of service clients', () => {
     );
   });
 
+  it('decides over several runtimes who the owner is, and since when', async () => {
+    const h = await setup();
+    const at = Date.now();
+    // Any request creates the tables.
+    await h.runs();
+    /** One request of the client in a runtime that remembers nothing. */
+    const request = (owner: string, minute: number, exp: number, name = owner) =>
+      touchServiceTenant(
+        { prepare: (sql: string) => h.db.prepare(sql) } as typeof h.db,
+        {
+          subject: BOT,
+          clientId: BOT,
+          scopes: [],
+          kind: 'service',
+          serviceOwner: { type: 'user', id: owner },
+          serviceName: name,
+          expiresAt: exp,
+        },
+        at + minute * 60_000,
+      );
+    const clients = async (user: string, since = 0) =>
+      (await ownedClients(h.db, user, at + since * 60_000, at + 1e9, 9)).map(({ name, ownedSince }) => [
+        name,
+        (ownedSince - at) / 60_000,
+      ]);
+    await request('user-1', 0, 100);
+    await request('user-2', 10, 200);
+    // An older token of the first owner is still in use, in another runtime.
+    await request('user-1', 11, 150);
+    expect([await clients('user-1'), await clients('user-2')]).toEqual([[], [['user-2', 10]]]);
+    // An older build stores the next owner without the time; this build then notices it.
+    await h.db.prepare("UPDATE service_tenants SET service_owner = 'user:user-1'").run();
+    await request('user-1', 20, 300);
+    expect([await clients('user-1'), await clients('user-2')]).toEqual([[['user-1', 20]], []]);
+    // Last seen at 20: its background work may leave a trace for up to three hours.
+    expect(await clients('user-1', 199)).toHaveLength(1);
+    expect(await clients('user-1', 201)).toEqual([]);
+  });
+
   it('shows nobody a client whose owner an older build changed, or never recorded', async () => {
     const h = await setup();
     await h.work();

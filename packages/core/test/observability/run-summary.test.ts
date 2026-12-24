@@ -372,6 +372,30 @@ describe('run summary', () => {
     ]);
   });
 
+  it("keeps the person's own workflows when a client has too many, and says that some are missing", async () => {
+    const { summary, workflows } = await setup();
+    await workflows([
+      { id: 'own', status: 'running', claimed: 500 },
+      ...Array.from({ length: 200 }, (_, n) => ({
+        id: `c${n}`,
+        owner: 'user-2',
+        status: 'failed',
+        code: 'interrupted',
+        claimed: 100,
+        finished: 90,
+      })),
+    ]);
+    const answer = await summary(
+      {},
+      { serviceClients: async () => [{ subject: 'user-2', name: 'build', ownedSince: 0 }] },
+    );
+    expect(agents(answer).map((run) => run.workflows.map(({ name, count }) => [name, count]))).toEqual([
+      [['not yours', 199]],
+      [['weekly report', 1]],
+    ]);
+    expect(answer.partialReasons).toEqual(['record_limit']);
+  });
+
   it('reads only the newest records of a service client, and says so', async () => {
     const { summary, calls } = await setup();
     const reader = { serviceClients: async () => [{ subject: 'user-2', name: 'build', ownedSince: 0 }] };

@@ -7,7 +7,7 @@ import type { GatewayContext } from './context.js';
 import { DAY_MS, HOUR_MS } from './limits.js';
 import type { RunCost } from './run-budget.js';
 import { revokeConnectionGrant } from './upstream-ops.js';
-import { MAX_RUN_DEADLINE_MS } from './workflow-limits.js';
+import { ABANDONED_BACKGROUND_RUN_AFTER_MS, MAX_RUN_DEADLINE_MS } from './workflow-limits.js';
 
 /**
  * Service principal tenants. A service client's tenant is keyed by its client ID, so the gateway
@@ -23,6 +23,13 @@ import { MAX_RUN_DEADLINE_MS } from './workflow-limits.js';
 
 /** A tenant's last-seen time is rewritten at most this often per runtime. */
 export const SERVICE_TENANT_TOUCH_INTERVAL_MS = HOUR_MS;
+/**
+ * How long after its owner's clients were last seen something of them can still be recorded: that time is
+ * written once in a while, a run may go on in the background after the last request, and one that was lost
+ * is noticed a while later, by a scheduled run that may come late itself.
+ */
+export const SERVICE_TENANT_TRACE_MS =
+  SERVICE_TENANT_TOUCH_INTERVAL_MS + MAX_RUN_DEADLINE_MS + 2 * ABANDONED_BACKGROUND_RUN_AFTER_MS;
 /** The scheduled catalog refresh skips a service tenant not seen for this long. */
 export const SERVICE_TENANT_REFRESH_IDLE_MS = DAY_MS;
 /** A service tenant not seen for this long is deleted by the scheduled maintenance run. */
@@ -138,14 +145,7 @@ export async function ownedClients(
         WHERE service_owner = ? AND owned_by = service_owner AND owned_since < ? AND last_seen_at >= ? AND subject <> ?
         ORDER BY last_seen_at DESC, subject LIMIT ?`,
     )
-    // When a client was last seen is written once in a while, and its work may go on without a request.
-    .bind(
-      serviceOwnerLabel({ type: 'user', id: person }),
-      until,
-      since - SERVICE_TENANT_TOUCH_INTERVAL_MS - MAX_RUN_DEADLINE_MS,
-      person,
-      limit,
-    )
+    .bind(serviceOwnerLabel({ type: 'user', id: person }), until, since - SERVICE_TENANT_TRACE_MS, person, limit)
     .all<OwnedClient>();
   return results;
 }
