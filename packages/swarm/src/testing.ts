@@ -27,11 +27,24 @@ import type {
   SwarmBilling,
   SyncSql,
 } from './ports.js';
+import type { ResourceTariff } from './tariff.js';
 
 /**
  * In-memory adapters for tests and local demos. They follow the same rules as real ones but never
  * reach a provider, a container or a payment system.
  */
+
+/**
+ * The tariff of someone who runs Swarm on their own machines: their own price for workspace time, no
+ * margin, and a web provider of their own whose cost the ledger does not hold. The values are examples.
+ */
+export const SELF_HOST_TARIFF: ResourceTariff = {
+  version: 'self-host-example',
+  priceVersion: 'self-host-example',
+  workspaceSliceMicros: 1_000,
+  factorPercent: 100,
+  countsTools: false,
+};
 
 /** One move of a scripted agent. The coordinator still decides whether each is allowed. */
 export type ScriptStep =
