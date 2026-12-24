@@ -40,7 +40,7 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 | `coding_unavailable` | This gateway cannot do coding runs. Say so; research works. |
 | `access_revoked` | The owner withdrew this app's access. Results, files and controls of the run are closed to this app, also `purge`. Stop, and tell them: they see the run in the console, with whatever is left of it. It does not mean that anything was deleted. |
 | `insufficient_scope` | The person reconnects this gateway in their app and allows the missing access. |
-| `principal_not_allowed` | Only a person, or an app acting for one, can use Swarm. |
+| `principal_not_allowed` | Only a person, or an app acting for one, can use Swarm, and some gateways open it to chosen people only. Say what the message says; do not retry. |
 | `request_not_usable` | `problems` lists everything that is wrong. [Tell the person](several-issues.md#when-the-list-cannot-be-used), and never leave an issue out on your own. |
 | `invalid_request` | Correct the field that it names. |
 

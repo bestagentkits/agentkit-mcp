@@ -124,6 +124,8 @@ export interface SwarmServiceDeps {
   preset?: ModelPreset;
   /** The one owner whose runs use their own OpenCode Go subscription. Personal data: never log or answer it. */
   openCodeOwner?: string | undefined;
+  /** Only `openCodeOwner` can ask for new runs. Without that owner, nobody can. */
+  ownerOnly?: boolean | undefined;
   /** Set with SWARM_GITHUB_ENABLED: repositories are then named, and checked against GitHub. */
   github?: GitHubAccessOptions | undefined;
 }
@@ -408,6 +410,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           'Private runs are not available yet: no AI model here is approved for private work',
         );
   }
+
+  /** New runs only: a run that exists stays its owner's to read and to stop. */
+  const closedTo = (owner: string): Denied | null =>
+    deps.ownerOnly && owner !== deps.openCodeOwner
+      ? fail(
+          'principal_not_allowed',
+          'This account cannot start Swarm runs on this gateway yet. Nothing was started.',
+          'Whoever runs the gateway decides who can. Do not retry.',
+        )
+      : null;
 
   async function refused(principal: Principal | undefined, action: string, denied: Denied): Promise<Denied> {
     await audit.record(principal, {
@@ -705,6 +717,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const reads = github && input.repository ? SCOPES.swarmRun : SCOPES.swarmRead;
       const viewer = viewerOf(principal, reads);
       if ('ok' in viewer) return refused(principal, 'preview', viewer);
+      const closed = closedTo(viewer.owner);
+      if (closed) return refused(principal, 'preview', closed);
       const unavailable = privateGate(input.privacy, viewer.owner);
       if (unavailable) return unavailable;
       const stopped = await stoppedFor(viewer.owner, principal?.clientId ?? '');
@@ -767,6 +781,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           ? ok(startedView(await current(existing), viewer, true))
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
       }
+      const closed = closedTo(owner);
+      if (closed) return refused(principal, 'run.start', closed);
       for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
         const stopped = await stoppedFor(owner, self.clientId);
         if (stopped) return refused(principal, 'run.start', stopped);

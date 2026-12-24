@@ -68,11 +68,13 @@ equal the gateway's `CONSOLE_OAUTH_CLIENT_ID`, or nobody gets the scope `swarm:m
 
 **Turn on.** Wait until the check reports nothing missing. Then merge a reviewed change that sets
 `"SWARM_ENABLED": "true"` in `env.staging.vars` of `apps/worker/wrangler.jsonc`, and
-`"SWARM_GITHUB_ENABLED": "true"` for coding runs. The deploy refuses it while a binding or
-`SWARM_RUNTIME_KEY` is missing, and refuses any other spelling. Sign in to the console again afterwards.
+`"SWARM_GITHUB_ENABLED": "true"` for coding runs. Keep `"SWARM_OWNER_ONLY": "true"`: without it everyone who can
+sign in to staging can start runs that we pay for. It needs the secret `SWARM_OPENCODE_OWNER`. The deploy
+refuses the change while a binding or one of the secrets is missing, and refuses any other spelling. Sign in
+to the console again afterwards.
 
 **Turn off.** Cancel the running runs in the console first: turning Swarm off hides them, but the runtime
-works on until their deadline or cap. Then remove both settings, never only the first, and deploy the gateway. If the console
+works on until their deadline or cap. Then remove `SWARM_ENABLED` and `SWARM_GITHUB_ENABLED`, never only the first, and deploy the gateway. If the console
 does not answer, use "Stop everything" in the [runtime's README](../apps/swarm-runtime/README.md#operate-it),
 with `--env staging`.
 
