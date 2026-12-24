@@ -9,6 +9,7 @@ import {
   checkChange,
   checkSymlink,
   commitMessage,
+  isCommitOf,
   marker,
   pullRequestText,
   quoted,
@@ -81,14 +82,14 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       const confirmed = () => access.confirmPublishing(request.userId, mayPublish);
       const base = await access.read(`/git/commits/${target.baseSha}`, { 404: 'base_moved' });
       const plan = await planTree(access, base.tree.sha, changes);
-      const expected = { tree: plan.tree, parent: target.baseSha, message: commitMessage(request) };
+      const expected = { parent: target.baseSha, message: commitMessage(text.title, request) };
       if (!(await access.branchHead(branch))) {
         const commit = await writeCommit(access, base, plan, expected);
         await access.createBranch(branch, commit, confirmed);
       }
       try {
         // Also when this call created it: another delivery or a person may have been faster.
-        await access.checkBranch(branch, expected);
+        await access.checkBranch(branch, request, plan.tree);
         return await access.createPullRequest({ ...text, branch, base: target.baseBranch }, request, confirmed);
       } catch (error) {
         if (error instanceof Failure && error.reason !== 'delivery_conflict') error.branch = branch;
@@ -105,7 +106,7 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       const pullRequest = await access.findPullRequest(branch, request);
       if (pullRequest) return { state: 'delivered' as const, pullRequest };
       if (!(await access.branchHead(branch))) return { state: 'nothing' as const, pullRequest: null };
-      await access.checkBranch(branch, { parent: request.target.baseSha, message: commitMessage(request) });
+      await access.checkBranch(branch, request);
       return { state: 'branch' as const, pullRequest: null };
     });
   }
@@ -259,7 +260,7 @@ class Access {
   }
 
   /** The branch may hold only the one expected commit on top of the base. */
-  async checkBranch(branch: string, expected: { tree?: string; parent: string; message: string }): Promise<void> {
+  async checkBranch(branch: string, request: ReconcileRequest, tree?: string): Promise<void> {
     const head = await this.branchHead(branch);
     if (!head) {
       // A repository that is out of reach looks the same as a missing branch.
@@ -268,10 +269,10 @@ class Access {
     }
     const commit = await this.read(`/git/commits/${head}`);
     const same =
-      commit.message === expected.message &&
+      isCommitOf(commit.message, request) &&
       commit.parents.length === 1 &&
-      commit.parents[0].sha === expected.parent &&
-      commit.tree.sha === (expected.tree ?? commit.tree.sha);
+      commit.parents[0].sha === request.target.baseSha &&
+      commit.tree.sha === (tree ?? commit.tree.sha);
     if (!same) throw new Failure('delivery_conflict');
   }
 
@@ -377,8 +378,8 @@ async function planTree(access: Access, baseTree: string, changes: FileChange[])
 }
 
 /**
- * Writes the objects of the commit. They stay invisible until a branch points at them, and the same
- * request always gives the same ids, so an interrupted call can simply be repeated.
+ * Writes the objects of the commit. They stay invisible until a branch points at them, so an interrupted
+ * call can simply be repeated. After a renamed issue that leaves an unused commit; the branch decides.
  */
 async function writeCommit(
   access: Access,

@@ -17,9 +17,20 @@ export function marker({ runId, assignmentId, patchSha256 }: ReconcileRequest): 
   return `agentkit-delivery run=${runId} assignment=${assignmentId} patch=${patchSha256}`;
 }
 
-export function commitMessage(request: ReconcileRequest): string {
-  const { issue } = request.target;
-  return `Changes ${issue ? `for issue #${issue}` : 'by AgentKit Swarm'}\n\n${marker(request)}`;
+/**
+ * Changes `[skip ci]` and `***NO_CI***`, because they switch the checks of a commit off. The stars become
+ * fewer instead of none: without them `fix***es #5` would close an issue, and a title could end up empty.
+ */
+export function commitMessage(title: string, request: ReconcileRequest): string {
+  return `${title
+    .replaceAll('[', '(')
+    .replaceAll(']', ')')
+    .replace(/\*{3,}/g, '**')}\n\n${marker(request)}`;
+}
+
+/** Only the marker identifies a delivery: the title follows the issue, which people may rename. */
+export function isCommitOf(message: string, request: ReconcileRequest): boolean {
+  return message.endsWith(`\n\n${marker(request)}`);
 }
 
 export function checkChange({ path, old, new: next }: FileChange): void {

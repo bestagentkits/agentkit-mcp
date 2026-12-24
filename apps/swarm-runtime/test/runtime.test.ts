@@ -3913,11 +3913,17 @@ describe('the draft pull request', () => {
       await ended(run.runId);
       return JSON.stringify(world.requests.at(-1)?.messages.filter(({ role }) => role === 'system'));
     };
-    const note = 'the system tries to open one draft pull request';
-    expect(await told(publishing())).toContain(note);
+    const notes = [
+      'the system tries to open one draft pull request',
+      'become the text of that draft',
+      'do not say whether you committed, pushed or opened a pull request',
+      'a delivery other than this one draft, name that as a gap',
+    ];
+    const withDraft = await told(publishing());
+    for (const note of notes) expect(withDraft).toContain(note);
     const without = await told(coding());
     expect(without).toContain('Work on the assignment');
-    expect(without).not.toContain(note);
+    for (const note of notes) expect(without).not.toContain(note);
   });
 
   it('states the cost of its own assignment, not of the whole run', async () => {

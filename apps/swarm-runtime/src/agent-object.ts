@@ -165,7 +165,7 @@ const STUCK = `This call failed the same way ${SAME_FAILURES} times in a row. Tr
 
 /** Agents that were not told this tried to push, were refused, and asked the owner for help. */
 const DRAFT_NOTE = `
-You cannot push or open a pull request, and do not need to: leave the change in the workspace. When you finish with completed "yes", the system tries to open one draft pull request with it and reports the outcome itself, so do not say that it is open. That it is not open yet is no gap and needs no request_approval, unless the assignment asks for approval first. Use "no" if the work itself is not done.`;
+You cannot push or open a pull request, and do not need to: leave the change in the workspace. When you finish with completed "yes", the system tries to open one draft pull request with it and reports the outcome itself. Your summary, checks and gaps become the text of that draft. Write them for its reader and describe the change: do not say whether you committed, pushed or opened a pull request, or where you left the change, also not as a gap. If the assignment asks for a delivery other than this one draft, name that as a gap. That the draft is not open yet needs no request_approval, unless the assignment asks for approval first. Use "no" if the work itself is not done.`;
 
 const instructions = (
   mark: string,
