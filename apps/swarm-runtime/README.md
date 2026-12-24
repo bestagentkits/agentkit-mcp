@@ -52,7 +52,11 @@ it there, never into a file or a command line.
    Without it a run that may open a pull request is refused before it costs anything. Deploy this
    runtime with the binding before a gateway version that offers pull requests.
 
-`wrangler.jsonc` holds no account id or route on purpose.
+`wrangler.jsonc` holds no account id or route on purpose. It sets `keep_vars`, so a deploy keeps variables
+that you set in the Cloudflare dashboard.
+
+AgentKit's own staging is already bound to the other Workers and is deployed with one command, see
+[Swarm on staging](../../docs/release-and-deploy.md#swarm-on-staging).
 
 ### OpenCode Go
 
@@ -284,7 +288,7 @@ in memory. It makes no provider call.
 | DeepSeek                                        | Untested live. Its adapter runs against scripted responses |
 | OpenCode Go                                     | Untested live. Tested against a scripted provider          |
 | Sandbox Worker                                  | A fake in `pnpm test`, real containers in the local demo   |
-| Containers on Cloudflare                        | Untested. The demo uses the local Docker daemon            |
+| Containers on Cloudflare                        | The sandbox Worker ran there alone, not with this Worker   |
 | Web search and fetch                            | No provider included; the tools say that nothing was read  |
 | A deployment, upgrade or rollback on Cloudflare | Untested. `pnpm bundle` checks only that the Worker builds |
 

@@ -5,9 +5,10 @@ out at one commit. It implements the `SandboxProvider` port of
 [`packages/swarm`](../../packages/swarm/src/ports.ts) and is deployed separately from the gateway,
 because its container scheduling policy cannot be changed back and the gateway deploys far more often.
 
-> **Not tested on Cloudflare.** Everything below was proven with `wrangler dev` and local Docker.
-> Container behaviour, native snapshots, start times and billing in production are untested. This
-> Worker has never been deployed.
+> **Hardly tested on Cloudflare.** Everything below was proven with `wrangler dev` and local Docker. One
+> trial on Cloudflare covered deploying, opening, commands, saving and restoring a patch, a killed
+> container, the idle stop and the time count. Native snapshots, private repositories and real agent work
+> are untested there.
 
 ## Use it from another Worker
 
@@ -101,11 +102,12 @@ A sandbox Worker of an earlier release has no `output`; the call is refused as `
 1. Turn on Containers with the `durable_object` scheduling policy for the Cloudflare account.
 2. Check the build with `npx wrangler deploy --dry-run --env staging`. It builds the image, so it needs
    Docker.
-3. Deploy only through the repository's [release path](../../docs/release-and-deploy.md), which does not
-   include this Worker yet.
+3. Deploy staging with `pnpm deploy:swarm:staging`, see
+   [Swarm on staging](../../docs/release-and-deploy.md#swarm-on-staging). Production has no release path yet.
 
-Without more configuration only public repositories work. For private ones, bind a Worker entrypoint as
-`REPOSITORY_CREDENTIALS` that implements `RepositoryCredentials` in [`src/egress.ts`](src/egress.ts). It gets
+On staging the GitHub Worker is bound for private repositories. Elsewhere only public ones work until you bind
+a Worker entrypoint as `REPOSITORY_CREDENTIALS` that implements `RepositoryCredentials` in
+[`src/egress.ts`](src/egress.ts). It gets
 the approved installation id and the repository id and returns a read-only token for exactly these, or throws.
 A workspace with an installation id is refused without this binding, and its repository is never read without a
 token. A workspace without one never asks for a token.
