@@ -23,18 +23,26 @@ export interface Gate {
   at?: number;
 }
 
-/** A database whose next statement matching `next.sql` runs, and then loses its answer. */
+/**
+ * A database whose next statement matching `next.sql`, alone or in a batch, runs and then loses its answer;
+ * `next.times` of them when more than one.
+ */
 export function losingDatabase() {
-  const next: { sql: RegExp | null } = { sql: null };
+  const next: { sql: RegExp | null; times?: number } = { sql: null };
   const wrap = (db: SqlDatabase): SqlDatabase => {
-    type Wrapped = SqlStatement & { inner: SqlStatement };
+    type Wrapped = SqlStatement & { inner: SqlStatement; sql: string };
     const lose = <T>(sql: string, value: T): T => {
       if (!next.sql?.test(sql)) return value;
-      next.sql = null;
+      next.times = (next.times ?? 1) - 1;
+      if (next.times <= 0) {
+        next.sql = null;
+        delete next.times;
+      }
       throw new Error('D1 connection lost');
     };
     const statement = (sql: string, inner: SqlStatement): Wrapped => ({
       inner,
+      sql,
       bind: (...values) => statement(sql, inner.bind(...values)),
       first: async <T>() => lose(sql, await inner.first<T>()),
       all: async <T>() => lose(sql, await inner.all<T>()),
@@ -42,7 +50,41 @@ export function losingDatabase() {
     });
     return {
       prepare: (sql) => statement(sql, db.prepare(sql)),
-      batch: (statements) => db.batch((statements as Wrapped[]).map(({ inner }) => inner)),
+      batch: async (statements) => {
+        const wrapped = statements as Wrapped[];
+        const results = await db.batch(wrapped.map(({ inner }) => inner));
+        return lose(wrapped.map(({ sql }) => sql).join(';\n'), results);
+      },
+    };
+  };
+  return { next, wrap };
+}
+
+/** A database that lets `next.run` happen before the next statement matching `next.sql`, alone or in a batch. */
+export function interruptedDatabase() {
+  const next: { sql: RegExp | null; run: () => Promise<unknown> } = { sql: null, run: async () => undefined };
+  const wrap = (db: SqlDatabase): SqlDatabase => {
+    type Wrapped = SqlStatement & { inner: SqlStatement; sql: string };
+    const before = async (sql: string) => {
+      if (!next.sql?.test(sql)) return;
+      next.sql = null;
+      await next.run();
+    };
+    const statement = (sql: string, inner: SqlStatement): Wrapped => ({
+      inner,
+      sql,
+      bind: (...values) => statement(sql, inner.bind(...values)),
+      first: async <T>() => before(sql).then(() => inner.first<T>()),
+      all: async <T>() => before(sql).then(() => inner.all<T>()),
+      run: async () => before(sql).then(() => inner.run()),
+    });
+    return {
+      prepare: (sql) => statement(sql, db.prepare(sql)),
+      batch: async (statements) => {
+        const wrapped = statements as Wrapped[];
+        await before(wrapped.map(({ sql }) => sql).join(';\n'));
+        return db.batch(wrapped.map(({ inner }) => inner));
+      },
     };
   };
   return { next, wrap };

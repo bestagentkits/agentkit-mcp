@@ -35,8 +35,15 @@ import { MAX_BACKGROUND_CALLS, MINUTE_MS } from './limits.js';
 import { runBudgetFor } from './run-budget.js';
 import { serviceScopedContext } from './service-access.js';
 import { MAX_WORKFLOW_STEPS } from './workflow-limits.js';
-import { continueWorkflow, endLeftRun, NOT_BEGUN_WAIT_MS, type RunAttempt, sleep } from './workflow-runner.js';
-import { getRunToCarryOn } from './workflow-store.js';
+import {
+  continueWorkflow,
+  endLeftRun,
+  NOT_BEGUN_WAIT_MS,
+  type RunAttempt,
+  recordedAnswer,
+  sleep,
+} from './workflow-runner.js';
+import { getRunToCarryOn, type RunToCarryOn } from './workflow-store.js';
 
 /**
  * Workflow runs that outlive the request that started them (ADR 0065). The run is a durable job in the
@@ -85,9 +92,11 @@ export interface BackgroundRun {
   key?: RunKey | undefined;
   /**
    * Store the run with its first checkpoint, once its job exists and before anything runs it. An answer
-   * means that it cannot run.
+   * means that it cannot run, and that nothing was stored.
    */
   store(jobId: string): Promise<CallToolResult | null>;
+  /** Make it as if `store` had not been, for a job that never ran. */
+  undo(jobId: string): Promise<void>;
 }
 
 /** What an `idempotencyKey` stands for. */
@@ -113,43 +122,47 @@ export async function runOfKey(
   const job = await findJobByKey(ctx.db, jobPrincipal(principal), key.name, ctx.now());
   if (!job) return null;
   if (job.kind !== WORKFLOW_RUN_JOB || job.params.about !== key.about) return KEY_CONFLICT();
-  const id = String(job.params.runId);
-  // Resumed after an approval, the run goes on as a later job.
-  const run = await getRunToCarryOn(ctx.db, principal.subject, id);
-  const later = run?.jobId && run.jobId !== job.id ? { id, jobId: run.jobId } : null;
+  const run = await getRunToCarryOn(ctx.db, principal.subject, String(job.params.runId));
+  // Resumed after an approval, the run went on as a later job, or in the request that resumed it.
+  if (run && run.jobId !== job.id) {
+    return (await comeBackToRun(ctx, principal, request, run)) ?? recordedAnswer(ctx, principal.subject, run);
+  }
   return (
-    (later && (await comeBackToRun(ctx, principal, request, later))) ??
+    (run && (await comeBackToRun(ctx, principal, request, run))) ??
     (await comeBack(ctx, principal, job, request)).result
   );
 }
 
-/** The answer of a run by its latest job, once it is there; null when that job is not this client's, or gone. */
+/** The answer of a run by its latest job, once it is there; null when it has none, or not this client's. */
 export async function comeBackToRun(
   ctx: GatewayContext,
   principal: Principal,
   request: ServerContext,
-  run: { id: string; jobId: string },
+  run: RunToCarryOn,
 ): Promise<CallToolResult | null> {
+  if (run.jobId === null) return null;
   const found = await findJobForPrincipal(ctx.db, jobPrincipal(principal), run.jobId, ctx.now());
   if (!found.found || found.job.kind !== WORKFLOW_RUN_JOB || found.job.params.runId !== run.id) return null;
+  // The run got further than its job could tell.
+  const cutOff = found.job.status === 'failed' || found.job.status === 'cancelled';
+  if (cutOff && (run.status === 'completed' || run.status === 'blocked')) {
+    return recordedAnswer(ctx, principal.subject, run);
+  }
   return (await comeBack(ctx, principal, found.job, request)).result;
 }
 
 /**
- * The caller's answer; or, when the request has to carry the run out itself, the withdrawn job it was
- * stored with, null when it was not stored.
+ * Hand a run to the background and wait a little for it. Null when it was not taken there and certainly will
+ * not run there: nothing is stored of it, and the request may carry it out itself.
  */
-export type HandedOver = { answer: CallToolResult } | { storedBy: string | null };
-
-/** Hand a run to the background and wait a little for it. */
 export async function runInTheBackground(
   ctx: GatewayContext,
   principal: Principal,
   request: ServerContext,
   run: BackgroundRun,
-): Promise<HandedOver> {
+): Promise<CallToolResult | null> {
   const background = ctx.callBackground;
-  if (!background || !mayDetachRun(principal)) return { storedBy: null };
+  if (!background || !mayDetachRun(principal)) return null;
   const { workflow, key } = run;
   const id = newJobId();
   const sealed: SealedRun = {
@@ -181,7 +194,6 @@ export async function runInTheBackground(
     statusMessage: 'Running',
     maxActivePerOwner: MAX_BACKGROUND_CALLS,
   };
-  let storedBy: string | null = null;
   /** Whether the job is certain never to run, so that the request may carry the run out. */
   const takeBack = async () => {
     try {
@@ -191,33 +203,37 @@ export async function runInTheBackground(
       return false;
     }
   };
+  /** The same with the run stored for it; when that fails, the run ends with its deadline. */
+  const undo = async () => {
+    if (!(await takeBack())) return false;
+    await run.undo(id).catch(() => run.undo(id));
+    return true;
+  };
   let job: Job;
   try {
     const created = await createJob(ctx.db, wanted, ctx.now());
     if (!created.ok) {
       // The same key came in twice at once: the other one has the run.
       if (created.reason === 'idempotency_conflict') {
-        return { answer: (key && (await runOfKey(ctx, principal, request, key))) || KEY_CONFLICT() };
+        return (key && (await runOfKey(ctx, principal, request, key))) || KEY_CONFLICT();
       }
       // Without its job the key would protect nothing.
-      return key ? { answer: TOO_MANY() } : { storedBy };
+      return key ? TOO_MANY() : null;
     }
     job = created.job;
   } catch (error) {
     logFailure('gateway.workflow', 'background_run_not_stored', error, { jobId: id });
     // Nobody was handed the job's id, and only that starts it.
     await takeBack();
-    return key ? { answer: NOT_STARTED() } : { storedBy };
+    return key ? NOT_STARTED() : null;
   }
   try {
     const refusal = await run.store(id);
-    if (refusal) {
-      await takeBack();
-      return { answer: refusal };
-    }
-    storedBy = id;
+    // A job that cannot be taken back was stopped before the run could be stored.
+    if (refusal) return (await takeBack()) ? refusal : NOT_BEGUN();
   } catch (error) {
-    await takeBack();
+    // It may be stored all the same.
+    await undo();
     throw error;
   }
   try {
@@ -225,13 +241,9 @@ export async function runInTheBackground(
   } catch (error) {
     logFailure('gateway.workflow', 'background_run_not_started', error, { jobId: id });
     // One that did start goes on, and one nobody can tell about is not carried out twice.
-    if (await takeBack()) {
-      if (!key) return { storedBy };
-      await endLeftRun(ctx, principal, { runId: run.runId, jobId: id }, 'not_started');
-      return { answer: NOT_STARTED() };
-    }
+    if (await undo()) return key ? NOT_STARTED() : null;
   }
-  return { answer: (await awaitCall(ctx, principal, job, request, CALL_WAIT_MS)).result };
+  return (await awaitCall(ctx, principal, job, request, CALL_WAIT_MS)).result;
 }
 
 const KEY_CONFLICT = () =>
@@ -253,6 +265,9 @@ const NOT_STARTED = () =>
   toolError('unavailable', 'The gateway could not store this run', 'Nothing ran; start it again shortly.', {
     retryable: true,
   });
+
+/** The run was cancelled, or every agent stopped, while it was handed over. */
+export const NOT_BEGUN = () => toolError('cancelled', 'The run was cancelled before it started', 'Nothing ran.');
 
 /** Who the run acts for, or null when it cannot be read any more. */
 async function requesterOf(ctx: GatewayContext, job: Job): Promise<Principal | null> {

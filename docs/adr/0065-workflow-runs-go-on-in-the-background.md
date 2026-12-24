@@ -26,12 +26,13 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
    attempt goes on from there at once, after a second when it could not begin.
 3. **More time.** A step has 5 minutes and may ask for 10; a run has 30 minutes and may ask for 60. In a
    request (see 7) the earlier limits hold, whatever the workflow asks for.
-4. **Nothing that changes something is sent twice.** One attempt at a time holds a run. The holder is the run's
-   latest job with the number of its attempt, which only goes up, and every record of a step, every
-   checkpoint and the ending name it, so an attempt that lost the run can store nothing, and stops. When
-   a runtime stops in the middle of an entry, the next attempt repeats it only if every step of it that has
-   not ended reads, or was never sent because its approval is unused. Otherwise the run ends as
-   `interrupted` with `outcomeUnknown`, naming the step to check.
+4. **Nothing that changes something is sent twice.** One attempt at a time holds a run. The holder is the
+   run's latest job with the number of its attempt, which only goes up, and every record of a step, every
+   checkpoint and the ending name it, so an attempt that lost the run can store nothing, and stops. It takes
+   the run only from exactly where it read it to be. When a runtime stops in the middle of an entry, the
+   next attempt repeats it only if every step of it that has not ended reads, or was never sent because its
+   approval is still open or denied. Otherwise the run ends as `interrupted` with `outcomeUnknown`, naming
+   the step to check.
 5. **Whose authority.** The job names the client that asked and carries no token. The run may call tools and
    nothing else, and only until its deadline. Before each entry the grant of an organization's client is
    checked live, which is why its runs may go to the background although its single calls may not. Every step
@@ -65,6 +66,9 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
   queries than an invocation of the plan has; a group is never split.
 - A revoked token of a person does not end their run: the gateway holds no state to ask. The run ends with
   its deadline at the latest, and at once when it is cancelled or every agent is stopped.
+- A service client's agent access, too, is the one it had when the run started, until the run's deadline.
+- Whether a step may be repeated goes by what the tool is said to be then, as for every other call. A tool
+  that was declared to only read since the step was sent is repeated.
 - An interrupted write of an entry that was about to start counts as sent: the gateway cannot tell.
 - Functions and Code Mode still end with their request; they are the next step of
   [#289](https://github.com/bestagentkits/agentkit-mcp/issues/289).

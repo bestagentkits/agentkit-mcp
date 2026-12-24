@@ -262,6 +262,10 @@ class Abort extends Error {
   }
 }
 
+/** Whether the attempt with this signal was aborted because another one has its job now. */
+export const hasLostLease = (signal: AbortSignal): boolean =>
+  signal.aborted && signal.reason instanceof Abort && signal.reason.reason === 'lost';
+
 /** The numbers of a report, as the job's status message keeps them. */
 function progressText({ progress, total }: JobProgress): string {
   return total === undefined ? `Running, progress ${progress}` : `Running, ${progress} of ${total}`;
@@ -289,8 +293,11 @@ export function createJobRunner(options: {
     [...kinds.values()].filter((kind) => !kind.long).map((kind) => [kind.kind, kind.maxAttempts]),
   );
 
-  const settle = (job: Job, leaseId: string, settlement: JobSettlement) =>
-    settleJob(db, job.id, leaseId, settlement, now());
+  /** Asked again when the database did not answer: only the first can count, and the result is known here only. */
+  const settle = (job: Job, leaseId: string, settlement: JobSettlement) => {
+    const store = () => settleJob(db, job.id, leaseId, settlement, now());
+    return store().catch(store);
+  };
 
   /** Tell the kind of an attempt that may have applied its change and whose outcome nobody will learn. */
   async function recordInterrupted(job: Job): Promise<void> {
