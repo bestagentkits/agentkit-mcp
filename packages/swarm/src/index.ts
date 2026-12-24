@@ -1,6 +1,7 @@
 export * from './contracts.js';
 export * from './coordinator.js';
 export * from './errors.js';
+export * from './live-output.js';
 export { LINE_END } from './messages.js';
 export * from './money.js';
 export * from './patch-paths.js';

@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Checkpoint } from '@agentkit-mcp/swarm';
+import type { Checkpoint, OutputCursor } from '@agentkit-mcp/swarm';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { OpenRequest } from '../src/protocol.js';
 import { type SandboxEnv, SwarmSandbox } from '../src/sandbox.js';
@@ -167,6 +167,200 @@ const command = (argv: string[], commandId = 'command-1') => ({
   argv,
   timeoutMs: 10_000,
   maxOutputBytes: 1_000,
+});
+
+const sh = (program: string, overrides: { commandId?: string; maxOutputBytes?: number } = {}) => ({
+  ...command(['sh', '-c', program]),
+  ...overrides,
+});
+
+/** What somebody who watches sees. */
+async function watch(sandbox: SwarmSandbox, cursor: OutputCursor | null = null) {
+  const result = await sandbox.output(cursor);
+  if (!result.ok) throw new Error(result.error.message);
+  return result.output;
+}
+
+// The scripts need GNU tools, as the image has them.
+describe.skipIf(process.platform !== 'linux')('the output of a workspace', () => {
+  test('is visible while the command still runs, and its end and result after that', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    expect(await watch(sandbox)).toBeNull();
+    const go = join(container.root, 'go');
+    const running = sandbox.exec(sh(`echo first; while [ ! -e ${go} ]; do sleep 0.02; done; exit 3`));
+    await vi.waitFor(async () => expect((await watch(sandbox))?.text).toBe('first\n'));
+    const during = await watch(sandbox);
+    expect(during?.command).toEqual({
+      number: 1,
+      startedAt: expect.any(Number),
+      lastOutputAt: expect.any(Number),
+      endedAt: null,
+      exitCode: null,
+    });
+    writeFileSync(go, '');
+    expect(await running).toMatchObject({ ok: true, exitCode: 3 });
+    const { epoch = '', next = 0 } = during ?? {};
+    expect(await watch(sandbox, { epoch, after: next })).toMatchObject({
+      text: '',
+      missed: false,
+      command: { number: 1, endedAt: expect.any(Number), exitCode: 3 },
+    });
+  });
+
+  test('never shows what was run, nor what the workspace runs for itself', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('note.txt', bytes('content-of-the-file\n'));
+    await sandbox.exec({ ...sh('true; # the-argument'), cwd: '.' });
+    expect(await content(sandbox, 'note.txt')).toBe('content-of-the-file\n');
+    await change(sandbox);
+    await sandbox.stop();
+    expect(await watch(sandbox)).toMatchObject({ text: '', command: { number: 1, lastOutputAt: null, exitCode: 0 } });
+    expect(JSON.stringify([await watch(sandbox), storage.data.get('live')])).not.toMatch(/argument|content|note/);
+  });
+
+  test('is cleaned before it is shown or stored, and the result of the command stays as it is', async () => {
+    const secret = `ghp_${'a1B2'.repeat(10)}`;
+    const sandbox = start();
+    await sandbox.open(request());
+    // In two parts with a colour between them, as a program could print it.
+    const program = `printf 'token ${secret.slice(0, 9)}'; sleep 0.1; printf '\\033[1m${secret.slice(9)} end\\n'`;
+    const result = await sandbox.exec(sh(program));
+    expect(result).toMatchObject({ output: `token ${secret.slice(0, 9)}\x1b[1m${secret.slice(9)} end\n` });
+    expect(await watch(sandbox)).toMatchObject({ text: 'token [secret removed] end\n' });
+    expect(JSON.stringify([...storage.data])).not.toContain('a1B2');
+  });
+
+  test('changes no result and stays small when a command prints without end', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    const program = 'yes "some words of output" | head -c 10000000; echo; echo last words';
+    const result = await sandbox.exec(sh(program, { maxOutputBytes: 5_000 }));
+    expect(result).toMatchObject({ ok: true, exitCode: 0, truncated: true, timedOut: false });
+    expect(result).toHaveProperty('output', 'some words of output\n'.repeat(239).slice(0, 5_000));
+    const seen = await watch(sandbox);
+    expect(seen?.text).toMatch(/some words of output\n.*\nlast words\n$/);
+    expect(seen?.text.length).toBeLessThanOrEqual(64 * 1024);
+    expect((storage.data.get('live') as { text: string }).text.length).toBeLessThanOrEqual(32 * 1024);
+  });
+
+  test('is read without waiting, without counting as use and without a container', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.exec(sh('echo done'));
+    await sandbox.stop();
+    await vi.waitFor(() => expect(storage.data.has('live')).toBe(true));
+    vi.setSystemTime(Date.now() + MINUTE);
+    const before = structuredClone([...storage.data]);
+    const { alarm } = storage;
+    const calls = container.calls.length;
+    expect(await watch(sandbox)).toMatchObject({ text: 'done\n' });
+    expect(await watch(start())).toMatchObject({ text: 'done\n' });
+    expect([...storage.data]).toEqual(before);
+    expect(storage.alarm).toBe(alarm);
+    expect(container.calls).toHaveLength(calls);
+    expect(container.started).toHaveLength(1);
+  });
+
+  test('goes on with the stored end after the object was replaced', async () => {
+    const first = start();
+    await first.open(request());
+    await first.exec(sh('echo before'));
+    const old = await watch(first);
+    const second = start();
+    const cursor = { epoch: old?.epoch ?? '', after: old?.next ?? 0 };
+    const seen = await watch(second, cursor);
+    expect(seen).toMatchObject({ from: 0, text: 'before\n', missed: true, command: old?.command });
+    expect(seen?.epoch).not.toBe(old?.epoch);
+    await second.exec(sh('echo after', { commandId: 'command-2' }));
+    const next = { epoch: seen?.epoch ?? '', after: seen?.next ?? 0 };
+    expect(await watch(second, next)).toMatchObject({ text: 'after\n', missed: false, command: { number: 2 } });
+  });
+
+  test('says that the result of a command is not known when its container was lost', async () => {
+    fakeWaits();
+    const sandbox = start();
+    await sandbox.open(request());
+    const running = sandbox.exec(sh('echo working; exec sleep 60'));
+    await vi.waitFor(async () => expect((await watch(sandbox))?.text).toBe('working\n'));
+    container.lose();
+    expect(await settled(running, 5 * MINUTE)).toMatchObject({ ok: false, error: { code: 'sandbox_unavailable' } });
+    const seen = await watch(sandbox);
+    expect(seen).toMatchObject({ text: 'working\n', command: { exitCode: null } });
+    expect(seen?.command?.endedAt).not.toBeNull();
+  });
+
+  test('does not fail a command when it cannot be stored', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    const put = storage.put.bind(storage);
+    vi.spyOn(storage, 'put').mockImplementation(async (key, value) => {
+      if (key === 'live') throw new Error('the storage is full');
+      await put(key, value);
+    });
+    expect(await sandbox.exec(sh('echo done'))).toMatchObject({ ok: true, exitCode: 0, output: 'done\n' });
+    expect(await watch(sandbox)).toMatchObject({ text: 'done\n' });
+  });
+
+  test('is gone with the workspace, also that of a command that still runs', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.exec(sh('echo old'));
+    const running = sandbox.exec(sh('echo new; exec sleep 60', { commandId: 'command-2' }));
+    await vi.waitFor(async () => expect((await watch(sandbox))?.text).toBe('old\nnew\n'));
+    const destroying = sandbox.destroy();
+    expect(await watch(sandbox)).toBeNull();
+    expect(await destroying).toEqual({ ok: true });
+    expect(await running).toMatchObject({ ok: false });
+    expect(await watch(sandbox)).toBeNull();
+    expectOnlyReceipt();
+    expect(await watch(start())).toBeNull();
+  });
+
+  test('is gone at once although the rest of the cleanup has to wait', async () => {
+    const sandbox = start(SNAPSHOTS_ON);
+    await sandbox.open(request());
+    await sandbox.exec(sh('echo done'));
+    await sandbox.snapshot();
+    (sandbox as TestSandbox).refusals = 1;
+    const running = sandbox.exec(sh('echo more; exec sleep 60', { commandId: 'command-2' }));
+    await vi.waitFor(async () => expect((await watch(sandbox))?.text).toBe('done\nmore\n'));
+    container.before.destroy = async () => {
+      expect(storage.data.has('live')).toBe(false);
+    };
+    expect(await sandbox.destroy()).toMatchObject({ ok: false });
+    await running;
+    expect(storage.data.has('ledger')).toBe(true);
+    expect(storage.data.has('live')).toBe(false);
+    expect(await watch(start())).toBeNull();
+  });
+
+  test('is not shown again when the object was lost while it began to remove everything', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.exec(sh('echo done'));
+    storage.data.set('destroying', true);
+    expect(storage.data.has('live')).toBe(true);
+    expect(await watch(start())).toBeNull();
+  });
+
+  test('ends with its command, also when a lost one still prints', async () => {
+    fakeWaits();
+    const sandbox = start();
+    await sandbox.open(request());
+    const [go, printed] = ['go', 'printed'].map((name) => join(container.root, name));
+    const late = `while [ ! -e ${go} ]; do sleep 0.02; done; echo late; echo > ${printed}`;
+    const running = sandbox.exec(sh(`echo working; ${late}`));
+    await vi.waitFor(async () => expect((await watch(sandbox))?.text).toBe('working\n'));
+    container.letCommandSurvive();
+    container.lose();
+    expect(await settled(running, 5 * MINUTE)).toMatchObject({ ok: false });
+    writeFileSync(go ?? '', '');
+    await vi.waitFor(() => expect(existsSync(printed ?? '')).toBe(true));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect((await watch(sandbox))?.text).toBe('working\n');
+  });
 });
 
 // The scripts need GNU tools, as the image has them.

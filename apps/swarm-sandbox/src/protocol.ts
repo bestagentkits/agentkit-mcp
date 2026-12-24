@@ -1,5 +1,7 @@
 import {
   type Checkpoint,
+  type LiveOutput,
+  type OutputCursor,
   type Result,
   type Sandbox,
   type SandboxCommand,
@@ -76,6 +78,11 @@ export interface WorkspaceRpc {
    * `not_found` when there is no record.
    */
   fund(paidMs: number): Promise<Result<{ meter: WorkspaceMeter }>>;
+  /**
+   * The latest output of the commands, or null when there is none or it is gone. Like `fund` it neither waits
+   * nor counts as use, and it never starts a container.
+   */
+  output(cursor: OutputCursor | null): Promise<Result<{ output: LiveOutput | null }>>;
 }
 
 type Addressed<Rpc> = {
@@ -85,7 +92,10 @@ type Addressed<Rpc> = {
 };
 
 /** The same operations as the service binding offers them: addressed by workspace key. */
-export type SandboxServiceRpc = Addressed<Omit<WorkspaceRpc, 'fund'>>;
+export type SandboxServiceRpc = Addressed<Omit<WorkspaceRpc, 'fund' | 'output'>>;
 
 /** Apart from the rest, because a sandbox Worker of an earlier release does not offer it. */
 export type WorkspaceTimeRpc = Addressed<Pick<WorkspaceRpc, 'fund'>>;
+
+/** Apart from the rest for the same reason. */
+export type WorkspaceOutputRpc = Addressed<Pick<WorkspaceRpc, 'output'>>;
