@@ -20,6 +20,7 @@ import {
   type SwarmError,
   type SwarmEvent,
   type SyncSql,
+  WEB_PRICE_VERSION,
   WORKSPACE_PRICE_VERSION,
 } from '@agentkit-mcp/swarm';
 import type { SwarmAgent } from './agent-object.js';
@@ -28,13 +29,17 @@ import { destroyWorkspace, type Env, fundWorkspace, readOutput } from './env.js'
 import { InputStore } from './inputs.js';
 import { resolveModel } from './models.js';
 import { PUBLISH_WAIT_MS, Publisher } from './publisher.js';
+import { type Findings, type Register, SourceRegister } from './web/sources.js';
 
 const EXPIRES_KEY = 'expiresAt';
 const RUN_KEY = 'run';
 /** With the attempt id: an attempt that bought workspace time which is not settled for good. */
 const TIME_KEY = 'workspaceTime:';
-/** Both charge the same for models. Only the newer one counts the time of the workspaces. A new version is added. */
-const PRICE_VERSIONS = [DEEPSEEK_PRICE_VERSION, WORKSPACE_PRICE_VERSION];
+/**
+ * All charge the same for models. Later ones also count the time of the workspaces, then paid searches. A new
+ * version is added.
+ */
+const PRICE_VERSIONS = [DEEPSEEK_PRICE_VERSION, WORKSPACE_PRICE_VERSION, WEB_PRICE_VERSION];
 const DELIVERY_TIMEOUT_MS = 60_000;
 /** Well below the time that the gateway waits for its answer. */
 const OUTPUT_TIMEOUT_MS = 3_000;
@@ -55,6 +60,7 @@ export class SwarmRun extends DurableObject<Env> {
   private readonly coordinator: SwarmCoordinator;
   private readonly content: ContentStore;
   private readonly inputs: InputStore;
+  private readonly sources: SourceRegister;
   private readonly publisher: Publisher;
   /** How often something asked for the alarm at once. */
   private wakes = 0;
@@ -65,6 +71,7 @@ export class SwarmRun extends DurableObject<Env> {
     super(ctx, env);
     this.content = new ContentStore(ctx.storage);
     this.inputs = new InputStore(ctx.storage.kv, this.content);
+    this.sources = new SourceRegister(ctx.storage);
     this.coordinator = new SwarmCoordinator({
       sql: durableSql(ctx.storage),
       executor: agentExecutor(
@@ -245,6 +252,7 @@ export class SwarmRun extends DurableObject<Env> {
     const run = this.facts();
     const hadFiles = this.content.clear() || run?.hadFiles === true;
     this.inputs.clear();
+    this.sources.clear();
     this.publisher.clear();
     kv.delete(EXPIRES_KEY);
     if (run) kv.put(RUN_KEY, { ...run, hadFiles, erased: true } satisfies RunFacts);
@@ -352,6 +360,17 @@ export class SwarmRun extends DurableObject<Env> {
   }
   finish(...args: Parameters<SwarmCoordinator['finish']>) {
     return this.coordinator.finish(...args);
+  }
+
+  /** Add what a web tool of this attempt returned to the sources of the run. */
+  noteSources(ref: AttemptRef, findings: Findings): Result<{ ids: (string | null)[] }> {
+    const writer = this.coordinator.heartbeat(ref);
+    return writer.ok ? { ok: true, ids: this.sources.note(findings, Date.now()) } : writer;
+  }
+
+  listSources(ref: AttemptRef): Result<{ register: Register }> {
+    const writer = this.coordinator.heartbeat(ref);
+    return writer.ok ? { ok: true, register: this.sources.list() } : writer;
   }
 
   /** How long to wait before a pull request is tried again. Tests make it short. */

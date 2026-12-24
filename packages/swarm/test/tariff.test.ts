@@ -5,9 +5,12 @@ import {
   DEEPSEEK_PRICE_VERSION,
   type RunAccess,
   SIMULATED_TARIFF,
+  SIMULATED_WEB_TARIFF,
   type Spend,
   simulateTariff,
+  WEB_PRICE_VERSION,
   WORKSPACE_PRICE_VERSION,
+  webSearchMicros,
   workspaceSliceId,
   workspaceSliceMicros,
 } from '../src/index.js';
@@ -263,5 +266,18 @@ it('reads the ledger of a run as the coordinator reports it, and changes nothing
     unknownMicros: 50,
     revenueMicros: 3 * (400 + SLICE),
     gross: { profitMicros: 3 * (400 + SLICE) - 400 - cost - 50 },
+  });
+});
+
+describe('the price of a web search', () => {
+  it('belongs to the price list of the run, which also still names the workspace time', () => {
+    expect(webSearchMicros(WEB_PRICE_VERSION)).toBe(8_000);
+    // The searches of such a run are part of what it cost.
+    const searched = ledger([{ model: 1_000, tools: 8_000 }], {}, WEB_PRICE_VERSION);
+    expect(simulateTariff(SIMULATED_WEB_TARIFF, searched, NOT_KNOWN)).toMatchObject({ usefulMicros: 9_000 });
+    expect(workspaceSliceMicros(WEB_PRICE_VERSION)).toBe(SLICE);
+    // A run approved under an earlier price list was never told that searching costs money.
+    expect(webSearchMicros(WORKSPACE_PRICE_VERSION)).toBeNull();
+    expect(webSearchMicros('unknown')).toBeNull();
   });
 });

@@ -35,6 +35,13 @@ export interface SwarmRuntime {
   readonly files?: RunFiles;
   /** Absent in a runtime that shows no output. Over HTTP every call then answers `capability_denied`. */
   readonly live?: RunLive;
+  /** What this runtime can reach on the public web. Absent in a runtime that cannot say. */
+  web?(): Promise<Result<WebAccess>>;
+}
+
+export interface WebAccess {
+  /** The name of the configured search provider; null when searching and reading pages are off. */
+  search: string | null;
 }
 
 /** What can be watched while a run works. */

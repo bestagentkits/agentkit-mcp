@@ -1,6 +1,7 @@
 import {
   isTerminalRunState,
   type OutputCursor,
+  type Result,
   type RunAccess,
   type RunCommand,
   type RunOutput,
@@ -9,6 +10,9 @@ import {
   type SwarmError,
   type SwarmEvent,
   type SwarmRuntime,
+  WEB_PRICE_VERSION,
+  type WebAccess,
+  webSearchMicros,
   workspaceSliceMicros,
 } from '@agentkit-mcp/swarm';
 import type { ArtifactService } from '../artifacts/artifact-service.js';
@@ -147,7 +151,10 @@ export type TermsView = Omit<SwarmTerms, 'tasks' | 'drafts'> & {
 };
 export interface QuoteView {
   terms: TermsView;
-  /** With several issues or tasks: their order, and what the run may do and cost, in plain words. For one, only which draft it repeats. */
+  /**
+   * With several issues or tasks: their order, and what the run may do and cost, in plain words. For one,
+   * only which draft it repeats, and what searching the web costs or why it cannot.
+   */
   plan?: string[];
   dataHandling: DataHandlingView;
   /** Prices are simulated: AgentKit charges nothing. */
@@ -346,6 +353,9 @@ export interface PageInput {
   offset: number;
 }
 
+/** What the runtime says it can reach on the web now; null for one that cannot say. */
+type WebNow = Result<WebAccess> | null;
+
 interface Viewer {
   owner: string;
   filter: RunFilter;
@@ -378,6 +388,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   /** What this owner's runs may use. New requests get the first; one that was shown another keeps that. */
   const presetsOf = (owner: string): [ModelPreset, ...ModelPreset[]] =>
     deps.openCodeOwner && owner === deps.openCodeOwner ? [SWARM_OPENCODE_PRESET, preset] : [preset];
+  /** Asked once for each request, so that what a person reads and what their terms say agree. */
+  const webNow = async (): Promise<WebNow> => (runtime.web ? runtime.web() : null);
+  /**
+   * The presets as a new run would get them now. The price list that counts paid searches only where
+   * search is configured: a runtime from before it refuses every run under a list it does not know.
+   */
+  const presetsNow = (owner: string, web: WebNow): ModelPreset[] => {
+    const presets = presetsOf(owner);
+    return web?.ok && web.search !== null
+      ? presets.map((one) => ({ ...one, priceVersion: WEB_PRICE_VERSION }))
+      : presets;
+  };
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const issuesPerRun = deps.issuesPerRun ?? SWARM_LIMITS.issuesPerRun;
   const settingsUrl = deps.pages?.limits ?? null;
@@ -576,7 +598,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   const goalOf = (goal: string) => (goal.length > MESSAGE_GOAL_CHARS ? `${goal.slice(0, MESSAGE_GOAL_CHARS)}…` : goal);
 
   /** The answer for a run that exists: what started, what it may cost and how to end it. */
-  function startedView(run: StoredRun, viewer: { decides: boolean }, replayed: boolean): StartView {
+  function startedView(
+    run: StoredRun,
+    viewer: { decides: boolean },
+    replayed: boolean,
+    web: readonly string[] = [],
+  ): StartView {
     const view = shown(run, viewer);
     const { capMicros } = view.spend;
     const cost =
@@ -588,14 +615,22 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     const counted = countLines(run.request.limits ?? {}).join(' ');
     const message = view.finished
       ? `This run already ended: "${goalOf(view.goal)}".${view.reason ? ` ${view.reason.message}.` : ''}`
-      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${model}. ${cost}.${counted ? ` ${counted}` : ''} Prices are simulated. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
+      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${model}. ${cost}.${[counted, ...web].map((line) => (line ? ` ${line}` : '')).join('')} Prices are simulated. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
     return { status: 'started', message, replayed, run: view };
   }
 
-  function askedView(approval: SpendApproval, why: string): StartView {
-    const view = approvalView(approval, now());
+  /** An approval as a person reads it, with what its run would do on the web. */
+  function approvalShown(approval: SpendApproval, web: WebNow, forDecider = false): ApprovalView {
+    const view = approvalView(approval, now(), forDecider);
+    const plan = [...(view.plan ?? []), ...webLines(approval.terms.profile, approval.terms.priceVersion, web)];
+    return plan.length > 0 ? { ...view, plan } : view;
+  }
+
+  function askedView(approval: SpendApproval, why: string, access: WebNow): StartView {
+    const view = approvalShown(approval, access);
+    const web = webLines(approval.terms.profile, approval.terms.priceVersion, access);
     const raise = settingsUrl ? `, or change the limit (${settingsUrl})` : '';
-    const counted = countLines(approval.terms).join(' ');
+    const counted = [...countLines(approval.terms), ...web].join(' ');
     const message = `Nothing has started. ${why}. Approve ${usd(approval.terms.capMicros ?? 0)} for this run on the Swarm page${consolePage}${raise}.${counted ? ` ${counted}` : ''} It uses ${modelInWords(approval.terms.model)}. Then repeat this request.`;
     return { status: 'approval_required', message, approval: view };
   }
@@ -614,13 +649,14 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     viewer: Viewer,
     input: WorkStart,
     capMicros: number | null,
+    web: WebNow,
   ): Promise<SwarmResult<Ready>> {
     const found = await handover.gather(viewer.filter, jobPrincipal(principal), input, capMicros);
     if (!found.ok) return found;
     const { work, files } = found.value;
     const { installationId, userId } = work;
     return ok({
-      terms: termsOf(input, work, files, retention, presetsOf(viewer.owner)[0], capMicros),
+      terms: termsOf(input, work, files, retention, presetsNow(viewer.owner, web)[0] ?? preset, capMicros),
       ...(installationId !== null && userId !== null ? { github: { installationId, userId } } : {}),
       installationId,
       approval: null,
@@ -665,6 +701,26 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     );
   }
 
+  /**
+   * What a person reads about the web before a run starts. A run without a provider says so here, and
+   * again in its result. A coding run hears of it only where its searches cost money.
+   */
+  function webLines(profile: WorkInput['profile'], priceVersion: string, access: WebNow): string[] {
+    if (!access) return [];
+    const research = profile === 'research';
+    if (!access.ok) return research ? ['Whether web search is available could not be checked.'] : [];
+    if (access.search === null) {
+      return research
+        ? ['Web search and reading web pages are not available here. The result will say so and name no sources.']
+        : [];
+    }
+    const price = webSearchMicros(priceVersion);
+    if (price === null) return [];
+    return [
+      `Web searches are done by ${access.search}, which receives the search terms and may keep them under its own terms. Each search is paid, and its ${price / 1_000_000} USD count toward the spending limit.`,
+    ];
+  }
+
   /** Why nothing starts for this caller at all, whatever it asks for. */
   async function stoppedFor(owner: string, clientId: string): Promise<Denied | null> {
     if (await store.mayNotStart(owner)) return fail('emergency_stopped', OWNER_STOPPED);
@@ -699,12 +755,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     endNow((await store.working(owner)).filter((run) => run.installationId !== null && run.ending === 'revoke'));
 
   /** Why nobody can use an open request any more: too old, or no longer what the person was shown. */
-  function uselessReason(approval: SpendApproval, limitsVersion: number): Denied | null {
+  function uselessReason(approval: SpendApproval, limitsVersion: number, web: WebNow): Denied | null {
     if (approval.state === 'used' || now() >= approval.expiresAt) {
       return fail('approval_expired', 'The approval can no longer be used');
     }
     // The runtime would refuse the run, and the approval would be used up for nothing.
-    if (!presetsOf(approval.owner).some((preset) => stillRunnable(approval.terms, preset, issuesPerRun))) {
+    if (!presetsNow(approval.owner, web).some((preset) => stillRunnable(approval.terms, preset, issuesPerRun))) {
       return fail(
         'approval_expired',
         'The AI model, its prices or its limits changed since this was asked for. Nothing was started or spent',
@@ -758,10 +814,15 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       );
       if (!found.ok) return stopped ?? found;
       const { work, files } = found.value;
-      const terms = termsOf(input, work, files, retention, presetsOf(viewer.owner)[0], plan.value.capMicros);
+      const web = await webNow();
+      const today = presetsNow(viewer.owner, web)[0] ?? preset;
+      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros);
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
+      const shownTerms = termsView(terms, false);
+      const lines = [...(shownTerms.plan ?? []), ...webLines(input.profile, terms.priceVersion, web)];
       return ok({
-        ...termsView(terms, false),
+        ...shownTerms,
+        ...(lines.length > 0 ? { plan: lines } : {}),
         dataHandling: dataHandling(terms),
         simulated: true,
         approvalRequired: plan.value.asks,
@@ -822,7 +883,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         }
         if (asked?.state === 'denied') return fail('approval_denied', 'This request was refused or withdrawn');
         const allowance = await store.allowance(owner, now(), operator);
-        const useless = asked && uselessReason(asked, allowance.owner.version);
+        const web = await webNow();
+        // Without the answer nobody can tell whether the approved prices are still those of today.
+        if (asked && web && !web.ok && now() < asked.expiresAt) return failWith(web.error);
+        const useless = asked && uselessReason(asked, allowance.owner.version, web);
         let ready: SwarmResult<Ready>;
         if (asked?.state === 'approved' && !useless) {
           const cap = approvedCap(allowance, input.capMicros, asked.terms.capMicros ?? 0, leastMicros(asked.terms));
@@ -845,8 +909,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           if (unattended && plan.value.asks) {
             return fail('limit_reached', `Nothing was started: ${plan.value.why}. A trigger never asks`);
           }
-          if (plan.value.asks && asked) return useless ? useless : ok(askedView(asked, plan.value.why));
-          ready = await freshTerms(principal, viewer, input, plan.value.capMicros);
+          if (plan.value.asks && asked) {
+            if (useless) return useless;
+            return ok(askedView(asked, plan.value.why, web));
+          }
+          ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web);
           if (!ready.ok) return ready;
           if (unattended && !fitsRule(unattended, ready.value)) {
             return fail(
@@ -876,7 +943,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
               }),
             );
             const waiting = await store.approvalByKey(self, key);
-            if (waiting?.id === id) return ok(askedView(waiting, plan.value.why));
+            if (waiting?.id === id) {
+              return ok(askedView(waiting, plan.value.why, web));
+            }
             const refusal = !waiting && (await stoppedFor(owner, self.clientId));
             if (refusal) return refused(principal, 'run.start', refusal);
             if (!waiting) return fail('too_many_approvals', 'Too many requests wait for a decision');
@@ -888,7 +957,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         if (run && !created && !(await repeats(input, run.requestDigest, presetTermsOf(run.request)))) {
           return fail('idempotency_conflict', 'This idempotencyKey already started other work');
         }
-        if (run) return ok(startedView(await current(run), viewer, !created));
+        if (run) {
+          const lines = created ? webLines(run.request.profile, run.priceVersion, web) : [];
+          return ok(startedView(await current(run), viewer, !created, lines));
+        }
         if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
           return (await stoppedFor(owner, self.clientId)) ?? fail('run_limit', 'Another run is still running');
         }
@@ -1165,7 +1237,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'approval.list', viewer);
       const waiting = await store.pendingApprovals(viewer.owner, page, now());
-      return ok({ approvals: waiting.map((approval) => approvalView(approval, now(), true)) });
+      const web = waiting.length > 0 ? await webNow() : null;
+      return ok({ approvals: waiting.map((approval) => approvalShown(approval, web, true)) });
     },
 
     /** Approve or refuse a request to spend. Repeating the same decision changes nothing. */
@@ -1205,7 +1278,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const effective = decided.state === 'used' ? 'approved' : decided.state;
       return effective === decision
-        ? ok(approvalView(decided, now()))
+        ? ok(approvalShown(decided, await webNow()))
         : fail('already_decided', `This request was already ${effective}`);
     },
 

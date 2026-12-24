@@ -1,6 +1,7 @@
 import type { ArtifactRef, AttemptRef, Result, SwarmCoordinator } from '@agentkit-mcp/swarm';
 import type { Env } from './env.js';
 import type { Publisher } from './publisher.js';
+import type { Findings, Register } from './web/sources.js';
 
 type AgentSide =
   | 'heartbeat'
@@ -30,6 +31,8 @@ export type RunPort = {
   readInput(ref: AttemptRef, name: string): Promise<Result<{ content: Uint8Array }>>;
   readResultFile(ref: AttemptRef, artifactId: string): Promise<Result<{ content: Uint8Array }>>;
   getArtifact(ref: AttemptRef, artifact: ArtifactRef): Promise<Result<{ content: Uint8Array }>>;
+  noteSources(ref: AttemptRef, findings: Findings): Promise<Result<{ ids: (string | null)[] }>>;
+  listSources(ref: AttemptRef): Promise<Result<{ register: Register }>>;
   publish: Publisher['publish'];
   unpublished(...args: Parameters<Publisher['unpublished']>): Promise<ReturnType<Publisher['unpublished']>>;
 };

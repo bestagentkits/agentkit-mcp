@@ -15,6 +15,8 @@ For several issues or research tasks, see [several-issues.md](several-issues.md)
 
 `profile` `research` is the preset. It searches and reads public web pages. It takes no `repository`, cannot sign in anywhere. Of the person's own documents it sees only what you attach.
 
+`swarm_preview` says who receives the search terms and what a search costs, or that the web is not available here: tell the person before you start, and do not promise sources then. A finished run has report.md (findings with source ids, contradictions, missing evidence) and sources.json among its [files](files.md#fetch-files). Hand over what the report marks as unsupported or missing, too. A source id shows where to look; nobody checked that the page says it.
+
 ```json
 {
   "name": "swarm_start",

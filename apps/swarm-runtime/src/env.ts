@@ -22,6 +22,10 @@ export interface Env {
    * data, so it is set as a secret and never logged or answered. Without it nobody may.
    */
   SWARM_OPENCODE_OWNER?: string;
+  /** The web search provider of this runtime, `tavily`. Without it and its key, agents reach no web. */
+  SWARM_SEARCH_PROVIDER?: string;
+  /** A secret of the operator, whose account pays for the searches. */
+  TAVILY_API_KEY?: string;
   /** The `SandboxService` entrypoint of the sandbox Worker. Without it there are no coding runs. */
   SANDBOX?: SandboxServiceRpc & Partial<WorkspaceTimeRpc & WorkspaceOutputRpc>;
   /** The `GitHubDelivery` entrypoint of the GitHub Worker. Without it no run may open a pull request. */

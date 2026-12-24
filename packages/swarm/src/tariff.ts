@@ -1,6 +1,6 @@
 import type { AttemptUsage, RunSnapshot } from './contracts.js';
 import { isMicros, type Micros } from './money.js';
-import { WORKSPACE_PRICE_VERSION } from './prices.js';
+import { WEB_PRICE_VERSION, WORKSPACE_PRICE_VERSION } from './prices.js';
 import { WORKSPACE_SLICE_MS } from './workspace-meter.js';
 
 /**
@@ -32,6 +32,13 @@ export const SIMULATED_TARIFF: ResourceTariff = {
   workspaceSliceMicros: 6_168,
   factorPercent: 300,
   countsTools: true,
+};
+
+/** The same hypothesis for runs of the price list that also counts paid searches, as tool cost. */
+export const SIMULATED_WEB_TARIFF: ResourceTariff = {
+  ...SIMULATED_TARIFF,
+  version: 'simulated-web-2026-12-24',
+  priceVersion: WEB_PRICE_VERSION,
 };
 
 /** Cost that belongs to more than one run. Null when nobody has a figure with a source: there is no default. */

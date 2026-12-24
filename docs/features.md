@@ -1059,6 +1059,11 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     `SWARM_LIVE_OUTPUT_ENABLED=false` turns it off. Known kinds of secrets are removed; an unusual one may
     still show. All open sections, tabs and devices share the limit on how often a run is read, so each
     one is updated less often the more of them are open.
+  - Research runs search and read the public web only where the operator set up a search provider on the
+    runtime ([runtime README](../apps/swarm-runtime/README.md#web-search-and-reading-pages),
+    [ADR 0071](adr/0071-research-runs-search-and-read-the-web.md)). Each search is paid and counts toward
+    the run's limit. The result is `report.md` and `sources.json`; citations of sources that no tool
+    returned are marked as unsupported. Without a provider the preview and the result say so.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
     page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run

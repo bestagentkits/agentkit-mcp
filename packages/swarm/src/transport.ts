@@ -16,7 +16,7 @@ import {
   SwarmEventSchema,
 } from './contracts.js';
 import { describeIssues, type Result, refuse, SwarmErrorSchema } from './errors.js';
-import type { SwarmRuntime } from './ports.js';
+import type { SwarmRuntime, WebAccess } from './ports.js';
 
 /**
  * The HTTP binding between a gateway and a runtime. Each call is `POST /v1/{operation}` with a JSON
@@ -59,6 +59,7 @@ const OPERATIONS = {
     .strict(),
   file: z.object({ access: RunAccessSchema, runId: RunIdSchema, artifactId: IdSchema }).strict(),
   purge: z.object({ access: RunAccessSchema, runId: RunIdSchema }).strict(),
+  web: z.object({}).strict(),
   output: z
     .object({
       access: RunAccessSchema,
@@ -84,6 +85,7 @@ const RESPONSES = {
   file: z.union([z.object({ ok: z.literal(true), content: base64Of(CONTRACT_LIMITS.outputBytes) }), failure]),
   purge: z.union([z.object({ ok: z.literal(true), evidence: PurgeEvidenceSchema }), failure]),
   output: z.union([RunOutputSchema.extend({ ok: z.literal(true) }), failure]),
+  web: z.union([z.object({ ok: z.literal(true), search: z.string().min(1).max(64).nullable() }), failure]),
 };
 
 const UNKNOWN_OPERATION = 'Unknown operation';
@@ -134,6 +136,8 @@ async function readBody(request: Request): Promise<string | null> {
 
 export function createRuntimeHandler(options: {
   key: string;
+  /** What the deployment can reach on the web, the same for every run. */
+  web?: () => WebAccess;
   /** The runtime that owns a run: one instance, or a lookup by run id. */
   runtime: (runId: string) => SwarmRuntime;
   now?: () => number;
@@ -173,6 +177,11 @@ export function createRuntimeHandler(options: {
       return answer(400, refuse('invalid_request', 'The body is not JSON'));
     }
     try {
+      if (operation === 'web') {
+        OPERATIONS.web.parse(json);
+        const access = options.web?.() ?? { search: null };
+        return answer(200, { ok: true, ...access });
+      }
       return answer(200, await call(options.runtime, operation, json));
     } catch (error) {
       if (error instanceof z.ZodError) return answer(400, refuse('invalid_request', describeIssues(error)));
@@ -183,7 +192,7 @@ export function createRuntimeHandler(options: {
 
 async function call(
   runtime: (runId: string) => SwarmRuntime,
-  operation: Operation,
+  operation: Exclude<Operation, 'web'>,
   json: unknown,
 ): Promise<Result<object>> {
   switch (operation) {
@@ -279,6 +288,7 @@ export function createRuntimeClient(options: {
       },
       purge: (access, runId) => send('purge', { access, runId }, RESPONSES.purge).then(orNoFiles),
     },
+    web: () => send('web', {}, RESPONSES.web).then(knownOr(NO_WEB)),
     live: {
       output: (access, runId, assignmentId, cursor) =>
         send('output', { access, runId, assignmentId, cursor }, RESPONSES.output).then(knownOr(NO_LIVE_OUTPUT)),
@@ -286,9 +296,12 @@ export function createRuntimeClient(options: {
   };
 }
 
+/** A runtime from before web providers reaches nothing. */
+const NO_WEB = { ok: true, search: null } as const;
+
 /** A runtime that predates an operation answers that it does not know it. That is not a missing run. */
-function knownOr(denial: typeof lost) {
-  return <T extends object>(result: T | typeof lost): T | typeof lost => {
+function knownOr<D>(denial: D) {
+  return <T extends object>(result: T | typeof lost): T | D | typeof lost => {
     const { error } = result as Partial<typeof lost>;
     return error?.code === 'not_found' && error.message === UNKNOWN_OPERATION ? denial : result;
   };

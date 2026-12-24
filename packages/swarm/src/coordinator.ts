@@ -1788,6 +1788,14 @@ export class SwarmCoordinator implements SwarmRuntime {
    */
   private noteCutOff(attempt: AttemptRow, call: CallRow, counted: boolean): void {
     const { run_id, assignment_id } = attempt;
+    if (call.kind === 'tool' && call.state === 'held') {
+      const usd = (Math.ceil(call.reserved / 1_000) / 1_000).toFixed(3);
+      this.emit(run_id, 'activity', {
+        attempt,
+        text: `The agent was cut off during a paid tool call. It may have cost up to $${usd}, which stays set aside. It is not sent again by itself.`,
+        data: { possibleMicros: call.reserved },
+      });
+    }
     if (call.kind !== 'model') return;
     const [shown] = this.sql.all('SELECT 1 FROM swarm_cut_off WHERE run_id = ? AND call_id = ?', run_id, call.call_id);
     this.sql.all(

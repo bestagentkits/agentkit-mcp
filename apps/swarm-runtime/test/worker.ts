@@ -31,6 +31,7 @@ import { SwarmAgent } from '../src/agent-object.js';
 import type { Env } from '../src/env.js';
 import type { CatalogModel } from '../src/models.js';
 import { SwarmRun } from '../src/run-object.js';
+import type { WebProvider } from '../src/web/provider.js';
 
 export { default } from '../src/index.js';
 
@@ -40,6 +41,8 @@ export interface World {
   model: ((context: TranscriptContext) => AssistantMessage | Promise<AssistantMessage>) | null;
   /** Used by the real DeepSeek adapter in place of the network. */
   fetch: typeof fetch;
+  /** The public web of the agents; null while the operator configured none. */
+  web: WebProvider | null;
   modelTimeoutMs: number;
   /**
    * As in production, so that no early heartbeat hides a lost stop or wake-up. Only a test that waits
@@ -182,6 +185,11 @@ export function freshWorld(): World {
     model: null,
     fetch: async () => {
       throw new Error('No network in tests');
+    },
+    web: {
+      name: 'Fake search',
+      search: async () => ({ ok: true, hits: [] }),
+      fetch: async () => ({ ok: false, reason: 'the server did not answer' }),
     },
     modelTimeoutMs: 30_000,
     heartbeatMs: 10_000,
@@ -330,6 +338,9 @@ export class TestAgent extends SwarmAgent {
   override async stop(ref: AttemptRef): Promise<void> {
     await world.onStop();
     return super.stop(ref);
+  }
+  protected override web(): WebProvider | null {
+    return world.web;
   }
   protected override provider(entry: CatalogModel, apiKey: string): Provider {
     if (!world.model) return super.provider(entry, apiKey);

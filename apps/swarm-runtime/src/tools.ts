@@ -14,16 +14,12 @@ import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { createRegistry } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { cutOff } from './model-gate.js';
-
-/** Public web access. No provider ships with the runtime, so its tools answer with a refusal. */
-export interface WebProvider {
-  search(query: string, signal: AbortSignal): Promise<string>;
-  fetch(url: string, signal: AbortSignal): Promise<string>;
-}
+import type { WebTools } from './web/agent-tools.js';
 
 /** What the tools may ask of the attempt that runs them. */
 export interface ToolHost {
-  web: WebProvider | null;
+  /** Public web access, with its sources and its money. */
+  web: WebTools;
   /** Whether the attempt is ending, so that no further effect may start. */
   stopped(): boolean;
   /** Count a tool call before it runs. `stopped` when the run has none left or the attempt has to end. */
@@ -132,7 +128,8 @@ export function installTools(
     inputs,
     results = [],
     linked,
-  }: Pick<AttemptDispatch, 'capabilities' | 'inputs' | 'results' | 'linked'>,
+    profile,
+  }: Pick<AttemptDispatch, 'capabilities' | 'inputs' | 'results' | 'linked' | 'profile'>,
 ): void {
   const tool = <Opened>(
     spec: {
@@ -251,24 +248,24 @@ export function installTools(
       tool(
         {
           name: 'web_search',
-          description: 'Search the public web.',
+          description: 'Search the public web. Each search is paid from the run budget, so ask for what you need.',
           parameters: obj({ query: str() }),
           capability: 'web.search',
           repeatable: true,
         },
-        async ({ query }, signal) => web('Web search', host.web?.search(String(query), signal)),
+        async ({ query }, signal, callId) => host.web.search(callId, String(query), signal),
       ),
     ],
     'web.fetch': [
       tool(
         {
           name: 'web_fetch',
-          description: 'Read one public web page as text.',
+          description: 'Read one public web page as text. Only https addresses with a host name.',
           parameters: obj({ url: str() }),
           capability: 'web.fetch',
           repeatable: true,
         },
-        async ({ url }, signal) => web('Reading web pages', host.web?.fetch(String(url), signal)),
+        async ({ url }, signal) => host.web.fetch(String(url), signal),
       ),
     ],
     'sandbox.exec': [
@@ -504,9 +501,14 @@ export function installTools(
       tool(
         {
           name: 'finish',
-          description:
-            'End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done. In checks, name each check you ran and its result, one per line. In gaps, name what is missing in the work or was not checked, one per line.',
-          parameters: obj({ summary: str(), completed: str(), checks: opt(str()), gaps: opt(str()) }),
+          description: `End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done. In checks, name each check you ran and its result, one per line. In gaps, name what is missing in the work or was not checked, one per line.${profile === 'research' ? ' In contradictions, name where sources disagree, one per line, with their ids.' : ''}`,
+          parameters: obj({
+            summary: str(),
+            completed: str(),
+            checks: opt(str()),
+            gaps: opt(str()),
+            ...(profile === 'research' && { contradictions: opt(str()) }),
+          }),
           repeatable: true,
         },
         async (_args, signal) => {
@@ -566,18 +568,6 @@ function partOf(read: Result<{ content: Uint8Array }>, offset: number): Reply {
 
 function refused({ code, message }: SwarmError): Reply {
   return { text: `${code}: ${message}`, isError: true };
-}
-
-async function web(what: string, answer: Promise<string> | undefined): Promise<Reply> {
-  if (!answer) {
-    const text = `${what} is not available in this run. Nothing was looked up. Say in your result what is missing because of that. Never name a source you did not read.`;
-    return { text, isError: true };
-  }
-  try {
-    return { text: await answer };
-  } catch {
-    return { text: 'provider_unavailable: The web provider did not answer', isError: true };
-  }
 }
 
 function commandMs(args: Record<string, unknown>): number {
