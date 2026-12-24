@@ -28,7 +28,7 @@ done. The audit log, the inbox and the webhooks hold the facts, one call at a ti
    each with its page. A Swarm run with several issues counts as working while any of its agents works, so
    both the need and the sentence of the run name the ones that wait, by number (`#12`, `task 2`, the
    closing review), never by title. One without enough money counts as waiting only when no other work of
-   the run goes on, because that work may still leave enough.
+   the run goes on or sleeps until a set time, because that work may still leave enough.
 3. **Changed, or may have.** The audit record of a call now names its `effect`: `read`, `write`,
    `destructive` or `unknown`, from the tool's stored risk and what its server declares. A server that
    declares nothing leaves `unknown`, and the summary then says that the call may have changed something. The
@@ -45,7 +45,8 @@ done. The audit log, the inbox and the webhooks hold the facts, one call at a ti
    `run.finished` (`kind`, `runId`, `workflowId`, `status`, `errorCode`) when a saved workflow or Swarm run
    ended, and `run.stuck` (`kind`, `runId`, `workflowId`, `reason`) when one waits for an approval or reached
    its limit. In a Swarm run with several issues, `run.stuck` is sent once for each one that begins to wait,
-   with its number in `task`, and not again when the whole run stops for it or is paused and resumed. Each
+   with its number in `task`, and not again when the whole run stops for it, is paused and resumed, or other
+   work goes on for a while: the run remembers whom it told about until that one stops waiting. Each
    commits in the same batch as the change it reports and is sent once per change.
 
 ## Limits

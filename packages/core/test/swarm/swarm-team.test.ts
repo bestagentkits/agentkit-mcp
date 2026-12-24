@@ -581,6 +581,59 @@ describe('while some of several wait for their owner', () => {
     expect(await h.stuck()).toHaveLength(2);
   });
 
+  /** Task 1 needs all the money throughout, while task 2 stops and goes on by turns. */
+  const short: ScriptStep[] = [{ do: 'model', worstMicros: 900_000, actualMicros: 10_000 }, ...FINISH];
+
+  it('tells once about work without enough money, however often another task asks something', async () => {
+    const h = await waiting(
+      { 'task-1': short, 'task-2': [...asks('1').slice(0, 1), { do: 'hang' }, ...asks('2')] },
+      tasks('turns', [{ task: 'A' }, { task: 'B' }], { capMicros: 900_000 }),
+    );
+    await h.look(2);
+    const first = [h.about('task 1', 'budget'), h.about('task 2')];
+    expect(await h.stuck()).toHaveLength(2);
+    expect(await h.stuck()).toEqual(expect.arrayContaining(first));
+    await h.decide('1');
+    expect((await h.look(2)).assignments.map(({ state }) => state).slice(0, 2)).toEqual(['waiting_budget', 'running']);
+    expect((await h.summary()).needsYou).toEqual([]);
+    h.fake.executor.resume();
+    expect((await h.look(2)).assignments.map(({ state }) => state).slice(0, 2)).toEqual([
+      'waiting_budget',
+      'waiting_approval',
+    ]);
+    // Task 2 asks something new, and task 1 still waits for the same.
+    expect(await h.stuck()).toHaveLength(3);
+    expect((await h.stuck()).at(-1)).toEqual(h.about('task 2'));
+    await h.decide('2');
+    await h.look(3);
+    expect(await h.stuck()).toHaveLength(3);
+  });
+
+  it('asks for no money while another task only sleeps and may still leave some', async () => {
+    const nap: ScriptStep = { do: 'sleep', ms: 60_000 };
+    const h = await waiting(
+      { 'task-1': short, 'task-2': [nap, { do: 'hang' }, nap, ...FINISH] },
+      tasks('naps', [{ task: 'A' }, { task: 'B' }], { capMicros: 900_000 }),
+    );
+    const asleep = async () => {
+      expect((await h.look(2)).assignments.map(({ state }) => state).slice(0, 2)).toEqual([
+        'waiting_budget',
+        'sleeping',
+      ]);
+      expect(await h.stuck()).toEqual([]);
+      expect(await h.summary()).toEqual({ headline: 'A Swarm run is working.', needsYou: [] });
+    };
+    await asleep();
+    await h.later(60_000);
+    expect((await h.look()).assignments[1]?.state).toBe('running');
+    h.fake.executor.resume();
+    await asleep();
+    await h.later(60_000);
+    await h.look(3);
+    expect(await h.stuck()).toEqual([h.about('task 1', 'budget')]);
+    expect((await h.summary()).headline).toBe('Task 1 of a Swarm run waits for a higher spending limit.');
+  });
+
   it('tells about every waiting issue once when two looks at the run overlap', async () => {
     const h = await waiting(
       { 'issue-12': asks('12'), 'issue-13': asks('13'), 'issue-14': HANG },

@@ -569,9 +569,11 @@ function workflowsOf(run: Run): AgentRun['workflows'] {
 const listed = (names: readonly string[]) =>
   names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
-/** What a run with several pieces of work needs from the person, or null when it needs nothing. */
+/** What a run with several pieces of work needs from the person, or null when its state says it all. */
 function waitingHeadline(row: SwarmRow): string | null {
   const waits = JSON.parse(row.waits) as { id: string; reason: WaitReason }[];
+  // Its state names work without enough money before work that sleeps and may still leave some.
+  if (row.state === 'waiting_budget' && waits.length === 0) return 'A Swarm run is working.';
   const named = (reason: WaitReason) =>
     waits.flatMap((wait) => (wait.reason === reason ? (waitingName(wait.id) ?? []) : []));
   const [asked, broke] = [named('approval'), named('budget')];

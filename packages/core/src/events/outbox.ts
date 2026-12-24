@@ -272,7 +272,7 @@ export interface WaitingPiece {
 
 /**
  * `run.stuck` for each of these pieces, before the update that stores their state and in its batch. The
- * guard decides for each one, as `c.assignment` and `c.reason`. Always two statements, however many wait:
+ * guard decides for each one, as `c.assignment`. Always two statements, however many wait:
  * the run is looked at within a fixed number of queries.
  */
 export async function piecesStuckStatements(
@@ -286,7 +286,7 @@ export async function piecesStuckStatements(
     pieces.map(async ({ assignmentId, reason, task }) => {
       const data: RunStuckData = { kind: 'swarm', runId, workflowId: null, reason, task };
       const id = await deriveEventId('run.stuck', owner, 'swarm', runId, String(at), assignmentId);
-      return { id, assignment: assignmentId, reason, data: JSON.stringify(data) };
+      return { id, assignment: assignmentId, data: JSON.stringify(data) };
     }),
   );
   const field = (name: string) => `json_extract(value, '$.${name}') AS ${name}`;
@@ -295,7 +295,7 @@ export async function piecesStuckStatements(
       .prepare(
         `INSERT OR IGNORE INTO event_outbox (id, owner, type, version, subject, data, occurred_at, expires_at)
          SELECT c.id, ?, 'run.stuck', ?, ?, c.data, ?, ?
-         FROM (SELECT ${['id', 'assignment', 'reason', 'data'].map(field).join(', ')} FROM json_each(?)) c
+         FROM (SELECT ${['id', 'assignment', 'data'].map(field).join(', ')} FROM json_each(?)) c
          WHERE ${guard.sql}`,
       )
       .bind(

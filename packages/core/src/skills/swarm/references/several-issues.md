@@ -41,7 +41,7 @@ Tell the person every line of `plan` before you start: the order, how many work 
 ## While it runs
 
 - `swarm_status` lists each with its `number` and `state`. `delivering` means that its result is being published, `retryAt` when a waiting agent goes on.
-- The run stays `active` while any of them works. One in `waiting_approval` still needs the person's answer in the console: name it. One in `waiting_budget` needs [more money](budget.md#over-budget) once no other one works.
+- The run stays `active` while any of them works. One in `waiting_approval` still needs the person's answer in the console: name it. One in `waiting_budget` needs [more money](budget.md#over-budget) once no other one works or sleeps.
 - `reviewReserveMicros` and the time from `reviewStartsAt` are kept for the closing review. An agent that stops with money left may have reached that part.
 - `stop_issue` with `issue` ends one of them for good, and the others go on. What was to start after it does not start. A draft pull request that exists stays open: `message` has the link.
 - `steer` needs `issue` too, so that the right agent gets it.

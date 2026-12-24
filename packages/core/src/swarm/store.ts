@@ -15,7 +15,7 @@ import {
   ownerSpentSql,
 } from './spend-limits.js';
 import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile, type TermsRetention } from './terms.js';
-import { WAIT_REASON_SQL, WAITS_SQL, type WaitReason, waitingName } from './waits.js';
+import { NEWLY_WAITS_SQL, toldSql, type WaitReason, waitingName } from './waits.js';
 
 /**
  * How far the gateway got with a run: `starting` until the runtime confirmed it stored the run,
@@ -343,15 +343,10 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       return reason && task ? [{ assignmentId: id, reason, task }] : [];
     });
     if (pieces.length === 0) return [];
-    // Compared with what is stored when the batch runs, so looks that overlap tell it once.
-    const waitsIn = (stored: string) =>
-      `EXISTS (SELECT 1 FROM ${stored} r, json_each(r.snapshot, '$.assignments') a
-         WHERE json_extract(a.value, '$.id') = c.assignment AND ${WAIT_REASON_SQL} = c.reason AND ${WAITS_SQL})`;
+    // Compared with what the run remembers when the batch runs, so looks that overlap tell it once.
     return piecesStuckStatements(db, { owner: run.owner, runId: run.id, at: now }, pieces, {
-      sql: `EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ? AND id = ? AND ${replaces})
-        AND ${waitsIn('(SELECT ? AS snapshot)')}
-        AND NOT ${waitsIn('(SELECT snapshot FROM swarm_runs WHERE owner = ? AND id = ?)')}`,
-      values: [run.owner, run.id, snapshot.revision, JSON.stringify(snapshot), run.owner, run.id],
+      sql: `EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ? AND id = ? AND ${replaces} AND ${NEWLY_WAITS_SQL})`,
+      values: [run.owner, run.id, snapshot.revision, JSON.stringify(snapshot)],
     });
   }
 
@@ -625,7 +620,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
           `UPDATE swarm_runs SET phase = CASE phase WHEN 'starting' THEN 'running' ELSE phase END,
              snapshot = CASE WHEN ${HOLDS_CONTENT} THEN ?1 ELSE ?9 END,
              state = ?2, reason = CASE WHEN ${HOLDS_CONTENT} THEN ?3 ELSE ?10 END, last_seq = ?4, checked_at = ?5, updated_at = ?5,
-             submitted_at = COALESCE(submitted_at, ?5)
+             submitted_at = COALESCE(submitted_at, ?5), stuck_told = ${toldSql('?1')}
            WHERE owner = ?6 AND id = ?7
              AND (snapshot IS NULL OR json_extract(snapshot, '$.revision') <= ?8)`,
         )
