@@ -3,6 +3,8 @@ import type {
   AttemptDispatch,
   AttemptRef,
   Checkpoint,
+  OutputBuffer,
+  OutputCursor,
   Result,
   SandboxCommand,
   SandboxCommandResult,
@@ -20,6 +22,7 @@ import {
   type WorkspaceMeter as Counted,
   SandboxError,
   type SandboxServiceRpc,
+  type WorkspaceOutputRpc,
   type WorkspaceTimeRpc,
 } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
@@ -124,6 +127,16 @@ export interface World {
     onSettle: (meter: WorkspaceMeter) => void;
     meterEveryMs: number;
   };
+  output: {
+    /** False for a sandbox from before output could be watched. */
+    isShown: boolean;
+    /** What each workspace printed, by key. */
+    buffers: Map<string, OutputBuffer>;
+    /** The key of every read that reached the sandbox. */
+    reads: string[];
+    /** Run before the sandbox answers a read. */
+    onRead: () => Promise<void>;
+  };
 }
 
 /** A refusal of the GitHub Worker. */
@@ -219,6 +232,7 @@ export function freshWorld(): World {
       onSettle: () => {},
       meterEveryMs: 20,
     },
+    output: { isShown: true, buffers: new Map(), reads: [], onRead: async () => {} },
   };
 }
 
@@ -341,7 +355,7 @@ export class TestAgent extends SwarmAgent {
 }
 
 /** The sandbox Worker with files in memory. A hook that throws breaks the connection, but a `SandboxError` is an answer. */
-export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc, WorkspaceTimeRpc {
+export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc, WorkspaceTimeRpc, WorkspaceOutputRpc {
   private files(key: string): Map<string, string> {
     const files = world.workspaces.get(key);
     if (!files) throw new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
@@ -363,6 +377,15 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc, 
       if (!meter) throw new SandboxError('not_found', 'No time was counted for this workspace');
       const startedAt = world.workspaces.has(key) ? 1 : null;
       return { meter: { ...meter, platformMs: 0, startedAt, seenAt: null } };
+    });
+  }
+  output(key: string, cursor: OutputCursor | null) {
+    return answer(async () => {
+      const { isShown, buffers, reads, onRead } = world.output;
+      reads.push(key);
+      if (!isShown) throw new TypeError('The RPC receiver does not implement the method "output".');
+      await onRead();
+      return { output: buffers.get(key)?.read(cursor, Date.now()) ?? null };
     });
   }
   open(key: string, { installationId, checkpoint, patch, attachOnly }: Parameters<SandboxServiceRpc['open']>[1]) {
@@ -441,6 +464,7 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc, 
     return answer(async () => {
       world.workspaces.delete(key);
       world.parked.delete(key);
+      world.output.buffers.delete(key);
       await world.onDestroy();
       world.destroyed.push(key);
       const { meters } = world.time;
