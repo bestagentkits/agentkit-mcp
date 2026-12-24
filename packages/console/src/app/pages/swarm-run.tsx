@@ -33,6 +33,7 @@ import {
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
 import { latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
 import { FilesPanel } from './swarm-files.js';
+import { LiveOutputPanel } from './swarm-live.js';
 import {
   Ago,
   APP_STOPPED,
@@ -275,7 +276,7 @@ type Command =
   | { action: 'resolve_approval'; requestId: string; decision: 'approved' | 'denied' };
 
 function RunDetail({ id }: { id: string }) {
-  const { client } = useConsole();
+  const { client, session } = useConsole();
   const now = useNow();
   const { feed, refresh } = useRunFeed(id);
   const { run, events } = feed;
@@ -487,6 +488,7 @@ function RunDetail({ id }: { id: string }) {
           }
         />
       ) : null}
+      {session.swarmLiveOutput && run.profile === 'coding' && !gone && !locked ? <LiveOutputPanel run={run} /> : null}
       <div class="grid">
         {several && !gone ? null : (
           <Panel title="Agents" id="swarm-agents">

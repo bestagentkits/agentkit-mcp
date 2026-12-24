@@ -1,7 +1,9 @@
 import {
   isTerminalRunState,
+  type OutputCursor,
   type RunAccess,
   type RunCommand,
+  type RunOutput,
   type RunRequest,
   type RunSnapshot,
   type SwarmError,
@@ -905,6 +907,39 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         nextAfter: answer.events.at(-1)?.seq ?? page.after,
         lastSeq: answer.lastSeq,
       });
+    },
+
+    /**
+     * What the commands of one assignment printed since `cursor`, for the person on the console only.
+     * The text is untrusted and may hold an unusual secret: it is passed on and kept nowhere.
+     */
+    async output(
+      principal: Principal | undefined,
+      runId: string,
+      assignmentId: string,
+      cursor: OutputCursor | null,
+    ): Promise<SwarmResult<RunOutput>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer) return refused(principal, 'run.output', viewer);
+      const stored = await store.run(viewer.filter, runId);
+      if (!stored) return notFound();
+      const run = content.served(stored, viewer.decides);
+      if (run.contentState === 'purging' || run.contentState === 'purged' || run.runtimePurge) {
+        return fail('content_deleted', 'The output of this run was deleted');
+      }
+      if (!run.snapshot) return ok({ state: 'none', output: null });
+      const answer = await runtime.live?.output(viewer.access, runId, assignmentId, cursor);
+      // A runtime, or a run object, of an earlier release shows none.
+      if (!answer || (!answer.ok && answer.error.code === 'capability_denied')) {
+        return fail('capability_denied', 'Live output is not available for this run');
+      }
+      if (!answer.ok) return failWith(answer.error);
+      // Once for each time somebody starts to watch: the reads that follow carry the epoch of the output,
+      // also when they fell behind. No cursor, a made-up one and one from before the sandbox restarted do not.
+      if (answer.output && cursor?.epoch !== answer.output.epoch) {
+        await audit.record(principal, { action: 'swarm.run.output', outcome: 'success', target: runId });
+      }
+      return ok({ state: answer.state, output: answer.output });
     },
 
     async result(principal: Principal | undefined, runId: string): Promise<SwarmResult<ResultView>> {

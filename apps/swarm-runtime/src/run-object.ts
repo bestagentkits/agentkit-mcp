@@ -38,8 +38,8 @@ const PRICE_VERSIONS = [DEEPSEEK_PRICE_VERSION, WORKSPACE_PRICE_VERSION];
 const DELIVERY_TIMEOUT_MS = 60_000;
 /** Well below the time that the gateway waits for its answer. */
 const OUTPUT_TIMEOUT_MS = 3_000;
-/** For all readers of a run together. */
-const OUTPUT_READS_PER_SECOND = 2;
+/** For all readers of a run together: enough for three console pages at their full pace. */
+const OUTPUT_READS_PER_SECOND = 6;
 /** Attempts renew their lease every 10 seconds, so a shorter lease would lose healthy ones. */
 const MIN_LEASE_MS = 30_000;
 

@@ -107,13 +107,18 @@ function contentDelay({ content, expiresAt }: SwarmRunView, now: number): number
   return state === 'deleted' && !runtimeDeletion?.confirmed && now < expiresAt ? RETRY_MAX_MS : null;
 }
 
+/** How long to wait after `retries` failures in a row. */
+export function backoffMs(retries: number, failure: Failure): number {
+  const backoff = Math.min(RETRY_MAX_MS, 1_000 * 2 ** retries);
+  return failure.retryAfter ? Math.max(backoff, failure.retryAfter * 1_000) : backoff;
+}
+
 /** How long to wait before the next read, or null when there is nothing left to ask. */
 export function nextDelay(feed: RunFeed, now = Date.now()): number | null {
   if (feed.connection === 'lost') return null;
   if (feed.connection === 'ended') return feed.run && contentDelay(feed.run, now);
   if (feed.failure) {
-    const backoff = Math.min(RETRY_MAX_MS, 1_000 * 2 ** feed.retries);
-    return feed.failure.retryAfter ? Math.max(backoff, feed.failure.retryAfter * 1_000) : backoff;
+    return backoffMs(feed.retries, feed.failure);
   }
   const busy = feed.run === null || ['starting', 'planning', 'active', 'recovering'].includes(feed.run.state);
   return busy ? FAST_MS : SLOW_MS;
@@ -133,8 +138,15 @@ export interface Follower {
   stop: () => void;
 }
 
-/** The answer of one read, or a failure once it took too long; the request itself is then given up. */
-function inTime<T>(ask: (signal: AbortSignal) => Promise<ApiResult<T>>, now: () => number): Promise<ApiResult<T>> {
+/**
+ * The answer of one read, or a failure once it took too long or `unwanted` fired; the request itself is then
+ * given up.
+ */
+export function inTime<T>(
+  ask: (signal: AbortSignal) => Promise<ApiResult<T>>,
+  now: () => number,
+  unwanted?: AbortSignal,
+): Promise<ApiResult<T>> {
   return new Promise((resolve) => {
     const request = new AbortController();
     const giveUp = () => {
@@ -150,6 +162,7 @@ function inTime<T>(ask: (signal: AbortSignal) => Promise<ApiResult<T>>, now: () 
       request.abort();
     };
     const limit = setTimeout(giveUp, READ_LIMIT_MS);
+    unwanted?.addEventListener('abort', giveUp);
     ask(request.signal).then((answer) => {
       clearTimeout(limit);
       resolve(answer);

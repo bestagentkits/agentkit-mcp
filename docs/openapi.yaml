@@ -27400,6 +27400,133 @@ paths:
             - temporarily_unavailable
       x-required-scopes:
         - "swarm:read"
+  /swarm/runs/{runId}/assignments/{assignmentId}/output:
+    get:
+      operationId: getSwarmRunOutput
+      tags:
+        - swarm-owner
+      summary: "Watch what the commands of one assignment print"
+      description: "For the person on the console only; no agent token and no MCP tool reads it. Not served with `SWARM_LIVE_OUTPUT_ENABLED=false`. `text` is what the agent's commands printed, cleaned of control sequences and known secrets: it is untrusted and may still hold an unusual secret, so show it only as plain text. It never says what was run. Ask again with `epoch` and `after` for what came since. `missed`, or another `epoch`, means text was lost. `output` is null when there is nothing to show; `state` says why. Every answer with output to a read whose `epoch` is not that of the output, or that sends none, writes an audit entry. `capability_denied`: this run shows no live output."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: assignmentId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: epoch
+          in: query
+          required: false
+          description: "`output.epoch` of the previous answer; send it with `after`, or neither for the latest text"
+          schema:
+            type: string
+        - name: after
+          in: query
+          required: false
+          description: "`output.next` of the previous answer"
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmRunOutput"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `capability_denied`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - capability_denied
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "410":
+          description: "Error: `content_deleted`, `expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - content_deleted
+            - expired
+        "429":
+          description: "Too many requests: `limit_reached`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - runtime_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
   /swarm/runs/{runId}/result:
     get:
       operationId: getSwarmRunResult
@@ -29964,6 +30091,85 @@ components:
         - events
         - nextAfter
         - lastSeq
+      additionalProperties: false
+    SwarmRunOutput:
+      type: object
+      properties:
+        state:
+          type: string
+          enum:
+            - none
+            - running
+            - waiting
+            - ended
+            - unavailable
+        output:
+          anyOf:
+            - type: object
+              properties:
+                epoch:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                from:
+                  type: integer
+                  minimum: 0
+                next:
+                  type: integer
+                  minimum: 0
+                text:
+                  type: string
+                  maxLength: 65536
+                missed:
+                  type: boolean
+                more:
+                  type: boolean
+                command:
+                  anyOf:
+                    - type: object
+                      properties:
+                        number:
+                          type: integer
+                          exclusiveMinimum: 0
+                        startedAt:
+                          type: integer
+                          minimum: 0
+                        lastOutputAt:
+                          anyOf:
+                            - type: integer
+                              minimum: 0
+                            - type: "null"
+                        endedAt:
+                          anyOf:
+                            - type: integer
+                              minimum: 0
+                            - type: "null"
+                        exitCode:
+                          anyOf:
+                            - type: integer
+                            - type: "null"
+                      required:
+                        - number
+                        - startedAt
+                        - lastOutputAt
+                        - endedAt
+                        - exitCode
+                      additionalProperties: false
+                    - type: "null"
+              required:
+                - epoch
+                - from
+                - next
+                - text
+                - missed
+                - more
+                - command
+              additionalProperties: false
+            - type: "null"
+      required:
+        - state
+        - output
       additionalProperties: false
     SwarmRunResult:
       type: object

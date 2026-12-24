@@ -14,7 +14,7 @@ import {
 } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
-import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles } from '@agentkit-mcp/swarm/testing';
+import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, MemoryRunLive } from '@agentkit-mcp/swarm/testing';
 import { SWARM_MODEL_PRESET } from '../packages/core/src/swarm/limits.ts';
 
 const PATCH = `diff --git a/src/login.ts b/src/login.ts
@@ -201,6 +201,26 @@ const artifactStorage = createR2ArtifactStorage({
     for (const key of [keys].flat()) objects.delete(key);
   },
 });
+/** What the commands of an agent print: enough to scroll on the first read, and a line with every other. */
+const live = new MemoryRunLive({ runtime: fake.runtime });
+const readOutput = live.output.bind(live);
+const printed = new Map();
+live.output = (access, runId, assignmentId, cursor) => {
+  const found = fake.runtime.workspace(access, runId, assignmentId);
+  if (found.ok && found.key) {
+    const buffer = live.workspace(found.key);
+    const lines = printed.get(found.key);
+    if (lines === undefined) buffer.begin(Date.now());
+    const text =
+      lines === undefined
+        ? `<b>not markup</b> <img src=x onerror="window.__injected = true">\n${'checked one more file\n'.repeat(60)}`
+        : `step ${lines}\n`;
+    buffer.write(Buffer.from(text), Date.now());
+    printed.set(found.key, (lines ?? 0) + 1);
+  }
+  return readOutput(access, runId, assignmentId, cursor);
+};
+Object.defineProperty(fake.runtime, 'live', { value: live });
 setInterval(() => void fake.settle(), 100).unref();
 createInterface({ input: process.stdin }).on('line', () => fake.executor.resume());
 

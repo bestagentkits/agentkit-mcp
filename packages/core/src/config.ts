@@ -299,6 +299,11 @@ export interface GatewayConfig {
    */
   swarmGitHubEnabled: boolean;
   /**
+   * `SWARM_LIVE_OUTPUT_ENABLED`: the owner may watch in the console what the commands of a coding agent
+   * print. On unless set to false; always false without `SWARM_ENABLED`.
+   */
+  swarmLiveOutputEnabled: boolean;
+  /**
    * How long Swarm keeps files and results (`SWARM_FILE_RETENTION_DAYS`), logs
    * (`SWARM_LOG_RETENTION_DAYS`), the content of a private run (`SWARM_PRIVATE_EXPORT_MINUTES`) and
    * records without content (`SWARM_RECORD_RETENTION_DAYS`). A run keeps what was approved with it.
@@ -635,6 +640,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     subscriptionSchedulingEnabled: parseBoolean(env, 'SUBSCRIPTION_SCHEDULING_ENABLED'),
     swarmEnabled: parseBoolean(env, 'SWARM_ENABLED'),
     swarmGitHubEnabled: parseBoolean(env, 'SWARM_GITHUB_ENABLED'),
+    swarmLiveOutputEnabled: parseBoolean(env, 'SWARM_LIVE_OUTPUT_ENABLED', true) && parseBoolean(env, 'SWARM_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',

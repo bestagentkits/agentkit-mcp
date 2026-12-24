@@ -329,14 +329,20 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(22);
+    expect(swarm.length).toBe(23);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no GitHub route with SWARM_GITHUB_ENABLED off', async () => {
     const mounted = await mountedRoutes(SWARM_ON);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(18);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(19);
     expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
+  });
+
+  it('mounts no live output route with SWARM_LIVE_OUTPUT_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ ...SWARM_ON, SWARM_LIVE_OUTPUT_ENABLED: 'false' });
+    expect([...mounted].filter((op) => op.endsWith('/output'))).toEqual([]);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(18);
   });
 
   it('lists every refusal of the subscription surfaces in the ErrorCode enum', () => {
@@ -502,6 +508,11 @@ describe('OpenAPI contract', () => {
         const refusal = responses['429'];
         // The shared response is the rate limit alone.
         if (!refusal || refusal.$ref) continue;
+        // Reading output has no rate limit of the gateway: only the runtime refuses, without Retry-After.
+        if (path.endsWith('/output')) {
+          expect(refusal['x-error-codes']).toEqual(['limit_reached']);
+          continue;
+        }
         expect(refusal['x-error-codes'], path).toContain('rate_limited');
         expect(refusal.headers?.['Retry-After']?.description, path).toMatch(/only with `rate_limited`/);
         mixed.push(`${method} ${path}`);

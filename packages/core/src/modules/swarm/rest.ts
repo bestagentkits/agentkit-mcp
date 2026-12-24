@@ -1,3 +1,4 @@
+import { IdSchema } from '@agentkit-mcp/swarm';
 import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
@@ -7,8 +8,10 @@ import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
+import { POLLED_ATTRIBUTE } from '../../observability/trace-store.js';
 import { fail, notFound, type SwarmResult, statusOf } from '../../swarm/failure.js';
 import { inputsFor } from '../../swarm/terms.js';
+import { traceOf } from '../../telemetry/tracer.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import { auditRateLimited, type RateLimitBucket, rateLimitMessage } from '../gateway/rate-limit.js';
 import { apiError, auditUnavailable, readBody } from '../gateway/rest-helpers.js';
@@ -25,6 +28,7 @@ import {
   GitHubSignInBody,
   ListQuery,
   LowerLimitsBody,
+  OutputQuery,
   RunId,
   SetLimitsBody,
 } from './schemas.js';
@@ -146,6 +150,22 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     const id = RunId.safeParse(c.req.param('runId'));
     return reply(c, id.success ? await c.var.swarm.service.events(c.var.principal, id.data, query) : notFound());
   });
+
+  // Never an MCP tool: only the person on the console watches what the commands of an agent print.
+  if (services.config.swarmLiveOutputEnabled) {
+    api.get('/runs/:runId/assignments/:assignmentId/output', async (c) => {
+      traceOf(c.req.raw)?.root.setAttribute(POLLED_ATTRIBUTE, true);
+      const query = parseQuery(c, OutputQuery);
+      if (query instanceof Response) return query;
+      const id = RunId.safeParse(c.req.param('runId'));
+      if (!id.success) return reply(c, notFound());
+      const assignment = IdSchema.safeParse(c.req.param('assignmentId'));
+      if (!assignment.success) return reply(c, notFound('assignment'));
+      const { epoch, after } = query;
+      const cursor = epoch === undefined || after === undefined ? null : { epoch, after };
+      return reply(c, await c.var.swarm.service.output(c.var.principal, id.data, assignment.data, cursor));
+    });
+  }
 
   api.get('/runs/:runId/result', async (c) => {
     const id = RunId.safeParse(c.req.param('runId'));

@@ -229,6 +229,13 @@ balance there.
    needs, and moving starts nothing and changes no limit.
    The result says for each issue what to do next. To go on with the rest, tell your agent "Continue what is
    unfinished in this run"; finished work is not paid for again.
+   While a coding agent works, **Live output** shows what its commands print. Open it to start
+   reading; closing it or leaving the tab stops that. The newest line is followed until you scroll up,
+   and **Latest** returns to it. Kinds of secrets that are known are removed, but an unusual one may
+   still show, so take care who sees your screen. Only you see it, not your agents.
+   The sections open in one window take turns, so the more are open, the less often each one is updated. A
+   run can be read only about six times a second, shared by all windows and devices; with more than three of
+   them, updates may get slower and a section then says so.
 5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
    **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
    keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under
