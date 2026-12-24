@@ -108,9 +108,13 @@ const NOT_TEXT =
   'This file is not UTF-8 text, so it cannot be read here. Do not guess what it says: name it in your summary as a file you could not read, and ask for its content as UTF-8 text or CSV.';
 const DEFAULT_COMMAND_S = 120;
 const MAX_COMMAND_S = 600;
-/** An agent that starts a server in the foreground waits for the whole limit, and one that starts it in an earlier command finds it gone. */
+/**
+ * An agent that starts a server in the foreground waits for the whole limit, and one that starts it in an
+ * earlier command finds it gone. The output goes to a file, because a server that writes into a pipe or a
+ * `$(…)` around it keeps the command waiting.
+ */
 const USE_A_SERVER =
-  'Everything a command started ends with it. To try out a server or anything else that does not end by itself, start it in the background with & and use it in the same command.';
+  'Everything a command started ends with it. To try out a server or anything else that does not end by itself, start it in the background with its output in a file, as in `node server.js > server.log 2>&1 &`, and use it in the same command.';
 const IO_TIMEOUT_MS = 120_000;
 const NOTHING_RAN = 'The tool was stopped before it began. Nothing ran.';
 /** What a sandbox gets on top of a command's own limit to report that it timed out. */

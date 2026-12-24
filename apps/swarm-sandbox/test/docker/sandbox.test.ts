@@ -131,11 +131,11 @@ test('commands run as a normal user, within their limits, and leave nothing runn
   const [container = ''] = stack.workspaces();
   expect(docker('top', container)).not.toContain('sleep 7777');
 
-  // What the runtime tells an agent that wants to try out a server.
+  // What the runtime tells an agent that wants to try out a server, also with the whole command piped.
   const server = `require('http').createServer((_, answer) => answer.end('served')).listen(4321)`;
   const ask = `fetch('http://localhost:4321').then((answer) => answer.text()).then(console.log)`;
-  const both = `node -e "${server}" & sleep 2; node -e "${ask}"`;
-  const served = await workspace.exec(['sh', '-c', both], { timeoutMs: 60_000 });
+  const both = `node -e "${server}" > server.log 2>&1 & sleep 2; node -e "${ask}"`;
+  const served = await workspace.exec(['sh', '-c', `{ ${both}; } | tail -20`], { timeoutMs: 60_000 });
   expect(served).toMatchObject({ exitCode: 0, output: 'served\n', timedOut: false });
   expect(docker('top', container)).not.toContain('4321');
 

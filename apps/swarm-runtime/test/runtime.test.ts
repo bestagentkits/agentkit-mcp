@@ -1282,7 +1282,12 @@ describe('interruptions', () => {
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Knows now');
     const answer = toolResult(world.requests[1] as TranscriptContext);
     expect(answer).toContain('timed out after 30 seconds and was ended. Everything a command started ends with it.');
-    expect(answer).toContain('start it in the background with & and use it in the same command');
+    const advice = 'start it in the background with its output in a file, as in `node server.js > server.log 2>&1 &`';
+    expect(answer).toContain(advice);
+    // The agent reads the same before its first command.
+    const described = JSON.stringify(world.requests[0]);
+    expect(described).toContain('take what the command needs, not the most.');
+    expect(described).toContain(advice);
     expect(answer).toContain('listening');
   });
 
