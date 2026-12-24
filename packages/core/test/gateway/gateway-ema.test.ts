@@ -686,6 +686,41 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     expect(await run(await own('g1'), 'other')).not.toBe(first);
   });
 
+  it.each([
+    ['its request', {}],
+    ['the background', { callBackground: 'in-process', callBackgroundWaitMs: 10_000 } as const],
+  ])('resumes a run that waited for an approval in %s only from the sign-in it belongs to', async (_where, options) => {
+    const t = await emaHarness({ env: { GATEWAY_WORKFLOWS_ENABLED: 'true' }, options });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const steps = [{ id: 'one', server: 'upstream', tool: 'fails', arguments: { text: 'one' } }];
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    expect((await h.api('POST', '/workflows', manager, { name: 'risky', steps })).status).toBe(201);
+    const own = async (grant_id: string) => h.mcp(await h.token(AGENT, 'user-1', 'acme-agent', { grant_id }));
+    const organization = async () => h.mcp(await accessToken(t, idps.a, org, 'alice'));
+    type Client = Awaited<ReturnType<typeof own>>;
+    const call = async (client: Client, args: Record<string, unknown>) =>
+      payload(await client.callTool({ name: 'mcp_run_workflow', arguments: args }));
+    for (const [mine, others] of [
+      [own, organization],
+      [organization, own],
+    ] as const) {
+      const run = await call(await mine('g1'), { workflow: 'risky' });
+      expect(run.status).toBe('blocked');
+      const resume = { runId: run.runId, approvalId: run.approvalId };
+      expect((await call(await others('g1'), resume)).error.code).toBe('run_not_found');
+      // It still waits for its own, also after a new sign-in.
+      expect(await call(await mine('g2'), resume)).toMatchObject({ runId: run.runId, status: 'blocked' });
+    }
+  });
+
   it('goes on with a background run once it can check the grant again', async () => {
     const lossy = losingDatabase();
     const sent: string[] = [];

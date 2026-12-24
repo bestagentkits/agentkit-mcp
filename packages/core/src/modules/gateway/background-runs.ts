@@ -145,7 +145,7 @@ export async function comeBackToRun(
   principal: Principal,
   request: ServerContext,
   run: RunToCarryOn,
-  /** The caller named the run by its key, which holds under every sign-in of its client. */
+  /** The caller named the run by its key, which holds after a new sign-in too. */
   byKey = false,
 ): Promise<CallToolResult | null> {
   if (run.jobId === null) return null;

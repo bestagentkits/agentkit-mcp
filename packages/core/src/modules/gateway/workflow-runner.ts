@@ -99,6 +99,8 @@ interface ResumeState {
   blocked: Record<string, string>;
   /** In a checkpoint: the entry that waits for an approval while later independent steps run. */
   held?: number;
+  /** The organization's sign-in the run belongs to; none for one of the person's own. */
+  link?: string;
   /** In a checkpoint: the step that stopped the run, whose end is still to be stored. */
   stop?: RunStop;
 }
@@ -117,7 +119,12 @@ interface RunState {
   blocked: Record<string, string>;
   held?: number;
   stop?: RunStop;
+  link?: string;
 }
+
+/** What {@link RunState.link} of a run by this principal is. */
+const linkOf = ({ kind, grantId }: Principal): { link?: string } =>
+  kind === 'enterprise' && grantId !== undefined ? { link: grantId } : {};
 
 /** The background attempt that carries a run on; a run without one ends with its request. */
 export interface RunAttempt {
@@ -751,6 +758,7 @@ async function sealState(
     blocked: state.blocked,
     ...(state.held === undefined ? {} : { held: state.held }),
     ...(state.stop === undefined ? {} : { stop: state.stop }),
+    ...(state.link === undefined ? {} : { link: state.link }),
   };
   const bytes = (value: unknown) => new TextEncoder().encode(canonicalJson(value)).byteLength;
   let left: number;
@@ -799,6 +807,7 @@ async function openState(ctx: GatewayContext, owner: string, runId: string, seal
       blocked: opened.blocked,
       ...(typeof opened.held === 'number' ? { held: opened.held } : {}),
       ...(opened.stop ? { stop: opened.stop } : {}),
+      ...(typeof opened.link === 'string' ? { link: opened.link } : {}),
     };
   } catch {
     return null;
@@ -1071,7 +1080,7 @@ export async function runWorkflow(
     workflowRevision: workflow.revision,
     clientId: principal.clientId,
   };
-  const state: RunState = { inputs: input.inputs, outputs: {}, statuses: {}, blocked: {} };
+  const state: RunState = { inputs: input.inputs, outputs: {}, statuses: {}, blocked: {}, ...linkOf(principal) };
   const sealed = ctx.callBackground ? await sealState(ctx, owner, runId, workflow, state) : null;
   if (sealed === null && key) return NO_KEY();
   if (sealed !== null) {
@@ -1188,7 +1197,8 @@ function failure(errorCode: string, failedStep: string | null = null, outcomeUnk
 
 /**
  * Continue a blocked run from its blocked step once `approvalId` (one of the approvals it waits on)
- * was decided. Only the client that started the run can resume it; a run whose resume window ended,
+ * was decided. Only the client that started the run can resume it, and an organization's sign-in only a
+ * run of its own, since each reaches other connections; a run whose resume window ended,
  * or whose workflow changed or was deleted since, is ended instead (`resume_expired`,
  * `workflow_changed`). The blocked step consumes its approval through the governed call path, so an
  * approval is still single use and bound to the exact call.
@@ -1202,15 +1212,17 @@ export async function resumeWorkflow(
   const owner = principal.subject;
   const now = ctx.now();
   const run = await getRunToCarryOn(ctx.db, owner, input.runId);
-  if (!run || run.clientId !== principal.clientId) {
-    return toolError('run_not_found', 'No such workflow run for this client', 'Start the workflow again.');
-  }
+  const NOT_FOUND = () =>
+    toolError('run_not_found', 'No such workflow run for this client', 'Start the workflow again.');
+  if (!run || run.clientId !== principal.clientId) return NOT_FOUND();
   // Resumed before, by a request whose answer may have got lost: the run's job has what there is.
   const answered = () => comeBackToRun(ctx, principal, request, run);
   if (run.status !== 'blocked') {
     const answer = await answered();
     if (answer) return answer;
   }
+  const state = run.resumeState === null ? null : await openState(ctx, owner, run.id, run.resumeState);
+  if (run.status === 'blocked' && state && state.link !== linkOf(principal).link) return NOT_FOUND();
   // Before the run is claimed, so it can still be resumed once the owner lets agents work again.
   const stopped = await refuseStopped(ctx, principal, {
     action: 'gateway.workflow.run',
@@ -1224,8 +1236,7 @@ export async function resumeWorkflow(
   const refuse = async (code: string, message: string) => {
     const ended = await runNotice(ctx, owner, run, { status: 'failed', errorCode: code }, 'blocked', run);
     await abandonBlockedRun(ctx.db, owner, run.id, code, now, ended);
-    const left = run.resumeState === null ? null : await openState(ctx, owner, run.id, run.resumeState);
-    await withdrawRequests(ctx, principal, run.id, Object.values(left?.blocked ?? {}));
+    await withdrawRequests(ctx, principal, run.id, Object.values(state?.blocked ?? {}));
     await ctx.audit.record(principal, {
       action: 'gateway.workflow.run',
       outcome: 'denied',
@@ -1241,7 +1252,6 @@ export async function resumeWorkflow(
   if (!workflow || workflow.revision !== run.workflowRevision) {
     return refuse('workflow_changed', 'The workflow changed or was deleted after this run started');
   }
-  const state = run.resumeState === null ? null : await openState(ctx, owner, run.id, run.resumeState);
   if (!state) return refuse('resume_state_invalid', 'The stored state of the run cannot be read');
   if (!Object.values(state.blocked).includes(input.approvalId)) {
     const mismatch = toolError(
