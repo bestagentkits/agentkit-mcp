@@ -4,6 +4,8 @@ import type { ArtifactRef } from '@agentkit-mcp/swarm';
 const CHUNK_BYTES = 1_000_000;
 export const MAX_ARTIFACT_BYTES = 10_000_000;
 const MAX_RUN_BYTES = 200_000_000;
+/** Automatic saves of large changes must leave room for the results of the run. */
+const MAX_AUTOMATIC_BYTES = MAX_RUN_BYTES / 2;
 
 export class TooLarge extends Error {}
 
@@ -28,7 +30,7 @@ export class ContentStore {
   }
 
   /** Does not pause, so that a caller can store the bytes together with its own note of them. */
-  put(id: string, content: Uint8Array): void {
+  put(id: string, content: Uint8Array, isAutomatic = false): void {
     if (content.byteLength > MAX_ARTIFACT_BYTES) throw new TooLarge('The file is too large');
     const { sql } = this.storage;
     this.storage.transactionSync(() => {
@@ -36,7 +38,8 @@ export class ContentStore {
       const { used } = sql
         .exec<{ used: number }>('SELECT COALESCE(SUM(LENGTH(content)), 0) AS used FROM swarm_content')
         .one();
-      if (used + content.byteLength > MAX_RUN_BYTES) throw new TooLarge('The run stores too much');
+      if (used + content.byteLength > (isAutomatic ? MAX_AUTOMATIC_BYTES : MAX_RUN_BYTES))
+        throw new TooLarge('The run stores too much');
       for (let part = 0; part === 0 || part * CHUNK_BYTES < content.byteLength; part += 1) {
         const chunk = content.slice(part * CHUNK_BYTES, (part + 1) * CHUNK_BYTES);
         sql.exec('INSERT INTO swarm_content VALUES (?, ?, ?)', id, part, chunk.buffer as ArrayBuffer);

@@ -21,9 +21,10 @@ type AgentSide =
 export type RunPort = {
   [K in AgentSide]: (...args: Parameters<SwarmCoordinator[K]>) => Promise<ReturnType<SwarmCoordinator[K]>>;
 } & {
+  /** An automatic save leaves a part of the run's storage free for everything else. */
   putArtifact(
     ref: AttemptRef,
-    artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array },
+    artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array; isAutomatic?: boolean },
   ): Promise<Result<{ artifact: ArtifactRef }>>;
   readInput(ref: AttemptRef, name: string): Promise<Result<{ content: Uint8Array }>>;
   readResultFile(ref: AttemptRef, artifactId: string): Promise<Result<{ content: Uint8Array }>>;

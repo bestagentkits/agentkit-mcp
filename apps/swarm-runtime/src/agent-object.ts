@@ -92,6 +92,12 @@ const HEARTBEAT_MS = 10_000;
 const STOPPING_MS = 2_000;
 const RETRY_MS = 5_000;
 const CHECKPOINT_TIMEOUT_MS = 180_000;
+/**
+ * How old the last save may get before the runtime saves by itself. A lost container costs at most about
+ * this much of the agent's changes, and taking a diff this often costs next to nothing.
+ */
+const AUTOSAVE_MS = 5 * 60_000;
+const AUTOSAVED = 'Saved automatically during the work, so the last changes may be unfinished.';
 /** Fetching the repository and up to 5 minutes for its setup commands. */
 const OPEN_TIMEOUT_MS = 600_000;
 /** Together less than the grace of a stop, which ends in a termination that takes the workspace too. */
@@ -263,6 +269,9 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   protected saveAgainMs(): number[] {
     return SAVE_AGAIN_MS;
+  }
+  protected autosaveMs(): number {
+    return AUTOSAVE_MS;
   }
   protected meterEveryMs(): number {
     return METER_EVERY_MS;
@@ -913,6 +922,8 @@ export class SwarmAgent extends DurableObject<Env> {
         const mark = crypto.randomUUID();
         // A changed workspace no longer shows whether it was replaced, so the doubt stays until it is read.
         if (this.isDoubted(kv.get<Opening>('opening'))) kv.delete('opening');
+        // Nothing was saved yet, so the first change starts the time until the first automatic save.
+        if (kv.get('saving') === undefined) kv.put('saving', Date.now());
         kv.put('dirty', crypto.randomUUID());
         kv.put('writing', { ...kv.get<Record<string, number>>('writing'), [mark]: Date.now() + limitMs });
         return mark;
@@ -957,8 +968,18 @@ export class SwarmAgent extends DurableObject<Env> {
         return { text, work: loss.dirty ? 'gone' : 'saved' };
       },
       checkpoint: async (summary, signal) => {
-        const saved = await this.saveWork(current(), summary, signal);
+        const saved = await this.saveWork(current(), summary, { stop: signal });
         return saved.ok ? { ok: true, file: this.ctx.storage.kv.get<Checkpoint>('checkpoint')?.patch?.id } : saved;
+      },
+      autosave: async (signal) => {
+        // A workspace that is not open is not started for this, and after a loss the agent reads of that first.
+        if (stopped() || !this.sandbox || this.loss() || !this.unsaved()) return;
+        // Every try counts, also one that failed, so a workspace that cannot be saved does not slow each call.
+        if (Date.now() - (this.ctx.storage.kv.get<number>('saving') ?? 0) < this.autosaveMs()) return;
+        // An agent that takes over still needs what the last save of this one said.
+        const last = this.ctx.storage.kv.get<Checkpoint>('checkpoint')?.summary;
+        const summary = last?.includes(AUTOSAVED) ? last : [last, AUTOSAVED].filter(Boolean).join('\n');
+        await this.saveWork(current(), summary, { stop: signal, isAutomatic: true });
       },
       askOwner: async (callId, action) => {
         const attempt = current();
@@ -1289,8 +1310,13 @@ export class SwarmAgent extends DurableObject<Env> {
    * Store the work as a checkpoint. A save that was stopped goes on in the background, so each has a
    * higher number than the one before and gives way as soon as it is no longer the last. The number is
    * the checkpoint's time, by which the run refuses one that was overtaken on its way there.
+   * An automatic save stores nothing that the last checkpoint already holds.
    */
-  private async saveWork(attempt: AttemptDispatch, summary: string, stop?: AbortSignal): Promise<Result<object>> {
+  private async saveWork(
+    attempt: AttemptDispatch,
+    summary: string,
+    { stop, isAutomatic = false }: { stop?: AbortSignal; isAutomatic?: boolean } = {},
+  ): Promise<Result<object>> {
     const { kv } = this.ctx.storage;
     const last = Math.max(kv.get<number>('saving') ?? 0, kv.get<Checkpoint>('checkpoint')?.createdAt ?? 0);
     const createdAt = Math.max(Date.now(), last + 1);
@@ -1325,8 +1351,21 @@ export class SwarmAgent extends DurableObject<Env> {
         if (!isLast()) return overtaken;
         if (unanswered && found !== undefined) this.settleOpening(unanswered, found);
         if (this.isLost()) return gone;
+        // The mark stays after an automatic save, as a command may have left others running: the end saves once more.
+        const noteAutomatic = () => {
+          if (written && kv.get('dirty') === written) kv.put('saved', written);
+          else kv.delete('saved');
+        };
+        if (isAutomatic) {
+          const hash = await hashOf(content);
+          if (!isLast()) return overtaken;
+          if (hash === (kv.get<Checkpoint>('checkpoint')?.patch?.sha256 ?? null)) {
+            noteAutomatic();
+            return { ok: true };
+          }
+        }
         const patch = content.byteLength
-          ? await run.putArtifact(refOf(attempt), { kind: 'patch', mediaType: 'text/x-diff', content })
+          ? await run.putArtifact(refOf(attempt), { kind: 'patch', mediaType: 'text/x-diff', content, isAutomatic })
           : null;
         if (patch && !patch.ok) return patch;
         const checkpoint: Checkpoint = {
@@ -1343,7 +1382,8 @@ export class SwarmAgent extends DurableObject<Env> {
         if (stored.ok) {
           // Also when a later save has begun: that one may fail, and a restored workspace needs this one.
           if (createdAt > (kv.get<Checkpoint>('checkpoint')?.createdAt ?? 0)) kv.put('checkpoint', checkpoint);
-          if (kv.get('dirty') === written) kv.delete('dirty');
+          if (isAutomatic) noteAutomatic();
+          else if (kv.get('dirty') === written) kv.delete('dirty');
           // The workspace was compared with an earlier checkpoint, not with this one.
           else kv.delete('saved');
         }

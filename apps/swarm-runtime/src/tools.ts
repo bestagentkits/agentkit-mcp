@@ -81,6 +81,8 @@ export interface ToolHost {
   loss(): { text: string; work: 'gone' | 'unsure' | 'saved' } | null;
   /** `file` is the id of the saved change, if there is one. */
   checkpoint(summary: string, signal: AbortSignal): Promise<Result<{ file?: string }>>;
+  /** Saves unsaved work when the last save is too long ago. Never fails, and the agent does not hear of it. */
+  autosave(signal: AbortSignal | undefined): Promise<void>;
   /** Why the owner was not asked, as text for the agent; null when the attempt now waits. */
   askOwner(callId: string, action: string): Promise<string | null>;
   /** End the work as the model's last answer says. Why the work is not over, as text for the agent; null when the attempt now ends. */
@@ -168,6 +170,8 @@ export function installTools(
         const { text, isError, end, messages } = await call();
         // What failed is for the model to read before it ends the work.
         if (!isError && !end) host.completed(api.callId);
+        // Outside the time of the call. Only after a call that used the workspace, so that none is woken for it.
+        if (open && !end) await host.autosave(context.abortSignal);
         const isStopped = end || context.abortSignal?.aborted || host.stopped();
         const stuck =
           isError && !isStopped ? await host.failed(api.callId, JSON.stringify([spec.name, args, text])) : null;

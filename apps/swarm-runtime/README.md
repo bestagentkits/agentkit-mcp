@@ -260,6 +260,11 @@ times; if it stays so, the run fails.
   that is still opening is stopped as soon as it is there; if the runtime restarts in between, it runs
   until the sandbox's own idle stop. Waiting for an approval or for budget stops the container the same
   way.
+- **A container that disappears:** the runtime starts another one from the last save and tells the agent what is
+  gone. Besides the agent's own checkpoints, the runtime saves changed work after a tool call when the last save is
+  more than 5 minutes old, without a model request. So a loss costs at most about 5 minutes of changes and
+  the command that was running. A failed save does not disturb the work; the next one is tried 5 minutes later.
+  Automatic saves use at most half of the 200 MB that a run can store, so that its results still fit.
 - **Stop one assignment:** what it saved is kept and nothing starts it again. Work that needs its result is
   blocked. A draft pull request that is already open stays open; close it on GitHub if you do not want it.
 - **Recover a stuck run:** nothing to do by hand. An attempt that stops renewing its lease is replaced
