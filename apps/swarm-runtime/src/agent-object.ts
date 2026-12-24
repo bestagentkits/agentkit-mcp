@@ -1101,14 +1101,15 @@ export class SwarmAgent extends DurableObject<Env> {
     provider: ReturnType<typeof createSandboxProvider>,
     attachOnly: boolean,
   ): Promise<Sandbox> {
-    let mustAttach = attachOnly;
+    let refusal: Bought['refusal'];
     // Attaching starts no container, so there is nothing to pay for.
     if (!attachOnly && slicePrice(attempt) !== null) {
-      mustAttach = (await this.payStart(attempt)) === 'attach';
+      refusal = await this.payStart(attempt);
       if (this.terminated() || this.stopping(attempt)) {
         throw new SandboxError('sandbox_unavailable', 'The attempt was stopped before its workspace opened');
       }
     }
+    const mustAttach = attachOnly || refusal !== undefined;
     const { kv } = this.ctx.storage;
     const spec = {
       key: attempt.attemptId,
@@ -1123,7 +1124,13 @@ export class SwarmAgent extends DurableObject<Env> {
     const patches = [...new Set([...(unanswered?.patches ?? []), checkpoint?.patch?.sha256 ?? null])];
     // Stored first: if the answer is lost, the next opening finds the replacement and not the loss.
     if (!mustAttach) kv.put('opening', { id: crypto.randomUUID(), dirty, patches } satisfies Opening);
-    return provider.open(spec, checkpoint, { attachOnly: mustAttach }).then((sandbox) => {
+    const opening = provider.open(spec, checkpoint, { attachOnly: mustAttach }).catch((error: unknown) => {
+      // The container runs but does not respond, so work that goes on needs a new one, which is not paid for.
+      const isGone = error instanceof SandboxError && error.error.code === 'sandbox_unavailable';
+      if (refusal && isGone && !this.isEnding() && !this.stopping(attempt)) this.waitForTime(attempt, refusal);
+      throw error;
+    });
+    return opening.then((sandbox) => {
       const wasOpened = kv.get('opened') === true;
       // Of a workspace that was stopped, everything came back but what still ran.
       if (sandbox.origin === 'parked') kv.delete('writing');
@@ -1143,13 +1150,13 @@ export class SwarmAgent extends DurableObject<Env> {
    * Buys the time a container needs to start. When the run refuses, the time that is already paid decides:
    * a container that still runs may be used but not replaced, and finished work may still start one to be
    * saved. Work that goes on needs more, as its setup could be cut off. If the rest is not enough, the
-   * attempt waits or stops and this throws.
+   * attempt waits or stops and this throws. The answer is the refusal when only attaching is allowed.
    */
-  private async payStart(attempt: AttemptDispatch): Promise<'start' | 'attach'> {
+  private async payStart(attempt: AttemptDispatch): Promise<Bought['refusal']> {
     const price = slicePrice(attempt);
-    if (price === null) return 'start';
+    if (price === null) return undefined;
     const { meter, refusal } = await this.buyTime(attempt, price, START_AHEAD_MS);
-    if (this.terminated()) return 'attach';
+    if (this.terminated()) return undefined;
     const left = meter.paidMs - meter.usedMs;
     const isRunning = meter.startedAt !== null;
     const isEnough = isRunning
@@ -1157,7 +1164,7 @@ export class SwarmAgent extends DurableObject<Env> {
       : left > SAVE_START_MS && this.mayStartToSave(attempt);
     if (!refusal || isEnough) {
       this.ctx.storage.kv.delete('waitsForTime');
-      return refusal && isRunning ? 'attach' : 'start';
+      return isRunning ? refusal : undefined;
     }
     this.waitForTime(attempt, refusal);
     throw new SandboxError(refusal.error.code, refusal.error.message);
@@ -1215,17 +1222,19 @@ export class SwarmAgent extends DurableObject<Env> {
     // Until then it asks again with every step, as other agents may give money back.
     if (left >= LAST_MS || this.stopping(attempt) || this.outcome(attempt)) return;
     // Saving the work is then up to `conclude`, and a second save would overtake that one.
-    if (this.isEnding()) return;
-    this.waitForTime(attempt, refusal);
+    if (this.reporting) return;
+    // Finished work may still wait for a turn that reads what is new. That needs no workspace, so it goes on.
+    const end = this.ownEnd();
+    if (!end) this.waitForTime(attempt, refusal);
     // A command would be cut off with the container. A model request is paid for, so its answer is awaited.
-    if (this.isWriting()) await this.abortWork(attempt);
+    if (!end && this.isWriting()) await this.abortWork(attempt);
     else if (this.ctx.storage.kv.get('dirty')) {
       // Found again after a restart without paying for a start.
       await this.opened(attempt, true);
       if (this.reporting) return;
-      await this.saveWork(attempt, 'Saved before the workspace time ran out');
+      await this.saveWork(attempt, end ? summaryOf(end) : 'Saved before the workspace time ran out');
     }
-    await this.driver.kick();
+    if (!end) await this.driver.kick();
   }
 
   /** Buys workspace time until `aheadMs` of it are left. */

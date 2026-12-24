@@ -175,6 +175,8 @@ tests own the details; this record owns the reasons.
    What is already paid for may always be used to save finished work, whatever the reason for selling no more.
    A container that still runs is then only attached to, so nothing starts unpaid, and a stopped one starts
    only if the rest covers it. Work that goes on waits for money instead, because its setup could be cut off.
+   It does so too when its container runs but no longer responds. Finished work that waits for one more model
+   answer is saved before the paid time ends, and keeps waiting.
    In the review time of a run ([ADR 0060](0060-closing-review-of-a-swarm-run.md)) an agent can buy time only
    to save work it has ended, until the review starts at the latest and never from the review's money.
 

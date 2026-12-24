@@ -5783,6 +5783,125 @@ describe('workspace time', () => {
     },
   );
 
+  it.each(['while a further turn reads the owner', 'while it waits after a refusal of the provider'])(
+    'saves finished work before the paid time ends %s',
+    async (when) => {
+      const answer = gate();
+      const isRefused = when !== 'while a further turn reads the owner';
+      world.heartbeatMs = 50;
+      const run = counted();
+      run.limits = { ...run.limits, maxAttempts: 1 };
+      const { runId } = run;
+      let turns = 0;
+      const steer = async () => {
+        await command(runId, { kind: 'steer', text: 'Prefer short names', assignmentId: 'issue-1' });
+        await told(runId);
+        // The word may still join the turn that is under way, but only at its end.
+        await scheduler.wait(300);
+      };
+      world.fetch = async () => {
+        turns += 1;
+        if (turns === 1) return streamed({ name: 'write_file', args: { path: 'a.txt', content: 'fix' } });
+        if (turns === 2) {
+          await steer();
+          return streamed({ name: 'finish', args: { summary: 'Done', completed: 'yes' } });
+        }
+        if (isRefused && turns === 3) return new Response('{}', { status: 429 });
+        await answer.wait();
+        return streamed('Read it');
+      };
+      // The wait begins with a save, so only one that failed leaves something to do.
+      if (isRefused) breakDiff();
+      await submit(run);
+      const stub = () => agentStub(runId);
+      await until(
+        async () =>
+          isRefused
+            ? runInDurableObject(await stub(), (_agent, state) => (state.storage.kv.get('askAgainAt') ? 3 : 0))
+            : turns,
+        (count) => count === 3,
+        'the further turn',
+      );
+      expect((await inspect(runId)).assignments[0]?.checkpoint).toBeNull();
+      await setCap(runId, 1);
+      useUp(5.5);
+      const saved = await until(
+        () => inspect(runId),
+        ({ assignments }) => Boolean(assignments[0]?.checkpoint?.patch),
+        'the save',
+      );
+      expect(await patchOf(saved)).toEqual(new Map([['a.txt', 'fix']]));
+      expect(saved.assignments[0]?.state).toBe('running');
+      // The sandbox stops the container, and nothing pays for another one.
+      await park(runId);
+      useUp(6.1);
+      await scheduler.wait(300);
+      expect((await inspect(runId)).assignments[0]?.state).toBe('running');
+      expect(bought().filter((step) => step === 'open')).toHaveLength(1);
+      if (isRefused) {
+        // The next request needs money again, but the workspace does not.
+        await runInDurableObject(await stub(), (_agent, state) => state.storage.kv.put('askAgainAt', 1));
+      }
+      answer.open();
+      const done = await until(
+        () => inspect(runId),
+        ({ assignments: [work], state }) => isTerminalRunState(state) || work?.state === 'waiting_budget',
+        'the end',
+      );
+      const summary = isRefused ? 'Done' : 'Read it';
+      expect(done).toMatchObject({ state: 'completed', assignments: [{ summary, attempts: 1 }] });
+      expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
+      expect(bought().filter((step) => step === 'open')).toHaveLength(1);
+    },
+  );
+
+  it('waits for money when unfinished work needs a new workspace because the one that runs does not respond', async () => {
+    let runId = '';
+    world.model = async () => {
+      const turn = world.requests.length;
+      if (turn === 1) return write();
+      if (turn === 2) {
+        useUp(2);
+        await setCap(runId, 1);
+        return look();
+      }
+      // The first call after the wait finds out what was lost with the workspace.
+      return turn > 4 ? say('Done') : write();
+    };
+    world.exec = async () => {
+      // It still runs, but it can neither work nor be attached to.
+      world.onOpen = async () => {
+        throw new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
+      };
+      world.onDiff = world.onOpen;
+      throw new Error('The connection was lost');
+    };
+    const run = counted();
+    run.limits = { ...run.limits, maxAttempts: 1 };
+    runId = run.runId;
+    await submit(run);
+    const waiting = await until(
+      () => inspect(runId),
+      ({ assignments: [work], state }) => isTerminalRunState(state) || work?.state === 'waiting_budget',
+      'the wait',
+    );
+    expect(waiting.assignments[0]).toMatchObject({ state: 'waiting_budget', attempts: 1 });
+    expect(await need(runId)).toBe(SLICE_MICROS);
+    expect(bought().filter((step) => step === 'open')).toHaveLength(1);
+    // A start that is paid for replaces it.
+    world.onDiff = async () => {};
+    world.onOpen = async () => {
+      world.onOpen = async () => {};
+      world.workspaces.delete(await lastAttempt(runId));
+    };
+    await raise(runId);
+    const done = await ended(runId);
+    expect(done).toMatchObject({ state: 'completed', assignments: [{ attempts: 1 }] });
+    // The same conversation goes on.
+    expect(transcript(world.requests[2])).toContain('a.txt');
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
+  });
+
   it('never uses a sandbox that cannot count, and holds no money for it', async () => {
     time().isSold = false;
     world.model = (context) => (toolResult(context) ? say('No workspace') : look());
