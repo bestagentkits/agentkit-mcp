@@ -8,6 +8,7 @@ const agent = (over: Partial<Extract<Run, { kind: 'agent' }>> = {}): Run => ({
   ...shared,
   kind: 'agent',
   app: null,
+  serviceClient: false,
   calls,
   changed: 0,
   changes: [],

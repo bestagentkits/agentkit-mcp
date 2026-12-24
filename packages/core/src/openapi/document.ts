@@ -2225,7 +2225,7 @@ const USAGE_WINDOW = `\`since\` and \`until\` are RFC 3339 date-times (any offse
 const USAGE_FIGURES =
   "Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0). Cost is an estimate from the operator infrastructure rate card (`USAGE_RATE_CARD`) when one is configured, never a bill, else unknown; provider token cost is always unknown.";
 
-/** The read-only diagnostics API (`observability:read`); every answer is the token subject's own. */
+/** The read-only diagnostics API (`observability:read`); every answer is the token subject's own, except the runs of their service clients. */
 const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
   {
     method: 'get',
@@ -2244,7 +2244,7 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
     operationId: 'getRunSummary',
     tag: 'observability',
     summary: "Summarize what the caller's agents did, run by run, and what still needs the person",
-    description: `${OBSERVABILITY_WINDOW} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} A run is the work of one app with no pause longer than ${RUN_GAP_MINUTES} minutes, computed on read from the audit log; Swarm runs are listed as far as the token may see them. MCP twin: \`observability_get_run_summary\`.`,
+    description: `${OBSERVABILITY_WINDOW} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} A run is the work of one app with no pause longer than ${RUN_GAP_MINUTES} minutes, computed on read from the audit log; Swarm runs are listed as far as the token may see them, and the runs of the person's own service clients only for the person on the console. MCP twin: \`observability_get_run_summary\`.`,
     access: 'observability',
     query: ['since', 'until', 'runLimit'],
     ok: { 200: 'RunSummary' },

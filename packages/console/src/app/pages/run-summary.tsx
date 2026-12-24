@@ -114,8 +114,8 @@ export function RunSummaryPanel({ generation }: { generation: number }) {
                 </p>
               ) : (
                 <ul class="run-list">
-                  {runs.slice(0, all ? undefined : FIRST).map((run) => (
-                    <li key={`${run.kind} ${run.startedAt} ${run.kind === 'agent' ? run.app : run.url}`}>
+                  {runs.slice(0, all ? undefined : FIRST).map((run, n) => (
+                    <li key={`${run.kind} ${run.startedAt} ${run.kind === 'agent' ? `${run.app} ${n}` : run.url}`}>
                       <RunItem run={run} now={now} />
                     </li>
                   ))}
@@ -133,7 +133,11 @@ export function RunSummaryPanel({ generation }: { generation: number }) {
                 </p>
               ) : null}
               {partialReasons.includes('group_limit') ? (
-                <p class="meta">Only the latest {runs.length} runs are listed.</p>
+                <p class="meta">
+                  {runs.length > 0
+                    ? `Only the latest ${runs.length} runs are listed.`
+                    : 'You have more service clients than this page reads, so some of their work may be missing.'}
+                </p>
               ) : null}
               {partialReasons.includes('record_limit') ? (
                 <p class="meta">Too much happened to read all of it: the oldest activity is left out.</p>

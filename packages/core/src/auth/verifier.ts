@@ -27,6 +27,8 @@ export interface AccessTokenClaims extends JWTPayload {
   agent_mode?: unknown;
   /** The only upstream hosts a service client may call. */
   agent_hosts?: unknown;
+  /** The name the owner gave a service client. */
+  client_name?: unknown;
   grant_id?: string;
   /** RFC 8693 actor: who carries the subject's authority. May nest to name earlier actors. */
   act?: unknown;
@@ -92,6 +94,7 @@ interface TokenIdentity {
   actors?: string[];
   serviceOwner?: ServiceOwner;
   agentAccess?: AgentAccess;
+  serviceName?: string;
 }
 
 const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value !== '';
@@ -125,6 +128,12 @@ function agentAccessOf(mode: unknown, hosts: unknown): AgentAccess | null {
   return { ...access, hosts: [...hosts] };
 }
 
+/** The name of a service client, or undefined when it is none: a label never makes a token invalid. */
+function serviceNameOf(name: unknown): string | undefined {
+  const isName = typeof name === 'string' && /^\P{Cc}{1,100}$/u.test(name) && /[\p{L}\p{N}\p{P}\p{S}]/u.test(name);
+  return isName ? name : undefined;
+}
+
 /**
  * Classify a verified token, or undefined when its shape breaks the contract (refused as
  * `invalid_token`). A client credentials token (RFC 9068 section 2.2) carries the client's own
@@ -153,7 +162,14 @@ function tokenIdentity(payload: AccessTokenClaims): TokenIdentity | undefined {
       exp - iat <= SERVICE_TOKEN_MAX_LIFETIME_SECONDS;
     if (!shaped) return undefined;
     const agentAccess = agentAccessOf(payload.agent_mode, payload.agent_hosts);
-    return agentAccess ? { kind: 'service', serviceOwner: { type: ownerType, id: ownerId }, agentAccess } : undefined;
+    if (!agentAccess) return undefined;
+    const serviceName = serviceNameOf(payload.client_name);
+    return {
+      kind: 'service',
+      serviceOwner: { type: ownerType, id: ownerId },
+      agentAccess,
+      ...(serviceName ? { serviceName } : {}),
+    };
   }
   if (payload.client_id !== undefined && payload.sub === payload.client_id) {
     // A host limit counts only on a marked token, so on this one it is refused rather than dropped.
@@ -219,6 +235,7 @@ export function createTokenVerifier(config: GatewayConfig, keySet?: JWTVerifyGet
       if (identity.actors) extra.actors = identity.actors;
       if (identity.serviceOwner) extra.serviceOwner = identity.serviceOwner;
       if (identity.agentAccess) extra.agentAccess = identity.agentAccess;
+      if (identity.serviceName) extra.serviceName = identity.serviceName;
       return {
         token,
         clientId: payload.client_id ?? String(payload.sub),
@@ -270,6 +287,7 @@ export function principalOf(authInfo: AuthInfo | undefined): Principal | undefin
     actors?: unknown;
     serviceOwner?: unknown;
     agentAccess?: unknown;
+    serviceName?: unknown;
     enterprise?: unknown;
   };
   const kind = tokenPrincipalKind(authInfo);
@@ -288,6 +306,8 @@ export function principalOf(authInfo: AuthInfo | undefined): Principal | undefin
   }
   const owner = kind === 'service' ? serviceOwnerOf(extra.serviceOwner) : undefined;
   if (owner) principal.serviceOwner = owner;
+  const serviceName = kind === 'service' ? serviceNameOf(extra.serviceName) : undefined;
+  if (serviceName) principal.serviceName = serviceName;
   if (kind === 'service' && extra.agentAccess !== undefined) {
     const { mode, hosts } = (extra.agentAccess ?? {}) as { mode?: unknown; hosts?: unknown };
     const access = agentAccessOf(mode, hosts);

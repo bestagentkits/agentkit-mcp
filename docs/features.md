@@ -1100,7 +1100,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   - What your agents did ([ADR 0062](adr/0062-what-agents-did.md)): `observability_get_run_summary`,
     `GET /api/v1/observability/runs` and the console's Overview answer with one entry per run of an app
     (no pause longer than 30 minutes), its changes, problems and saved workflows, the Swarm runs the
-    caller may see, and what still waits for the person, each with a link. Never arguments or results.
+    caller may see, and what still waits for the person, each with a link. On the console it includes the
+    person's own service clients ([ADR 0068](adr/0068-a-person-sees-their-service-clients-work.md)). Never
+    arguments or results.
   - Tools `observability_get_overview`, `observability_list_errors`, `observability_search_logs`,
     `observability_get_log`, `observability_get_invocation` (every record of one tool call, by the
     server-issued `invocationId` on its audit records, plus records linked through its approval)
