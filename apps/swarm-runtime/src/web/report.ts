@@ -49,8 +49,12 @@ export function checkCitations(text: string, sources: readonly Source[], named: 
     let cites = false;
     const withoutAddresses = line.replace(ADDRESS, (found) => {
       const address = addressIn(found);
-      const url = normalizedUrl(address);
-      if (url && urls.has(url)) return found;
+      // A possessive or a footnote mark may follow a listed address without a space.
+      const listedAddress = [address, address.replace(/(?:'s|\[\^?\d{1,3}\])+$/i, '')].some((one) => {
+        const url = normalizedUrl(one);
+        return url !== null && urls.has(url);
+      });
+      if (listedAddress) return found;
       isRemoved = true;
       return `${NOT_A_SOURCE}${found.slice(address.length)}`;
     });

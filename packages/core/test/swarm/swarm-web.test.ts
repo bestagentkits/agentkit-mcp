@@ -102,4 +102,25 @@ describe('the price list and the runtime', () => {
     h.link.runtime.web = configured;
     expect(value(await h.service.start(agent(), research(), 'mcp'))).toMatchObject({ status: 'started' });
   });
+
+  it('starts nothing paid while the runtime cannot say whether it searches', async () => {
+    const h = await setup(async () => ({ ok: false, error: swarmError('runtime_unavailable', 'No answer') }));
+    const refused = await h.service.start(agent(), research(), 'mcp');
+    expect(code(refused)).toBe('runtime_unavailable');
+    expect(h.link.state.submitted).toHaveLength(0);
+    h.link.runtime.web = configured;
+    expect(value(await h.service.start(agent(), research(), 'mcp'))).toMatchObject({ status: 'started' });
+  });
+
+  it('starts nothing under an expired approval while the runtime cannot say whether it searches', async () => {
+    const h = await setup(configured);
+    await h.approved(agent(), research());
+    await h.later(2 * 60 * 60_000);
+    const person = agent({ clientId: 'account-page', grantId: 'page', scopes: ['mcp:manage'] });
+    const { version } = value(await h.service.limits(person));
+    value(await h.service.setLimits(person, { perRunMicros: null, perDayMicros: null, version }));
+    h.link.runtime.web = async () => ({ ok: false, error: swarmError('runtime_unavailable', 'No answer') });
+    expect(code(await h.service.start(agent(), research(), 'mcp'))).toBe('runtime_unavailable');
+    expect(h.link.state.submitted).toHaveLength(0);
+  });
 });

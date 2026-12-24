@@ -210,6 +210,9 @@ describe('sources', () => {
 
   it.each([
     ["https://en.wikipedia.org/wiki/O'Brien", (url: string) => `See ${url}.`],
+    ['https://a.example/x', (url: string) => `Read ${url}'s table.`],
+    ['https://a.example/x', (url: string) => `Stated at ${url}[1].`],
+    ['https://a.example/x', (url: string) => `Stated at ${url}[^1][2].`],
     ['https://a.example/x', (url: string) => `He wrote “${url}” and ‘${url}’ and '${url}'.`],
     ['https://a.example/x', (url: string) => `Read ${url}…`],
     ['https://a.example/x', (url: string) => `见（${url}）。`],
