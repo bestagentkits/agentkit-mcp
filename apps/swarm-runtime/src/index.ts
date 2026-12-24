@@ -1,8 +1,10 @@
 import {
   createRuntimeHandler,
   NO_LIVE_OUTPUT,
+  NO_PREVIEWS,
   type RunFiles,
   type RunLive,
+  type RunPreviews,
   type SwarmRuntime,
   swarmError,
 } from '@agentkit-mcp/swarm';
@@ -10,11 +12,12 @@ import type { Env } from './env.js';
 import { webProvider } from './web/provider.js';
 
 export { SwarmAgent } from './agent-object.js';
+export { PreviewGate } from './preview-gate.js';
 export { SwarmRun } from './run-object.js';
 
 /** The run's object as the runtime port. */
 function runtimeOf(env: Env, runId: string): SwarmRuntime {
-  const run = env.SWARM_RUN.getByName(runId) as unknown as SwarmRuntime & RunFiles & RunLive;
+  const run = env.SWARM_RUN.getByName(runId) as unknown as SwarmRuntime & RunFiles & RunLive & RunPreviews;
   return {
     submit: (request) => run.submit(request),
     inspect: (access, id) => run.inspect(access, id),
@@ -26,15 +29,22 @@ function runtimeOf(env: Env, runId: string): SwarmRuntime {
       purge: (access, id) => run.purge(access, id),
     },
     live: {
-      output: (access, id, assignmentId, cursor) => run.output(access, id, assignmentId, cursor).catch(ofOlderRun),
+      output: (access, id, assignmentId, cursor) =>
+        run.output(access, id, assignmentId, cursor).catch(ofOlderRun(NO_LIVE_OUTPUT)),
+    },
+    previews: {
+      act: (access, id, assignmentId, command) =>
+        run.act(access, id, assignmentId, command).catch(ofOlderRun(NO_PREVIEWS)),
     },
   };
 }
 
 /** A busy run keeps the code of the release before for hours, and that code may not have the method. */
-function ofOlderRun(error: unknown): typeof NO_LIVE_OUTPUT {
-  if (error instanceof Error && error.message.startsWith('The RPC receiver does not implement ')) return NO_LIVE_OUTPUT;
-  throw error;
+function ofOlderRun<T>(answer: T): (error: unknown) => T {
+  return (error) => {
+    if (error instanceof Error && error.message.startsWith('The RPC receiver does not implement ')) return answer;
+    throw error;
+  };
 }
 
 export default {

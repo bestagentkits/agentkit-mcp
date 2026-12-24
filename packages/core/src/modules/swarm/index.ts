@@ -121,6 +121,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       },
       artifacts: await artifactsOf(services),
       ...(config.swarmGitHubEnabled ? { github: { connector: options.github ?? null, origin } } : {}),
+      previewDomain: config.swarmPreviewDomain,
       openCodeOwner: config.swarmOpenCodeOwner,
       ownerOnly: config.swarmOwnerOnly,
       ...(options.preset ? { preset: options.preset } : {}),

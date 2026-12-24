@@ -19,7 +19,8 @@ type Worker = Pick<State, 'entrypoints' | 'services'> & {
 
 const file = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 const script = file('scripts/deploy-swarm.mjs');
-const { WORKERS, configProblems, mask, parseArgs, readVersion, readiness } = (await import(script)) as {
+const { PREVIEW, WORKERS, configProblems, mask, parseArgs, readVersion, readiness } = (await import(script)) as {
+  PREVIEW: Worker;
   WORKERS: Worker[];
   configProblems: (configs: Record<string, Config>) => string[];
   mask: (text: string) => string;
@@ -33,7 +34,9 @@ const { swarmGuard } = (await import(file('scripts/lib/swarm-guard.mjs'))) as {
 };
 
 const shipped = (): Record<string, Config> =>
-  Object.fromEntries(WORKERS.map(({ dir }) => [dir, parseJsonc(readFileSync(file(`${dir}/wrangler.jsonc`), 'utf8'))]));
+  Object.fromEntries(
+    [...WORKERS, PREVIEW].map(({ dir }) => [dir, parseJsonc(readFileSync(file(`${dir}/wrangler.jsonc`), 'utf8'))]),
+  );
 const config = (configs: Record<string, Config>, dir: string) => configs[dir] as Config;
 const target = ({ env }: Config, name: 'staging' | 'production') => env[name] as Target;
 
@@ -43,7 +46,9 @@ describe('the committed configuration', () => {
   });
 
   it('turns Swarm on in staging only, and binds nothing new in production', () => {
-    for (const worker of Object.values(shipped())) expect(target(worker, 'production').services).toBeUndefined();
+    for (const { dir } of WORKERS) expect(target(config(shipped(), dir), 'production').services).toBeUndefined();
+    // The preview domain has one owner, and staging comes first.
+    expect(config(shipped(), PREVIEW.dir).env.production).toBeUndefined();
     expect(staging).toMatchObject({ SWARM_ENABLED: 'true', SWARM_GITHUB_ENABLED: 'true', SWARM_OWNER_ONLY: 'true' });
     expect(production.SWARM_ENABLED).toBeUndefined();
     expect(production.SWARM_GITHUB_ENABLED).toBeUndefined();
@@ -178,6 +183,17 @@ describe('the readiness check', () => {
     expect(missing[1]).toContain('in apps/worker run npx wrangler secret put SWARM_OPENCODE_OWNER');
   });
 
+  it('treats previews as optional until any part of their setup exists', () => {
+    expect(readiness(complete()).lines.join('\n')).toContain('Previews: not set up, which is allowed');
+    const states = complete();
+    const runtime = 'agentkit-swarm-runtime-staging';
+    change(states, runtime, { secrets: [...(states[runtime] as State).secrets, 'PREVIEW_LABEL_KEY'] });
+    const { missing } = readiness(states);
+    for (const text of ['Deploy the Preview Worker', 'PREVIEW_DOMAIN', 'PREVIEWS', 'SWARM_PREVIEW_DOMAIN']) {
+      expect(missing.some((todo) => todo.includes(text))).toBe(true);
+    }
+  });
+
   it('keeps the names of a version and leaves the values behind', () => {
     const state = readVersion({
       resources: {
@@ -208,8 +224,15 @@ describe('a deploy, with stand-ins for wrangler and Docker', () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  /** What wrangler answers about a preview Worker that has its domain and secret. */
+  const previewIsSet = `  *'deployments status --name ${PREVIEW.name}'*) echo '{"versions":[{"version_id":"one","percentage":100}]}';;
+  *'versions view one --name ${PREVIEW.name}'*) echo '{"resources":{"script":{},"bindings":[{"type":"plain_text","name":"PREVIEW_DOMAIN","text":"preview.example"},{"type":"secret_text","name":"PREVIEW_LABEL_KEY"}]}}';;`;
+
   /** Runs the script with `npx` and `docker` replaced: `npx` logs each call and fails where `failing` matches. */
-  const run = (args: string[], { failing = 'nothing', docker = 0, token = 'synthetic', account = '' } = {}) => {
+  const run = (
+    args: string[],
+    { failing = 'nothing', docker = 0, token = 'synthetic', account = '', preview = false } = {},
+  ) => {
     const dir = mkdtempSync(join(tmpdir(), 'swarm-staging-'));
     dirs.push(dir);
     const log = join(dir, 'calls');
@@ -222,6 +245,7 @@ echo "$call" >> '${log}'
 case "$call" in
   *'${failing}'*) echo 'refused' >&2; exit 1;;
   *' deploy '*) echo "pushed registry/$CLOUDFLARE_ACCOUNT_ID/image";;
+${preview ? previewIsSet : ''}
   *) echo 'This Worker does not exist [code: 10007]' >&2; exit 1;;
 esac
 `,
@@ -250,6 +274,14 @@ esac
     expect(output).toContain('Still missing before the first run');
     expect(output).toContain('registry/<id>/image');
     expect(output).not.toContain(config(shipped(), 'apps/worker').account_id);
+  });
+
+  it('deploys the preview Worker last, and only once its domain and secret are set', () => {
+    const { status, deploys } = run([], { preview: true });
+    expect(status).toBe(0);
+    expect(deploys.at(-1)).toBe('swarm-preview wrangler deploy --env staging');
+    expect(deploys).toHaveLength(4);
+    expect(run([]).output).toContain('previews are optional');
   });
 
   it('stops at the first failure and says what was deployed', () => {

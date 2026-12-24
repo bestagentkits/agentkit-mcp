@@ -11,7 +11,13 @@
   // Keeps variables set in the Cloudflare dashboard on every deploy. Never declare one of those names, or the
   // name of a secret, under "vars" here: a declared value replaces the one that is set.
   "keep_vars": true,
-  "observability": { "enabled": true },
+  // No invocation logs and no traces: preview requests pass through, and both would record the app's paths,
+  // queries, labels and capabilities.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  },
   // A new version waits until an object is idle, at most eight hours: the longest run of the gateway. Agents
   // at work then finish on the version they began with, instead of being reset during a paid request.
   "durable_objects": {
@@ -26,6 +32,8 @@
   // binding named SANDBOX to the entrypoint SandboxService of apps/swarm-sandbox; without it they are refused.
   // Runs that open a pull request need one named GITHUB to the entrypoint GitHubDelivery of apps/swarm-github.
   // A bound Worker has to exist first; scripts/deploy-swarm.mjs deploys staging in that order.
+  // Previews need no binding here: apps/swarm-preview binds the entrypoint PreviewGate. They are off until the
+  // variable PREVIEWS is "on" and the secret PREVIEW_LABEL_KEY is set.
   "env": {
     "staging": {
       "name": "agentkit-swarm-runtime-staging",

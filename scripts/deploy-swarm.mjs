@@ -7,6 +7,9 @@
 // holds for the first deploy. The gateway binds the runtime and the GitHub Worker and comes after them,
 // with its own `pnpm deploy:staging`. Nothing here turns Swarm on.
 //
+// The preview Worker is optional. It comes last, because it binds the runtime, and it is deployed only when
+// its domain (the variable PREVIEW_DOMAIN) and its secret are already set on it. Nothing here adds a route.
+//
 // `--check` only reads: which Workers, bindings, variables and secrets exist, and what is missing before
 // the first run. It exits 1 while something is missing. `--dry-run` prints the plan and runs nothing.
 //
@@ -26,6 +29,7 @@ const DOCS = 'docs/release-and-deploy.md, section "Swarm on staging"';
 const GITHUB = 'agentkit-swarm-github-staging';
 const SANDBOX = 'agentkit-swarm-sandbox-staging';
 const RUNTIME = 'agentkit-swarm-runtime-staging';
+const PREVIEW_NAME = 'agentkit-swarm-preview-staging';
 
 /** What each Worker needs on staging, in deploy order; the gateway is only checked here. */
 export const WORKERS = [
@@ -80,6 +84,26 @@ export const WORKERS = [
   },
 ];
 const GATEWAY = WORKERS[3];
+const LABEL_KEY = 'at least 32 random characters, the same value in the runtime and the preview Worker';
+/** Shows people the app an agent is building. Optional, so that Swarm works without a second domain. */
+export const PREVIEW = {
+  title: 'Preview Worker',
+  dir: 'apps/swarm-preview',
+  name: PREVIEW_NAME,
+  entrypoints: [],
+  services: [{ binding: 'RUNTIME', service: RUNTIME, entrypoint: 'PreviewGate' }],
+  variables: { PREVIEW_DOMAIN: 'the domain of previews, on which nothing else runs' },
+  secrets: { PREVIEW_LABEL_KEY: LABEL_KEY },
+};
+// Previews need all of these; they are asked for once any of the preview setup exists.
+const PREVIEW_SETUP = [
+  [WORKERS[2], 'secrets', 'PREVIEW_LABEL_KEY', LABEL_KEY],
+  [WORKERS[2], 'variables', 'PREVIEWS', 'the value on'],
+  [GATEWAY, 'variables', 'SWARM_PREVIEW_DOMAIN', 'the same domain as PREVIEW_DOMAIN'],
+];
+/** Whether the domain and the secret of the preview Worker are set, so that it can be deployed. */
+const previewSet = (state) =>
+  Boolean(state?.variables.includes('PREVIEW_DOMAIN') && state.secrets.includes('PREVIEW_LABEL_KEY'));
 // One person's runs on their own OpenCode Go subscription: either none of these secrets exists or all do.
 const SUBSCRIPTION = [
   [WORKERS[2], 'OPENCODE_API_KEY', "the subscriber's OpenCode Go key"],
@@ -112,7 +136,7 @@ const sameService = (a, b) =>
 /** Why the committed configuration must not be deployed. `configs` holds each wrangler.jsonc by folder. */
 export function configProblems(configs) {
   const problems = [];
-  for (const worker of WORKERS) {
+  for (const worker of [...WORKERS, PREVIEW]) {
     const file = `${worker.dir}/wrangler.jsonc`;
     const config = configs[worker.dir];
     const staging = config?.env?.staging;
@@ -168,11 +192,20 @@ export function readiness(states) {
     if (!ok) missing.push(todo);
   };
   const has = (worker, name) => Boolean(states[worker.name]?.secrets.includes(name));
+  const variable = (worker, name, what) => {
+    // A deploy of the gateway replaces what the dashboard holds, so its variables live in its configuration.
+    const where =
+      worker === GATEWAY
+        ? `in env.staging.vars of ${worker.dir}/wrangler.jsonc`
+        : `in the Cloudflare dashboard of ${worker.name}`;
+    const todo = `Set the variable ${name} (${what}) ${where}`;
+    report(Boolean(states[worker.name]?.variables.includes(name)), `variable ${name}`, todo);
+  };
   const secret = (worker, name, what) => {
     const todo = `Store the secret ${name} (${what}): in ${worker.dir} run npx wrangler secret put ${name} --env staging`;
     report(has(worker, name), `secret ${name}`, todo);
   };
-  for (const worker of WORKERS) {
+  const inspect = (worker) => {
     const state = states[worker.name];
     const deploy = worker === GATEWAY ? 'pnpm deploy:staging' : 'pnpm deploy:swarm:staging';
     lines.push(`${worker.title}: ${worker.name}`);
@@ -187,15 +220,28 @@ export function readiness(states) {
         report(found, `service binding ${describe(wanted)}`, `Connect ${describe(wanted)}: ${deploy}`);
       }
     }
-    for (const [name, what] of Object.entries(worker.variables)) {
-      const todo = `Set the variable ${name} (${what}) in the Cloudflare dashboard of ${worker.name}`;
-      report(state?.variables.includes(name), `variable ${name}`, todo);
-    }
+    for (const [name, what] of Object.entries(worker.variables)) variable(worker, name, what);
     for (const [name, what] of Object.entries(worker.secrets)) secret(worker, name, what);
-  }
+  };
+  WORKERS.forEach(inspect);
   if (SUBSCRIPTION.some(([worker, name]) => has(worker, name))) {
     lines.push('OpenCode Go for one person');
     for (const [worker, name, what] of SUBSCRIPTION) secret(worker, name, what);
+  }
+  const wanted =
+    Boolean(states[PREVIEW.name]) ||
+    PREVIEW_SETUP.some(([worker, kind, name]) => states[worker.name]?.[kind].includes(name));
+  if (wanted) {
+    inspect(PREVIEW);
+    lines.push('Previews in the other Workers');
+    for (const [worker, kind, name, what] of PREVIEW_SETUP) {
+      (kind === 'secrets' ? secret : variable)(worker, name, what);
+    }
+    const runtime = states[RUNTIME];
+    const todo = 'The Runtime is too old: pnpm deploy:swarm:staging';
+    report(Boolean(runtime?.entrypoints.includes('PreviewGate')), 'entrypoint PreviewGate', todo);
+  } else {
+    lines.push(`Previews: not set up, which is allowed (${DOCS})`);
   }
   const on = states[GATEWAY.name]?.on ?? [];
   const flag = (name) => `${name} is ${on.includes(name) ? 'on' : 'off'}`;
@@ -236,7 +282,7 @@ function readWorker(name, env) {
 
 /** Prints the readiness of staging and returns whether nothing is missing. */
 function check(env) {
-  const states = Object.fromEntries(WORKERS.map(({ name }) => [name, readWorker(name, env)]));
+  const states = Object.fromEntries([...WORKERS, PREVIEW].map(({ name }) => [name, readWorker(name, env)]));
   const { lines, missing } = readiness(states);
   console.log(lines.join('\n'));
   console.log(
@@ -272,10 +318,30 @@ function deployWorker(worker, env) {
   });
 }
 
+/** Deploys the preview Worker once it is set up; a failure to deploy it is a failure, not being set up is not. */
+async function deployPreview(env) {
+  console.log(`\n== ${PREVIEW.title} (${PREVIEW.name})`);
+  let state;
+  try {
+    state = readWorker(PREVIEW.name, env);
+  } catch (error) {
+    console.error(mask(error instanceof Error ? error.message : String(error)));
+    console.log('Skipped: whether it is set up could not be read. Run the same command again later.');
+    return;
+  }
+  if (!previewSet(state)) {
+    console.log(`Skipped: previews are optional, and PREVIEW_DOMAIN or PREVIEW_LABEL_KEY is not set. See ${DOCS}.`);
+    return;
+  }
+  if (await deployWorker(PREVIEW, env)) return;
+  const before = DEPLOYED.map(({ title }) => title).join(', ');
+  throw new Error(`${PREVIEW.title} failed. Deployed before it: ${before}. Fix the error above and run it again.`);
+}
+
 async function main(argv) {
   const { mode } = parseArgs(argv);
   const configs = Object.fromEntries(
-    WORKERS.map(({ dir }) => [dir, parseJsonc(readFileSync(join(root, dir, 'wrangler.jsonc'), 'utf8'))]),
+    [...WORKERS, PREVIEW].map(({ dir }) => [dir, parseJsonc(readFileSync(join(root, dir, 'wrangler.jsonc'), 'utf8'))]),
   );
   const problems = configProblems(configs);
   if (mode !== 'check' && problems.length > 0) throw new Error(`Refusing to deploy:\n- ${problems.join('\n- ')}`);
@@ -284,6 +350,7 @@ async function main(argv) {
     for (const { title, name, dir } of DEPLOYED) {
       console.log(`plan: ${title} (${name}): in ${dir}: wrangler deploy --env staging`);
     }
+    console.log(`plan: ${PREVIEW.title} (${PREVIEW.name}): only when its domain and secret are set`);
     console.log('plan: check what is still missing\nDry run: nothing was executed.');
     return true;
   }
@@ -310,6 +377,7 @@ async function main(argv) {
       `${worker.title} failed, and later Workers were skipped. Deployed before it: ${before.join(', ') || 'nothing'}. Fix the error above and run the same command again; repeating it is safe.`,
     );
   }
+  await deployPreview(env);
   console.log('\nDeployed. Only the gateway settings turn Swarm on or off.\n');
   // What is missing now, such as a secret, does not undo the deploy, so it is reported and not a failure.
   // The same holds when Cloudflare cannot be read.

@@ -1,15 +1,16 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { type OutputCursor, type Result, refuse } from '@agentkit-mcp/swarm';
 import { type EgressPolicy, forward } from './egress.js';
-import type {
-  ExecRequest,
-  OpenRequest,
-  PreviewRequest,
-  SandboxServiceRpc,
-  WorkspaceOutputRpc,
-  WorkspacePreviewRpc,
-  WorkspaceRpc,
-  WorkspaceTimeRpc,
+import {
+  type ExecRequest,
+  type OpenRequest,
+  PREVIEW_VISIT_HEADERS,
+  type PreviewRequest,
+  type SandboxServiceRpc,
+  type WorkspaceOutputRpc,
+  type WorkspacePreviewRpc,
+  type WorkspaceRpc,
+  type WorkspaceTimeRpc,
 } from './protocol.js';
 import type { SandboxEnv } from './sandbox.js';
 
@@ -63,6 +64,16 @@ export class SandboxService
   }
   previewStatus(key: string) {
     return answer(this.env.SANDBOXES.getByName(key).previewStatus());
+  }
+
+  /** One visit to a preview server, addressed by {@link PREVIEW_VISIT_HEADERS}. */
+  async fetch(request: Request): Promise<Response> {
+    const key = request.headers.get(PREVIEW_VISIT_HEADERS.key);
+    if (!key || !request.headers.has(PREVIEW_VISIT_HEADERS.since)) return new Response('Not found', { status: 404 });
+    const workspaces = this.env.SANDBOXES as unknown as {
+      getByName(key: string): { fetch(request: Request): Promise<Response> };
+    };
+    return workspaces.getByName(key).fetch(request);
   }
 }
 

@@ -1413,6 +1413,7 @@ describe('deleting a run', () => {
     t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1, worstTokens: 1 });
     t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });
     t.runtime.saveArtifact(ref, artifact, ['src/a.ts']);
+    t.runtime.previewChanged(ref.attemptId, { state: 'ready' });
     t.runtime.markDelivering(ref);
     t.runtime.requestApproval(ref, { requestId: 'r', action: 'Go on?' });
     const effect = {

@@ -17,6 +17,7 @@ import {
   type MessageDraft,
   MessageDraftSchema,
   type Overlap,
+  type PreviewView,
   type RepositoryTarget,
   type RunAccess,
   type RunCommand,
@@ -141,6 +142,10 @@ const SCHEMA = [
      run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, ending TEXT, reason TEXT, at INTEGER NOT NULL,
      delivering_at INTEGER, PRIMARY KEY (run_id, assignment_id))`,
   // The files that a saved patch changes.
+  // What a person may be told about the preview of an assignment. Its address and its secrets are not here.
+  `CREATE TABLE IF NOT EXISTS swarm_preview (
+     run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, state TEXT NOT NULL, reason TEXT,
+     PRIMARY KEY (run_id, assignment_id))`,
   `CREATE TABLE IF NOT EXISTS swarm_patch_path (
      run_id TEXT NOT NULL, artifact_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (run_id, artifact_id, path))`,
   ...MESSAGE_SCHEMA,
@@ -673,6 +678,67 @@ export class SwarmCoordinator implements SwarmRuntime {
       this.emit(run.run_id, 'activity', { attempt, text });
       return DONE;
     });
+  }
+
+  /**
+   * Whether this attempt may use a capability right now. Unlike {@link authorize} it renews no lease and
+   * changes nothing, so that looking at what an agent serves neither counts as its work nor keeps it alive.
+   * An attempt that is publishing, or that stopped to wait, may not.
+   */
+  mayUse(ref: AttemptRef, capability: Capability): boolean {
+    return this.sql.transaction(() => {
+      const attempt = this.attempt(ref.attemptId);
+      const run = attempt && this.run(attempt.run_id);
+      if (!attempt || !run || this.isExpired(run) || attempt.fence !== ref.fence) return false;
+      if (attempt.due_at !== null && attempt.due_at <= this.now()) return false;
+      if (this.isDelivering(run.run_id, attempt.assignment_id)) return false;
+      return this.mayWork(run, attempt).ok && this.capabilities(run, attempt.assignment_id).includes(capability);
+    });
+  }
+
+  /**
+   * Record what became of the preview of an attempt, and tell the person when it got ready or closed.
+   * The attempt may be over. Nothing happens once the content of the run is deleted.
+   */
+  previewChanged(attemptId: string, preview: PreviewView): void {
+    this.change(() => {
+      const attempt = this.attempt(attemptId);
+      const run = attempt && this.run(attempt.run_id);
+      if (!attempt || !run || run.purged === 1) return;
+      const reason = preview.state === 'closed' ? preview.reason : null;
+      const [seen] = this.sql.all<{ state: string; reason: string | null }>(
+        'SELECT state, reason FROM swarm_preview WHERE run_id = ? AND assignment_id = ?',
+        run.run_id,
+        attempt.assignment_id,
+      );
+      if (seen?.state === preview.state && seen.reason === reason) return;
+      this.sql.all(
+        `INSERT INTO swarm_preview VALUES (?, ?, ?, ?)
+         ON CONFLICT (run_id, assignment_id) DO UPDATE SET state = excluded.state, reason = excluded.reason`,
+        run.run_id,
+        attempt.assignment_id,
+        preview.state,
+        reason,
+      );
+      const text =
+        preview.state === 'ready'
+          ? 'The preview is ready'
+          : preview.state === 'closed' && seen?.state === 'ready'
+            ? 'The preview was closed'
+            : null;
+      if (text) this.emit(run.run_id, 'activity', { attempt, text });
+      else this.touch(run.run_id);
+    });
+  }
+
+  private preview(runId: string, assignmentId: string): PreviewView | null {
+    const [row] = this.sql.all<{ state: PreviewView['state']; reason: string | null }>(
+      'SELECT state, reason FROM swarm_preview WHERE run_id = ? AND assignment_id = ?',
+      runId,
+      assignmentId,
+    );
+    if (!row) return null;
+    return row.state === 'closed' ? ({ state: row.state, reason: row.reason } as PreviewView) : { state: row.state };
   }
 
   /**
@@ -1977,6 +2043,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       'cut_off',
       'call_tokens',
       'tool_call',
+      'preview',
     ];
     for (const table of [...tables, 'assignment_control', 'assignment_end', 'patch_path', 'message', 'question']) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
@@ -2053,10 +2120,11 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
   }
 
-  /** What an assignment may use. The closing review never publishes, whatever the run may do. */
+  /** What an assignment may use. The closing review never publishes or serves a preview, whatever the run may do. */
   private capabilities(run: RunRow, assignmentId: string): Capability[] {
     const { capabilities } = this.request(run);
-    return assignmentId === this.review(run)?.id ? capabilities.filter((held) => held !== PUBLISH) : capabilities;
+    if (assignmentId !== this.review(run)?.id) return capabilities;
+    return capabilities.filter((held) => held !== PUBLISH && held !== 'sandbox.preview');
   }
 
   private review(run: RunRow): Review | null {
@@ -2546,6 +2614,7 @@ export class SwarmCoordinator implements SwarmRuntime {
             row.id,
           )[0]?.total ?? 0,
         ...(review && this.progress(run, row)),
+        ...this.previewOf(run.run_id, row.id),
         updatedAt: row.updated_at,
       })),
       ...(kept && { reviewStartsAt: kept.startsAt, reviewReserveMicros: kept.reserveMicros }),
@@ -2557,6 +2626,11 @@ export class SwarmCoordinator implements SwarmRuntime {
       expiresAt: run.expires_at,
       authorityUntil: run.authority_until,
     };
+  }
+
+  private previewOf(runId: string, assignmentId: string): { preview?: PreviewView } {
+    const preview = this.preview(runId, assignmentId);
+    return preview ? { preview } : {};
   }
 
   private countsWorkspace(run: RunRow): boolean {

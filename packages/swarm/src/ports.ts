@@ -6,6 +6,8 @@ import type {
   Checkpoint,
   MessageDraft,
   Overlap,
+  PreviewCommand,
+  PreviewEntry,
   PurgeEvidence,
   RunAccess,
   RunCommand,
@@ -37,11 +39,28 @@ export interface SwarmRuntime {
   readonly live?: RunLive;
   /** What this runtime can reach on the public web. Absent in a runtime that cannot say. */
   web?(): Promise<Result<WebAccess>>;
+  /** Absent in a runtime that shows no previews. Over HTTP every call then answers `capability_denied`. */
+  readonly previews?: RunPreviews;
 }
 
 export interface WebAccess {
   /** The name of the configured search provider; null when searching and reading pages are off. */
   search: string | null;
+}
+
+/** The person's side of the preview that an agent started. */
+export interface RunPreviews {
+  /**
+   * Refused like {@link SwarmRuntime.inspect}, with `state_conflict` when the assignment has no preview that
+   * is ready, and with `limit_reached` when one preview was opened too often. `entry` is set only for `open`.
+   * The address and the grant are secrets.
+   */
+  act(
+    access: RunAccess,
+    runId: string,
+    assignmentId: string,
+    command: PreviewCommand,
+  ): Promise<Result<{ entry: PreviewEntry | null }>>;
 }
 
 /** What can be watched while a run works. */

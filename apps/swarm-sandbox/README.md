@@ -107,8 +107,10 @@ await sandboxes.previewStatus(key);
 await sandboxes.stopPreview(key); // or (key, 'publishing') before the final change of a run is saved
 ```
 
-Nothing forwards visits to it yet; [ADR 0069](../../docs/adr/0069-live-preview-isolation.md) says how that
-will be kept apart.
+Visits reach it through `SandboxService.fetch`, which only the runtime calls after it has checked the visitor
+([ADR 0069](../../docs/adr/0069-live-preview-isolation.md), [`preview-forward.ts`](src/preview-forward.ts)). It
+forwards only to the port of the server that was started, at most 20 requests and 4 WebSockets at once, and
+starts, pays for and delays nothing.
 
 - **Start waits up to 60 seconds** for any HTTP answer on the port, which is from 1024 to 65535. The server has to
   listen on all addresses; one that stays on the loopback address for about 5 seconds is refused then, without

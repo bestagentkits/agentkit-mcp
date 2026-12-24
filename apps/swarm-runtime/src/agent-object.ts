@@ -17,7 +17,7 @@ import {
   workspaceSliceMicros,
 } from '@agentkit-mcp/swarm';
 import { DELIVERY_LIMITS } from '@agentkit-mcp/swarm-github/client';
-import { createSandboxProvider, SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
+import { createSandboxProvider, type PreviewState, SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { createModels, createProvider } from '@earendil-works/pi-ai/models';
@@ -25,10 +25,11 @@ import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { PiHarness } from 'agents/harness/pi';
 import { Lifecycle, LifecycleCapability, type LifecycleJobOutcome } from 'agents/lifecycle';
 import { MAX_ARTIFACT_BYTES, sha256 } from './artifacts.js';
-import { destroyWorkspace, type Env, fundWorkspace } from './env.js';
+import { destroyWorkspace, type Env, fundWorkspace, startPreview, stopPreview } from './env.js';
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
 import { type CatalogModel, resolveModel, sessionHeaders } from './models.js';
+import { causeOf, type PreviewOwner } from './previews.js';
 import { type RunPort, runPort } from './run-port.js';
 import { installTools, messagesText, type ToolHost } from './tools.js';
 import { createWebTools, type WebTools } from './web/agent-tools.js';
@@ -624,6 +625,13 @@ export class SwarmAgent extends DurableObject<Env> {
       if (!this.stopping(attempt)) return; // A later step looks again.
       outcome = STOP;
     }
+    // Before the last save, so that nothing serves the work while it is published.
+    if (publishes(attempt) && isOwn(outcome) && isSuccess(outcome) && kv.get('previewing')) {
+      // The run closes it too once publishing begins, so a sandbox that does not answer holds nothing up.
+      await this.closePreview(attempt, 'publishing').catch(() =>
+        console.warn('swarm agent: a preview was not stopped'),
+      );
+    }
     let isSaved = true;
     if (outcome.do !== 'leave' && kv.get('dirty') && !this.isDelivering()) {
       const saved = await this.saveEnd(attempt, outcome);
@@ -685,6 +693,51 @@ export class SwarmAgent extends DurableObject<Env> {
       await run.finish(refOf(attempt), outcome.result);
     }
     kv.put('reported', attempt.dispatchId);
+  }
+
+  /**
+   * Run `command` as the server of the preview. The run records it first, so that a close by the person
+   * reaches a start that is still under way.
+   */
+  private async startPreview(
+    attempt: AttemptDispatch,
+    command: string,
+    port: number,
+  ): Promise<{ text: string; isError?: boolean }> {
+    if (!(Number.isSafeInteger(port) && port >= 1024 && port <= 65_535)) {
+      return { text: 'port must be a whole number from 1024 to 65535', isError: true };
+    }
+    const run = this.run(attempt);
+    const owner = previewOwner(attempt);
+    const begun = await run.previewStarting(owner);
+    if (!begun.ok) return { text: begun.error.message, isError: true };
+    this.ctx.storage.kv.put('previewing', true);
+    let state: PreviewState;
+    try {
+      state = await startPreview(this.env, attempt.attemptId, { argv: ['sh', '-c', command], port });
+    } catch (error) {
+      await run.previewEnded(owner, 'server_ended');
+      throw error;
+    }
+    if (state.state !== 'ready') {
+      await run.previewEnded(owner, state.state === 'closed' ? causeOf(state.reason) : 'server_ended');
+      const why = state.state === 'closed' ? state.message : 'The server did not get ready. Start it again.';
+      const output = state.state === 'closed' && state.output ? `\nThe end of its output:\n${state.output}` : '';
+      return { text: `${why}${output}`, isError: true };
+    }
+    const ready = await run.previewReady(owner, { port, since: state.startedAt });
+    if (!ready.ok) {
+      await stopPreview(this.env, attempt.attemptId, 'stopped');
+      return { text: ready.error.message, isError: true };
+    }
+    return {
+      text: 'The preview is ready: the person can open it from the run page. It closes when you finish, wait or ask the person, so keep working while they look. What the server prints is in /tmp/swarm-preview.log.',
+    };
+  }
+
+  private async closePreview(attempt: AttemptDispatch, reason: 'stopped' | 'publishing'): Promise<void> {
+    await this.run(attempt).previewEnded(previewOwner(attempt), reason);
+    await stopPreview(this.env, attempt.attemptId, reason);
   }
 
   /**
@@ -965,6 +1018,11 @@ export class SwarmAgent extends DurableObject<Env> {
           if (!stopped()) this.end(failed(workspaceError(error)));
           throw error;
         }
+      },
+      startPreview: (command, port) => this.startPreview(current(), command, port),
+      stopPreview: async () => {
+        await this.closePreview(current(), 'stopped');
+        return { text: 'The preview is closed.' };
       },
       writing: (limitMs) => {
         const { kv } = this.ctx.storage;
@@ -1804,6 +1862,10 @@ function isOwn(outcome: Outcome): boolean {
 /** Whether this attempt researches the web, so that its result comes with a report and its sources. */
 function usesWeb({ profile, capabilities }: AttemptDispatch): boolean {
   return profile === 'research' && (capabilities.includes('web.search') || capabilities.includes('web.fetch'));
+}
+
+function previewOwner({ attemptId, fence, assignment, runId, owner }: AttemptDispatch): PreviewOwner {
+  return { attemptId, fence, assignmentId: assignment.id, runId, ...(owner !== undefined && { owner }) };
 }
 
 /** Whether the owner approved a pull request for the finished work of this attempt. */

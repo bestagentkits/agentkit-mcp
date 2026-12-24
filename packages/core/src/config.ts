@@ -311,6 +311,11 @@ export interface GatewayConfig {
    */
   swarmLiveOutputEnabled: boolean;
   /**
+   * `SWARM_PREVIEW_DOMAIN`: the registrable domain of the preview Worker. With it, coding runs may show
+   * the person a server of their workspace. Unset, there are no previews.
+   */
+  swarmPreviewDomain?: string;
+  /**
    * How long Swarm keeps files and results (`SWARM_FILE_RETENTION_DAYS`), logs
    * (`SWARM_LOG_RETENTION_DAYS`), the content of a private run (`SWARM_PRIVATE_EXPORT_MINUTES`) and
    * records without content (`SWARM_RECORD_RETENTION_DAYS`). A run keeps what was approved with it.
@@ -851,7 +856,38 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (ema) config.ema = ema;
   const operators = parseOperatorSubjects(env, config);
   if (operators) config.observabilityOperatorSubjects = operators;
+  const previewDomain = parsePreviewDomain(env, config);
+  if (previewDomain) config.swarmPreviewDomain = previewDomain;
   return config;
+}
+
+/**
+ * A preview shows whatever an agent wrote, so its domain must share no cookies and no origin rules with
+ * anything of this gateway: not the same name, not above or below it, and not under the same last two
+ * labels.
+ */
+function parsePreviewDomain(env: Record<string, string | undefined>, config: GatewayConfig): string | undefined {
+  const domain = env.SWARM_PREVIEW_DOMAIN?.trim().toLowerCase();
+  if (!domain) return undefined;
+  if (!config.swarmEnabled) throw new Error('SWARM_PREVIEW_DOMAIN needs SWARM_ENABLED=true');
+  if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(domain) || domain.length > 200) {
+    throw new Error('SWARM_PREVIEW_DOMAIN must be a domain name such as previews.example, without scheme or port');
+  }
+  const ours = [
+    config.resourceUrl,
+    config.issuer,
+    config.ema?.issuer,
+    config.accountApiUrl,
+    config.contributorApiUrl,
+    config.approvalPageUrl,
+  ].flatMap((url) => (url ? [new URL(url).hostname] : []));
+  const site = (host: string) => host.split('.').slice(-2).join('.');
+  if ([...ours, ...config.allowedHosts].some((host) => site(host.toLowerCase()) === site(domain))) {
+    throw new Error(
+      'SWARM_PREVIEW_DOMAIN must be a separate domain: it shares its last two labels with an address of this gateway or its sign-in server',
+    );
+  }
+  return domain;
 }
 
 /** Most `OBSERVABILITY_OPERATOR_SUBJECTS` entries. */

@@ -161,6 +161,7 @@ export type {
   EventsView as SwarmEventsView,
   LimitsLoweredView as SwarmLimitsLoweredView,
   LimitsView as SwarmLimitsView,
+  PreviewAnswer as SwarmPreviewAnswer,
   ResultView as SwarmResultView,
   RunView as SwarmRunView,
 } from '../swarm/service.js';

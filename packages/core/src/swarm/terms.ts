@@ -233,9 +233,14 @@ export interface SwarmTerms {
 }
 
 /** Without the installation of the GitHub App there is nobody to publish as. */
-const capabilitiesOf = (profile: SwarmTerms['profile'], hasInstallation: boolean): Capability[] => [
+const capabilitiesOf = (
+  profile: SwarmTerms['profile'],
+  hasInstallation: boolean,
+  hasPreviews: boolean,
+): Capability[] => [
   ...SWARM_CAPABILITIES[profile],
   ...(profile === 'coding' && hasInstallation ? (['repo.publish_draft'] as const) : []),
+  ...(profile === 'coding' && hasPreviews ? (['sandbox.preview'] as const) : []),
 ];
 
 const ceilingOf = (tasks: readonly unknown[] | undefined) =>
@@ -250,12 +255,13 @@ export function termsOf(
   settings: RetentionSettings,
   preset: ModelPreset,
   capMicros: number | null,
+  hasPreviews = false,
 ): SwarmTerms {
   return {
     goal: input.goal,
     instructions: work.instructions,
     profile: input.profile,
-    capabilities: capabilitiesOf(input.profile, work.installationId !== null),
+    capabilities: capabilitiesOf(input.profile, work.installationId !== null, hasPreviews),
     model: preset.model,
     privacy: input.privacy,
     files,
@@ -304,11 +310,12 @@ export const stillRunnable = (
   terms: Omit<SwarmTerms, 'tasks'> & { tasks?: readonly unknown[] },
   preset: ModelPreset,
   issuesPerRun: number,
+  hasPreviews = false,
 ): boolean =>
   terms.model.provider === preset.model.provider &&
   terms.model.model === preset.model.model &&
   terms.priceVersion === preset.priceVersion &&
-  terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true).includes(capability)) &&
+  terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true, hasPreviews).includes(capability)) &&
   terms.maxDurationMs <= ceilingOf(terms.tasks) &&
   (terms.tasks?.length ?? 1) <= issuesPerRun &&
   terms.capMicros !== null &&

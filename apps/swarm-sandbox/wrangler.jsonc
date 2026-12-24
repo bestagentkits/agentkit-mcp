@@ -11,7 +11,13 @@
   // Keeps variables set in the Cloudflare dashboard on every deploy. Never declare one of those names, or the
   // name of a secret, under "vars" here: a declared value replaces the one that is set.
   "keep_vars": true,
-  "observability": { "enabled": true },
+  // No invocation logs and no traces: preview requests pass through, and both would record the app's paths,
+  // queries, labels and capabilities.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  },
   "exports": { "SwarmSandbox": { "type": "durable-object", "storage": "sqlite" } },
   // A new version waits until a workspace is idle, at most eight hours: the longest run of the gateway. A
   // deploy then does not cut off a command at work. Cloudflare may still restart a workspace at any time.

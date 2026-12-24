@@ -222,6 +222,7 @@ describe('OpenAPI contract', () => {
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
       SWARM_GITHUB_ENABLED: 'true',
+      SWARM_PREVIEW_DOMAIN: 'previews.example',
       ...TRIGGERS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
@@ -332,7 +333,7 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(28);
+    expect(swarm.length).toBe(29);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 
@@ -361,6 +362,13 @@ describe('OpenAPI contract', () => {
     expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(18);
   });
 
+  it('mounts the preview route only with SWARM_PREVIEW_DOMAIN', async () => {
+    const preview = (mounted: Set<string>) =>
+      [...mounted].filter((op) => op.includes(' /swarm/') && op.endsWith('/preview'));
+    expect(preview(await mountedRoutes(SWARM_ON))).toEqual([]);
+    expect(preview(await mountedRoutes({ ...SWARM_ON, SWARM_PREVIEW_DOMAIN: 'previews.example' }))).toHaveLength(1);
+  });
+
   it('lists every refusal of the subscription surfaces in the ErrorCode enum', () => {
     const codes = Object.keys(SUBSCRIPTION_ERRORS);
     expect(codes.filter((code) => !API_ERROR_CODES.includes(code))).toEqual([]);
@@ -383,6 +391,7 @@ describe('OpenAPI contract', () => {
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
+      SWARM_PREVIEW_DOMAIN: 'previews.example',
       SWARM_GITHUB_ENABLED: 'true',
       ...TRIGGERS_ON,
     });
@@ -540,6 +549,7 @@ describe('OpenAPI contract', () => {
       'post /swarm/quotes',
       'post /swarm/runs',
       'post /swarm/runs/{runId}/commands',
+      'post /swarm/runs/{runId}/preview',
       'post /swarm/triggers',
     ]);
   });

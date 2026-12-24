@@ -87,6 +87,29 @@ An earlier version brings back its own bindings, variables and secrets, so run t
 first version of a Worker cannot be rolled back, nor can a change of its Durable Object classes: keep Swarm
 off and deploy corrected code.
 
+### Previews on staging
+
+Optional, and off until all of this is set. `pnpm deploy:swarm:staging` deploys the preview Worker last, and
+only once its variable and secret exist; `pnpm check:swarm:staging` names what is missing. None of these steps
+has been run yet.
+
+1. Deploy the sandbox and runtime (`pnpm deploy:swarm:staging`). Previews stay off.
+2. Store one random value of at least 32 characters as the secret `PREVIEW_LABEL_KEY` in both
+   `apps/swarm-runtime` and `apps/swarm-preview` (`npx wrangler secret put PREVIEW_LABEL_KEY --env staging`).
+   For the preview Worker, which does not exist yet, Wrangler offers to create it.
+3. Set the variable `PREVIEW_DOMAIN` on `agentkit-swarm-preview-staging` in the Cloudflare dashboard, and run
+   `pnpm deploy:swarm:staging` again. It now deploys the preview Worker.
+4. In the zone of the preview domain add proxied DNS records for the bare name and `*`, and the Worker routes
+   `<domain>/*` and `*.<domain>/*`. Names that already serve something else (on `devpocket.app`: `api`,
+   `api.beta`, `api.dev`) must keep their own route or custom domain; check that they answer before and after.
+5. Set the variable `PREVIEWS` to `on` on the runtime in the dashboard.
+6. Merge a reviewed change that sets `SWARM_PREVIEW_DOMAIN` in `env.staging.vars` of
+   `apps/worker/wrangler.jsonc`.
+
+**Turn off:** set `PREVIEWS` to anything but `on`; open previews stop answering within seconds. To remove the
+feature, then delete `SWARM_PREVIEW_DOMAIN` and deploy the gateway. Remove the domain and let runs with a
+preview end before rolling the gateway back to a release without previews.
+
 ## Production deploy
 
 `env.production` in `apps/worker/wrangler.jsonc` deploys the Worker `agentkit-mcp` on the custom

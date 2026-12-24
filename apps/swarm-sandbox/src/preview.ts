@@ -131,6 +131,13 @@ export class PreviewServer {
     }
   }
 
+  /** Where a visit goes: the port of the ready server that was started at `startedAt`. Reads only. */
+  async visited(startedAt: number): Promise<number | 'paused' | null> {
+    const record = await this.record();
+    if (record?.state !== 'ready' || record.startedAt !== startedAt || !this.running()) return null;
+    return this.pausing || record.paused ? 'paused' : record.port;
+  }
+
   /** Records why the preview ends; the first reason stays. Ending the processes is `stop` or `end`. */
   async close(reason: PreviewCloseReason): Promise<void> {
     await this.write(async () => {

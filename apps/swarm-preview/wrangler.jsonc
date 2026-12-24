@@ -29,7 +29,8 @@
   "env": {
     "staging": {
       "name": "agentkit-swarm-preview-staging",
-      // The runtime does not export this entrypoint yet, so a deploy fails until it does.
+      // The runtime has to be deployed first. scripts/deploy-swarm.mjs deploys this Worker after it, and only
+      // once PREVIEW_DOMAIN and PREVIEW_LABEL_KEY are set on it.
       "services": [{ "binding": "RUNTIME", "service": "agentkit-swarm-runtime-staging", "entrypoint": "PreviewGate" }]
     }
   }

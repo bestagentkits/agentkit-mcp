@@ -103,6 +103,13 @@ import { actsAsAgent } from './viewer.js';
 /** The owner used the stop of Swarm or the stop of every agent (ADR 0061). */
 const OWNER_STOPPED = 'The owner stopped these agents';
 
+export type PreviewAction = 'open' | 'keep' | 'close';
+/** Only `open` answers with an address: a secret that works once, for a minute. */
+export interface PreviewAnswer {
+  url?: string;
+  expiresAt?: number;
+}
+
 export interface SwarmServiceDeps {
   db: SqlDatabase;
   audit: AuditSink;
@@ -134,6 +141,8 @@ export interface SwarmServiceDeps {
   openCodeOwner?: string | undefined;
   /** Only `openCodeOwner` can ask for new runs. Without that owner, nobody can. */
   ownerOnly?: boolean | undefined;
+  /** Set with SWARM_PREVIEW_DOMAIN: coding runs may then show the person a preview at this domain. */
+  previewDomain?: string | undefined;
   /** Set with SWARM_GITHUB_ENABLED: repositories are then named, and checked against GitHub. */
   github?: GitHubAccessOptions | undefined;
 }
@@ -192,6 +201,8 @@ export interface RunView {
   profile: SwarmTerms['profile'];
   /** Only for the owner on the console, who decides over the run's content. */
   privacy?: SwarmTerms['privacy'];
+  /** Only for the person, while the run works: its agent may show them a private preview. */
+  mayPreview?: true;
   repository: string | null;
   clientId: string;
   reason: SwarmError | null;
@@ -223,6 +234,7 @@ export interface RunView {
     | 'unknownMicros'
     | 'delivering'
     | 'retryAt'
+    | 'preview'
   > & {
     /** Only in a run with several: what `stop_issue`, `move_issue` and `steer` name it by. The closing review has none. */
     number?: number;
@@ -401,6 +413,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       : presets;
   };
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
+  const hasPreviews = deps.previewDomain !== undefined;
   const issuesPerRun = deps.issuesPerRun ?? SWARM_LIMITS.issuesPerRun;
   const settingsUrl = deps.pages?.limits ?? null;
   const consolePage = deps.pages ? ` (${deps.pages.console})` : '';
@@ -413,10 +426,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     retention,
     ownerClientId: deps.deciderClientId,
   });
+  const mayPreview = (run: StoredRun) => run.request.capabilities.includes('sandbox.preview');
   /** A run for a caller, without content it may not see any more. */
   const shown = (run: StoredRun, viewer: { decides: boolean }): RunView => ({
     ...viewOf(content.served(run, viewer.decides)),
     ...(viewer.decides ? { privacy: run.request.privacy } : {}),
+    ...(viewer.decides && hasPreviews && !isFinished(run) && mayPreview(run) ? { mayPreview: true as const } : {}),
   });
   const { reconcile, observe } = createReconciler({
     db,
@@ -656,7 +671,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     const { work, files } = found.value;
     const { installationId, userId } = work;
     return ok({
-      terms: termsOf(input, work, files, retention, presetsNow(viewer.owner, web)[0] ?? preset, capMicros),
+      terms: termsOf(input, work, files, retention, presetsNow(viewer.owner, web)[0] ?? preset, capMicros, hasPreviews),
       ...(installationId !== null && userId !== null ? { github: { installationId, userId } } : {}),
       installationId,
       approval: null,
@@ -760,7 +775,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       return fail('approval_expired', 'The approval can no longer be used');
     }
     // The runtime would refuse the run, and the approval would be used up for nothing.
-    if (!presetsNow(approval.owner, web).some((preset) => stillRunnable(approval.terms, preset, issuesPerRun))) {
+    if (
+      !presetsNow(approval.owner, web).some((preset) =>
+        stillRunnable(approval.terms, preset, issuesPerRun, hasPreviews),
+      )
+    ) {
       return fail(
         'approval_expired',
         'The AI model, its prices or its limits changed since this was asked for. Nothing was started or spent',
@@ -816,7 +835,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const { work, files } = found.value;
       const web = await webNow();
       const today = presetsNow(viewer.owner, web)[0] ?? preset;
-      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros);
+      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros, hasPreviews);
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       const shownTerms = termsView(terms, false);
       const lines = [...(shownTerms.plan ?? []), ...webLines(input.profile, terms.priceVersion, web)];
@@ -1042,6 +1061,45 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         await audit.record(principal, { action: 'swarm.run.output', outcome: 'success', target: runId });
       }
       return ok({ state: answer.state, output: answer.output });
+    },
+
+    /**
+     * The person's side of a preview: one entry to it, more time for its open pages, or its end. The
+     * address holds a one-time entry, so it is answered to the console and recorded nowhere.
+     */
+    async runPreview(
+      principal: Principal | undefined,
+      runId: string,
+      assignmentId: string,
+      action: PreviewAction,
+    ): Promise<SwarmResult<PreviewAnswer>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer) return refused(principal, 'run.preview', viewer);
+      const stored = await store.run(viewer.filter, runId);
+      if (!stored) return notFound();
+      const run = content.served(stored, viewer.decides);
+      if (run.contentState === 'purging' || run.contentState === 'purged' || run.runtimePurge) {
+        return fail('content_deleted', 'This run was deleted');
+      }
+      const domain = deps.previewDomain;
+      if (!domain && action !== 'close') return fail('capability_denied', 'Previews are not available');
+      if (action !== 'close' && (run.ending || run.ownerPaused))
+        return fail('state_conflict', 'This preview is closed');
+      const command = action === 'open' ? { action, domain: domain as string } : { action };
+      const answer = await runtime.previews?.act(viewer.access, runId, assignmentId, command);
+      if (!answer || (!answer.ok && answer.error.code === 'capability_denied')) {
+        return fail('capability_denied', 'Previews are not available for this run');
+      }
+      if (!answer.ok) return failWith(answer.error);
+      if (action !== 'keep') {
+        await audit.record(principal, { action: `swarm.run.preview_${action}`, outcome: 'success', target: runId });
+      }
+      // So that the next read of the run already says what changed.
+      if (action === 'close') await reconcile(stored);
+      const { entry } = answer;
+      if (action !== 'open' || !entry || !domain) return ok({});
+      const fragment = new URLSearchParams({ app: entry.label, grant: entry.grant });
+      return ok({ url: `https://open.${domain}/#${fragment}`, expiresAt: entry.expiresAt });
     },
 
     async result(principal: Principal | undefined, runId: string): Promise<SwarmResult<ResultView>> {
@@ -1750,6 +1808,7 @@ function viewOf(run: StoredRun): RunView {
         unknownMicros,
         delivering,
         retryAt,
+        preview,
       }) => ({
         id,
         title: pieces.get(id)?.title ?? title,
@@ -1762,6 +1821,7 @@ function viewOf(run: StoredRun): RunView {
         ...(unknownMicros === undefined ? {} : { unknownMicros }),
         ...(delivering ? { delivering } : {}),
         ...(retryAt === undefined ? {} : { retryAt }),
+        ...(preview ? { preview } : {}),
         ...(pieces.has(id) ? { number: pieces.get(id)?.number } : {}),
       }),
     ),

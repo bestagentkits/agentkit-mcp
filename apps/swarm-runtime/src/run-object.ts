@@ -6,6 +6,7 @@ import {
   changedPaths,
   DEEPSEEK_PRICE_VERSION,
   type OutputCursor,
+  type PreviewCommand,
   type PurgeEvidence,
   type Result,
   type RunAccess,
@@ -23,11 +24,13 @@ import {
   WEB_PRICE_VERSION,
   WORKSPACE_PRICE_VERSION,
 } from '@agentkit-mcp/swarm';
+import type { PreviewAddress } from '@agentkit-mcp/swarm-preview/runtime';
 import type { SwarmAgent } from './agent-object.js';
 import { ContentStore, describeArtifact, sha256, TooLarge } from './artifacts.js';
 import { destroyWorkspace, type Env, fundWorkspace, readOutput } from './env.js';
 import { InputStore } from './inputs.js';
 import { resolveModel } from './models.js';
+import { type PreviewOwner, Previews } from './previews.js';
 import { PUBLISH_WAIT_MS, Publisher } from './publisher.js';
 import { type Findings, type Register, SourceRegister } from './web/sources.js';
 
@@ -62,6 +65,7 @@ export class SwarmRun extends DurableObject<Env> {
   private readonly inputs: InputStore;
   private readonly sources: SourceRegister;
   private readonly publisher: Publisher;
+  private readonly previews: Previews;
   /** How often something asked for the alarm at once. */
   private wakes = 0;
   /** When the output was read last. Only in memory, as reading must store nothing. */
@@ -92,6 +96,7 @@ export class SwarmRun extends DurableObject<Env> {
       () => this.env.GITHUB,
       () => this.publishWaitMs(),
     );
+    this.previews = new Previews(ctx.storage, env, this.coordinator);
   }
 
   private wake(): Promise<void> {
@@ -112,6 +117,8 @@ export class SwarmRun extends DurableObject<Env> {
     if (expiresAt !== undefined && expiresAt <= Date.now()) this.erase();
     const unusedUntil = this.endUnusedInputs();
     if (unusedUntil !== null) next = Math.min(next ?? unusedUntil, unusedUntil);
+    const stopAt = await this.previews.sweep();
+    if (stopAt !== null) next = Math.min(next ?? stopAt, stopAt);
     // Work that arrived since the pass began must not wait until `next`. Asking the storage for the alarm it
     // set would leave time for more to arrive, whose alarm would then be replaced by a later one.
     if (this.wakes !== wakes) next = Date.now();
@@ -213,6 +220,32 @@ export class SwarmRun extends DurableObject<Env> {
       : { ok: true, state: current.state, output };
   }
 
+  act(access: RunAccess, runId: string, assignmentId: string, command: PreviewCommand) {
+    return this.previews.act(access, runId, assignmentId, command);
+  }
+
+  previewStarting(owner: PreviewOwner) {
+    return this.previews.starting(owner);
+  }
+  previewReady(owner: PreviewOwner, server: { port: number; since: number }) {
+    return this.previews.ready(owner, server);
+  }
+  previewEnded(...args: Parameters<Previews['ended']>) {
+    this.previews.ended(...args);
+  }
+  previewExchange(preview: PreviewAddress, grant: string) {
+    return this.previews.exchange(preview, grant);
+  }
+  previewCheck(preview: PreviewAddress, session: string) {
+    return this.previews.check(preview, session);
+  }
+  previewReserve(preview: PreviewAddress, capability: string, bytes: number) {
+    return this.previews.reserve(preview, capability, bytes);
+  }
+  previewTarget(preview: PreviewAddress, capability: string) {
+    return this.previews.target(preview, capability);
+  }
+
   /**
    * Delete everything here at once. What agents hold elsewhere, their workspaces, snapshots and
    * conversations, is removed through the outbox. Until all of it is confirmed those parts count as
@@ -254,6 +287,7 @@ export class SwarmRun extends DurableObject<Env> {
     this.inputs.clear();
     this.sources.clear();
     this.publisher.clear();
+    this.previews.clear();
     kv.delete(EXPIRES_KEY);
     if (run) kv.put(RUN_KEY, { ...run, hadFiles, erased: true } satisfies RunFacts);
     return hadFiles;

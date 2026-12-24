@@ -4,9 +4,9 @@ The Cloudflare Worker that shows the owner of a Swarm run the app an agent is bu
 own. Why it is built this way is in
 [ADR 0069](../../docs/adr/0069-live-preview-isolation.md).
 
-> **Not deployed, and nothing uses it yet.** The runtime does not offer the binding it needs, no gateway
-> issues grants and no route exists. Everything here was proven with a fake runtime. See
-> [Not verified](#not-verified).
+> **Not deployed.** The runtime offers `PreviewGate` and the gateway issues entries, both tested locally. No
+> route exists. See [Not verified](#not-verified) and
+> [Previews on staging](../../docs/release-and-deploy.md#previews-on-staging).
 
 ## Addresses
 

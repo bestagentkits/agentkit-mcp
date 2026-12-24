@@ -65,8 +65,12 @@ interface DurableObjectState {
   abort(reason?: string): void;
 }
 
+/** Two ends of one WebSocket: index 0 is handed out, index 1 is used here. */
+declare const WebSocketPair: { new (): [unknown, unknown] & { 0: unknown; 1: unknown } };
+
 declare module 'cloudflare:workers' {
   export class DurableObject<Env> {
+    fetch?(request: Request): Response | Promise<Response>;
     protected ctx: DurableObjectState;
     protected env: Env;
     constructor(ctx: DurableObjectState, env: Env);

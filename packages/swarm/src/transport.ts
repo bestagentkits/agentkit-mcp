@@ -4,6 +4,8 @@ import {
   CONTRACT_LIMITS,
   IdSchema,
   OutputCursorSchema,
+  PreviewCommandSchema,
+  PreviewEntrySchema,
   PurgeEvidenceSchema,
   RunAccessSchema,
   RunCommandSchema,
@@ -68,6 +70,9 @@ const OPERATIONS = {
       cursor: OutputCursorSchema.nullable(),
     })
     .strict(),
+  preview: z
+    .object({ access: RunAccessSchema, runId: RunIdSchema, assignmentId: IdSchema, command: PreviewCommandSchema })
+    .strict(),
 };
 type Operation = keyof typeof OPERATIONS;
 
@@ -86,10 +91,13 @@ const RESPONSES = {
   purge: z.union([z.object({ ok: z.literal(true), evidence: PurgeEvidenceSchema }), failure]),
   output: z.union([RunOutputSchema.extend({ ok: z.literal(true) }), failure]),
   web: z.union([z.object({ ok: z.literal(true), search: z.string().min(1).max(64).nullable() }), failure]),
+  preview: z.union([z.object({ ok: z.literal(true), entry: PreviewEntrySchema.nullable() }), failure]),
 };
 
 const UNKNOWN_OPERATION = 'Unknown operation';
 const NO_FILES = refuse('capability_denied', 'This runtime does not move or purge files');
+/** Also the answer of a runtime whose run still works with the code of a release without previews. */
+export const NO_PREVIEWS = refuse('capability_denied', 'This runtime does not show previews');
 /** Also the answer of a runtime whose run still works with the code of a release that shows no output. */
 export const NO_LIVE_OUTPUT = refuse('capability_denied', 'This runtime does not show live output');
 
@@ -230,6 +238,10 @@ async function call(
       const { access, runId, assignmentId, cursor } = OPERATIONS.output.parse(json);
       return (await runtime(runId).live?.output(access, runId, assignmentId, cursor)) ?? NO_LIVE_OUTPUT;
     }
+    case 'preview': {
+      const { access, runId, assignmentId, command } = OPERATIONS.preview.parse(json);
+      return (await runtime(runId).previews?.act(access, runId, assignmentId, command)) ?? NO_PREVIEWS;
+    }
   }
 }
 
@@ -292,6 +304,10 @@ export function createRuntimeClient(options: {
     live: {
       output: (access, runId, assignmentId, cursor) =>
         send('output', { access, runId, assignmentId, cursor }, RESPONSES.output).then(knownOr(NO_LIVE_OUTPUT)),
+    },
+    previews: {
+      act: (access, runId, assignmentId, command) =>
+        send('preview', { access, runId, assignmentId, command }, RESPONSES.preview).then(knownOr(NO_PREVIEWS)),
     },
   };
 }

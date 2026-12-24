@@ -239,6 +239,11 @@ balance there.
    The sections open in one window take turns, so the more are open, the less often each one is updated. A
    run can be read only about six times a second, shared by all windows and devices; with more than three of
    them, updates may get slower and a section then says so.
+   Where previews are set up, a coding agent can also show you the app it builds. The run page then has
+   **Open preview**, which opens a new tab where you press **Open preview** once more to enter the app on a
+   separate address, and **Close preview**; the list marks
+   the run **Preview open**. The app is made by the agent and not reviewed, and it may send out what it shows:
+   do not enter passwords in it. It closes by itself when the agent finishes or waits. Only you can open it.
 5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
    **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
    keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under

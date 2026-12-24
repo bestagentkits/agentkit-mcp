@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./handler": "./src/handler.ts",
     "./label": "./src/label.ts",
     "./runtime": "./src/runtime.ts"
   },

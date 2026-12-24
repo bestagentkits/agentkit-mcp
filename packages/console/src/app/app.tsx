@@ -23,6 +23,7 @@ import { SubscriptionAccountPage } from './pages/subscription-account.js';
 import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscription-decision.js';
 import { SubscriptionsPage } from './pages/subscriptions.js';
 import { SwarmPage } from './pages/swarm.js';
+import { PreviewEntryPage } from './pages/swarm-preview.js';
 import { SwarmRunPage } from './pages/swarm-run.js';
 import { SwarmTriggersPage } from './pages/swarm-triggers.js';
 import { TelemetryPage } from './pages/telemetry.js';
@@ -58,7 +59,7 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
       {
         label: 'Swarm',
         path: '/swarm',
-        pages: ['swarm', 'swarm_run', 'swarm_github', 'swarm_triggers'],
+        pages: ['swarm', 'swarm_run', 'swarm_preview', 'swarm_github', 'swarm_triggers'],
         scope: MANAGE_SWARM,
         icon: 'swarm',
         module: 'swarm',
@@ -175,6 +176,7 @@ export const TITLES: Record<Route['page'], string> = {
   subscription_pairing: 'Device pairing',
   swarm: 'Swarm',
   swarm_run: 'Swarm run',
+  swarm_preview: 'Preview',
   swarm_github: 'Swarm',
   swarm_triggers: 'Work from GitHub',
   not_found: 'Not found',
@@ -282,7 +284,7 @@ function Shell({
   const swarmOff =
     capabilities !== undefined &&
     !capabilities.modules.some(({ id, enabled }) => id === 'swarm' && enabled) &&
-    ['swarm', 'swarm_run', 'swarm_github', 'swarm_triggers'].includes(route.page);
+    ['swarm', 'swarm_run', 'swarm_preview', 'swarm_github', 'swarm_triggers'].includes(route.page);
 
   const signOut = async () => {
     const answer = await client.signOut();
@@ -480,6 +482,14 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <SwarmTriggersPage />;
     case 'swarm_run':
       return <SwarmRunPage key={route.id} id={route.id} />;
+    case 'swarm_preview':
+      return (
+        <PreviewEntryPage
+          key={`${route.id} ${route.assignmentId}`}
+          runId={route.id}
+          assignmentId={route.assignmentId}
+        />
+      );
     default:
       return (
         <>

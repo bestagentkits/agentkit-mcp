@@ -65,6 +65,8 @@ export const CAPABILITIES = [
   'sandbox.packages',
   'repo.read',
   'repo.publish_draft',
+  /** Show a server of the agent's workspace to the person who started the run, at a private address. */
+  'sandbox.preview',
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
@@ -454,6 +456,57 @@ const CountSchema = z.object({ max: z.number().int().positive(), used: z.number(
 export const CountsSchema = z.object({ tokens: CountSchema.optional(), toolCalls: CountSchema.optional() }).strict();
 export type Counts = z.infer<typeof CountsSchema>;
 
+/** Why a preview closed, as far as a person needs to know it. */
+export const PREVIEW_CLOSE_REASONS = [
+  /** The agent or the person closed it. */
+  'stopped',
+  /** The finished work was about to be published. */
+  'publishing',
+  /** The work ended or waits, so nothing may serve it. */
+  'work_ended',
+  /** The server stopped answering or the workspace stopped. */
+  'server_ended',
+  /** The paid time or the time limit ran out. */
+  'time_ended',
+] as const;
+export type PreviewCloseCause = (typeof PREVIEW_CLOSE_REASONS)[number];
+
+/** The preview of an assignment. Never an address: only the gateway can ask for one. */
+export const PreviewViewSchema = z.discriminatedUnion('state', [
+  z.object({ state: z.literal('starting') }).strict(),
+  z.object({ state: z.literal('ready') }).strict(),
+  z.object({ state: z.literal('closed'), reason: z.enum(PREVIEW_CLOSE_REASONS) }).strict(),
+]);
+export type PreviewView = z.infer<typeof PreviewViewSchema>;
+
+/**
+ * What the person does with a preview. `open` asks for one entry to it at the gateway's preview domain,
+ * `keep` extends the sessions of the pages that are open, and `close` ends the preview.
+ */
+export const PreviewCommandSchema = z.discriminatedUnion('action', [
+  z
+    .object({
+      action: z.literal('open'),
+      domain: z
+        .string()
+        .max(253)
+        .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/),
+    })
+    .strict(),
+  z.object({ action: z.literal('keep') }).strict(),
+  z.object({ action: z.literal('close') }).strict(),
+]);
+export type PreviewCommand = z.infer<typeof PreviewCommandSchema>;
+
+/**
+ * One entry to a preview. The label names its address and the grant opens it once, within a minute. Both
+ * are secrets: hand them to the person's browser only, and never log or store them.
+ */
+export const PreviewEntrySchema = z
+  .object({ label: z.string().max(63), grant: z.string().min(32).max(128), expiresAt: time })
+  .strict();
+export type PreviewEntry = z.infer<typeof PreviewEntrySchema>;
+
 export const AssignmentViewSchema = z
   .object({
     id,
@@ -485,6 +538,8 @@ export const AssignmentViewSchema = z
     delivering: z.literal(true).optional(),
     /** When a waiting agent goes on. */
     retryAt: time.optional(),
+    /** Only once an assignment with `sandbox.preview` started one. */
+    preview: PreviewViewSchema.optional(),
     updatedAt: time,
   })
   .strict();
