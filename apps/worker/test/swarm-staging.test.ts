@@ -90,6 +90,8 @@ describe('the gateway deploy', () => {
     const off: Record<string, string> = { SWARM_ENABLED: 'false', SWARM_GITHUB_ENABLED: 'false' };
     for (const vars of [{}, off]) expect(swarmGuard({ vars })).toEqual({ problems: [], secrets: [] });
     expect(swarmGuard({ vars: both, services })).toEqual({ problems: [], secrets: ['SWARM_RUNTIME_KEY'] });
+    const mine = { ...both, SWARM_OWNER_ONLY: 'true' };
+    expect(swarmGuard({ vars: mine, services }).secrets).toEqual(['SWARM_RUNTIME_KEY', 'SWARM_OPENCODE_OWNER']);
     const unbound = (name: string) => `Swarm is on without the service binding ${name}`;
     expect(swarmGuard({ vars: on }).problems).toEqual([unbound('SWARM_RUNTIME')]);
     expect(swarmGuard({ vars: both }).problems).toEqual([unbound('SWARM_RUNTIME'), unbound('SWARM_GITHUB')]);
@@ -104,7 +106,7 @@ describe('the gateway deploy', () => {
   });
 
   it('is refused for a spelling that the gateway could read differently', () => {
-    for (const name of ['SWARM_ENABLED', 'SWARM_GITHUB_ENABLED']) {
+    for (const name of ['SWARM_ENABLED', 'SWARM_GITHUB_ENABLED', 'SWARM_OWNER_ONLY']) {
       for (const value of ['1', 'TRUE', ' true', 'yes', '']) {
         const { problems } = swarmGuard({ vars: { [name]: value } });
         expect(problems).toEqual([`${name} must be "true" or "false", or be left out`]);
