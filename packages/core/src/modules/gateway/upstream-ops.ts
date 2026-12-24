@@ -120,6 +120,13 @@ export interface RequestBudget {
  */
 export const CALL_MAX_REQUESTS = 4;
 export const CALL_MAX_REDIRECTS = 2;
+/**
+ * Stream resumes a call in the background may add (ADR 0064): over minutes, a proxy on the way cuts a
+ * silent stream more than once, and the SDK reconnects the call's and the standalone one. Without
+ * redirects that is 3 fetches each, 48 with the handshake and the call, still inside Workers Free's 50.
+ * Past that the platform refuses the next fetch, which ends the call like the budget does.
+ */
+export const BACKGROUND_CALL_MAX_RESUMES = 12;
 
 /**
  * Era bookkeeping for one call-sized operation under `budget`: pass `options` to the upstream client,
@@ -167,9 +174,12 @@ export function requestBudget(
      * arrived. A request refused after redirects only never reached a handler that answers it.
      */
     onAnswer?: (init: RequestInit | undefined) => void;
+    /** Resumes of a broken response stream allowed on top of `maxRequests`. */
+    maxResumes?: number;
   } = {},
 ): RequestBudget {
   let used = 0;
+  let resumes = 0;
   let allowance = maxRequests;
   const refusals = new WeakSet<Error>();
   return {
@@ -181,7 +191,9 @@ export function requestBudget(
     caused: (error) => upstreamFailureCausedBy(error, (cause) => cause instanceof Error && refusals.has(cause)),
     used: () => used,
     wrap: (inner) => async (input, init) => {
-      if (used >= allowance) {
+      const extra = resumes < (options.maxResumes ?? 0) && new Headers(init?.headers).has('last-event-id');
+      if (extra) resumes += 1;
+      else if (used - resumes >= allowance) {
         const refusal = new Error('upstream request budget exceeded');
         refusals.add(refusal);
         throw refusal;

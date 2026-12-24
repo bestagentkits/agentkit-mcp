@@ -170,8 +170,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
       `background: true`. The request waits up to 20 seconds; past that it answers
       `{status: "running", callId}`, and `mcp_get_call_result` with that `callId` gives the answer, for
       24 hours, or stops the call with `cancel: true`. A client that declares MCP Tasks gets a task
-      instead. Any other call ends with its request, within 30 seconds. An interrupted write is never
-      sent again: it ends as `outcome_unknown`. On by default; `GATEWAY_BACKGROUND_CALLS_ENABLED=false`
+      instead. An agent that lost its connection before it had the `callId` makes the same read again, or
+      the same write with its `idempotencyKey`, and is given the call that still runs. Any other call ends
+      with its request, within 30 seconds. An interrupted write is never sent again: it ends as
+      `outcome_unknown`. On by default; `GATEWAY_BACKGROUND_CALLS_ENABLED=false`
       turns it off.
     - Arguments are checked against the tool's catalogued input schema before any approval or
       upstream call. The dialect is JSON Schema 2020-12 when `$schema` is absent or names no

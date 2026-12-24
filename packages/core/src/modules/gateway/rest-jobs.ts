@@ -130,8 +130,10 @@ export function registerJobRoutes(api: Hono<ApiEnv>): void {
     // finishes the cancellation that runtime could no longer honour.
     const runner = gatewayJobRunner(c.var.gateway);
     const polled = await pollJob(runner, job, c.var.gateway.now(), JOB_START_GRACE_MS, () => {
-      if (isCallJob(job.kind)) resumeCall(c.var.gateway, job.id);
-      else startJob(runner, job, keepAlive(c), undefined);
+      // Looking at a call never sends it: one that never started is left to the client that made it.
+      if (isCallJob(job.kind)) {
+        if (job.attempts > 0) resumeCall(c.var.gateway, job.id);
+      } else startJob(runner, job, keepAlive(c), undefined);
     });
     return c.json({ job: jobView(polled, true) });
   });

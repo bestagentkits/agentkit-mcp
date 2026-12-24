@@ -24,6 +24,8 @@ const ACTIVE = "('working', 'input_required')";
  */
 export const TOOL_CALL_JOB = 'tool_call';
 export const APPROVED_CALL_JOB = 'approved_call';
+/** A call not started, or not resumed, by then is not sent any more: its caller has moved on. */
+export const CALL_START_WINDOW_MS = 15 * 60_000;
 const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}')`;
 
 /** Whether the job is a tool call running in the background. */
@@ -175,6 +177,8 @@ export interface NewJob {
   kind: string;
   target: string | null;
   params: Record<string, unknown>;
+  /** The id of the new job, for a caller that must be able to name it even when the creation fails. */
+  id?: string;
   /** Makes creation idempotent per principal: the same key returns the first job. */
   idempotencyKey?: string | undefined;
   origin: JobOrigin;
@@ -183,7 +187,8 @@ export interface NewJob {
   statusMessage?: string;
   /**
    * Most unexpired `working` or `input_required` jobs the owner may hold, background tool calls and
-   * every other kind counted apart; creation past it is refused.
+   * every other kind counted apart; creation past it is refused. A call whose runtime died does not
+   * count: nothing of it runs any more.
    */
   maxActivePerOwner: number;
   /**
@@ -238,9 +243,9 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
       .first<JobRow>();
     if (active) return { ok: true, job: toJob(active), created: false };
   }
-  const id = newJobId();
+  const calls = isCallJob(input.kind);
   const values: SqlValue[] = [
-    id,
+    input.id ?? newJobId(),
     principal.owner,
     principal.clientId,
     principal.grantId,
@@ -258,23 +263,26 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
     now + input.ttlMs,
     principal.owner,
     now,
-    isCallJob(input.kind) ? 1 : 0,
+    calls ? 1 : 0,
+    calls ? 0 : 1,
+    now,
+    now - CALL_START_WINDOW_MS,
     input.maxActivePerOwner,
   ];
-  const inserted = await db
+  const row = await db
     .prepare(
       `INSERT INTO jobs (id, owner, client_id, grant_id, required_scope, kind, target, params, request_digest,
          idempotency_key, origin, status, status_message, poll_interval_ms, created_at, updated_at, expires_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?
        WHERE (SELECT COUNT(*) FROM jobs WHERE owner = ? AND status IN ${ACTIVE} AND expires_at > ?
-         AND (kind IN ${CALL_KINDS}) = ?) < ?
-       ON CONFLICT DO NOTHING`,
+         AND (kind IN ${CALL_KINDS}) = ?
+         AND (? OR lease_until > ? OR (attempts = 0 AND created_at > ?))) < ?
+       ON CONFLICT DO NOTHING
+       RETURNING *`,
     )
     .bind(...values)
-    .run();
-  if (inserted.meta.changes === 0) return (await existing()) ?? { ok: false, reason: 'quota_exceeded' };
-  const row = await db.prepare('SELECT * FROM jobs WHERE id = ?').bind(id).first<JobRow>();
-  if (!row) throw new Error('job vanished after insert');
+    .first<JobRow>();
+  if (!row) return (await existing()) ?? { ok: false, reason: 'quota_exceeded' };
   return { ok: true, job: toJob(row), created: true };
 }
 
@@ -338,6 +346,34 @@ export async function listOwnedJobs(
     jobs: results.slice(0, page.limit).map(toJob),
     nextOffset: more ? page.offset + page.limit : null,
   };
+}
+
+/**
+ * Take back a job no runner ever claimed; false when one did, or the job already ended. Unlike
+ * {@link requestCancel} it leaves an attempt that did start alone.
+ */
+export async function withdrawJob(db: SqlDatabase, id: string, now: number): Promise<boolean> {
+  const { meta } = await db
+    .prepare(
+      `UPDATE jobs SET status = 'cancelled', status_message = 'Cancelled before it started',
+         cancel_requested_at = ?, updated_at = ?
+       WHERE id = ? AND attempts = 0 AND status = 'working'`,
+    )
+    .bind(now, now, id)
+    .run();
+  return meta.changes > 0;
+}
+
+/** Background calls whose runtime stopped while they ran, for a runtime that has to look for them. */
+export async function abandonedCalls(db: SqlDatabase, now: number, limit: number): Promise<string[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT id FROM jobs WHERE status = 'working' AND kind IN ${CALL_KINDS} AND attempts > 0
+         AND lease_until <= ? AND expires_at > ? ORDER BY lease_until LIMIT ?`,
+    )
+    .bind(now, now, limit)
+    .all<{ id: string }>();
+  return results.map((row) => row.id);
 }
 
 /** The `SET` of a cancellation request made at `?1`: see {@link requestCancel}. */

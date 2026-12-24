@@ -1,9 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
-import { createGatewayModule, type GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import { keyDigest } from '../../src/modules/gateway/call-keys.js';
+import {
+  createGatewayModule,
+  type GatewayModuleOptions,
+  UNBOUNDED_RUN_BUDGET,
+} from '../../src/modules/gateway/index.js';
 import { BACKGROUND_CALL_TIMEOUT_MS, MAX_BACKGROUND_CALLS } from '../../src/modules/gateway/limits.js';
+import type { ModuleServices } from '../../src/modules/module.js';
+import { argsDigest } from '../../src/policy/approvals.js';
+import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
 import { modern } from '../tasks/modern-request.js';
+import { UPSTREAM_URL } from '../upstream/fake-upstream.js';
 import {
   auditRows,
   countingDatabase,
@@ -12,6 +21,7 @@ import {
   defaultTools,
   FREE_D1_QUERIES_PER_INVOCATION,
   KEYRING,
+  onlyAgentSends,
   type Payload,
   payload,
   stubResolver,
@@ -28,6 +38,43 @@ interface Gate {
   open: () => void;
 }
 
+/** A database whose next statement matching `next.sql` runs, and then loses its answer. */
+function losingDatabase() {
+  const next: { sql: RegExp | null } = { sql: null };
+  const wrap = (db: SqlDatabase): SqlDatabase => {
+    type Wrapped = SqlStatement & { inner: SqlStatement };
+    const lose = <T>(sql: string, value: T): T => {
+      if (!next.sql?.test(sql)) return value;
+      next.sql = null;
+      throw new Error('D1 connection lost');
+    };
+    const statement = (sql: string, inner: SqlStatement): Wrapped => ({
+      inner,
+      bind: (...values) => statement(sql, inner.bind(...values)),
+      first: async <T>() => lose(sql, await inner.first<T>()),
+      all: async <T>() => lose(sql, await inner.all<T>()),
+      run: async () => lose(sql, await inner.run()),
+    });
+    return {
+      prepare: (sql) => statement(sql, db.prepare(sql)),
+      batch: (statements) => db.batch((statements as Wrapped[]).map(({ inner }) => inner)),
+    };
+  };
+  return { next, wrap };
+}
+
+/** A place that hears of every call and runs none. */
+function idlePlace(starts: string[] = []): NonNullable<Exclude<GatewayModuleOptions['callBackground'], 'in-process'>> {
+  return {
+    start: async (jobId) => void starts.push(jobId),
+    watch: async (_id, { waitMs, seen }) => {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      return { ended: false, seen };
+    },
+    cancel: async () => undefined,
+  };
+}
+
 /** A gateway that keeps long calls going in its process; `gate.wait` holds the upstream's answers. */
 async function setup(
   env: Record<string, string> = {},
@@ -39,10 +86,12 @@ async function setup(
   const sent: Request[] = [];
   const gate: Gate = { wait: null, open: () => undefined };
   const work: Promise<unknown>[] = [];
-  const intercept = async (request: Request): Promise<undefined> => {
-    if (request.method !== 'POST' || !(await request.clone().text()).includes('"method":"tools/call"')) return;
-    sent.push(request);
-    await gate.wait;
+  const intercept = async (request: Request): Promise<Response | undefined> => {
+    if (request.method === 'POST' && (await request.clone().text()).includes('"method":"tools/call"')) {
+      sent.push(request);
+      await gate.wait;
+    }
+    return extra.intercept?.(request);
   };
   const h = await createGatewayHarness(
     { UPSTREAM_REQUIRE_TOOL_APPROVAL: 'false', ...env },
@@ -89,25 +138,39 @@ async function setup(
   const answeredBefore = () => h.db.prepare('UPDATE catalog_tools SET last_used_at = ?').bind(clock.at).run();
   /** One attempt of the job, as the runtime that was handed it runs it. */
   const runJob = (jobId: string) =>
-    createGatewayModule({ fetch: outbound, resolver: stubResolver, now: () => clock.at }).runJob(
+    createGatewayModule({ fetch: outbound, resolver: stubResolver, now: () => clock.at }).runJob(services(), jobId);
+  /** The first scheduled run of a process that started after another one died. */
+  const restart = async () => {
+    const taken: Promise<unknown>[] = [];
+    const background = (promise: Promise<unknown>) => void taken.push(promise);
+    const now = () => clock.at;
+    const fresh = createGatewayModule({
+      fetch: outbound,
+      resolver: stubResolver,
+      now,
+      callBackground: 'in-process',
+      background,
+    });
+    const run = await fresh.runScheduled(services(), { runBudget: UNBOUNDED_RUN_BUDGET });
+    expect(run.failed).toEqual([]);
+    await Promise.all(taken);
+  };
+  const services = (): ModuleServices => ({
+    config: parseConfig(
       {
-        config: parseConfig(
-          {
-            MCP_RESOURCE_URL: 'https://gw.test/mcp',
-            OAUTH_ISSUER: 'https://as.test',
-            AUTH_MODE: 'required',
-            MODULES: 'gateway',
-            DATA_ENCRYPTION_KEYS: KEYRING,
-            UPSTREAM_REQUIRE_TOOL_APPROVAL: 'false',
-          },
-          { version: '0.0.0-test' },
-        ),
-        db: h.db,
-        audit: sqlAuditSink(h.db),
-        authenticate: async () => new Response(null, { status: 401 }),
+        MCP_RESOURCE_URL: 'https://gw.test/mcp',
+        OAUTH_ISSUER: 'https://as.test',
+        AUTH_MODE: 'required',
+        MODULES: 'gateway',
+        DATA_ENCRYPTION_KEYS: KEYRING,
+        UPSTREAM_REQUIRE_TOOL_APPROVAL: 'false',
       },
-      jobId,
-    );
+      { version: '0.0.0-test' },
+    ),
+    db: h.db,
+    audit: sqlAuditSink(h.db),
+    authenticate: async () => new Response(null, { status: 401 }),
+  });
   const hold = () => {
     gate.wait = new Promise<void>((resolve) => (gate.open = resolve));
   };
@@ -131,6 +194,7 @@ async function setup(
     hold,
     release,
     runJob,
+    restart,
     work,
   };
 }
@@ -326,22 +390,10 @@ describe('coming back for a call', () => {
 
 describe('a call whose runtime stopped', () => {
   /** A call claimed by a runtime that died: its lease ran out and nothing settled it. */
-  async function interrupted(tool: string) {
+  async function interrupted(tool: string, more: Record<string, unknown> = {}) {
     const starts: string[] = [];
-    const h = await setup(
-      {},
-      {
-        callBackground: {
-          start: async (jobId) => void starts.push(jobId),
-          watch: async (_id, { waitMs, seen }) => {
-            await new Promise((resolve) => setTimeout(resolve, waitMs));
-            return { ended: false, seen };
-          },
-          cancel: async () => undefined,
-        },
-      },
-    );
-    const { callId } = await h.call(tool);
+    const h = await setup({}, { callBackground: idlePlace(starts), sleep: async () => undefined });
+    const { callId } = await h.call(tool, more);
     expect(starts).toEqual([callId]);
     await h.db
       .prepare("UPDATE jobs SET attempts = 1, lease_id = 'gone', lease_until = ? WHERE id = ?")
@@ -372,12 +424,194 @@ describe('a call whose runtime stopped', () => {
     expect(h.sent).toHaveLength(1);
   });
 
+  it('settles a write nobody asks about when the process starts again, and frees its place', async () => {
+    const h = await interrupted('hop_meta');
+    h.clock.at += MINUTE;
+    await h.restart();
+    expect(h.sent).toHaveLength(0);
+    expect(await auditRows(h, 'gateway.tool.invoke')).toMatchObject([
+      { outcome: 'error', detail: { outcomeUnknown: true } },
+    ]);
+    expect(payload(await h.resultRaw(h.callId)).error.code).toBe('outcome_unknown');
+  });
+
+  it('tells a repeat under the key of an interrupted write that nobody knows', async () => {
+    const h = await interrupted('hop_meta', { idempotencyKey: 'order-1' });
+    // What the attempt did before its runtime stopped.
+    await h.db
+      .prepare(
+        `INSERT INTO call_keys (owner, client_id, key_digest, connection_id, tool_name, args_digest, destination, state,
+           sent_at, expires_at) VALUES ('user-1', 'agent', ?, ?, 'hop_meta', ?, ?, 'sent', ?, ?)`,
+      )
+      .bind(
+        await keyDigest('order-1'),
+        h.connectionId,
+        await argsDigest({ text: 'go' }),
+        UPSTREAM_URL,
+        h.clock.at,
+        h.clock.at + DAY,
+      )
+      .run();
+    h.clock.at += MINUTE;
+    await h.runJob(h.callId);
+    const { error } = await h.call('hop_meta', { idempotencyKey: 'order-1' });
+    expect(error).toMatchObject({ outcome: 'unknown' });
+    expect(h.sent).toHaveLength(0);
+  });
+
+  it('does not count the calls of a dead runtime against the owner', async () => {
+    const h = await interrupted('echo', { background: true });
+    await h.db
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${MAX_BACKGROUND_CALLS})
+         INSERT INTO jobs (id, owner, client_id, required_scope, kind, target, params, request_digest, origin, status,
+           attempts, lease_id, lease_until, poll_interval_ms, created_at, updated_at, expires_at)
+         SELECT 'dead-' || i, owner, client_id, required_scope, kind, target, '{}', request_digest, origin, 'working',
+           1, 'other', lease_until, poll_interval_ms, created_at, updated_at, expires_at FROM jobs, n`,
+      )
+      .run();
+    h.clock.at += MINUTE;
+    const before = (await jobs(h)) ?? 0;
+    expect(await h.call('hop_meta', { background: true })).toMatchObject({ status: 'running' });
+    expect(await jobs(h)).toBe(before + 1);
+  });
+
   it('does not send a call nobody started in time', async () => {
     const h = await interrupted('echo');
     h.clock.at += 16 * MINUTE;
     await h.runJob(h.callId);
     expect(payload(await h.resultRaw(h.callId)).error).toMatchObject({ code: 'unavailable', retryable: true });
     expect(h.sent).toHaveLength(0);
+  });
+});
+
+describe('a call at the moment it is handed over', () => {
+  it('is sent once when the answer to storing it is lost, whoever looks at it later', async () => {
+    const lossy = losingDatabase();
+    const h = await setup({}, {}, { wrapDb: lossy.wrap });
+    lossy.next.sql = /INSERT INTO jobs/;
+    expect(text(await h.callRaw())).toBe('meta');
+    expect(lossy.next.sql).toBeNull();
+    expect(h.sent).toHaveLength(1);
+    const { id } = (await h.db.prepare('SELECT id FROM jobs').first<{ id: string }>()) ?? { id: '' };
+    h.clock.at += MINUTE;
+    expect((await h.api('GET', `/jobs/${id}`, h.manager)).json.job).toMatchObject({ status: 'cancelled' });
+    await Promise.all(h.work);
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('is not started by its owner looking at it', async () => {
+    const starts: string[] = [];
+    const h = await setup({}, { callBackground: idlePlace(starts) });
+    const { callId } = await h.call();
+    h.clock.at += MINUTE;
+    expect((await h.api('GET', `/jobs/${callId}`, h.manager)).status).toBe(200);
+    expect(starts).toEqual([callId]);
+  });
+
+  it('keeps its handle when the database fails while the agent waits', async () => {
+    const lossy = losingDatabase();
+    const h = await setup({}, {}, { wrapDb: lossy.wrap });
+    h.hold();
+    lossy.next.sql = /^\s*SELECT \* FROM jobs WHERE id = \?/;
+    const running = await h.call();
+    expect(lossy.next.sql).toBeNull();
+    expect(running).toMatchObject({ status: 'running', tool: 'hop_meta' });
+    await h.release();
+    expect(text(await h.resultRaw(running.callId))).toBe('meta');
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('goes on when it started although the place did not say so', async () => {
+    const runs: Promise<void>[] = [];
+    let run: (jobId: string) => Promise<void> = async () => undefined;
+    const h = await setup(
+      {},
+      {
+        callBackground: {
+          ...idlePlace(),
+          start: async (jobId) => {
+            runs.push(run(jobId));
+            await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+            throw new Error('the answer of the object was lost');
+          },
+        },
+      },
+    );
+    run = h.runJob;
+    h.hold();
+    const running = await h.call();
+    expect(running).toMatchObject({ status: 'running' });
+    await h.release();
+    await Promise.all(runs);
+    expect(text(await h.resultRaw(running.callId))).toBe('meta');
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('is found again by an agent that left before it had the callId: a read as it is, a write by its key', async () => {
+    const h = await setup();
+    h.hold();
+    const read = await h.call('echo');
+    expect(await h.call('echo')).toMatchObject({ status: 'running', callId: read.callId });
+    // The same write twice may be meant, so without a key it is another call.
+    const write = await h.call();
+    expect((await h.call()).callId).not.toBe(write.callId);
+    await h.release();
+    expect(h.sent).toHaveLength(3);
+  });
+
+  it('is cancelled at once when it never started', async () => {
+    const h = await setup({}, { callBackground: idlePlace(), callBackgroundWaitMs: 2_000 });
+    const { callId } = await h.call('hop_meta', { background: true });
+    const before = Date.now();
+    const { error } = payload(await h.resultRaw(callId, { cancel: true }));
+    expect(error).toMatchObject({ code: 'cancelled', message: 'The call was cancelled' });
+    expect(Date.now() - before).toBeLessThan(1_000);
+  });
+});
+
+describe('the upstream of a long call', () => {
+  it('may break the stream again and again, and is asked for the rest', async () => {
+    const SSE = { status: 200, headers: { 'content-type': 'text/event-stream' } };
+    let requestId: unknown;
+    let resumes = 0;
+    const h = await setup(
+      {},
+      { callBackgroundWaitMs: 5_000 },
+      {
+        intercept: async (request) => {
+          if (request.method === 'POST') {
+            const body = await request.clone().text();
+            if (!body.includes('"method":"tools/call"')) return undefined;
+            requestId = (JSON.parse(body) as { id: unknown }).id;
+            return new Response('id: call-0\nretry: 1\ndata: \n\n', SSE);
+          }
+          if (!request.headers.get('last-event-id')?.startsWith('call-')) return undefined;
+          resumes += 1;
+          if (resumes < 8) return new Response(`id: call-${resumes}\nretry: 1\ndata: \n\n`, SSE);
+          const answer = { jsonrpc: '2.0', id: requestId, result: { content: [{ type: 'text', text: 'at last' }] } };
+          return new Response(`id: call-end\ndata: ${JSON.stringify(answer)}\n\n`, SSE);
+        },
+      },
+    );
+    expect(text(await h.callRaw())).toBe('at last');
+    expect(resumes).toBe(8);
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('may answer more than is kept, for as long as the agent waits', async () => {
+    const h = await setup({}, { callBackgroundWaitMs: 4_000 });
+    h.tools.current = [
+      ...h.tools.current,
+      { name: 'big', description: 'Large', inputSchema: OBJECT, annotations: { readOnlyHint: true } },
+    ];
+    await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    const large = { arguments: { bytes: 1_200_000 } };
+    expect(text(await h.callRaw('big', large))).toHaveLength(1_200_000);
+    expect(await jobs(h)).toBe(1);
+    // Collected later, it says that the call ran.
+    const { id } = (await h.db.prepare('SELECT id FROM jobs').first<{ id: string }>()) ?? { id: '' };
+    expect(payload(await h.resultRaw(id)).error.code).toBe('result_too_large');
   });
 });
 
@@ -491,5 +725,13 @@ describe('an approved call', () => {
     expect(await countRows(h, "SELECT COUNT(*) AS n FROM jobs WHERE kind = 'approved_call'")).toBe(1);
     expect(text(await h.callRaw('hop_meta', { approvalId: held.approvalId }))).toBe('meta');
     expect(h.sent).toHaveLength(1);
+  });
+
+  it('needs no job when only the agent can send it', async () => {
+    const h = await setup({}, {}, {}, true);
+    const held = await h.call();
+    await onlyAgentSends(h);
+    await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM jobs')).toBe(0);
   });
 });

@@ -29,7 +29,7 @@ export const JOB_LEASE_MS = 120_000;
 export const JOB_START_GRACE_MS = 30_000;
 
 /** How often a long attempt renews its lease: two renewals may fail before another runner takes over. */
-export const JOB_HEARTBEAT_MS = 40_000;
+export const JOB_HEARTBEAT_MS = 50_000;
 
 /** How far an attempt got, as its upstream tells it. */
 export interface JobProgress {
@@ -51,6 +51,11 @@ export interface JobAttemptContext {
    * the upstream's text, and is passed on to a waiting caller without being stored.
    */
   report(progress: JobProgress): void;
+  /**
+   * Leave something for whoever waits for the attempt when it ends, in memory only: what is too large
+   * to store. Lost when nobody asks within {@link HANDED_OVER_MS}.
+   */
+  handOver(value: unknown): void;
 }
 
 /**
@@ -155,6 +160,8 @@ export interface AttemptNews {
   progress?: JobProgress;
   /** Counts the reports of the attempt, so the next watch asks only for a later one. */
   seen: number;
+  /** What the attempt left for its watchers when it ended (`JobAttemptContext.handOver`). */
+  handedOver?: unknown;
 }
 
 /** The latest report of each attempt in this runtime. */
@@ -170,11 +177,23 @@ function wake(jobId: string): void {
   for (const watcher of watchers.get(jobId) ?? []) watcher();
 }
 
+/** Long enough for a watcher that was just between two watches. */
+const HANDED_OVER_MS = 10_000;
+const handedOver = new Map<string, unknown>();
+
 function noteEnded(jobId: string): void {
   reports.delete(jobId);
   ended.add(jobId);
   if (ended.size > MAX_ENDED) ended.delete(ended.values().next().value as string);
+  const awaited = watchers.has(jobId);
   wake(jobId);
+  if (!handedOver.has(jobId)) return;
+  if (awaited) {
+    handedOver.delete(jobId);
+    return;
+  }
+  // Not a reason for a Node process to stay up.
+  (setTimeout(() => handedOver.delete(jobId), HANDED_OVER_MS) as { unref?: () => void }).unref?.();
 }
 
 /**
@@ -183,7 +202,10 @@ function noteEnded(jobId: string): void {
  */
 export function watchAttempt(jobId: string, options: { waitMs: number; seen: number }): Promise<AttemptNews> {
   const news = (): AttemptNews | undefined => {
-    if (ended.has(jobId)) return { ended: true, seen: options.seen };
+    if (ended.has(jobId)) {
+      const left = handedOver.get(jobId);
+      return { ended: true, seen: options.seen, ...(left === undefined ? {} : { handedOver: left }) };
+    }
     const report = reports.get(jobId);
     return report && report.seen > options.seen ? { ended: false, ...report } : undefined;
   };
@@ -294,6 +316,9 @@ export function createJobRunner(options: {
       report(progress) {
         reports.set(job.id, { progress, seen: (reports.get(job.id)?.seen ?? 0) + 1 });
         wake(job.id);
+      },
+      handOver(value) {
+        handedOver.set(job.id, value);
       },
     };
     const heartbeat = kind.long

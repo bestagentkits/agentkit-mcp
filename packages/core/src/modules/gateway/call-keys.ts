@@ -228,6 +228,19 @@ export async function claimKey(db: SqlDatabase, call: KeyedCall, now: number): P
   return batchChanges(results.at(-1)) > 0;
 }
 
+/** Nobody will ever know how the call sent under this key ended: its runtime stopped. */
+export async function loseKey(
+  db: SqlDatabase,
+  { owner, clientId, idempotencyKey }: { owner: string; clientId: string; idempotencyKey: string },
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE call_keys SET state = 'unknown' WHERE owner = ? AND client_id = ? AND key_digest = ? AND state = 'sent'`,
+    )
+    .bind(owner, clientId, await keyDigest(idempotencyKey))
+    .run();
+}
+
 /** How a keyed call ended: its answer to keep, nothing that needs keeping, or nobody knows. */
 export type Ending = { kept: CallToolResult; upstream: boolean } | 'not_applied' | 'unknown';
 

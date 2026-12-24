@@ -283,6 +283,8 @@ export interface GatewayContext {
   functionRuntime?: FunctionRuntime;
   /** Where long tool calls run; absent when this instance ends every call with its request. */
   callBackground?: CallBackground;
+  /** Keeps work going past the request it began in (see {@link GatewayModuleOptions.background}). */
+  background?: (work: Promise<unknown>) => void;
   /** Longest a request waits for one (see {@link GatewayModuleOptions.callBackgroundWaitMs}). */
   callBackgroundWaitMs?: number;
   /** Ends at once what other modules still run for an owner who stopped every agent. */
@@ -527,6 +529,7 @@ async function build(
   };
   const place = config.backgroundCallsEnabled ? callBackground(context) : undefined;
   if (place) context.callBackground = place;
+  if (options.background) context.background = options.background;
   if (options.callBackgroundWaitMs !== undefined) context.callBackgroundWaitMs = options.callBackgroundWaitMs;
   if (config.subscriptionsEnabled) {
     // The device refresh of #76 by default; a host may supply its own port.

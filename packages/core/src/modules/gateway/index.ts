@@ -33,7 +33,7 @@ import { registerApiVaultManageTools } from './api-vault-manage-tools.js';
 import { registerApiVaultObservabilityTools } from './api-vault-observability-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
-import { inProcessBackground, mayDetach, registerCallResultTool } from './background-calls.js';
+import { inProcessBackground, mayDetach, registerCallResultTool, resumeAbandonedCalls } from './background-calls.js';
 import {
   gatewayJobRunner,
   gatewayTaskAccess,
@@ -1232,6 +1232,14 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           { deliveryLimit: eventDeliveryLimit, purge: eventPurge },
           options.kitLeaseFetch ?? ((input, init) => globalThis.fetch(input, init)),
         );
+        if (options.callBackground === 'in-process' && services.config.backgroundCallsEnabled) {
+          try {
+            await resumeAbandonedCalls(await load(services));
+          } catch (error) {
+            logFailure('gateway.scheduled', 'calls_not_resumed', error);
+            result.failed.push('jobs');
+          }
+        }
       }
       result.budgetRemaining = budget.remaining();
       return result;

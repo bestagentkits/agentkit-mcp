@@ -100,6 +100,10 @@ export async function openHeldCall(
   }
 }
 
+/** Whether an answer is over what is kept. */
+export const isTooLargeToKeep = (result: CallToolResult): boolean =>
+  new TextEncoder().encode(JSON.stringify(result)).byteLength > MAX_KEPT_RESULT_BYTES;
+
 /** The answer sealed for the agent; one too large to keep is replaced by a note that the call ran. */
 export async function sealKeptResult(
   ctx: GatewayContext,
@@ -109,7 +113,7 @@ export async function sealKeptResult(
   upstream: boolean,
 ): Promise<string> {
   let kept: KeptResult = { v: 1, approvalId, upstream, result };
-  if (new TextEncoder().encode(JSON.stringify(result)).byteLength > MAX_KEPT_RESULT_BYTES) {
+  if (isTooLargeToKeep(result)) {
     kept = {
       v: 1,
       approvalId,

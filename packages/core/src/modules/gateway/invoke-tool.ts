@@ -97,6 +97,7 @@ import {
   sharingOn,
 } from './sharing-access.js';
 import {
+  BACKGROUND_CALL_MAX_RESUMES,
   CALL_BUDGET_EXCEEDED,
   CALL_MAX_REDIRECTS,
   CALL_MAX_REQUESTS,
@@ -889,6 +890,7 @@ async function governedInvoke(
       ? decision.effect === 'allow'
       : (await ctx.approvals.get(approvalOwner, approvalId))?.status === 'approved')
   ) {
+    const read = tool.risk === 'read' && approvalId === undefined;
     const answer = await callInBackground(
       ctx,
       principal,
@@ -896,8 +898,10 @@ async function governedInvoke(
       request,
       {
         connectionId: connection.id,
-        read: tool.risk === 'read' && approvalId === undefined,
-        ...(keyed ? { key: backgroundKey } : {}),
+        read,
+        // An agent that lost its connection before it had the callId finds its call by making it again:
+        // under its key, or for a read as it is. The same write twice may be meant.
+        ...(keyed || read ? { key: backgroundKey } : {}),
         invocationId,
         alias: via.alias,
       },
@@ -1271,6 +1275,7 @@ async function governedInvoke(
   const budget = requestBudget(CALL_MAX_REQUESTS, {
     maxRedirects: CALL_MAX_REDIRECTS,
     reseal: true,
+    ...(via.detached ? { maxResumes: BACKGROUND_CALL_MAX_RESUMES } : {}),
     onAnswer: (init) => {
       if (isToolCallRequest(init?.body)) callAnswered = true;
     },

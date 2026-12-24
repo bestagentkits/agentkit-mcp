@@ -37,14 +37,21 @@ the request at once.
    in the process.
 5. **A write is never sent twice.** An interrupted write ends as `outcome_unknown`, for the agent and in the
    audit log. An interrupted read is made once more. A call that could not start within 15 minutes is not
-   sent. A repeat under the same `idempotencyKey` is given the call that still runs.
-6. **Stopping.** `mcp_get_call_result` with `cancel` aborts the request to the upstream. Closing the
+   sent. When storing or starting a call fails, the gateway runs it in the request only once it is sure
+   that the stored call cannot start any more. On Workers the object's alarm settles an interrupted call; on
+   Node the process does, when it starts and in every scheduled run.
+6. **Coming back.** An agent that left before it had the `callId` makes its call again: under the same
+   `idempotencyKey`, or as the same read, it is given the call that still runs. The same write without a key
+   is a second call, because it may be meant. An upstream that ends its event stream early is asked for the
+   rest, up to 12 times for a call in the background.
+7. **Stopping.** `mcp_get_call_result` with `cancel` aborts the request to the upstream. Closing the
    agent's own request no longer does. The owner's stop ([ADR 0061](0061-stop-every-agent.md)) ends
    background calls with everything else.
-7. **Bounds.** 20 calls of an owner run in the background at once, counted apart from other jobs; one more
-   runs in its request as before, and so does a call that cannot be stored or started. An answer over 1 MB
-   is not kept, and the agent is told that the call ran.
-8. **On, with a kill switch.** `GATEWAY_BACKGROUND_CALLS_ENABLED=false` returns to the old behaviour, and so
+8. **Bounds.** 20 calls of an owner run in the background at once, counted apart from other jobs and
+   without those whose runtime stopped; one more runs in its request as before, and so does a call that
+   cannot be stored or started. An answer over 1 MB reaches the agent that still waits
+   for it; it is not kept, and an agent that comes back later is told that the call ran.
+9. **On, with a kill switch.** `GATEWAY_BACKGROUND_CALLS_ENABLED=false` returns to the old behaviour, and so
    does a Worker without the `BACKGROUND_CALLS` binding.
 
 ## Rejected alternatives
@@ -61,6 +68,8 @@ the request at once.
 ## Limits
 
 - A call that needs more than 12 minutes ends with an unknown outcome.
+- A tool that was always quick runs in the request, so its first slow call still ends after 30 seconds. Its
+  next calls go to the background; `background: true` avoids that first loss.
 - On Node a restart interrupts the calls in progress; the shutdown waits a few seconds only.
 - A deploy's wait is best effort. A call it cuts off is treated like any interrupted one.
 - An upstream's progress messages are relayed while the agent waits but not stored; a later look shows the
