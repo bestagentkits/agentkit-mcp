@@ -30,6 +30,12 @@ import {
  * counted and logged at most once a minute, and never reaches the request.
  */
 
+/**
+ * Set on the root span of a request that a page repeats about every second while somebody looks. Only
+ * its failures are stored, or its successes and refusals would push out every other trace of the owner.
+ */
+export const POLLED_ATTRIBUTE = 'gateway.request.polled';
+
 /** Request outcomes stored as failures. */
 export const ERROR_OUTCOMES: ReadonlySet<string> = new Set(['error', 'outcome_unknown', 'tool_error', 'jsonrpc_error']);
 /** Request outcomes stored as refusals: a decision, not a failure. */
@@ -208,6 +214,11 @@ export function createTraceStore(options: TraceStoreOptions): TraceStore {
     const root = trace.spans[0];
     // A listen stream is long-lived and spends a fixed per-invocation query budget; it is not stored.
     if (!root || !HEX32.test(root.traceId) || root.attributes['mcp.method.name'] === 'subscriptions/listen') {
+      stats.skipped += 1;
+      return;
+    }
+    const polled = root.attributes[POLLED_ATTRIBUTE] === true;
+    if (polled && priorityReason(trace, slowMs) !== 'error') {
       stats.skipped += 1;
       return;
     }

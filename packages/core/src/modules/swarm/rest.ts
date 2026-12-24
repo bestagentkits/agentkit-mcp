@@ -8,8 +8,10 @@ import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
+import { POLLED_ATTRIBUTE } from '../../observability/trace-store.js';
 import { fail, notFound, type SwarmResult, statusOf } from '../../swarm/failure.js';
 import { inputsFor } from '../../swarm/terms.js';
+import { traceOf } from '../../telemetry/tracer.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import { auditRateLimited, type RateLimitBucket, rateLimitMessage } from '../gateway/rate-limit.js';
 import { apiError, auditUnavailable, readBody } from '../gateway/rest-helpers.js';
@@ -152,6 +154,7 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
   // Never an MCP tool: only the person on the console watches what the commands of an agent print.
   if (services.config.swarmLiveOutputEnabled) {
     api.get('/runs/:runId/assignments/:assignmentId/output', async (c) => {
+      traceOf(c.req.raw)?.root.setAttribute(POLLED_ATTRIBUTE, true);
       const query = parseQuery(c, OutputQuery);
       if (query instanceof Response) return query;
       const id = RunId.safeParse(c.req.param('runId'));

@@ -1,4 +1,10 @@
-import { createRuntimeClient, createRuntimeHandler, OutputBuffer, type SwarmRuntime } from '@agentkit-mcp/swarm';
+import {
+  createRuntimeClient,
+  createRuntimeHandler,
+  OutputBuffer,
+  type SwarmRuntime,
+  swarmError,
+} from '@agentkit-mcp/swarm';
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
 import { createFakeRuntime, MemoryRunLive } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
@@ -24,7 +30,11 @@ const CODING = {
 type Over = 'fake' | 'no-live' | 'http' | 'http-before-output';
 
 /** The gateway over a runtime whose one agent keeps working, and whose output the test prints. */
-async function create(settings: Record<string, string> = SWARM_ON, over: Over = 'fake') {
+async function create(
+  settings: Record<string, string> = SWARM_ON,
+  over: Over = 'fake',
+  options: Parameters<typeof createGatewayHarness>[2] = {},
+) {
   let ahead = 0;
   const now = () => Date.now() + ahead;
   const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => [{ do: 'hang' }], now });
@@ -54,7 +64,7 @@ async function create(settings: Record<string, string> = SWARM_ON, over: Over = 
   const gateway = await createGatewayHarness(
     settings,
     {},
-    { extraModules: [createSwarmModule({ runtime, now, preset: APPROVED_PRESET })] },
+    { ...options, extraModules: [createSwarmModule({ runtime, now, preset: APPROVED_PRESET })] },
   );
   const agent = await gateway.token('swarm:read swarm:run');
   const owner = await gateway.token('swarm:read swarm:manage', 'user-1', CONSOLE);
@@ -81,7 +91,8 @@ async function create(settings: Record<string, string> = SWARM_ON, over: Over = 
     buffer.write(text(words), now());
     if (!goesOn) buffer.finish(0, now());
   };
-  return { ...gateway, agent, owner, runId, path, read, print, attempt, live, link };
+  const command = (action: string) => gateway.api('POST', `/swarm/runs/${runId}/commands`, owner, { action });
+  return { ...gateway, agent, owner, runId, path, read, print, attempt, live, link, settle, command };
 }
 
 describe('the live output of a run', () => {
@@ -167,6 +178,14 @@ describe('the live output of a run', () => {
     expect(JSON.stringify(rows)).not.toContain('one');
   });
 
+  it('audits an answer that begins again at the latest text, so an invented cursor leaves an entry', async () => {
+    const s = await create();
+    s.print('private words\n');
+    const answer = await s.read({ epoch: 'invented', next: 0 });
+    expect(answer.json.output).toMatchObject({ missed: true, text: 'private words\n' });
+    expect(await auditRows(s, 'swarm.run.output')).toMatchObject([{ outcome: 'success', target: s.runId }]);
+  });
+
   it('says that text was lost when it was overwritten or the sandbox restarted', async () => {
     const s = await create();
     s.print('start\n');
@@ -209,6 +228,91 @@ describe('the live output of a run', () => {
       expect((await s.api('GET', `${s.path}?${query}`, s.owner)).status, query).toBe(400);
     }
   });
+
+  it('says that there is nothing once the workspace ended, and of a run that has not started', async () => {
+    const s = await create();
+    s.print('before the end\n');
+    expect((await s.command('cancel')).status).toBe(200);
+    await s.settle();
+    const ended = await s.read();
+    expect([ended.status, ended.json]).toEqual([200, { state: 'ended', output: null }]);
+
+    // The gateway takes the next run once it has seen that the first one ended.
+    await s.api('GET', `/swarm/runs/${s.runId}`, s.owner);
+    s.link.state.down = 'before';
+    const waiting = await s.api('POST', '/swarm/runs', s.agent, { ...CODING, idempotencyKey: 'key-2' });
+    s.link.state.down = null;
+    const none = await s.api('GET', `/swarm/runs/${waiting.json.run.runId}/assignments/main/output`, s.owner);
+    expect([none.status, none.json]).toEqual([200, { state: 'none', output: null }]);
+  });
+
+  it('ends the reading of a run whose app the owner stopped', async () => {
+    const s = await create();
+    s.print('from a stopped app\n');
+    expect((await s.api('POST', '/swarm/clients/client-1/revoke', s.owner, {})).status).toBe(200);
+    await s.settle();
+    expect((await s.read()).json).toEqual({ state: 'ended', output: null });
+  });
+
+  it('never answers a service token', async () => {
+    const s = await create();
+    s.print('secret work\n');
+    // The token's subject is its own client: nobody signed in.
+    const service = await s.token('swarm:read swarm:manage', CONSOLE, CONSOLE);
+    const refused = await s.read(undefined, service);
+    expect([refused.status, refused.json.error.code]).toEqual([403, 'principal_not_allowed']);
+    expect(JSON.stringify(refused.json)).not.toContain('secret work');
+  });
+
+  it('says that the output of a run was deleted', async () => {
+    const s = await create();
+    s.print('gone soon\n');
+    await s.command('cancel');
+    await s.settle();
+    expect((await s.command('purge')).status).toBe(200);
+    const answer = await s.read();
+    expect([answer.status, answer.json.error]).toEqual([410, 'content_deleted']);
+  });
+
+  it('passes on that the run was read a moment ago', async () => {
+    const s = await create();
+    s.live.output = async () => ({ ok: false, error: swarmError('limit_reached', 'Read it again in a second') });
+    const answer = await s.read();
+    expect([answer.status, answer.json.error, answer.json.retryable]).toEqual([429, 'limit_reached', true]);
+  });
+
+  it('leaves earlier traces in place however often it is read, and keeps its failures', async () => {
+    const stored: Promise<unknown>[] = [];
+    const s = await create({ ...SWARM_ON, OBSERVABILITY_ENABLED: 'true' }, 'fake', {
+      traceStore: { successSampleRatio: 1 },
+      trackWork: (work) => void stored.push(work),
+    });
+    const traces = async () => {
+      await Promise.all(stored);
+      const { results } = await s.db
+        .prepare('SELECT span_id, name, kept FROM trace_summaries ORDER BY span_id')
+        .all<{ span_id: string; name: string; kept: string }>();
+      return results;
+    };
+    // A refused request and a sampled one, older than what follows.
+    await s.api('GET', '/swarm/approvals', s.agent);
+    await s.api('GET', '/swarm/runs', s.owner);
+    const earlier = await traces();
+    expect(earlier.map(({ kept }) => kept).sort()).toEqual(expect.arrayContaining(['refusal', 'sample']));
+
+    s.print('working\n', { goesOn: true });
+    const read = s.live.output;
+    s.live.output = async () => ({ ok: false, error: swarmError('limit_reached', 'Read it again in a second') });
+    for (let i = 0; i < 300; i++) expect((await s.read()).status).toBe(429);
+    s.live.output = read;
+    for (let i = 0; i < 300; i++) expect((await s.read()).status).toBe(200);
+    expect(await traces()).toEqual(earlier);
+
+    s.link.state.down = 'before';
+    expect((await s.read()).status).toBe(503);
+    const added = (await traces()).filter(({ span_id }) => !earlier.some((trace) => trace.span_id === span_id));
+    expect(added).toMatchObject([{ kept: 'error', name: 'GET /api/v1/swarm/*' }]);
+  }, 60_000);
 
   it('is on unless the operator turns it off', async () => {
     const off = await create({ ...SWARM_ON, SWARM_LIVE_OUTPUT_ENABLED: 'false' });
