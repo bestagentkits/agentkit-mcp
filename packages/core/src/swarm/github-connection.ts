@@ -68,25 +68,69 @@ const unavailable: Refused = {
   reason: 'unavailable',
 };
 
+async function ask<T>(schema: z.ZodType<T>, call: () => Promise<unknown>): Promise<T | Refused> {
+  let answer: unknown;
+  try {
+    answer = await call();
+  } catch (error) {
+    logFailure('gateway.swarm', 'github_unreachable', error);
+    return unavailable;
+  }
+  const good = schema.safeParse(answer);
+  if (good.success) return good.data;
+  const refused = refusal.safeParse(answer);
+  return refused.success ? refused.data : unavailable;
+}
+
 /** The connector, with a lost service and an answer of another shape turned into one refusal. */
 export function checkedConnector(connector: GitHubConnector): GitHubConnector {
-  async function ask<T>(schema: z.ZodType<T>, call: () => Promise<unknown>): Promise<T | Refused> {
-    let answer: unknown;
-    try {
-      answer = await call();
-    } catch (error) {
-      logFailure('gateway.swarm', 'github_unreachable', error);
-      return unavailable;
-    }
-    const good = schema.safeParse(answer);
-    if (good.success) return good.data;
-    const refused = refusal.safeParse(answer);
-    return refused.success ? refused.data : unavailable;
-  }
   return {
     authorizeUrl: (request) => ask(answers.authorizeUrl, () => connector.authorizeUrl(request)),
     identify: (request) => ask(answers.identify, () => connector.identify(request)),
     resolve: (request) => ask(answers.resolve, () => connector.resolve(request)),
     confirm: (request) => ask(answers.confirm, () => connector.confirm(request)),
+  };
+}
+
+/** What a status comment is asked for: ids, a state and a fixed reason, never text. */
+export interface StatusComment {
+  installationId: number;
+  repositoryId: number;
+  issue: number;
+  key: string;
+  state: 'started' | 'finished' | 'stopped' | 'refused';
+  reason:
+    | 'partly'
+    | 'cancelled'
+    | 'out_of_time'
+    | 'failed'
+    | 'day_limit'
+    | 'approval_required'
+    | 'busy'
+    | 'spending_limit'
+    | 'owner_stopped'
+    | 'not_possible'
+    | null;
+  pullRequest: number | null;
+  consoleUrl: string;
+  commentId: number | null;
+  since: number;
+  create: boolean;
+}
+/** The `GitHubStatus` entrypoint of `apps/swarm-github`: it can write one fixed comment, nothing else. */
+export interface GitHubStatusConnector {
+  permitted(request: { installationId: number; repositoryId: number }): Answer<{ permitted: boolean }>;
+  comment(request: StatusComment): Answer<{ commentId: number | null }>;
+}
+
+const statusAnswers = {
+  permitted: z.object({ ok: z.literal(true), permitted: z.boolean() }),
+  comment: z.object({ ok: z.literal(true), commentId: id.nullable() }),
+};
+
+export function checkedStatusConnector(connector: GitHubStatusConnector): GitHubStatusConnector {
+  return {
+    permitted: (request) => ask(statusAnswers.permitted, () => connector.permitted(request)),
+    comment: (request) => ask(statusAnswers.comment, () => connector.comment(request)),
   };
 }

@@ -131,6 +131,11 @@ export interface Endpoints {
   'POST /swarm/github/connect': { url: string };
   'POST /swarm/github/complete': T.SwarmGitHubView;
   'POST /swarm/github/disconnect': T.SwarmGitHubView;
+  'GET /swarm/triggers': { triggers: T.SwarmTriggerView[]; total: number };
+  'POST /swarm/triggers': T.SwarmTriggerQuote;
+  'POST /swarm/triggers/{triggerId}/pause': T.SwarmTriggerView;
+  'POST /swarm/triggers/{triggerId}/resume': T.SwarmTriggerView;
+  'POST /swarm/triggers/{triggerId}/revoke': T.SwarmTriggerView;
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -258,6 +263,11 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /swarm/github/connect',
   'POST /swarm/github/complete',
   'POST /swarm/github/disconnect',
+  'GET /swarm/triggers',
+  'POST /swarm/triggers',
+  'POST /swarm/triggers/{triggerId}/pause',
+  'POST /swarm/triggers/{triggerId}/resume',
+  'POST /swarm/triggers/{triggerId}/revoke',
 ];
 
 export type QueryValue = string | number | boolean | undefined | null;

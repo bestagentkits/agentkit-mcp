@@ -313,3 +313,56 @@ export interface GitHubConnectionRpc {
   /** Whether that still holds. The repository keeps its id when it gets another name. */
   confirm(request: ConfirmRequest): Promise<Delivered<{ repository: string; login: string }>>;
 }
+
+/** What a status comment may say. The words are written in this Worker; a caller only picks them. */
+export const STATUS_STATES = ['started', 'finished', 'stopped', 'refused'] as const;
+export const STATUS_REASONS = [
+  'partly',
+  'cancelled',
+  'out_of_time',
+  'failed',
+  'day_limit',
+  'approval_required',
+  'busy',
+  'spending_limit',
+  'owner_stopped',
+  'not_possible',
+] as const;
+export type StatusReason = (typeof STATUS_REASONS)[number];
+
+export const PermitRequestSchema = z.object({ installationId, repositoryId }).strict();
+export type PermitRequest = z.infer<typeof PermitRequestSchema>;
+
+export const CommentRequestSchema = z
+  .object({
+    installationId,
+    repositoryId,
+    issue: z.number().int().positive(),
+    /** Names the one comment this call may create or edit. */
+    key: z.string().regex(/^[\w-]{1,120}$/),
+    state: z.enum(STATUS_STATES),
+    reason: z.enum(STATUS_REASONS).nullable(),
+    /** The draft pull request of the same repository, by number. */
+    pullRequest: z.number().int().positive().nullable(),
+    /** A Swarm page of the console: the only link besides the pull request. */
+    consoleUrl: z
+      .url({ protocol: /^https?$/ })
+      .max(300)
+      .regex(/^https?:\/\/[^/\s?#()]+\/console\/swarm(\/[\w-]+)?$/),
+    /** The comment an earlier call reported, or null. */
+    commentId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
+    /** When the work was asked for: no comment of it can be older. */
+    since: z.number().int().nonnegative(),
+    /** False only edits a comment that exists already. */
+    create: z.boolean(),
+  })
+  .strict();
+export type CommentRequest = z.infer<typeof CommentRequestSchema>;
+
+/** What the status entrypoint offers over a service binding: one fixed comment on an issue, nothing else. */
+export interface GitHubStatusRpc {
+  /** Whether the installation lets the App comment at all. */
+  permitted(request: PermitRequest): Promise<Delivered<{ permitted: boolean }>>;
+  /** Safe to repeat: one comment per key, edited in place. `commentId` is null when there is none. */
+  comment(request: CommentRequest): Promise<Delivered<{ commentId: number | null }>>;
+}

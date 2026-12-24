@@ -11,6 +11,7 @@ import { SWARM_LIMITS } from '../limits.js';
 import type { PageInput, SwarmService } from '../service.js';
 import { inputsFor } from '../terms.js';
 import { isPersonOnConsole } from '../viewer.js';
+import { type CommentAbility, createStatusComments, type StatusComments } from './comments.js';
 import { type GitHubDelivery, TRIGGER_KINDS } from './github-delivery.js';
 import {
   decideTrigger,
@@ -68,6 +69,8 @@ export interface TriggerQuote {
   estimate: { perRunMicros: number; perDayMicros: number; runsPerDay: number; model: string; simulated: true };
   /** What the owner's limits say now. A trigger never asks: what would need a person is refused. */
   decision: { wouldStart: boolean; blockedBy: string | null };
+  /** Whether a status comment can be written on issues of this repository. */
+  comments: CommentAbility;
 }
 
 export type DeliveryOutcome =
@@ -84,6 +87,7 @@ export interface TriggerServiceDeps {
   swarm: SwarmService;
   github: GitHubConnector;
   rateLimiter: RateLimiter;
+  comments?: StatusComments;
   /** The one account this gateway is pinned to, when it is (`GATEWAY_OWNER_SUBJECT`). */
   ownerSubject?: string | undefined;
 }
@@ -95,6 +99,7 @@ export interface TriggerServiceDeps {
  */
 export function createTriggerService(deps: TriggerServiceDeps) {
   const { db, audit, now, swarm } = deps;
+  const comments = deps.comments ?? createStatusComments({ db, now, connector: undefined, consoleUrl: '' });
   const store = createTriggerStore(db);
   const connector = checkedConnector(deps.github);
 
@@ -160,6 +165,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
         simulated: true,
       },
       decision: { wouldStart: blockedBy === null, blockedBy },
+      comments: await comments.ability(found.installationId, found.target.repositoryId),
     };
     if (!input.activate) return { ok: true, value: quote };
     // Another run working now passes; refusing it would keep a rule from being replaced while it works.
@@ -191,7 +197,9 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     if (!(await insert()) && !((await releaseDeadRule(who.value, rule)) && (await insert()))) {
       return fail('state_conflict', 'This repository already has a trigger rule. Revoke it first');
     }
-    return { ok: true, value: { ...quote, trigger: viewOf({ ...rule, lastOutcomes: [] }) } };
+    const commentsBlocked = quote.comments === 'permission_missing';
+    if (commentsBlocked) await store.blockComments(id);
+    return { ok: true, value: { ...quote, trigger: viewOf({ ...rule, lastOutcomes: [], commentsBlocked }) } };
   }
 
   /**
@@ -278,15 +286,36 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       latest: await latest(),
       reservedTodayMicros: await store.reservedToday(rule.owner, rule.repositoryId, now()),
     });
-    if (decision.kind === 'link') return { outcome: 'linked', runId: decision.runId };
+    const intentOf = (generation: number) => ({
+      owner: rule.owner,
+      repositoryId: rule.repositoryId,
+      issue: delivery.issue,
+      generation,
+    });
+    if (decision.kind === 'link') {
+      // Also makes up for an earlier request that started the run and died before it noted the comment.
+      const before = await latest();
+      if (before?.runId === decision.runId) await comments.started(rule, intentOf(before.generation), decision.runId);
+      return { outcome: 'linked', runId: decision.runId };
+    }
     if (decision.kind === 'ignore') return { outcome: 'ignored', reason: decision.reason };
     if (decision.kind === 'refuse' || !answer.ok) {
       const reason = decision.kind === 'refuse' ? decision.reason : 'actor_no_access';
+      // Told on the issue only to a person who may ask: GitHub confirmed this sender above.
+      if (reason === 'day_limit' && answer.ok) {
+        const before = await latest();
+        await comments.refused(rule, intentOf((before?.generation ?? 0) + 1), reason);
+      }
       return { outcome: 'refused', reason, retryable: false };
     }
     const { generation } = decision;
     const key: IntentKey = { owner: rule.owner, repositoryId: rule.repositoryId, issue: delivery.issue, generation };
     if (!(await store.claimIntent(rule, key, delivery.occurredAt, now()))) {
+      // The claim also fails for a rule that was paused, revoked or ran out meanwhile: nothing is said then.
+      const current = await store.ruleOf(rule.repositoryId);
+      if (current?.id === rule.id && current.state === 'active' && now() < current.expiresAt) {
+        await comments.refused(rule, key, 'day_limit');
+      }
       return { outcome: 'refused', reason: 'day_limit', retryable: false };
     }
     // Nothing of the payload but the issue number: the start path quotes the issue as text of others.
@@ -304,12 +333,14 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     });
     if (!started.ok || started.value.status !== 'started') {
       await store.dropIntent(key);
+      await comments.refused(rule, key, started.ok ? 'approval_required' : started.error.code);
       return started.ok
         ? { outcome: 'refused', reason: 'approval_required', retryable: false }
         : { outcome: 'refused', reason: started.error.code, retryable: started.error.retryable };
     }
     const { runId } = started.value.run;
     await store.recordRun(rule, key, runId, delivery.occurredAt, now());
+    await comments.started(rule, key, runId);
     return { outcome: started.value.replayed ? 'linked' : 'started', runId };
   }
 
@@ -371,6 +402,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
           kind: delivery.kind,
           result: outcome.outcome,
           ...(reason ? { reason } : {}),
+          ...('runId' in outcome && outcome.runId ? { runId: outcome.runId } : {}),
         });
       }
       const quiet = screened.kind === 'refuse' || reason === 'rate_limited';

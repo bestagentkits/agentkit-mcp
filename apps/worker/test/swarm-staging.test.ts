@@ -156,7 +156,13 @@ describe('the readiness check', () => {
       ],
     });
     const { lines, missing } = readiness({ ...states, 'agentkit-swarm-sandbox-staging': null });
-    const expected = ['GITHUB_APP_CLIENT_ID', 'Deploy the Sandbox', 'DEEPSEEK_API_KEY', 'Connect SWARM_GITHUB'];
+    const expected = [
+      'GITHUB_APP_CLIENT_ID',
+      'Deploy the Sandbox',
+      'DEEPSEEK_API_KEY',
+      'Connect SWARM_GITHUB',
+      'Connect SWARM_GITHUB_STATUS',
+    ];
     expect(missing).toHaveLength(expected.length);
     for (const [index, text] of expected.entries()) expect(missing[index]).toContain(text);
     expect(lines.at(-1)).toContain('SWARM_ENABLED is on, SWARM_GITHUB_ENABLED is off');

@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
+import { smokeSwarmTriggers } from './console-smoke-swarm-triggers.mjs';
 
 const WIDTHS = [390, 768, 1024, 1440];
 const CLIENT = 'smoke-console';
@@ -63,6 +64,7 @@ const RESEARCH = {
 export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
   const origin = `http://127.0.0.1:${port}`;
   const audience = `${origin}/mcp`;
+  const webhookSecret = randomBytes(32).toString('hex');
   const shots = process.env.CONSOLE_SMOKE_SHOTS;
   if (shots) mkdirSync(shots, { recursive: true });
   const work = mkdtempSync(join(tmpdir(), 'console-smoke-'));
@@ -99,6 +101,8 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       SWARM_ENABLED: 'true',
       SWARM_LIMITS_CLIENT_ID: 'smoke-account-page',
       SWARM_GITHUB_ENABLED: 'true',
+      SWARM_GITHUB_TRIGGERS_ENABLED: 'true',
+      SWARM_GITHUB_WEBHOOK_SECRET: webhookSecret,
       SWARM_ISSUES_PER_RUN: '10',
       SWARM_RUNTIME_KEY: randomBytes(32).toString('hex'),
     },
@@ -209,12 +213,12 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
           () => true,
           () => false,
         );
-    const signIn = async () => {
+    const signIn = async (subject = 'smoke-person') => {
       await page.goto(`${origin}/console`);
       const paste = page.getByLabel('Access token', { exact: true });
       // With browser sign-in configured, pasting a token is the folded-away second way in.
       await page.locator('details.sign-in-fallback > summary').click();
-      const token = mint('mcp:manage observability:read swarm:read swarm:manage', 'smoke-person', {
+      const token = mint('mcp:manage observability:read swarm:read swarm:manage', subject, {
         client: CLIENT,
         audience,
       });
@@ -429,7 +433,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('heading', { name: 'Needs you' }).waitFor();
     const groups = await page.locator('main .panel h2').allTextContents();
     check(
-      groups.join() === 'Waiting for your approval,Needs you,Spending,GitHub',
+      groups.join() === 'Waiting for your approval,Needs you,Spending,GitHub,Work from GitHub',
       `runs that need the person come first (${groups.join(', ')})`,
     );
     await shoot('swarm-list');
@@ -1134,6 +1138,11 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       `a moved issue that started shows only what its agent wrote (${wrote})`,
     );
     await api(`/runs/${ordered}/commands`, { action: 'cancel' });
+
+    // A person with no rule yet: everything about work that GitHub events start.
+    await smokeSwarmTriggers({ page, context, origin, secret: webhookSecret, check, shoot, signIn });
+    await context.clearCookies();
+    await signIn();
 
     // Losing access is said, not shown as an old page that looks live.
     await page.goto(`${origin}/console/swarm/${runId}`);

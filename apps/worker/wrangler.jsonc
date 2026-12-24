@@ -148,7 +148,8 @@
       // exist, or Cloudflare refuses the deploy and the version that serves now stays.
       "services": [
         { "binding": "SWARM_RUNTIME", "service": "agentkit-swarm-runtime-staging" },
-        { "binding": "SWARM_GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubConnection" }
+        { "binding": "SWARM_GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubConnection" },
+        { "binding": "SWARM_GITHUB_STATUS", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubStatus" }
       ],
       "d1_databases": [
         {

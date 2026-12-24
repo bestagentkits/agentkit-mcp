@@ -281,6 +281,13 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/(?:connect|disconnect)$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/complete$/, fields: ['code', 'state'] },
+  // Triggers (ADR 0070): make a rule, which without `activate` only estimates, and end or pause it.
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/swarm\/triggers$/,
+    fields: ['repository', 'triggers', 'actors', 'perRunMicros', 'perDayMicros', 'expiresInDays', 'activate'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/triggers\/[^/]+\/(?:pause|resume|revoke)$/, fields: [] },
 ];
 
 /** The change the console replays for `method` on `path`, or undefined. */
@@ -380,6 +387,8 @@ export interface ConsoleSessionView {
   swarmGitHub?: true;
   /** Present unless SWARM_LIVE_OUTPUT_ENABLED is off: the run page then offers to watch coding agents. */
   swarmLiveOutput?: true;
+  /** Present with SWARM_GITHUB_TRIGGERS_ENABLED: the console then offers rules for GitHub events. */
+  swarmGitHubTriggers?: true;
   /**
    * Whether the access token must be renewed (`POST /console/session/refresh`) before the next API
    * request; always false for a session without a refresh token.
@@ -405,6 +414,7 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
   }),
   ...(config.swarmGitHubEnabled && { swarmGitHub: true as const }),
   ...(config.swarmLiveOutputEnabled && { swarmLiveOutput: true as const }),
+  ...(config.swarmGitHubTriggersEnabled && { swarmGitHubTriggers: true as const }),
   refreshRequired,
 });
 

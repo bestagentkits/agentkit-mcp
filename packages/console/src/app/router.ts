@@ -28,6 +28,7 @@ export type Route =
   | { page: 'subscription_pairing'; id: string }
   | { page: 'swarm' }
   | { page: 'swarm_github' }
+  | { page: 'swarm_triggers' }
   | { page: 'swarm_run'; id: string }
   | { page: 'not_found' };
 
@@ -91,6 +92,7 @@ export function parseRoute(pathname: string): Route {
     // The gateway hands this url to agents, and GitHub returns people to it. Run ids are never this word.
     if (second === 'github' && parts.length === 2) return { page: 'swarm_github' };
     if (path === GITHUB_INTERRUPTED_PATH) return { page: 'swarm_github' };
+    if (second === 'triggers' && parts.length === 2) return { page: 'swarm_triggers' };
     if (second && parts.length === 2) return { page: 'swarm_run', id: second };
   }
   if (first === 'subscriptions') {

@@ -3,9 +3,10 @@ import { type ArtifactService, createArtifactService } from '../../artifacts/art
 import { hasScope, SCOPES, SWARM_SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ensureSchema, ensureSchemaCounted } from '../../store/sql.js';
-import type { GitHubConnector } from '../../swarm/github-connection.js';
+import type { GitHubConnector, GitHubStatusConnector } from '../../swarm/github-connection.js';
 import type { ModelPreset } from '../../swarm/limits.js';
 import { createSwarmService, type SwarmService } from '../../swarm/service.js';
+import { createStatusComments, type StatusComments } from '../../swarm/triggers/comments.js';
 import { createTriggerService, type TriggerService } from '../../swarm/triggers/service.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import { createRateLimiter, type RateLimiter } from '../gateway/rate-limit.js';
@@ -24,6 +25,8 @@ export interface SwarmModuleOptions {
   preset?: ModelPreset;
   /** The service with the GitHub App, for SWARM_GITHUB_ENABLED. Without it coding runs are refused. */
   github?: GitHubConnector | undefined;
+  /** The entrypoint that writes status comments. Without it triggered work leaves none. */
+  githubStatus?: GitHubStatusConnector | undefined;
 }
 
 /** What one scheduled pass did, and what it left of the invocation's budget. */
@@ -44,6 +47,8 @@ export interface SwarmContext {
   service: SwarmService;
   /** Present with SWARM_GITHUB_TRIGGERS_ENABLED and a GitHub App. */
   triggers?: TriggerService;
+  /** Present together with `triggers`. */
+  comments?: StatusComments;
   rateLimiter: RateLimiter;
   /** Longest a call waits for room in the rate limit; the gateway's preset by default. */
   callWaitMs?: number;
@@ -51,6 +56,9 @@ export interface SwarmContext {
 
 /** Two checks before any migration, as in the gateway's own scheduled run. */
 const SCHEMA_CHECK_QUERIES = 2;
+/** The status comments of one scheduled pass, and what one of them costs. */
+const COMMENT_BATCH = 5;
+const COMMENT_COST: RunCost = { queries: 4, fetches: 1 };
 
 /**
  * AgentKit Swarm: durable agent runs on a separate runtime (ADR 0049). The gateway owns who may
@@ -121,9 +129,14 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       ...(config.swarmIssuesPerRun ? { issuesPerRun: config.swarmIssuesPerRun } : {}),
     });
     const rateLimiter = createRateLimiter(db, { now });
-    const triggers =
+    const comments =
       config.swarmGitHubTriggersEnabled && options.github
+        ? createStatusComments({ db, now, connector: options.githubStatus, consoleUrl: `${origin}/console/swarm` })
+        : undefined;
+    const triggers =
+      comments && options.github
         ? createTriggerService({
+            comments,
             db,
             audit,
             now,
@@ -137,6 +150,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
     return {
       service,
       ...(triggers ? { triggers } : {}),
+      ...(comments ? { comments } : {}),
       rateLimiter,
       ...(options.callWaitMs === undefined ? {} : { callWaitMs: options.callWaitMs }),
     };
@@ -175,7 +189,18 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       const budget = createRunBudget(runBudget ?? runBudgetFor(config.scheduledRunBudget));
       try {
         budget.charge({ queries: Math.max(SCHEMA_CHECK_QUERIES, await ensureSchemaCounted(db)), fetches: 0 });
-        const done = await (await contextOf(services)).service.maintain(budget);
+        const context = await contextOf(services);
+        const done = await context.service.maintain(budget);
+        // After the runs were read, so that a run that just ended is told in the same pass.
+        let room = 0;
+        const all = (count: number) => ({
+          queries: COMMENT_COST.queries * count + 1,
+          fetches: COMMENT_COST.fetches * count,
+        });
+        while (room < COMMENT_BATCH && budget.canAfford(all(room + 1))) room += 1;
+        if (context.comments && room > 0) {
+          budget.charge(all(await context.comments.postDue(room)));
+        }
         return { ...done, budgetRemaining: budget.remaining() };
       } catch (error) {
         logFailure('gateway.swarm', 'maintenance_failed', error);

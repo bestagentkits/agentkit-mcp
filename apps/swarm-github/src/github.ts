@@ -16,6 +16,8 @@ export const SCOPES = {
   status: { checks: 'read', statuses: 'read', pull_requests: 'read' },
   push: { contents: 'write' },
   propose: { contents: 'read', pull_requests: 'write' },
+  // Not among the required permissions: without it no status comment is written and all else works.
+  comment: { issues: 'write' },
 } as const satisfies Record<string, Record<string, 'read' | 'write'>>;
 export type Scope = keyof typeof SCOPES;
 
@@ -94,6 +96,20 @@ export class GitHub {
     );
     if (!found) throw new Failure('repository_not_selected');
     return { id: found.id, name: found.full_name, defaultBranch: found.default_branch };
+  }
+
+  /** The App's own number, which GitHub puts on what the App wrote. */
+  get appId(): number {
+    return Number(this.app?.appId);
+  }
+
+  /** Whether the installation grants what a status comment needs. */
+  async mayComment(installationId: number): Promise<boolean> {
+    const installation = await this.asApp('GET', `/app/installations/${installationId}`, {
+      on: { 404: 'installation_revoked' },
+    });
+    if (installation.suspended_at) throw new Failure('installation_suspended');
+    return installation.permissions?.issues === 'write';
   }
 
   /** A read token for one repository of one installation. Without access there is none: the caller must stop. */
@@ -199,7 +215,7 @@ export class GitHub {
     installationId: number,
     repository: number | string,
     scope: Scope,
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH',
     path: string,
     options: CallOptions = {},
     // biome-ignore lint/suspicious/noExplicitAny: callers check the few fields they use.

@@ -923,6 +923,9 @@ is no tool, route or advertised scope.
   authority as deciding. `POST /webhooks/github/swarm` takes no token: GitHub's `X-Hub-Signature-256` over
   the body is its only credential. A run it starts belongs to the rule's owner under the client id
   `github-trigger:<ruleId>`, with the scopes to start and read, within every limit, and is never asked about.
+  The status comment on the issue is written through the binding-only entrypoint `GitHubStatus`, with an
+  installation token for one repository narrowed to Issues write; it takes a state and a reason from closed
+  lists, never words.
   Where `GATEWAY_OWNER_SUBJECT` is set, only that owner's rule starts anything, and a rule waits once its
   owner was not seen on a verified token for 14 days.
 - **Stopping an app** (`POST /swarm/clients/{clientId}/revoke`) ends its runs, voids its approvals and

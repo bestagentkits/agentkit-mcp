@@ -402,11 +402,13 @@ const SwarmTrigger = z.object({
         at: time(),
         issue: count(),
         kind: triggerKinds,
+        runId: z.string().optional().describe('The run that was started or linked'),
         result: z.enum(['started', 'linked', 'refused']),
         reason: z.string().optional(),
       }),
     )
     .describe('What the last deliveries led to, newest first; no text of an issue'),
+  commentsBlocked: z.boolean().describe('The GitHub App lacks Issues write, so no status comment is written'),
 }) satisfies z.ZodType<TriggerView>;
 const SwarmTriggerQuote = z.object({
   trigger: SwarmTrigger.nullable().describe('Null unless `activate` was sent'),
@@ -418,6 +420,9 @@ const SwarmTriggerQuote = z.object({
     simulated,
   }),
   decision: z.object({ wouldStart: z.boolean(), blockedBy: z.string().nullable() }),
+  comments: z
+    .enum(['on', 'permission_missing', 'unavailable'])
+    .describe('Whether a status comment can be written on issues of this repository'),
 }) satisfies z.ZodType<TriggerQuote>;
 
 export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {

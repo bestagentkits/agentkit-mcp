@@ -68,6 +68,8 @@ export class FakeGitHub {
   issuedUserTokens: string[] = [];
   issues = new Map<number, Issue>([[12, { title: 'Total is wrong', body: 'It adds twice.', state: 'open' }]]);
   pulls: Pull[] = [];
+  /** Comments on issues; `app` is the App that wrote one, null for a person. */
+  comments: { id: number; issue: number; body: string; app: number | null }[] = [];
   checkRuns: { name: string; status: string; conclusion: string | null }[] = [];
   statuses: { context: string; state: string }[] = [];
   /** `POST /repos/{owner}/{repo}/git/refs` and so on, in order. */
@@ -254,6 +256,35 @@ export class FakeGitHub {
       const id = [...this.people].find(([, name]) => name.toLowerCase() === login.toLowerCase())?.[0];
       if (!id) throw new HttpError(404, 'Not Found');
       return { permission: this.roles.get(id) ?? 'none', user: { id, login: this.people.get(id) } };
+    }
+    const view = (comment: (typeof this.comments)[number]) => ({
+      id: comment.id,
+      body: comment.body,
+      performed_via_github_app: comment.app === null ? null : { id: comment.app },
+    });
+    const listed = match(/^GET \/issues\/(\d+)\/comments$/);
+    if (listed) {
+      need('issues', 'read');
+      if (!this.issues.has(Number(listed))) throw new HttpError(404, 'Not Found');
+      const page = Number(url.searchParams.get('page') ?? 1);
+      const all = this.comments.filter((comment) => comment.issue === Number(listed));
+      return all.slice((page - 1) * 100, page * 100).map(view);
+    }
+    const written = match(/^POST \/issues\/(\d+)\/comments$/);
+    if (written) {
+      need('issues', 'write');
+      if (!this.issues.has(Number(written))) throw new HttpError(404, 'Not Found');
+      const comment = { id: 9000 + this.comments.length, issue: Number(written), body: String(body.body) };
+      this.comments.push({ ...comment, app: Number(APP_ID) });
+      return view({ ...comment, app: Number(APP_ID) });
+    }
+    const one = match(/^(?:GET|PATCH) \/issues\/comments\/(\d+)$/);
+    if (one) {
+      need('issues', method === 'PATCH' ? 'write' : 'read');
+      const found = this.comments.find((comment) => comment.id === Number(one));
+      if (!found) throw new HttpError(404, 'Not Found');
+      if (method === 'PATCH') found.body = String(body.body);
+      return view(found);
     }
     const issue = match(/^GET \/issues\/(\d+)$/);
     if (issue) {

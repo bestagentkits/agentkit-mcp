@@ -37,6 +37,15 @@ import {
 
 export const SWARM_API_PATH = '/api/v1/swarm';
 
+/** Work that may outlive the answer where the runtime allows it. It must not reject. */
+function keepAlive(c: Context, work: Promise<unknown>): void {
+  try {
+    c.executionCtx.waitUntil(work);
+  } catch {
+    // Node: the process outlives the request.
+  }
+}
+
 interface SwarmEnv {
   Variables: { principal: Principal; swarm: SwarmContext };
 }
@@ -84,9 +93,17 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
   if (services.config.swarmGitHubTriggersEnabled && webhookSecret) {
     app.post(GITHUB_WEBHOOK_PATH, (c) =>
       receiveGitHubWebhook(c, webhookSecret, async () => {
-        const { triggers } = await load();
+        const { triggers, comments } = await load();
         if (!triggers) throw new TriggersUnavailable(NO_APP);
-        return triggers;
+        return {
+          ...triggers,
+          async deliver(delivery, body) {
+            const outcome = await triggers.deliver(delivery, body);
+            // The answer to GitHub does not wait for the comment; the scheduled pass repeats what is lost.
+            if (comments && outcome.outcome !== 'ignored') keepAlive(c, comments.postDue(1));
+            return outcome;
+          },
+        };
       }),
     );
   }

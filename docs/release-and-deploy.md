@@ -78,6 +78,10 @@ works on until their deadline or cap. Then remove `SWARM_ENABLED` and `SWARM_GIT
 does not answer, use "Stop everything" in the [runtime's README](../apps/swarm-runtime/README.md#operate-it),
 with `--env staging`.
 
+**Status comments.** The gateway binds the GitHub Worker's `GitHubStatus` entrypoint, so run
+`pnpm deploy:swarm:staging` before that binding is merged, or Cloudflare refuses the gateway deploy
+([ADR 0070](adr/0070-github-events-start-swarm-runs.md#activation-by-a-person)).
+
 **Roll back.** Turn Swarm off, then run `npx wrangler rollback --env staging` in the folder of the Worker.
 An earlier version brings back its own bindings, variables and secrets, so run the check afterwards. The
 first version of a Worker cannot be rolled back, nor can a change of its Durable Object classes: keep Swarm
