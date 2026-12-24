@@ -6,13 +6,24 @@ import type { Principal } from '../../src/auth/principal.js';
 import { parseConfig } from '../../src/config.js';
 import { EMA_EXTENSION_ID, ID_JAG_GRANT_PROFILE, JWT_BEARER_GRANT } from '../../src/enterprise/ema-model.js';
 import { enterpriseScopedContext } from '../../src/enterprise/ema-scope.js';
+import { RUN_STEP_QUERIES } from '../../src/modules/gateway/background-runs.js';
 import { REFRESH_COOLDOWN_MS } from '../../src/modules/gateway/catalog-refresh-jobs.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
 import { POLICY_SUMMARY_URI, readFirstParty } from '../../src/modules/gateway/first-party-resources.js';
 import { SUPPORTED_PROTOCOL_VERSIONS } from '../../src/protocol/eras.js';
+import type { SqlDatabase } from '../../src/store/sql.js';
 import { r2Fixture } from '../artifacts/artifact-fixtures.js';
 import { RESOURCE, rpc } from '../helpers.js';
-import { auditRows, countRows, createGatewayHarness, KEYRING, payload, stubResolver } from './gateway-harness.js';
+import { losingDatabase } from './background-harness.js';
+import {
+  auditRows,
+  countingDatabase,
+  countRows,
+  createGatewayHarness,
+  KEYRING,
+  payload,
+  stubResolver,
+} from './gateway-harness.js';
 
 /**
  * Enterprise-Managed Authorization end to end, against fake enterprise IdPs whose keys are generated
@@ -109,6 +120,9 @@ interface Setup {
   storage?: ArtifactStorage;
   /** Runs before an outbound `tools/call` reaches the fake upstream, with the called tool's name. */
   duringToolCall?: (tool: string) => Promise<void>;
+  wrapDb?: (db: SqlDatabase) => SqlDatabase;
+  /** Options of the gateway module. */
+  options?: Parameters<typeof createGatewayHarness>[1];
 }
 
 /**
@@ -154,9 +168,11 @@ async function emaHarness(setup: Setup = {}) {
         return clock.last;
       },
       ...(hook ? { enterprise: { checkEntitlement: hook } } : {}),
+      ...setup.options,
     },
     {
       ...(setup.storage ? { artifactStorage: setup.storage } : {}),
+      ...(setup.wrapDb ? { wrapDb: setup.wrapDb } : {}),
       intercept: async (request) => {
         const idp = Object.values(idps).find((candidate) => request.url === candidate.jwksUrl);
         if (!idp) {
@@ -571,10 +587,14 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     expect((await auditRows(h, 'ema.grant.revoke'))[0]?.detail).toEqual({ grant: latest });
   });
 
-  it('stops a workflow run at its next step once its grant is revoked mid-run', async () => {
+  it.each([
+    ['its request', {}],
+    ['the background', { callBackground: 'in-process', callBackgroundWaitMs: 1 } as const],
+  ])('stops a workflow run in %s at its next step once its grant is revoked mid-run', async (_where, options) => {
     const revoke: { current: (() => Promise<void>) | null } = { current: null };
     const t = await emaHarness({
       env: { GATEWAY_WORKFLOWS_ENABLED: 'true' },
+      options,
       duringToolCall: async (tool) => {
         const run = revoke.current;
         revoke.current = null;
@@ -601,21 +621,111 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     const admin = await h.token(MANAGE, 'admin-a', 'console');
     const grant = ((await h.api('GET', `/ema/orgs/${org.orgId}/grants`, admin)).json.items as { id: string }[])[0]
       ?.id as string;
+    const run = async () => {
+      const { runId, status } = payload(
+        await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'two_reads' } }),
+      );
+      if ('callBackground' in options) expect(status).toBe('running');
+      // The owner sees how it ends, also once the client's own token is refused.
+      return vi.waitFor(async () => {
+        const manager = await h.token(MANAGE, 'user-1', 'console');
+        const { json } = await h.api('GET', `/workflows/${saved.json.workflow.id}/runs/${runId}`, manager);
+        expect(json.run.status).not.toBe('running');
+        return json;
+      });
+    };
     // Unrevoked, the run completes.
-    const done = payload(await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'two_reads' } }));
-    expect(done.status).toBe('completed');
+    const done = await run();
+    expect(done.run.status).toBe('completed');
 
     revoke.current = async () => {
       expect((await h.api('POST', `/ema/orgs/${org.orgId}/grants/${grant}/revoke`, admin)).status).toBe(200);
     };
-    const stopped = payload(await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'two_reads' } }));
-    expect(stopped).toMatchObject({ status: 'failed', errorCode: 'grant_revoked', failedStep: 'second' });
-    expect(stopped.steps.map((step: { id: string; status: string }) => [step.id, step.status])).toEqual([
+    const stopped = await run();
+    expect(stopped.run).toMatchObject({ status: 'failed', errorCode: 'grant_revoked', failedStep: 'second' });
+    expect(stopped.steps.map((step: { stepId: string; status: string }) => [step.stepId, step.status])).toEqual([
       ['first', 'completed'],
     ]);
     // The second step never reached the governed call path.
     const calls = (await auditRows(h, 'gateway.tool.invoke')).filter((row) => row.outcome === 'success');
     expect(calls).toHaveLength(3);
+  });
+
+  it('goes on with a background run once it can check the grant again', async () => {
+    const lossy = losingDatabase();
+    const sent: string[] = [];
+    const t = await emaHarness({
+      env: { GATEWAY_WORKFLOWS_ENABLED: 'true' },
+      options: { callBackground: 'in-process', callBackgroundWaitMs: 10_000 },
+      wrapDb: lossy.wrap,
+      duringToolCall: async (tool) => {
+        sent.push(tool);
+        if (sent.length === 1) Object.assign(lossy.next, { sql: /AS live\s+FROM ema_grants/, early: true, times: 2 });
+      },
+    });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const echo = (id: string) => ({ id, server: 'upstream', tool: 'echo', arguments: { text: id } });
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    const saved = await h.api('POST', '/workflows', manager, { name: 'reads', steps: [echo('first'), echo('second')] });
+    expect(saved.status).toBe(201);
+    const client = await h.mcp(await accessToken(t, idps.a, org, 'alice'));
+    const run = await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'reads' } });
+    expect(lossy.next.sql).toBeNull();
+    expect(payload(run).status).toBe('completed');
+    expect(sent).toHaveLength(2);
+  });
+
+  it('asks the database for no more than one step of a background run may', async () => {
+    const counters: { calls: number }[] = [];
+    const queries = () => counters.reduce((sum, { calls }) => sum + calls, 0);
+    let begin: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => (begin = resolve));
+    const at: number[] = [];
+    const t = await emaHarness({
+      env: { GATEWAY_WORKFLOWS_ENABLED: 'true' },
+      options: { callBackground: 'in-process', callBackgroundWaitMs: 1 },
+      wrapDb: (db) => {
+        const counting = countingDatabase(db);
+        counters.push(counting.counter);
+        return counting.db;
+      },
+      duringToolCall: async () => {
+        await started;
+        at.push(queries());
+      },
+    });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const echo = (id: string) => ({ id, server: 'upstream', tool: 'echo', arguments: { text: id } });
+    const steps = [echo('first'), echo('second'), echo('third')];
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    expect((await h.api('POST', '/workflows', manager, { name: 'reads', steps })).status).toBe(201);
+    const client = await h.mcp(await accessToken(t, idps.a, org, 'alice'));
+    const run = await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'reads' } });
+    expect(payload(run).status).toBe('running');
+    // From here on only the run asks the database for anything.
+    begin();
+    await vi.waitFor(() => expect(at).toHaveLength(3));
+    for (const step of [1, 2]) {
+      const spent = (at[step] ?? 0) - (at[step - 1] ?? 0);
+      expect(spent).toBeGreaterThan(5);
+      expect(spent).toBeLessThanOrEqual(RUN_STEP_QUERIES);
+    }
   });
 
   it('refuses issuer confusion and audience mismatch', async () => {

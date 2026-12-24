@@ -2,7 +2,14 @@ import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import { SCOPES } from '../../auth/scopes.js';
 import { JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
-import { findOwnedJob, isCallJob, isTerminal, type Job, listOwnedJobs } from '../../tasks/job-store.js';
+import {
+  findOwnedJob,
+  isCallJob,
+  isTerminal,
+  type Job,
+  listOwnedJobs,
+  WORKFLOW_RUN_JOB,
+} from '../../tasks/job-store.js';
 import { runDetached } from '../../tasks/mcp-tasks.js';
 import { resumeCall } from './background-calls.js';
 import {
@@ -29,7 +36,8 @@ export function jobView(job: Job, detail = false) {
   return {
     id: job.id,
     kind: job.kind,
-    connectionId: job.target,
+    // A workflow run uses the connections of its steps.
+    connectionId: job.kind === WORKFLOW_RUN_JOB ? null : job.target,
     origin: job.origin,
     status: job.status,
     statusMessage: job.statusMessage,

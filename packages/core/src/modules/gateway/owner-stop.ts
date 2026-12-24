@@ -8,11 +8,18 @@ import { ownerScope } from '../../store/owner-scope.js';
 import { batchChanges, batchRows } from '../../store/sql.js';
 import { stopRunsStatements } from '../../swarm/store.js';
 import { abortAttempts } from '../../tasks/job-runner.js';
-import { cancelOwnerJobsStatement, findOwnedJob, isCallJob, TOOL_CALL_JOB } from '../../tasks/job-store.js';
+import {
+  cancelOwnerJobsStatement,
+  findOwnedJob,
+  isCallJob,
+  TOOL_CALL_JOB,
+  WORKFLOW_RUN_JOB,
+} from '../../tasks/job-store.js';
 import { toolError } from '../../tools/tool-results.js';
 import { gatewayJobRunner } from './catalog-refresh-jobs.js';
 import type { GatewayContext } from './context.js';
 import { MAX_BACKGROUND_CALLS } from './limits.js';
+import { endRunsStatements } from './workflow-store.js';
 
 /**
  * Stopping every agent of a person, and letting them work again (ADR 0061). Any client acting for the
@@ -21,7 +28,7 @@ import { MAX_BACKGROUND_CALLS } from './limits.js';
 
 export const STOP_ACTION = 'gateway.agents.stop';
 export const RESUME_ACTION = 'gateway.agents.resume';
-/** Calls with an unknown outcome one stop records; each costs three queries. */
+/** Calls with an unknown outcome, and runs left between two attempts, that one stop records one by one. */
 const MAX_RECORDED = 5;
 
 interface StoppedJob {
@@ -32,6 +39,8 @@ interface StoppedJob {
   attempts: number;
   /** 1 for a tool call that only reads, 0 for any other one. */
   read: number | null;
+  /** The workflow run a job carries. */
+  run: string | null;
 }
 
 /** Whether the principal may stop the person's agents: the person, or a client acting for them. */
@@ -77,15 +86,21 @@ export async function stopAgents(ctx: GatewayContext, principal: Principal): Pro
   // A call whose runtime had stopped before is ended here, so what is unknown about it is recorded here.
   const dead = tasks.filter(
     ({ id, kind, status, attempts, read }) =>
-      kind === TOOL_CALL_JOB && status === 'cancelled' && attempts > 0 && read === 0 && !here.has(id),
+      status === 'cancelled' &&
+      !here.has(id) &&
+      (kind === WORKFLOW_RUN_JOB || (kind === TOOL_CALL_JOB && attempts > 0 && read === 0)),
   );
   if (dead.length > MAX_RECORDED) {
     logFailure('gateway.stop', 'interrupted_calls_not_recorded', new Error(`${dead.length - MAX_RECORDED} left out`));
+    const left = dead
+      .slice(MAX_RECORDED)
+      .flatMap(({ owner: of, run }) => (run === null ? [] : [{ owner: of, id: run }]));
+    if (left.length > 0) await ctx.db.batch(endRunsStatements(ctx.db, left, now));
   }
   await Promise.allSettled(
     dead.slice(0, MAX_RECORDED).map(async ({ id, owner: of }) => {
       const found = await findOwnedJob(ctx.db, of, id, now);
-      if (found.found) await gatewayJobRunner(ctx).recordInterrupted(found.job);
+      if (found.found) await gatewayJobRunner(ctx).recordCancelled(found.job);
     }),
   );
   const swarmRuns = batchChanges(results[2]);

@@ -24,14 +24,18 @@ const ACTIVE = "('working', 'input_required')";
  */
 export const TOOL_CALL_JOB = 'tool_call';
 export const APPROVED_CALL_JOB = 'approved_call';
+export const WORKFLOW_RUN_JOB = 'workflow_run';
 /** A call not started, or not resumed, by then is not sent any more: its caller has moved on. */
 export const CALL_START_WINDOW_MS = 15 * 60_000;
-/** How long maintenance leaves a tool call whose runtime stopped to the runner that settles it. */
+/** How long maintenance leaves a call or run whose runtime stopped to the runner that settles it. */
 const INTERRUPTED_CALL_GRACE_MS = 60 * 60_000;
-const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}')`;
+const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}', '${WORKFLOW_RUN_JOB}')`;
 
-/** Whether the job is a tool call running in the background. */
-export const isCallJob = (kind: string): boolean => kind === TOOL_CALL_JOB || kind === APPROVED_CALL_JOB;
+/** Whether the job is a tool call, or a run of them, in the background (ADR 0064, ADR 0066). */
+export const isCallJob = (kind: string): boolean => hasCallResult(kind) || kind === APPROVED_CALL_JOB;
+
+/** Whether the job keeps, sealed, the answer its caller comes back for. */
+export const hasCallResult = (kind: string): boolean => kind === TOOL_CALL_JOB || kind === WORKFLOW_RUN_JOB;
 
 export function isTerminal(status: JobStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
@@ -207,6 +211,20 @@ export type CreateJobResult =
 
 const SELECT_BY_KEY = 'SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND grant_id IS ? AND idempotency_key = ?';
 
+/** The principal's unexpired job made under this idempotency key. */
+export async function findJobByKey(
+  db: SqlDatabase,
+  principal: JobPrincipal,
+  key: string,
+  now: number,
+): Promise<Job | undefined> {
+  const row = await db
+    .prepare(`${SELECT_BY_KEY} AND expires_at > ?`)
+    .bind(principal.owner, principal.clientId, principal.grantId, key, now)
+    .first<JobRow>();
+  return row ? toJob(row) : undefined;
+}
+
 /**
  * Create a job, durably, before anything runs it. With an idempotency key, a job the same principal
  * already created with that key is returned instead (`created: false`) when it asked for the same
@@ -355,14 +373,14 @@ export async function listOwnedJobs(
 }
 
 /**
- * Take back a job no runner ever claimed; false when one did, or the job already ended. Unlike
- * {@link requestCancel} it leaves an attempt that did start alone.
+ * Take back a job no runner ever claimed, and free its idempotency key; false when one did, or the job
+ * already ended. Unlike {@link requestCancel} it leaves an attempt that did start alone.
  */
 export async function withdrawJob(db: SqlDatabase, id: string, now: number): Promise<boolean> {
   const { meta } = await db
     .prepare(
       `UPDATE jobs SET status = 'cancelled', status_message = 'Cancelled before it started',
-         cancel_requested_at = ?, updated_at = ?
+         cancel_requested_at = ?, updated_at = ?, idempotency_key = NULL
        WHERE id = ? AND attempts = 0 AND status = 'working'`,
     )
     .bind(now, now, id)
@@ -450,7 +468,8 @@ export function cancelOwnerJobsStatement(db: SqlDatabase, scope: OwnerScope, now
       `UPDATE jobs SET ${CANCEL_SET}
        WHERE status IN ${ACTIVE} AND expires_at > ?1 AND cancel_requested_at IS NULL
          AND kind <> 'swarm_run' AND ${scope.sql}
-       RETURNING id, owner, kind, status, attempts, json_extract(params, '$.read') AS read`,
+       RETURNING id, owner, kind, status, attempts, json_extract(params, '$.read') AS read,
+         json_extract(params, '$.runId') AS run`,
     )
     .bind(now, ...scope.params);
 }
@@ -640,7 +659,7 @@ export async function maintainJobs(
            status_message = 'Cancelled; the interrupted attempt may have applied part of its work',
            lease_id = NULL, lease_until = NULL, updated_at = ?1
          WHERE id IN (SELECT id FROM jobs WHERE status IN ${ACTIVE} AND cancel_requested_at IS NOT NULL
-           AND (lease_until IS NULL OR lease_until <= ?1 - CASE kind WHEN '${TOOL_CALL_JOB}' THEN ?3 ELSE 0 END)
+           AND (lease_until IS NULL OR lease_until <= ?1 - CASE WHEN kind IN ('${TOOL_CALL_JOB}', '${WORKFLOW_RUN_JOB}') THEN ?3 ELSE 0 END)
            LIMIT ?2)`,
       )
       // An interrupted tool call is left a while to those who also record what became of it.

@@ -55,8 +55,8 @@ export function durableBackground(objects: CallObjects): CallBackground {
   };
 }
 
-/** Runs one attempt of the job in this isolate. */
-export type RunJob<Env> = (env: Env, jobId: string, attempt: { takeover: boolean }) => Promise<void>;
+/** Runs one attempt of the job in this isolate; `again` when it goes on in another one. */
+export type RunJob<Env> = (env: Env, jobId: string, attempt: { takeover: boolean }) => Promise<{ again: boolean }>;
 
 /** The object of one call; a subclass says how its environment runs a job. */
 export abstract class CallObject<Env> {
@@ -67,7 +67,7 @@ export abstract class CallObject<Env> {
     private readonly env: Env,
   ) {}
 
-  protected abstract run(...args: Parameters<RunJob<Env>>): Promise<void>;
+  protected abstract run(...args: Parameters<RunJob<Env>>): ReturnType<RunJob<Env>>;
 
   async fetch(request: Request): Promise<Response> {
     const question = (await request.json()) as Ask;
@@ -95,11 +95,16 @@ export abstract class CallObject<Env> {
     const takeover = (await storage.get<boolean>('tried')) === true;
     if (!takeover) await storage.put('tried', true);
     this.running = true;
+    let again: boolean;
     try {
-      await withRequestContext(this.state, () => this.run(this.env, jobId, { takeover }));
+      ({ again } = await withRequestContext(this.state, () => this.run(this.env, jobId, { takeover })));
     } finally {
       this.running = false;
     }
-    await storage.deleteAll();
+    if (again) {
+      // A workflow run stored how far it got; each attempt has the whole time of an alarm.
+      await storage.put('tried', false);
+      await storage.setAlarm(Date.now());
+    } else await storage.deleteAll();
   }
 }

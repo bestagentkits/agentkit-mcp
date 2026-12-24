@@ -28,11 +28,15 @@ function objectState() {
 type Attempt = { jobId: string; takeover: boolean };
 
 /** An object that records its attempts; `attempt` decides how each goes. */
-function recordingObject(state: ObjectState, attempts: Attempt[], attempt: () => Promise<void> = async () => {}) {
+function recordingObject(
+  state: ObjectState,
+  attempts: Attempt[],
+  attempt: () => Promise<unknown> = async () => undefined,
+) {
   class Recording extends CallObject<null> {
     protected async run(_env: null, jobId: string, { takeover }: { takeover: boolean }) {
       attempts.push({ jobId, takeover });
-      await attempt();
+      return { again: (await attempt()) === 'again' };
     }
   }
   return new Recording(state, null);
@@ -67,6 +71,23 @@ describe('the object of a background call', () => {
     expect(attempts).toHaveLength(1);
   });
 
+  it('gives a run that goes on another alarm, whose own interruption is told apart', async () => {
+    const { state, stored, alarms } = objectState();
+    const attempts: Attempt[] = [];
+    const answers: (() => Promise<unknown>)[] = [async () => 'again', () => new Promise(() => undefined)];
+    const object = recordingObject(state, attempts, () => (answers.shift() ?? (async () => undefined))());
+    await durableBackground(bindingOf(object)).start('job-1');
+    await object.alarm();
+    expect(alarms).toHaveLength(2);
+    expect(stored.get('job')).toBe('job-1');
+    void object.alarm();
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    // The second attempt is stopped by the platform, which delivers its alarm again.
+    await recordingObject(state, attempts).alarm();
+    expect(attempts.map(({ takeover }) => takeover)).toEqual([false, false, true]);
+    expect(stored.size).toBe(0);
+  });
+
   it('takes the job over when the platform stopped the first attempt', async () => {
     const { state } = objectState();
     const attempts: Attempt[] = [];
@@ -84,7 +105,7 @@ describe('the object of a background call', () => {
 
   it('sets no second alarm for a call that is started again while it runs', async () => {
     const { state, alarms } = objectState();
-    let finish: () => void = () => undefined;
+    let finish: (value?: unknown) => void = () => undefined;
     const object = recordingObject(state, [], () => new Promise((resolve) => (finish = resolve)));
     const background = durableBackground(bindingOf(object));
     await background.start('job-1');

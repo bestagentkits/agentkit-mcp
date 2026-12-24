@@ -556,6 +556,7 @@ describe('schema migrations', () => {
       '0073_owner_stops',
       '0074_background_calls',
       '0075_swarm_stuck_told',
+      '0076_background_runs',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     // Indexes on columns this test drops would block the drop; the migration recreates them.

@@ -2655,6 +2655,20 @@ export const MIGRATIONS: readonly Migration[] = [
     statements: [],
     columns: [{ table: 'swarm_runs', column: 'stuck_told', definition: 'TEXT' }],
   },
+  {
+    id: '0076_background_runs',
+    // Workflow runs that go on without their request (ADR 0066): the entry a run goes on from (its sealed
+    // state is `resume_state`), its latest job, that job's last attempt to take it, whether that one still
+    // holds it, and when it ends at the latest. Additive.
+    statements: [],
+    columns: [
+      { table: 'gateway_workflow_runs', column: 'next_entry', definition: 'INTEGER' },
+      { table: 'gateway_workflow_runs', column: 'job_id', definition: 'TEXT' },
+      { table: 'gateway_workflow_runs', column: 'attempt', definition: 'INTEGER' },
+      { table: 'gateway_workflow_runs', column: 'attempt_live', definition: 'INTEGER' },
+      { table: 'gateway_workflow_runs', column: 'deadline_at', definition: 'INTEGER' },
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
