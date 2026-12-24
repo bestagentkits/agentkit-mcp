@@ -1,3 +1,4 @@
+import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 import { TokenVerificationUnavailableError } from '../src/auth/verifier.js';
 import { parseConfig } from '../src/config.js';
@@ -722,6 +723,62 @@ describe('gateway tracing', () => {
     expect(attr(exported?.spans[0], 'http.route')).toBe('/api/v1/things/:id');
     expect(exported?.body).not.toContain('thing-42');
   });
+
+  it.each([false, true])(
+    'names a trace after the route that answered, not a later catch-all (own error handler: %s)',
+    async (ownErrorHandler) => {
+      const things: GatewayModule = {
+        id: 'things',
+        description: 'things module',
+        scopes: [],
+        available: () => ({ ok: true }),
+        registerRoutes(app, services) {
+          const api = new Hono();
+          api.use('*', async (ctx, next) => {
+            const principal = await services.authenticate(ctx.req.raw);
+            if (principal instanceof Response) return principal;
+            if (ctx.req.header('x-refuse')) return ctx.json({ error: 'refused' }, 403);
+            await next();
+          });
+          api.get('/search', (ctx) => ctx.json({ ok: true }));
+          api.get('/:id', (ctx) => ctx.json({ ok: true }));
+          api.on(['PUT', 'DELETE'], '/:id/parts/:part', (ctx) => ctx.json({ ok: true }));
+          api.all('/:id/any', (ctx) => ctx.json({ ok: true }));
+          api.all('*', (ctx) => ctx.json({ error: 'not_found' }, 404));
+          // With an error handler of its own, Hono wraps every handler of the mounted sub-app.
+          if (ownErrorHandler) api.onError((_error, ctx) => ctx.json({ error: 'internal' }, 500));
+          app.route('/api/v1/things', api);
+        },
+      };
+      const c = collector();
+      const { issuer, fetchApp } = await createTestApp(
+        { MODULES: 'things', OTEL_EXPORTER_OTLP_ENDPOINT: ENDPOINT },
+        { modules: [things], otlpFetch: c.fetch },
+      );
+      const authorization = `Bearer ${await issuer.sign({ scope: 'skills:read' })}`;
+      const cases = [
+        { method: 'GET', path: '/thing-42', status: 200, route: '/:id' },
+        { method: 'GET', path: '/search', status: 200, route: '/search' },
+        { method: 'DELETE', path: '/thing-42/parts/part-7', status: 200, route: '/:id/parts/:part' },
+        { method: 'PATCH', path: '/thing-42/any', status: 200, route: '/:id/any' },
+        { method: 'GET', path: '/thing-42/no-such', status: 404, route: '/*' },
+        // Refused by middleware: named after the route it was headed for, never the middleware.
+        { method: 'GET', path: '/thing-42', status: 403, route: '/:id', headers: { 'x-refuse': '1' } },
+      ];
+      for (const { method, path, status, headers } of cases) {
+        const res = await fetchApp(`https://gw.test/api/v1/things${path}`, {
+          method,
+          headers: { authorization, ...headers },
+        });
+        expect(res.status).toBe(status);
+      }
+      const exported = await exportsOf(c, cases.length);
+      expect(exported.map((e) => [e.spans[0]?.name, attr(e.spans[0], 'http.route')])).toEqual(
+        cases.map(({ method, route }) => [`${method} /api/v1/things${route}`, `/api/v1/things${route}`]),
+      );
+      for (const { body } of exported) expect(body).not.toMatch(/thing-42|part-7|no-such/);
+    },
+  );
 
   it('exports server failures given before authentication with the default ratio', async () => {
     const c = collector();

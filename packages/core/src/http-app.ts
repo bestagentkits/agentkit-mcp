@@ -357,14 +357,15 @@ function waitUntilOf(c: Context): ((work: Promise<unknown>) => void) | undefined
 
 /**
  * The registered path of the route that answered (for example `/api/v1/connections/:id`), never the
- * raw path. Middleware is skipped the way Hono's own route inspection tells it apart (a handler that
- * takes `next`, looking through the wrapper a mounted sub-app adds), so a route registered with
- * `app.all` or `app.on` keeps its label.
+ * raw path. Hono runs the matched handlers in registration order and a terminal one cannot call
+ * `next`, so the first terminal match is the one that answers; a catch-all registered after its
+ * routes matches too but is never reached. When middleware refuses first, that same match names the
+ * route the request was headed for. Middleware is skipped the way Hono's own route inspection tells
+ * it apart (a handler that takes `next`, looking through the wrapper a mounted sub-app adds), so a
+ * route registered with `app.all` or `app.on` keeps its label.
  */
 function routeTemplate(c: Context): string {
-  const route = matchedRoutes(c)
-    .filter((match) => !isMiddleware(match.handler))
-    .at(-1);
+  const route = matchedRoutes(c).find((match) => !isMiddleware(match.handler));
   return route?.path ?? 'unmatched';
 }
 
