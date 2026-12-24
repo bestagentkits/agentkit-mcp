@@ -1064,6 +1064,11 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     [ADR 0071](adr/0071-research-runs-search-and-read-the-web.md)). Each search is paid and counts toward
     the run's limit. The result is `report.md` and `sources.json`; citations of sources that no tool
     returned are marked as unsupported. Without a provider the preview and the result say so.
+  - With `SWARM_PREVIEW_DOMAIN` (off by default) a coding agent can serve the app it builds, and the owner
+    opens it from the run page in a new tab on that separate domain, or closes it there. Only the owner gets
+    in; agents get no address. It is unreviewed code, so the page warns before opening. It closes when the
+    agent finishes, waits or publishes, and when the run is paused, cancelled or stopped
+    ([ADR 0069](adr/0069-live-preview-isolation.md)).
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
     page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run

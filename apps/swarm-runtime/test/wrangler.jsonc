@@ -9,6 +9,7 @@
   },
   "services": [
     { "binding": "SANDBOX", "service": "swarm-runtime-test", "entrypoint": "FakeSandbox" },
+    { "binding": "GATE", "service": "swarm-runtime-test", "entrypoint": "PreviewGate" },
     { "binding": "GITHUB", "service": "swarm-runtime-test", "entrypoint": "FakeGitHubDelivery" }
   ],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TestRun", "TestAgent"] }]

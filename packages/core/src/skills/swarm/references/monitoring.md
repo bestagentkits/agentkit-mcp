@@ -34,6 +34,8 @@ If the host has its own reminders or scheduled tasks and the person asks for one
 
 `swarm_events` tells what happened, in order. Read it when the person wants details, or to explain a wait or failure. Events normally go [earlier than the result](files.md#how-long-it-stays).
 
+When they say that a preview is ready, the person opens the app from the run page, under Swarm in the console. You get no address, so never give one.
+
 ```json
 {
   "name": "swarm_events",

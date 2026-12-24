@@ -31,6 +31,7 @@ import {
   ListQuery,
   LowerLimitsBody,
   OutputQuery,
+  PreviewBody,
   RunId,
   SetLimitsBody,
 } from './schemas.js';
@@ -226,6 +227,19 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
       const { epoch, after } = query;
       const cursor = epoch === undefined || after === undefined ? null : { epoch, after };
       return reply(c, await c.var.swarm.service.output(c.var.principal, id.data, assignment.data, cursor));
+    });
+  }
+
+  // Never an MCP tool: the address it answers with is for the browser of the person alone.
+  if (services.config.swarmPreviewDomain) {
+    api.post('/runs/:runId/preview', async (c) => {
+      const body = await change(c, PreviewBody);
+      if (body instanceof Response) return body;
+      const id = RunId.safeParse(c.req.param('runId'));
+      if (!id.success) return reply(c, notFound());
+      const { action, assignmentId } = body;
+      c.header('Cache-Control', 'no-store');
+      return reply(c, await c.var.swarm.service.runPreview(c.var.principal, id.data, assignmentId, action));
     });
   }
 

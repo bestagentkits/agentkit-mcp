@@ -1,6 +1,7 @@
 // The gateway the console smoke test uses for Swarm: the real app, API and console over a scripted
 // in-memory runtime, so no provider, repository or payment system is ever reached. Bundled and
 // started by console-smoke-swarm.mjs. A line on stdin lets every agent that waits go on.
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
@@ -222,7 +223,30 @@ live.output = (access, runId, assignmentId, cursor) => {
 };
 Object.defineProperty(fake.runtime, 'live', { value: live });
 setInterval(() => void fake.settle(), 100).unref();
-createInterface({ input: process.stdin }).on('line', () => fake.executor.resume());
+/** What the person does with a preview; the agent's side of it is the line "preview" on stdin. */
+const previewed = new Map();
+Object.defineProperty(fake.runtime, 'previews', {
+  value: {
+    act: async (_access, runId, assignmentId, { action }) => {
+      const attemptId = previewed.get(`${runId} ${assignmentId}`);
+      if (!attemptId) return { ok: false, error: { code: 'state_conflict', message: 'This preview is closed' } };
+      if (action === 'close') {
+        previewed.delete(`${runId} ${assignmentId}`);
+        fake.runtime.previewChanged(attemptId, { state: 'closed', reason: 'stopped' });
+      }
+      const entry = { label: 'smoke-label', grant: randomBytes(32).toString('hex'), expiresAt: Date.now() + 60_000 };
+      return { ok: true, entry: action === 'open' ? entry : null };
+    },
+  },
+});
+createInterface({ input: process.stdin }).on('line', (line) => {
+  if (line !== 'preview') return fake.executor.resume();
+  for (const { dispatch } of fake.executor.attempts.values()) {
+    if (!dispatch.goal.startsWith('Fix')) continue;
+    previewed.set(`${dispatch.runId} ${dispatch.assignment.id}`, dispatch.attemptId);
+    fake.runtime.previewChanged(dispatch.attemptId, { state: 'ready' });
+  }
+});
 
 const people = { 'smoke-code': [101, 'smoke-person'], 'smoke-other': [102, 'smoke-other'] };
 const ISSUE_TITLES = {

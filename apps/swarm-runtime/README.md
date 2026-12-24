@@ -185,6 +185,23 @@ assignment and the position of the last answer, and answers with the cleaned tex
 Deploy the sandbox first, then this runtime, then the gateway. A runtime of an earlier release answers with
 `capability_denied`, and so does a run that still works with its code.
 
+## Previews
+
+A coding run with the right `sandbox.preview`, which the gateway adds while it has a preview domain, gets the
+tools `preview_start` and `preview_stop`. The person opens the server from the run page; the operation `preview`
+answers the gateway with a one-time entry, and the entrypoint `PreviewGate` answers
+[`apps/swarm-preview`](../swarm-preview/README.md). The run object keeps hashes of entries and sessions, the
+traffic count and whether the preview may still be open ([`previews.ts`](src/previews.ts),
+[ADR 0069](../../docs/adr/0069-live-preview-isolation.md)).
+
+| Name                | Value                                                                             |
+| ------------------- | --------------------------------------------------------------------------------- |
+| `PREVIEWS`          | Variable. `on` lets runs serve previews; anything else closes every one (default) |
+| `PREVIEW_LABEL_KEY` | Secret of at least 32 characters, the same value as in the preview Worker         |
+| `PREVIEW_BLOCKED`   | Variable, optional: run ids and SHA-256 hashes of owner ids, separated by commas  |
+
+Deploy the sandbox first, then this runtime, then the preview Worker and the gateway.
+
 ## Messages between tasks
 
 Tasks that dependencies connect, directly or through others, can tell each other findings, corrections and

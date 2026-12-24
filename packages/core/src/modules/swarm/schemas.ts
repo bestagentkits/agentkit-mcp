@@ -1,4 +1,4 @@
-import { CONTRACT_LIMITS, OutputCursorSchema } from '@agentkit-mcp/swarm';
+import { CONTRACT_LIMITS, IdSchema, OutputCursorSchema } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { SWARM_LIMITS } from '../../swarm/limits.js';
 import { RunId } from '../../swarm/terms.js';
@@ -72,6 +72,8 @@ export const ControlToolInput = z
   });
 
 /** What may be asked of a run over REST. The last two are the owner's alone. */
+export const PreviewBody = z.object({ action: z.enum(['open', 'keep', 'close']), assignmentId: IdSchema }).strict();
+
 export const CommandBody = z.discriminatedUnion('action', [
   z.object({ action: z.literal('pause'), requestId }).strict(),
   z.object({ action: z.literal('resume'), requestId }).strict(),

@@ -278,6 +278,7 @@ const CAPABILITIES: Record<SwarmApprovalView['terms']['capabilities'][number], s
   'sandbox.exec': 'run commands in its own workspace',
   'sandbox.packages': 'install packages in its own workspace',
   'repo.publish_draft': 'open a draft pull request',
+  'sandbox.preview': 'open a private preview for you',
 };
 export const abilitiesLabel = (capabilities: SwarmApprovalView['terms']['capabilities']): string =>
   capabilities.map((capability) => CAPABILITIES[capability] ?? capability).join(', ');

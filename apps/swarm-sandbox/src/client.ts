@@ -11,6 +11,7 @@ import {
 } from './protocol.js';
 
 export {
+  PREVIEW_VISIT_HEADERS,
   type PreviewCloseReason,
   type PreviewRequest,
   type PreviewState,

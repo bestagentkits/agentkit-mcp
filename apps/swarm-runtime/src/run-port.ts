@@ -1,5 +1,6 @@
 import type { ArtifactRef, AttemptRef, Result, SwarmCoordinator } from '@agentkit-mcp/swarm';
 import type { Env } from './env.js';
+import type { PreviewOwner, Previews } from './previews.js';
 import type { Publisher } from './publisher.js';
 import type { Findings, Register } from './web/sources.js';
 
@@ -34,6 +35,9 @@ export type RunPort = {
   noteSources(ref: AttemptRef, findings: Findings): Promise<Result<{ ids: (string | null)[] }>>;
   listSources(ref: AttemptRef): Promise<Result<{ register: Register }>>;
   publish: Publisher['publish'];
+  previewStarting(owner: PreviewOwner): Promise<Result<object>>;
+  previewReady(owner: PreviewOwner, server: { port: number; since: number }): Promise<Result<object>>;
+  previewEnded(...args: Parameters<Previews['ended']>): Promise<void>;
   unpublished(...args: Parameters<Publisher['unpublished']>): Promise<ReturnType<Publisher['unpublished']>>;
 };
 

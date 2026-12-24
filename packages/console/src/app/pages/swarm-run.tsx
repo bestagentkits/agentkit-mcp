@@ -47,6 +47,7 @@ import {
   STOP_APP,
   StopApp,
 } from './swarm-parts.js';
+import { PreviewPanel } from './swarm-preview.js';
 import { EffectLines, TaskLink, Tasks } from './swarm-tasks.js';
 
 const TIMELINE_ROWS = 50;
@@ -411,6 +412,9 @@ function RunDetail({ id }: { id: string }) {
             </div>
           ) : null}
         </Panel>
+      ) : null}
+      {session.swarmPreview && run.profile === 'coding' && !gone && !locked ? (
+        <PreviewPanel run={run} onChanged={refresh} />
       ) : null}
       {run.plan && !run.finished && !gone ? (
         <Panel title="Plan" id="swarm-plan">

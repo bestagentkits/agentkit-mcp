@@ -15,9 +15,11 @@ import {
 import { PACKAGE_HOSTS, REPOSITORY_HOST, type RepositoryCredentials } from './egress.js';
 import { deleteSnapshot } from './native-snapshots.js';
 import { closedPreview, PREVIEW_LIMITS, PreviewServer } from './preview.js';
+import { PreviewForwarder, type Socket } from './preview-forward.js';
 import {
   type ExecRequest,
   type OpenRequest,
+  PREVIEW_VISIT_HEADERS,
   type PreviewCloseReason,
   type PreviewRequest,
   type PreviewState,
@@ -176,6 +178,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private previewStopReason: 'stopped' | 'publishing' = 'stopped';
   /** How many `startPreview` calls are queued or at work. */
   private previewStarts = 0;
+  /** Only in memory: what is open ends with this instance. */
+  private readonly forwarder = new PreviewForwarder({
+    connect: (port, url, init) =>
+      (this.ctx.container as NonNullable<DurableObjectState['container']>).getTcpPort(port).fetch(url, init),
+    pair: webSocketPair,
+  });
 
   constructor(ctx: DurableObjectState, env: SandboxEnv) {
     super(ctx, env);
@@ -403,6 +411,16 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       await this.park('workspace_stopped');
       return {};
     });
+  }
+
+  /** A visit to the preview server that started at the time the headers name. It is no operation. */
+  override fetch(request: Request): Promise<Response> {
+    const since = Number(request.headers.get(PREVIEW_VISIT_HEADERS.since));
+    const headers = new Headers(request.headers);
+    for (const name of [...headers.keys()]) {
+      if (name.startsWith('swarm-preview-') || name.startsWith('swarm-workspace-')) headers.delete(name);
+    }
+    return this.forwarder.fetch(request, headers, () => this.preview.visited(since));
   }
 
   startPreview({ argv, cwd, port }: PreviewRequest) {
@@ -1207,4 +1225,12 @@ function concat(parts: readonly Uint8Array[]): Uint8Array {
 async function sha256(content: Uint8Array): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(content)));
   return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function webSocketPair() {
+  const pair = new WebSocketPair();
+  return {
+    server: pair[1] as unknown as Socket,
+    answer: (headers: Headers) => new Response(null, { status: 101, webSocket: pair[0], headers } as ResponseInit),
+  };
 }

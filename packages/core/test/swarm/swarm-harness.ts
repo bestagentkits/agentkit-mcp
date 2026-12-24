@@ -1,4 +1,12 @@
-import type { ArtifactRef, RunFiles, RunLive, RunRequest, RunState, SwarmRuntime } from '@agentkit-mcp/swarm';
+import type {
+  ArtifactRef,
+  RunFiles,
+  RunLive,
+  RunPreviews,
+  RunRequest,
+  RunState,
+  SwarmRuntime,
+} from '@agentkit-mcp/swarm';
 import { swarmError } from '@agentkit-mcp/swarm';
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
 import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, type ScriptStep } from '@agentkit-mcp/swarm/testing';
@@ -84,7 +92,15 @@ export function flaky(inner: SwarmRuntime) {
     events: (access, runId, page) => through(() => inner.events(access, runId, page)),
     command: (access, runId, command) => through(() => inner.command(access, runId, command)),
   };
-  const { files, live } = inner;
+  const { files, live, previews } = inner;
+  if (previews) {
+    Object.assign(runtime, {
+      previews: {
+        act: (access, runId, assignmentId, command) =>
+          through(() => previews.act(access, runId, assignmentId, command)),
+      } satisfies RunPreviews,
+    });
+  }
   if (live) {
     Object.assign(runtime, {
       live: {

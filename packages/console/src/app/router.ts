@@ -30,6 +30,7 @@ export type Route =
   | { page: 'swarm_github' }
   | { page: 'swarm_triggers' }
   | { page: 'swarm_run'; id: string }
+  | { page: 'swarm_preview'; id: string; assignmentId: string }
   | { page: 'not_found' };
 
 export const BASE = '/console';
@@ -94,6 +95,10 @@ export function parseRoute(pathname: string): Route {
     if (path === GITHUB_INTERRUPTED_PATH) return { page: 'swarm_github' };
     if (second === 'triggers' && parts.length === 2) return { page: 'swarm_triggers' };
     if (second && parts.length === 2) return { page: 'swarm_run', id: second };
+    // The new tab that "Open preview" opens.
+    if (second && third === 'preview' && parts.length === 4 && parts[3]) {
+      return { page: 'swarm_preview', id: second, assignmentId: parts[3] };
+    }
   }
   if (first === 'subscriptions') {
     if (second === 'devices' && parts.length === 2) return { page: 'devices' };

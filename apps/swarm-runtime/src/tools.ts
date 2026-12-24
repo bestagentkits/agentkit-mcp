@@ -49,6 +49,9 @@ export interface ToolHost {
    */
   delivered(messages: readonly PeerMessage[]): string;
   workspace(): Promise<Sandbox>;
+  /** Run `command` as the server of the preview, and say what came of it. */
+  startPreview(command: string, port: number): Promise<{ text: string; isError?: boolean }>;
+  stopPreview(): Promise<{ text: string; isError?: boolean }>;
   /** How long opening the workspace may take, its setup included. */
   openMs: number;
   /**
@@ -113,6 +116,9 @@ const MAX_COMMAND_S = 600;
  */
 const USE_A_SERVER =
   'Everything a command started ends with it. To try out a server or anything else that does not end by itself, start it in the background with its output in a file, as in `node server.js > server.log 2>&1 &`, and use it in the same command.';
+const SHOW_A_SERVER = 'To let the person look at a server, use preview_start instead.';
+/** A first answer may take a server a minute, and it is looked at twice when other processes had to end. */
+const PREVIEW_START_MS = 3 * 60_000;
 const IO_TIMEOUT_MS = 120_000;
 const NOTHING_RAN = 'The tool was stopped before it began. Nothing ran.';
 /** What a sandbox gets on top of a command's own limit to report that it timed out. */
@@ -272,7 +278,7 @@ export function installTools(
       tool(
         {
           name: 'shell',
-          description: `Run a shell command in the workspace and wait for its end. timeoutSeconds: 1 to ${MAX_COMMAND_S}; take what the command needs, not the most. ${USE_A_SERVER}`,
+          description: `Run a shell command in the workspace and wait for its end. timeoutSeconds: 1 to ${MAX_COMMAND_S}; take what the command needs, not the most. ${USE_A_SERVER}${capabilities.includes('sandbox.preview') ? ` ${SHOW_A_SERVER}` : ''}`,
           parameters: obj({ command: str(), timeoutSeconds: num() }),
           capability: 'sandbox.exec',
           repeatable: false,
@@ -330,6 +336,42 @@ export function installTools(
       ),
     ],
     'sandbox.packages': [],
+    'sandbox.preview': [
+      tool(
+        {
+          name: 'preview_start',
+          description:
+            'Start a web server in the workspace and let the person who started the run open it in their browser. command: the shell command that runs the server; it has to stay in the foreground of that command (no &, setsid or daemon mode), listen on 0.0.0.0 and speak plain HTTP. port: the port it listens on, 1024 to 65535. Bundle what the page needs instead of loading it from elsewhere; cookies that a page sets do not reach the server. Only one preview runs at a time, a new start replaces it. It closes when you finish, wait or ask the person, so keep working while they look. You get no address: the person opens it from the run page.',
+          parameters: obj({ command: str(), port: num() }),
+          capability: 'sandbox.preview',
+          repeatable: false,
+          timeoutMs: () => PREVIEW_START_MS,
+        },
+        async ({ command, port }, signal, _callId, opened) =>
+          inWorkspace(
+            signal,
+            opened,
+            async (sandbox) => {
+              // The server can write files for as long as it runs, but saving keeps it still meanwhile.
+              const reply = await changing(PREVIEW_START_MS, () => host.startPreview(String(command), Number(port)));
+              await host.compare(sandbox, signal);
+              return reply;
+            },
+            { failure: MAY_HAVE_RUN },
+          ),
+        openWorkspace,
+      ),
+      tool(
+        {
+          name: 'preview_stop',
+          description: 'Close the preview and end its server.',
+          parameters: obj({}),
+          capability: 'sandbox.preview',
+          repeatable: true,
+        },
+        async () => host.stopPreview(),
+      ),
+    ],
     'repo.read': [
       tool(
         {

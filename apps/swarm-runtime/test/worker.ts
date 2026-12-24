@@ -20,9 +20,12 @@ import type {
 } from '@agentkit-mcp/swarm-github/client';
 import {
   type WorkspaceMeter as Counted,
+  type PreviewCloseReason,
+  type PreviewRequest,
   SandboxError,
   type SandboxServiceRpc,
   type WorkspaceOutputRpc,
+  type WorkspacePreviewRpc,
   type WorkspaceTimeRpc,
 } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
@@ -33,7 +36,7 @@ import type { CatalogModel } from '../src/models.js';
 import { SwarmRun } from '../src/run-object.js';
 import type { WebProvider } from '../src/web/provider.js';
 
-export { default } from '../src/index.js';
+export { default, PreviewGate } from '../src/index.js';
 
 /** Scripts the outside world. It lives outside the objects, so it survives their restarts. */
 export interface World {
@@ -115,6 +118,15 @@ export interface World {
     /** Run once the pull request is there, before the run hears of it. */
     onPublished: () => Promise<void>;
     onLook: () => Promise<DeliveryFailure | undefined>;
+  };
+  preview: {
+    /** The preview server of each workspace, while it runs. */
+    servers: Map<string, { port: number; startedAt: number }>;
+    /** The starts and stops of servers, in order. */
+    log: string[];
+    /** Set to make the next starts fail. */
+    fails: boolean;
+    visits: { url: string; headers: [string, string][] }[];
   };
   publishWaitMs: number;
   /** The run does not take the result of any paid call. */
@@ -237,6 +249,7 @@ export function freshWorld(): World {
       onLook: async () => undefined,
     },
     publishWaitMs: 50,
+    preview: { servers: new Map(), log: [], fails: false, visits: [] },
     settlementsFail: false,
     onFinish: async () => {},
     time: {
@@ -382,7 +395,18 @@ export class TestAgent extends SwarmAgent {
 }
 
 /** The sandbox Worker with files in memory. A hook that throws breaks the connection, but a `SandboxError` is an answer. */
-export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc, WorkspaceTimeRpc, WorkspaceOutputRpc {
+const closed = (reason: PreviewCloseReason, port: number | null, message: string, output: string) => ({
+  state: 'closed' as const,
+  port,
+  reason,
+  message,
+  output,
+});
+
+export class FakeSandbox
+  extends WorkerEntrypoint
+  implements SandboxServiceRpc, WorkspaceTimeRpc, WorkspaceOutputRpc, WorkspacePreviewRpc
+{
   private files(key: string): Map<string, string> {
     const files = world.workspaces.get(key);
     if (!files) throw new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
@@ -487,8 +511,40 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc, 
       return {};
     });
   }
+  startPreview(key: string, { port }: PreviewRequest) {
+    return answer(async () => {
+      this.files(key);
+      world.preview.log.push('start');
+      if (world.preview.fails) {
+        return { preview: closed('no_listener', port, 'Nothing listens', 'the end of the output') };
+      }
+      const startedAt = Date.now();
+      world.preview.servers.set(key, { port, startedAt });
+      return { preview: { state: 'ready' as const, port, startedAt } };
+    });
+  }
+  stopPreview(key: string, reason: 'stopped' | 'publishing') {
+    return answer(async () => {
+      world.preview.log.push(`stop ${reason}`);
+      world.preview.servers.delete(key);
+      return { preview: closed(reason, null, 'Closed', '') };
+    });
+  }
+  previewStatus(key: string) {
+    return answer(async () => {
+      const server = world.preview.servers.get(key);
+      return {
+        preview: server ? { state: 'ready' as const, ...server } : closed('exited', null, 'The command ended', ''),
+      };
+    });
+  }
+  override async fetch(request: Request): Promise<Response> {
+    world.preview.visits.push({ url: request.url, headers: [...request.headers] });
+    return new Response('the page of the app', { headers: { 'set-cookie': 'theme=dark; Domain=other.example' } });
+  }
   destroy(key: string) {
     return answer(async () => {
+      world.preview.servers.delete(key);
       world.workspaces.delete(key);
       world.parked.delete(key);
       world.output.buffers.delete(key);

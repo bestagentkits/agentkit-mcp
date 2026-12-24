@@ -219,6 +219,10 @@ không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn v�
    mà nó cần kết quả; đổi thứ tự không khởi động gì và không đổi giới hạn. Kết quả nói rõ bước tiếp theo
    cho từng issue. Muốn làm tiếp phần còn lại, bảo agent "Làm tiếp những gì còn dang dở trong run này"; việc
    đã xong không bị tính tiền lần nữa.
+   Khi preview đã được thiết lập, agent viết code còn có thể cho bạn xem ứng dụng nó đang làm. Trang run khi
+   đó có **Open preview**, mở ứng dụng ở tab mới trên một địa chỉ riêng, và **Close preview**; danh sách đánh
+   dấu run là **Preview open**. Ứng dụng do agent tạo, chưa được kiểm duyệt, và có thể gửi ra ngoài những gì
+   nó hiển thị: đừng nhập mật khẩu vào đó. Nó tự đóng khi agent làm xong hoặc đang chờ. Chỉ bạn mở được.
 5. **Pause**, **Resume** và tăng giới hạn của run có hiệu lực ngay. **Stop this run**, **Stop this app** và
    **Stop everything** hỏi lại một lần vì run đã dừng không thể chạy tiếp. Dừng một ứng dụng sẽ dừng các run
    của nó và không cho nó bắt đầu run mới, kể cả khi nó vẫn còn đăng nhập, cho đến khi bạn chọn **Allow

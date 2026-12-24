@@ -271,6 +271,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     path: /^\/api\/v1\/swarm\/runs\/[^/]+\/commands$/,
     fields: ['action', 'requestId', 'decision', 'capMicros', 'issue', 'before'],
   },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/runs\/[^/]+\/preview$/, fields: ['action', 'assignmentId'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/approvals\/[^/]+\/decision$/, fields: ['decision'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/controls\/(?:stop|resume)$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/clients\/[^/]+\/(?:revoke|allow)$/, fields: [] },
@@ -389,6 +390,8 @@ export interface ConsoleSessionView {
   swarmLiveOutput?: true;
   /** Present with SWARM_GITHUB_TRIGGERS_ENABLED: the console then offers rules for GitHub events. */
   swarmGitHubTriggers?: true;
+  /** Present with SWARM_PREVIEW_DOMAIN: the run page then offers the previews that agents start. */
+  swarmPreview?: true;
   /**
    * Whether the access token must be renewed (`POST /console/session/refresh`) before the next API
    * request; always false for a session without a refresh token.
@@ -415,6 +418,7 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
   ...(config.swarmGitHubEnabled && { swarmGitHub: true as const }),
   ...(config.swarmLiveOutputEnabled && { swarmLiveOutput: true as const }),
   ...(config.swarmGitHubTriggersEnabled && { swarmGitHubTriggers: true as const }),
+  ...(config.swarmPreviewDomain !== undefined && { swarmPreview: true as const }),
   refreshRequired,
 });
 

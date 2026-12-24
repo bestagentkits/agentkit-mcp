@@ -27527,6 +27527,134 @@ paths:
       x-forbidden-scopes:
         - "swarm:run"
         - "mcp:invoke"
+  /swarm/runs/{runId}/preview:
+    post:
+      operationId: useSwarmRunPreview
+      tags:
+        - swarm-owner
+      summary: "Open, keep or close the preview that an agent started"
+      description: "For the person on the console only; no agent token and no MCP tool. Served only with `SWARM_PREVIEW_DOMAIN`. Whether an assignment has a preview is in `assignments[].preview` of the run. `open` answers with `url`, a secret that opens the preview once within a minute: hand it to the browser and keep it nowhere. `keep` gives the open pages ten more minutes and `close` ends the preview and its server; both answer with an empty object. `open` and `close` write an audit entry without the address. `state_conflict`: the preview is closed. `capability_denied`: this run has no previews."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmPreviewRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmPreviewAnswer"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `capability_denied`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - capability_denied
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `state_conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - state_conflict
+        "410":
+          description: "Error: `content_deleted`, `expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - content_deleted
+            - expired
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          description: "Too many requests: `limit_reached`, `rate_limited`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - rate_limited
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - runtime_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /swarm/runs/{runId}/result:
     get:
       operationId: getSwarmRunResult
@@ -29344,6 +29472,7 @@ components:
                   - sandbox.packages
                   - repo.read
                   - repo.publish_draft
+                  - sandbox.preview
             model:
               type: object
               properties:
@@ -29672,6 +29801,7 @@ components:
                   - sandbox.packages
                   - repo.read
                   - repo.publish_draft
+                  - sandbox.preview
             model:
               type: object
               properties:
@@ -29986,6 +30116,10 @@ components:
           enum:
             - standard
             - private
+        mayPreview:
+          description: "Only for the owner: the working agent may show a private preview"
+          type: boolean
+          const: true
         repository:
           type:
             - string
@@ -30274,6 +30408,42 @@ components:
                 description: "When a waiting agent goes on"
                 type: integer
                 minimum: 0
+              preview:
+                description: "Once a coding agent started a server for the person to look at: whether it can be opened. Never its address"
+                oneOf:
+                  - type: object
+                    properties:
+                      state:
+                        type: string
+                        const: starting
+                    required:
+                      - state
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      state:
+                        type: string
+                        const: ready
+                    required:
+                      - state
+                    additionalProperties: false
+                  - type: object
+                    properties:
+                      state:
+                        type: string
+                        const: closed
+                      reason:
+                        type: string
+                        enum:
+                          - stopped
+                          - publishing
+                          - work_ended
+                          - server_ended
+                          - time_ended
+                    required:
+                      - state
+                      - reason
+                    additionalProperties: false
               number:
                 description: "Only in a run with several: `issue` of `stop_issue`, `move_issue` and `steer`. The closing review has none"
                 type: integer
@@ -30671,6 +30841,17 @@ components:
       required:
         - state
         - output
+      additionalProperties: false
+    SwarmPreviewAnswer:
+      type: object
+      properties:
+        url:
+          description: "Only for `open`: a secret address that works once, within a minute"
+          type: string
+        expiresAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
       additionalProperties: false
     SwarmRunResult:
       type: object
@@ -50260,6 +50441,24 @@ components:
             - requestId
             - decision
           additionalProperties: false
+    SwarmPreviewRequest:
+      type: object
+      properties:
+        action:
+          type: string
+          enum:
+            - open
+            - keep
+            - close
+        assignmentId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+      required:
+        - action
+        - assignmentId
+      additionalProperties: false
     SwarmDecisionRequest:
       type: object
       properties:

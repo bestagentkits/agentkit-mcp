@@ -103,6 +103,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       SWARM_GITHUB_ENABLED: 'true',
       SWARM_GITHUB_TRIGGERS_ENABLED: 'true',
       SWARM_GITHUB_WEBHOOK_SECRET: webhookSecret,
+      SWARM_PREVIEW_DOMAIN: 'preview-smoke.test',
       SWARM_ISSUES_PER_RUN: '10',
       SWARM_RUNTIME_KEY: randomBytes(32).toString('hex'),
     },
@@ -508,6 +509,54 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     const closed = reads;
     await page.waitForTimeout(6_000);
     check(reads === closed, 'a closed section reads nothing');
+
+    // A preview: announced on the run and in the list, opened in a new tab, closed by the person.
+    const runUrl = page.url();
+    await page.getByText('May open a private preview for you.', { exact: false }).waitFor();
+    gateway.stdin.write('preview\n');
+    await page.getByText('The preview is ready').first().waitFor({ timeout: 15_000 });
+    check(
+      await page.getByText('Do not enter passwords.', { exact: false }).isVisible(),
+      'an open preview comes with its warning',
+    );
+    await shoot('swarm-run-preview');
+    await tabTo('Open preview');
+    await context.route('https://open.preview-smoke.test/**', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<!doctype html><h1>Preview entry</h1>' }),
+    );
+    const [tab] = await Promise.all([context.waitForEvent('page'), page.keyboard.press('Enter')]);
+    // The link alone goes nowhere: the person says once more that they want to enter the app.
+    const enter = tab.getByRole('button', { name: 'Open preview' });
+    await enter.waitFor({ timeout: 15_000 });
+    check(new URL(tab.url()).host !== 'open.preview-smoke.test', 'the preview is entered only after a press');
+    await enter.focus();
+    await tab.keyboard.press('Enter');
+    await tab.getByRole('heading', { name: 'Preview entry' }).waitFor({ timeout: 15_000 });
+    const handed = new URL(tab.url());
+    const parameters = new URLSearchParams(handed.hash.slice(1));
+    check(
+      handed.host === 'open.preview-smoke.test' && parameters.get('app') && parameters.get('grant'),
+      '“Open preview” hands a new tab over to the preview domain',
+    );
+    check(await tab.evaluate(() => window.opener === null), 'the preview tab cannot reach the console');
+    await tab.close();
+    await page.locator('#sidenav a', { hasText: 'Swarm' }).evaluate((link) => link.click());
+    await page.getByText('Preview open', { exact: true }).waitFor({ timeout: 15_000 });
+    await shoot('swarm-list-preview');
+    await page.goto(`${runUrl}/preview/unknown`);
+    await page.getByRole('button', { name: 'Open preview' }).click();
+    await page.getByRole('button', { name: 'Try again' }).waitFor();
+    check(
+      await page.getByText('This preview is closed', { exact: false }).isVisible(),
+      'a preview that cannot be opened says why',
+    );
+    await shoot('swarm-preview-closed');
+    await page.goto(runUrl);
+    await page.getByRole('link', { name: 'Open preview' }).waitFor();
+    await pressed('Close preview');
+    await page.getByText('Close any preview tabs you have open.', { exact: false }).first().waitFor();
+    await page.getByRole('link', { name: 'Open preview' }).waitFor({ state: 'detached', timeout: 15_000 });
+    check(true, 'a closed preview offers no way in');
     await pressed('Approve');
     await page.getByLabel('New limit in dollars').first().waitFor();
     await page.getByText('The next step could cost more', { exact: false }).waitFor();

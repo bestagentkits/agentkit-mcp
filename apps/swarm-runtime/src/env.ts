@@ -2,10 +2,13 @@ import type { LiveOutput, OutputCursor } from '@agentkit-mcp/swarm';
 import type { GitHubDeliveryRpc } from '@agentkit-mcp/swarm-github/client';
 import {
   createSandboxProvider,
+  type PreviewRequest,
+  type PreviewState,
   SandboxError,
   type SandboxServiceRpc,
   type WorkspaceMeter,
   type WorkspaceOutputRpc,
+  type WorkspacePreviewRpc,
   type WorkspaceTimeRpc,
 } from '@agentkit-mcp/swarm-sandbox/client';
 
@@ -26,8 +29,20 @@ export interface Env {
   SWARM_SEARCH_PROVIDER?: string;
   /** A secret of the operator, whose account pays for the searches. */
   TAVILY_API_KEY?: string;
-  /** The `SandboxService` entrypoint of the sandbox Worker. Without it there are no coding runs. */
-  SANDBOX?: SandboxServiceRpc & Partial<WorkspaceTimeRpc & WorkspaceOutputRpc>;
+  /**
+   * The `SandboxService` entrypoint of the sandbox Worker. Without it there are no coding runs. `fetch`
+   * takes a visit to a preview server.
+   */
+  SANDBOX?: SandboxServiceRpc &
+    Partial<WorkspaceTimeRpc & WorkspaceOutputRpc & WorkspacePreviewRpc> & {
+      fetch?: (request: Request) => Promise<Response>;
+    };
+  /** `on` lets coding runs serve previews. Anything else closes every preview at once. */
+  PREVIEWS?: string;
+  /** Run ids and SHA-256 hashes of owner ids that may serve no preview, separated by commas. */
+  PREVIEW_BLOCKED?: string;
+  /** Secret, shared with the preview Worker: the key of the tag in an address. */
+  PREVIEW_LABEL_KEY?: string;
   /** The `GitHubDelivery` entrypoint of the GitHub Worker. Without it no run may open a pull request. */
   GITHUB?: GitHubDeliveryRpc;
 }
@@ -51,4 +66,21 @@ export async function readOutput(
 ): Promise<LiveOutput | null> {
   if (!service) throw new SandboxError('sandbox_unavailable', 'This runtime has no sandbox');
   return createSandboxProvider({ service, loadPatch: async () => null }).output(key, cursor);
+}
+
+function previews({ SANDBOX: service }: Env) {
+  if (!service) throw new SandboxError('sandbox_unavailable', 'This runtime has no sandbox');
+  return createSandboxProvider({ service, loadPatch: async () => null });
+}
+
+export async function startPreview(env: Env, key: string, request: PreviewRequest): Promise<PreviewState> {
+  return previews(env).startPreview(key, request);
+}
+
+export async function stopPreview(env: Env, key: string, reason: 'stopped' | 'publishing'): Promise<PreviewState> {
+  return previews(env).stopPreview(key, reason);
+}
+
+export async function previewStatus(env: Env, key: string): Promise<PreviewState> {
+  return previews(env).previewStatus(key);
 }

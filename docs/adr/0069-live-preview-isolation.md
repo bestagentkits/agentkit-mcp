@@ -2,10 +2,11 @@
 
 Status: accepted as a design for [#252](https://github.com/bestagentkits/agentkit-mcp/issues/252) and
 [#254](https://github.com/bestagentkits/agentkit-mcp/issues/254) on 2026-12-24 by the owner-directed run that
-prepared it. The owner chose the domain and the abuse address. **Only the two ends exist:** the sandbox can run a
-server in a workspace, and the preview Worker is written ([`apps/swarm-preview`](../../apps/swarm-preview/README.md)).
-The Worker is not deployed, and the runtime does not offer the binding it needs yet. There is no tool, route, setting
-or button. It builds on the runtime of [ADR 0049](0049-swarm-execution-contracts.md).
+prepared it. The owner chose the domain and the abuse address. **Built, not released:** the sandbox server,
+the preview Worker ([`apps/swarm-preview`](../../apps/swarm-preview/README.md)), the runtime's `PreviewGate`, the
+agent tools, the gateway route and the run page exist and are tested locally. Nothing is deployed to the preview
+domain, and it is off everywhere until the settings of [release and deploy](../release-and-deploy.md#previews-on-staging)
+are made. It builds on the runtime of [ADR 0049](0049-swarm-execution-contracts.md).
 
 ## Context
 
@@ -91,8 +92,7 @@ contract](../auth-contract.md#revocation-rotation-and-lifetime)). The console's 
    no session of a run with a kept stop, so sessions run out within 10 minutes of the stop. The operator can
    turn off all previews, or those of one owner or run.
 10. **Watching costs no workspace time.** A visit never starts a container, buys time or counts as work for the
-    idle limit. Preview is offered only for runs whose price list counts workspace time; the gateway does not
-    submit such runs yet. Traffic is limited to 200 MB per preview, 20 requests at once and 4 WebSockets. It
+    idle limit. Preview is offered only for runs whose price list counts workspace time; the gateway submits runs with such a price list. Traffic is limited to 200 MB per preview, 20 requests at once and 4 WebSockets. It
     is not in the run's cost, and the console says "not measured" rather than zero.
 11. **Names already in use stay out.** `api`, `api.beta` and `api.dev` on this domain serve something else, so
     the route of the preview Worker must exclude them, and a check before and after its deployment must show
@@ -127,7 +127,7 @@ project of this size may be declined, and nobody controls when browsers take up 
 ## Measured and not measured
 
 A trial on Cloudflare on 2026-12-24 used the shipped sandbox and a small container that imitates the planned
-behaviour. It was removed afterwards and proves nothing about a preview, which does not exist.
+behaviour. It was removed afterwards and proves nothing about the preview as it was built later.
 
 | Question                                              | Observed                                                                            |
 | ----------------------------------------------------- | ----------------------------------------------------------------------------------- |

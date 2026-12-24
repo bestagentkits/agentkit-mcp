@@ -189,6 +189,8 @@ export interface Env {
   SWARM_GITHUB_WEBHOOK_SECRET?: string;
   /** `false` stops the owner from watching the output of coding agents (within `SWARM_ENABLED`); on when unset. */
   SWARM_LIVE_OUTPUT_ENABLED?: string;
+  /** Registrable domain of `apps/swarm-preview`; set, coding runs may show their owner a preview. Off when unset. */
+  SWARM_PREVIEW_DOMAIN?: string;
   /** Service binding to the `GitHubConnection` entrypoint of `apps/swarm-github`. */
   SWARM_GITHUB?: GitHubConnector;
   /** Service binding to the `GitHubStatus` entrypoint; without it triggered work leaves no comment. */
@@ -355,6 +357,7 @@ function appFor(env: Env): Promise<App> {
     Boolean(env.SWARM_GITHUB),
     Boolean(env.SWARM_GITHUB_STATUS),
     env.SWARM_LIVE_OUTPUT_ENABLED,
+    env.SWARM_PREVIEW_DOMAIN,
     // Kept in memory only.
     env.SWARM_OPENCODE_OWNER,
     env.SWARM_OWNER_ONLY,

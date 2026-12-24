@@ -18,6 +18,7 @@ import {
   EmptyBody,
   GitHubSignInBody,
   LowerLimitsBody,
+  PreviewBody,
   SetLimitsBody,
 } from '../modules/swarm/schemas.js';
 import { type SwarmFailureCode, statusOf } from '../swarm/failure.js';
@@ -29,6 +30,7 @@ import type {
   EventsView,
   LimitsLoweredView,
   LimitsView,
+  PreviewAnswer,
   QuoteView,
   ResultView,
   RunView,
@@ -156,6 +158,9 @@ const { shape: assignment } = AssignmentViewSchema.extend({
   unknownMicros: AssignmentViewSchema.shape.unknownMicros.describe('What calls without a known cost may add'),
   delivering: AssignmentViewSchema.shape.delivering.describe('Its finished work is being published'),
   retryAt: AssignmentViewSchema.shape.retryAt.describe('When a waiting agent goes on'),
+  preview: AssignmentViewSchema.shape.preview.describe(
+    'Once a coding agent started a server for the person to look at: whether it can be opened. Never its address',
+  ),
 });
 const spend = RunSnapshotSchema.shape.spend.extend({
   capMicros: RunSnapshotSchema.shape.spend.shape.capMicros.describe(
@@ -195,6 +200,7 @@ const SwarmRun = z.object({
   goal: z.string(),
   profile,
   privacy: privacy.optional().describe('Only for the owner on the console'),
+  mayPreview: z.literal(true).optional().describe('Only for the owner: the working agent may show a private preview'),
   repository: z.string().nullable(),
   clientId: z.string(),
   reason,
@@ -221,6 +227,7 @@ const SwarmRun = z.object({
       unknownMicros: assignment.unknownMicros,
       delivering: assignment.delivering,
       retryAt: assignment.retryAt,
+      preview: assignment.preview,
       number: count()
         .optional()
         .describe(
@@ -374,6 +381,7 @@ export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmQuoteRequest: DOCUMENTED_INPUTS.preview,
   SwarmStartRequest: DOCUMENTED_INPUTS.start,
   SwarmCommandRequest: CommandBody,
+  SwarmPreviewRequest: PreviewBody,
   SwarmDecisionRequest: DecisionBody,
   SwarmLowerLimitsRequest: LowerLimitsBody,
   SwarmSetLimitsRequest: SetLimitsBody,
@@ -434,6 +442,10 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmStart,
   SwarmEventPage,
   SwarmRunOutput: RunOutputSchema,
+  SwarmPreviewAnswer: z.object({
+    url: z.string().optional().describe('Only for `open`: a secret address that works once, within a minute'),
+    expiresAt: time().optional(),
+  }) satisfies z.ZodType<PreviewAnswer>,
   SwarmRunResult,
   SwarmControls: z.object({
     stoppedAt,
@@ -627,6 +639,26 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     query: ['swarmOutputEpoch', 'swarmOutputAfter'],
     ok: { 200: 'SwarmRunOutput' },
     errors: errors(...RUN_ERRORS, 'capability_denied', 'content_deleted', 'limit_reached', 'runtime_unavailable'),
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/runs/{runId}/preview',
+    operationId: 'useSwarmRunPreview',
+    summary: 'Open, keep or close the preview that an agent started',
+    description:
+      'For the person on the console only; no agent token and no MCP tool. Served only with `SWARM_PREVIEW_DOMAIN`. Whether an assignment has a preview is in `assignments[].preview` of the run. `open` answers with `url`, a secret that opens the preview once within a minute: hand it to the browser and keep it nowhere. `keep` gives the open pages ten more minutes and `close` ends the preview and its server; both answer with an empty object. `open` and `close` write an audit entry without the address. `state_conflict`: the preview is closed. `capability_denied`: this run has no previews.',
+    body: 'SwarmPreviewRequest',
+    buckets: ['api_mutation'],
+    ok: { 200: 'SwarmPreviewAnswer' },
+    errors: errors(
+      ...RUN_ERRORS,
+      'capability_denied',
+      'content_deleted',
+      'limit_reached',
+      'state_conflict',
+      'runtime_unavailable',
+    ),
   },
   {
     ...agent(SCOPES.swarmRead),

@@ -34,6 +34,7 @@ import {
   titleOf,
 } from '../swarm.js';
 import { RUNS_PAGE, readRuns } from '../swarm-feed.js';
+import { isPreviewOpen } from '../swarm-preview.js';
 import { GitHubPanel } from './swarm-github.js';
 import { Ago, APP_STOPPED, ConfirmButton, MANAGE_SWARM, Plan, STOP_APP, StopApp } from './swarm-parts.js';
 import { SpendingPanel } from './swarm-spending.js';
@@ -42,11 +43,13 @@ const REFRESH_MS = 30_000;
 
 function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
   const { label, tone } = runStatus(run);
+  const { session } = useConsole();
   return (
     <li class="swarm-card">
       <div class="swarm-card-head">
         <a href={href(`/swarm/${segment(run.runId)}`)}>{runTitle(run, now)}</a>
         <Status tone={tone}>{label}</Status>
+        {session.swarmPreview && isPreviewOpen(run) ? <Status tone="ok">Preview open</Status> : null}
       </div>
       <p class="meta">
         {run.repository ? `${run.repository} · ` : ''}

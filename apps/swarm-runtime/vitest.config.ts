@@ -9,6 +9,8 @@ export default defineConfig({
         bindings: {
           SWARM_RUNTIME_KEY: 'k'.repeat(48),
           DEEPSEEK_API_KEY: ['synthetic', 'provider', 'key'].join('-'),
+          PREVIEWS: 'on',
+          PREVIEW_LABEL_KEY: 'p'.repeat(48),
         },
       },
     }),

@@ -97,6 +97,13 @@ export type PreviewState =
       output: string;
     };
 
+/**
+ * A visit to the preview server of a workspace is an HTTP request to the service, which these headers address:
+ * the key of the workspace and the `startedAt` of the server. The service is reached by binding only, and the
+ * caller has checked who visits. The headers, and the ones of the preview Worker, never reach the server.
+ */
+export const PREVIEW_VISIT_HEADERS = { key: 'swarm-workspace-key', since: 'swarm-workspace-since' } as const;
+
 export interface PreviewRequest {
   argv: readonly string[];
   /** A directory of the workspace; its root without one. */
