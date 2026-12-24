@@ -1,4 +1,4 @@
-# ADR 0064: One Swarm request takes up to ten issues
+# ADR 0065: One Swarm request takes up to ten issues
 
 Status: accepted for [#250](https://github.com/bestagentkits/agentkit-mcp/issues/250) on 2026-12-23
 by the owner-directed run that implemented it. It uses the closing review of

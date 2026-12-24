@@ -29,6 +29,14 @@
   // refreshes at most 2 catalogs; on Workers Paid set `SCHEDULED_RUN_BUDGET` to `paid` and raise
   // `SCHEDULED_REFRESH_LIMIT` (1 to 100) to refresh more per run (see README).
   "triggers": { "crons": ["*/15 * * * *"] },
+  // Tool calls that take long run in a Durable Object of their own (ADR 0064), one per call. A deploy
+  // lets the calls in progress end first: `max_delay` (seconds) is longer than any call may take.
+  // Bindings are not inherited, so each environment repeats them; the migration is.
+  "durable_objects": {
+    "bindings": [{ "name": "BACKGROUND_CALLS", "class_name": "BackgroundCalls" }],
+    "code_update_strategy": { "mode": "deferred", "max_delay": 900 }
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BackgroundCalls"] }],
   "vars": {
     "MCP_RESOURCE_URL": "http://127.0.0.1:8787/mcp",
     "OAUTH_ISSUER": "https://staging.agentkit.best",
@@ -47,6 +55,10 @@
       "limits": { "cpu_ms": 10000 },
       "routes": [{ "pattern": "staging.mcp.agentkit.best", "custom_domain": true }],
       "triggers": { "crons": ["*/15 * * * *"] },
+      "durable_objects": {
+        "bindings": [{ "name": "BACKGROUND_CALLS", "class_name": "BackgroundCalls" }],
+        "code_update_strategy": { "mode": "deferred", "max_delay": 900 }
+      },
       "vars": {
         "MCP_RESOURCE_URL": "https://staging.mcp.agentkit.best/mcp",
         "OAUTH_ISSUER": "https://staging.agentkit.best",
@@ -83,7 +95,7 @@
         // SWARM_GITHUB_ENABLED stays unset too: coding runs also need a SWARM_GITHUB service binding to
         // the entrypoint GitHubConnection of apps/swarm-github, and are refused without it.
         // SWARM_ISSUES_PER_RUN stays unset, so one request takes one issue, until a supervised staging run
-        // with several issues has passed (ADR 0064).
+        // with several issues has passed (ADR 0065).
         // What Swarm runs may cost here in US dollars per UTC day, per person and for everyone. We pay
         // for them, so both stay set even while Swarm is off: without them there is no such limit.
         "SWARM_MAX_USD_PER_OWNER_DAY": "20",
@@ -144,6 +156,10 @@
       "limits": { "cpu_ms": 10000 },
       "routes": [{ "pattern": "mcp.agentkit.best", "custom_domain": true }],
       "triggers": { "crons": ["*/15 * * * *"] },
+      "durable_objects": {
+        "bindings": [{ "name": "BACKGROUND_CALLS", "class_name": "BackgroundCalls" }],
+        "code_update_strategy": { "mode": "deferred", "max_delay": 900 }
+      },
       // Mirrors env.staging against the production authorization server and host.
       "vars": {
         "MCP_RESOURCE_URL": "https://mcp.agentkit.best/mcp",

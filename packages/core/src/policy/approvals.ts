@@ -11,7 +11,7 @@ export const APPROVED_USE_MS = 60 * 60 * 1000;
 /** How long the answer of a call the gateway sent after its approval is kept for the agent. */
 export const KEPT_RESULT_MS = 24 * 60 * 60 * 1000;
 /** After this long without an answer, the runtime that sent the call stopped: its outcome is unknown. */
-export const CONTINUATION_LEASE_MS = 3 * 60 * 1000;
+export const CONTINUATION_LEASE_MS = 15 * 60 * 1000;
 const MAX_PAGE = 100;
 
 /** Stored status, plus `expired` for pending/approved rows past `expires_at` (never stored). */

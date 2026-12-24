@@ -23,6 +23,7 @@ import {
   swarmRuntimeOverBinding,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
+import { CallObject, type CallObjects, durableBackground } from './durable-calls.js';
 import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
 
 // Code Mode's interpreter (ADR 0042), loaded only when a run needs it: Workers cannot compile
@@ -120,6 +121,13 @@ export interface Env {
   GATEWAY_OWNER_SUBJECT?: string;
   /** The `akgw_` tokens a self-hosted gateway's registration issued, served at `/.well-known/agentkit-mcp-gateway`. */
   GATEWAY_VERIFICATION_TOKENS?: string;
+  /**
+   * Durable Object binding of `BackgroundCalls`, where tool calls that take long go on after their
+   * request (ADR 0064). Without it every call ends with its request.
+   */
+  BACKGROUND_CALLS?: CallObjects;
+  /** `false` ends every tool call with its request, within 30 seconds; on when unset. */
+  GATEWAY_BACKGROUND_CALLS_ENABLED?: string;
   /** `true` turns on the MCP Events webhook gateway (needs `MODULES=gateway`); off when unset. */
   MCP_EVENTS_ENABLED?: string;
   /** `true` serves saved gateway workflows: `/api/v1/workflows`, `mcp_list_workflows` and `mcp_run_workflow` (needs `MODULES=gateway`); off when unset. */
@@ -225,7 +233,10 @@ const swarmModuleFor = (env: Env, config: GatewayConfig) =>
 
 const modulesFor = (env: Env, config: GatewayConfig) => {
   const swarm = swarmModuleFor(env, config);
-  return DEFAULT_MODULES.map((module) => [workerGatewayModule, swarm].find(({ id }) => id === module.id) ?? module);
+  const gateway = env.BACKGROUND_CALLS
+    ? createGatewayModule({ background: keepAliveInRequest, callBackground: durableBackground(env.BACKGROUND_CALLS) })
+    : workerGatewayModule;
+  return DEFAULT_MODULES.map((module) => [gateway, swarm].find(({ id }) => id === module.id) ?? module);
 };
 
 type App = ReturnType<typeof createGatewayApp>;
@@ -235,7 +246,14 @@ const skillProviders = new Map<boolean, Promise<SkillProvider>>();
 
 /** Parse the string variables; bindings are never part of the configuration. */
 function configFor(env: Env): GatewayConfig {
-  const { DB: _db, ARTIFACTS: _artifacts, SWARM_RUNTIME: _swarmRuntime, SWARM_GITHUB: _swarmGitHub, ...vars } = env;
+  const {
+    DB: _db,
+    ARTIFACTS: _artifacts,
+    SWARM_RUNTIME: _swarmRuntime,
+    SWARM_GITHUB: _swarmGitHub,
+    BACKGROUND_CALLS: _backgroundCalls,
+    ...vars
+  } = env;
   return parseConfig(vars as unknown as Record<string, string | undefined>, { version: VERSION });
 }
 
@@ -297,6 +315,8 @@ function appFor(env: Env): Promise<App> {
     env.GATEWAY_OWNER_SUBJECT,
     env.GATEWAY_VERIFICATION_TOKENS,
     env.MCP_EVENTS_ENABLED,
+    Boolean(env.BACKGROUND_CALLS),
+    env.GATEWAY_BACKGROUND_CALLS_ENABLED,
     env.GATEWAY_WORKFLOWS_ENABLED,
     env.API_VAULT_ENABLED,
     env.API_VAULT_SHARING_ENABLED,
@@ -372,9 +392,29 @@ export interface ScheduledEvent {
   cron: string;
 }
 
+/** What the modules need outside a request: scheduled runs and background calls. */
+const servicesFor = (env: Env, db: SqlDatabase, config: GatewayConfig): ModuleServices => ({
+  config,
+  db,
+  audit: sqlAuditSink(db),
+  authenticate: noRequestAuth,
+  ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
+});
+
 /** Scheduled runs never authenticate a request; module routes are not mounted on this path. */
 const noRequestAuth: ModuleServices['authenticate'] = async () =>
   Response.json({ error: { code: 'unauthorized', message: 'Not available to scheduled runs' } }, { status: 401 });
+
+/**
+ * One object per background call. The attempt runs under the plain gateway module, whose calls stay
+ * where they are.
+ */
+export class BackgroundCalls extends CallObject<Env> {
+  protected async run(env: Env, jobId: string, attempt: { takeover: boolean }): Promise<void> {
+    if (!env.DB) throw new Error('background calls need the DB binding');
+    await workerGatewayModule.runJob(servicesFor(env, env.DB, configFor(env)), jobId, attempt);
+  }
+}
 
 /** The cron interval: with Swarm on, its scheduled pass goes first in every second run. */
 const SCHEDULED_TURN_MS = 15 * 60_000;
@@ -403,13 +443,7 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
     console.error('scheduled maintenance configuration error', error instanceof Error ? error.message : 'unknown');
     throw new Error('Scheduled maintenance could not parse the configuration');
   }
-  const services: ModuleServices = {
-    config,
-    db: env.DB,
-    audit: sqlAuditSink(env.DB),
-    authenticate: noRequestAuth,
-    ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
-  };
+  const services = servicesFor(env, env.DB, config);
   // Swarm and the gateway's steps share one invocation's budget. On a free plan either can use up most
   // of it, so they take turns to go first and the other gets what is left.
   const swarmModule = swarmModuleFor(env, config);

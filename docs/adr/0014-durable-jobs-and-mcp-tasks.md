@@ -127,7 +127,8 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
   parameter, the `tasks` capability): the SDK keeps them only as deprecated vocabulary, the 2026
   extension is not wire-compatible with them, and SEP-2663 removed them.
 - **Federated upstream tasks**: the SDK client refuses `resultType: "task"`, so the gateway cannot
-  hold an upstream task handle cleanly. Upstream calls stay synchronous.
+  hold an upstream task handle cleanly. A long upstream call runs as a job of the gateway instead
+  ([ADR 0064](0064-long-calls-go-on-in-the-background.md)).
 - **`notifications/tasks`** over `subscriptions/listen`: the gateway keeps no listener state; clients
   poll.
 - **Input requests** (`input_required` with `inputRequests`): no job kind asks for input until the

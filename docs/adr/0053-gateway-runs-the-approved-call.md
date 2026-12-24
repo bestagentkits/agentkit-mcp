@@ -58,8 +58,8 @@ found an expired request, or approved one whose agent had stopped waiting.
   request after their time. Kept answers stay their 24 hours, read or not, then go the same way.
 - The call an approval sends is not charged to the client's call limit again; the held one was. Its
   audit row carries `continued`, and handing the answer over is `gateway.approval.collect`.
-- A decision answers within about 4 seconds. On Workers a slower call has the 30 seconds a request may
-  outlive its answer.
+- A decision answers within about 4 seconds. A slower call goes on in the background for up to 12
+  minutes ([ADR 0064](0064-long-calls-go-on-in-the-background.md)).
 - A function's continuation lives as long as the request it waits for.
 - Measured in tests, a decision that sends a REST call makes 22 D1 calls (26 statements), and one that
   waits for a device stays under the 50 of a Workers Free request.

@@ -130,6 +130,7 @@ export {
   contributorModule,
   createContributorModule,
 } from './modules/contributor/index.js';
+export type { CallBackground } from './modules/gateway/context.js';
 export {
   affordableUnits,
   BUILTIN_DEFAULT_PROFILE,
@@ -237,4 +238,5 @@ export * as skillx from './skillx/index.js';
 export { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement, type SqlValue } from './store/sql.js';
 export type { GitHubConnector } from './swarm/github-connection.js';
 export { type ServiceBinding, swarmRuntimeOverBinding, swarmRuntimeOverHttps } from './swarm/runtime-connection.js';
+export { type AttemptNews, abortAttempts, JOB_LEASE_MS, watchAttempt } from './tasks/job-runner.js';
 export * from './upstream/index.js';

@@ -47,6 +47,7 @@ import {
   openApprovalState,
   sealApprovalArguments,
 } from './approval-continuation.js';
+import { callInBackground, mayDetach, mayTakeLong, runningCall } from './background-calls.js';
 import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
 import {
   claimKey,
@@ -70,7 +71,7 @@ import {
 import type { GatewayContext } from './context.js';
 import { keptAnswer, SENT_AT_KEY, sealHeldCall } from './held-call.js';
 import { quarantinedTool } from './held-tool.js';
-import { pendingApprovalsFull } from './limits.js';
+import { BACKGROUND_CALL_TIMEOUT_MS, pendingApprovalsFull, REQUEST_CALL_TIMEOUT_MS } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
 import { stoppedResult } from './owner-stop.js';
 import { switchNotice } from './permission-notice.js';
@@ -96,6 +97,7 @@ import {
   sharingOn,
 } from './sharing-access.js';
 import {
+  BACKGROUND_CALL_MAX_RESUMES,
   CALL_BUDGET_EXCEEDED,
   CALL_MAX_REDIRECTS,
   CALL_MAX_REQUESTS,
@@ -127,6 +129,8 @@ export interface InvokeInput {
   rest?: RestCallControls | undefined;
   /** The caller's name for a call that writes, so a repeat is answered, not sent again (ADR 0057). */
   idempotencyKey?: string | undefined;
+  /** The caller expects the call to take minutes and does not want to wait for it (ADR 0064). */
+  background?: boolean | undefined;
 }
 
 /**
@@ -185,10 +189,16 @@ export interface InvokeVia {
    * so the call correlates with its `gateway.function.call` row. It changes no check.
    */
   functionCall?: string;
+  /** The caller can come back for the answer, so a long call may go on without it (ADR 0064). */
+  detachable?: true;
+  /** The call runs in the background, with the time a long call needs. */
+  detached?: true;
 }
 
 /** The reason a new or changed tool waits for approval, the only one a caller is told. */
 const SCHEMA_DRIFT = 'schema_drift';
+/** A call this slow leaves its tool's next one no margin within a request. */
+const SLOW_CALL_MS = 15_000;
 /** Longest between using up an approval and sending its call. */
 const STARTING_MS = 30_000;
 
@@ -338,6 +348,7 @@ async function governedInvoke(
     ...(via.codeRun === undefined ? {} : { codeRun: via.codeRun }),
     ...(via.functionCall === undefined ? {} : { functionCall: via.functionCall }),
     ...(via.continued ? { continued: 'true' } : {}),
+    ...(via.detached ? { background: 'true' } : {}),
   };
   // A REST call's history row (ADR 0036) is written with each of its audited outcomes once the
   // operation is resolved; `history` holds what that row knows beyond the audit event.
@@ -614,6 +625,7 @@ async function governedInvoke(
         argsDigest: digest,
         destination: connection.url,
         upstreamKey,
+        invocationId,
       };
       // Another key is another call: an approval, or the answer of an approved call, never serves it.
       boundDigest = await keyedDigest(digest, idempotencyKey);
@@ -759,10 +771,17 @@ async function governedInvoke(
     }
   }
   const adopted = approvalId !== undefined && input.approvalId === undefined && typeof rawState !== 'string';
+  const detachable = via.detachable === true && !shared && !chain && via.view === undefined && !restCall;
+  // The exact call under its key, so a repeat finds the one still running.
+  const backgroundKey = `${connection.id}/${tool.name}/${boundDigest}`;
   // What an earlier call under this key came to, before anything is asked, used up or sent.
   const repeated = async (call: KeyedCall): Promise<CallToolResult | null> => {
     const earlier = await earlierCall(ctx, call, request.mcpReq.signal);
     if (earlier.state === 'free') return null;
+    if (earlier.state === 'running' && detachable) {
+      const running = await runningCall(ctx, principal, backgroundKey, request);
+      if (running) return running.upstream ? upstreamAnswer(running.result) : running.result;
+    }
     trace?.setOutcome(earlier.state === 'done' ? 'success' : 'refused', 'default');
     await ctx.audit.record(principal, {
       action: 'gateway.tool.repeat',
@@ -861,6 +880,43 @@ async function governedInvoke(
     // The person may have stopped every agent during the wait; the approval stays unused.
     if (await isStopped(ctx.db, principal)) return refuseAsStopped();
   }
+  // Everything that could refuse the call was asked. What is left may take minutes, so it is done where
+  // it outlives this request, checks included: nothing was used up here (ADR 0064).
+  if (
+    detachable &&
+    ctx.callBackground &&
+    mayDetach(principal) &&
+    (input.background === true || mayTakeLong(tool, ctx.now())) &&
+    (approvalId === undefined
+      ? decision.effect === 'allow'
+      : (await ctx.approvals.get(approvalOwner, approvalId))?.status === 'approved')
+  ) {
+    const read = tool.risk === 'read' && approvalId === undefined;
+    const readKey = tool.risk === 'read' ? input.idempotencyKey : undefined;
+    const callKey = keyed
+      ? backgroundKey
+      : readKey && `${connection.id}/${tool.name}/${await keyedDigest(digest, readKey)}`;
+    const answer = await callInBackground(
+      ctx,
+      principal,
+      { ...input, arguments: callerArguments, approvalId },
+      request,
+      {
+        connectionId: connection.id,
+        read,
+        // An agent that lost its connection before it had the callId finds its call by repeating it under
+        // its key. Without one it is another call: a read may be repeated to see what changed since.
+        ...(callKey === undefined ? {} : { key: callKey }),
+        invocationId,
+        alias: via.alias,
+      },
+    );
+    if (answer) {
+      trace?.setOutcome(answer.result.isError ? 'error' : 'success');
+      return answer.upstream ? upstreamAnswer(answer.result) : answer.result;
+    }
+  }
+  const timeoutMs = via.detached ? BACKGROUND_CALL_TIMEOUT_MS : REQUEST_CALL_TIMEOUT_MS;
   // A shared call about to be sent consumes the share's counted limits (ADR 0039) now, before any
   // approval is used up: a refused call sends nothing and costs nothing, and the counters are given
   // back if the call is refused later, before sending.
@@ -883,7 +939,7 @@ async function governedInvoke(
     (approvalId !== undefined || decision.effect === 'allow');
   if (writesCache) {
     try {
-      await startCacheWrite(ctx, definitionOwner, connection.id);
+      await startCacheWrite(ctx, definitionOwner, connection.id, timeoutMs);
     } catch (error) {
       await releaseLimits?.();
       logFailure('gateway.cache', 'cache_purge_failed', error, { invocationId, connectionId: connection.id });
@@ -1224,6 +1280,7 @@ async function governedInvoke(
   const budget = requestBudget(CALL_MAX_REQUESTS, {
     maxRedirects: CALL_MAX_REDIRECTS,
     reseal: true,
+    ...(via.detached ? { maxResumes: BACKGROUND_CALL_MAX_RESUMES } : {}),
     onAnswer: (init) => {
       if (isToolCallRequest(init?.body)) callAnswered = true;
     },
@@ -1256,13 +1313,14 @@ async function governedInvoke(
         metrics,
       });
     } else {
-      upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span });
+      upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span }, timeoutMs);
       used = upstream.credential;
       result = await callTool(
         { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
         { name: tool.name, arguments: input.arguments },
         {
           signal: request.mcpReq.signal,
+          timeoutMs,
           maxResultBytes: ctx.config.upstreamMaxResultBytes,
           // The allowance never refills, so a refused resume would leave the call waiting out its deadline.
           resumeFailureIsFinal: (error) => budget.caused(error),
@@ -1308,8 +1366,9 @@ async function governedInvoke(
     } else if (connection.status === 'auth_required' && used) {
       await ctx.connections.restoreConnected(owner, connection.id, used);
     }
-    await noteUse(ctx, definitionOwner, connection.id, tool.name, listChanged, invocationId);
     const durationMs = Date.now() - startedAt;
+    const slow = !restCall && durationMs >= SLOW_CALL_MS;
+    await noteUse(ctx, definitionOwner, connection.id, tool.name, { listChanged, slow }, invocationId);
     const cached = cachePlan
       ? await storeCache(ctx, cachePlan, result, durationMs, used ? credentialSecrets(used) : [])
       : null;
@@ -1349,7 +1408,10 @@ async function governedInvoke(
     const environmentScoped =
       restCall !== undefined && (!restCall.environment.active || restCall.credentialSource === 'member');
     if (failure.code === 'auth_required' && !environmentScoped) await recordFailure(ctx, connection, failure, used);
-    if (listChanged) await noteUse(ctx, definitionOwner, connection.id, null, true, invocationId);
+    // The next call of a tool that ran out of time gets the time it needs.
+    const slow = !restCall && Date.now() - startedAt >= SLOW_CALL_MS;
+    if (slow) await noteSlow(ctx, definitionOwner, connection.id, tool.name, invocationId);
+    if (listChanged) await noteUse(ctx, definitionOwner, connection.id, null, { listChanged }, invocationId);
     // Once the upstream answered the call, a refusal of a later request (the client resuming a
     // broken response stream) leaves the outcome as open as a broken connection does. A call
     // refused while it was still being redirected never reached a handler, so nothing ran.
@@ -1400,7 +1462,14 @@ async function governedInvoke(
         retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
       });
     }
-    if (unknown) return unknownOutcome(failure, tool.risk === 'read', keyed);
+    if (unknown) {
+      return unknownOutcome(
+        failure,
+        tool.risk === 'read',
+        keyed,
+        detachable && slow && ctx.callBackground !== undefined,
+      );
+    }
     return keyed && answeredError
       ? toolError(failure.code, failure.message, KEPT_ERROR_HINT)
       : toolError(failure.code, failure.message);
@@ -1474,16 +1543,19 @@ function unknownOutcome(
   failure: { code: string; message: string },
   isRead: boolean,
   keyed: KeyedCall | undefined,
+  /** Whether the tool's next call goes to the background, because this one ran out of time. */
+  longerNext: boolean,
 ): CallToolResult {
   const safeToRepeat = isRead || keyed?.upstreamKey === true;
+  const hint = isRead
+    ? 'The upstream may or may not have run this read-only tool; repeating the call is safe.'
+    : keyed
+      ? `The upstream may have run this call. ${keyed.upstreamKey ? UPSTREAM_KEY_HINT : NO_UPSTREAM_KEY_HINT}`
+      : 'The upstream may have run this call. Check whether its effect happened before repeating it.';
   return toolError(
     failure.code,
     failure.message,
-    isRead
-      ? 'The upstream may or may not have run this read-only tool; repeating the call is safe.'
-      : keyed
-        ? `The upstream may have run this call. ${keyed.upstreamKey ? UPSTREAM_KEY_HINT : NO_UPSTREAM_KEY_HINT}`
-        : 'The upstream may have run this call. Check whether its effect happened before repeating it.',
+    longerNext ? `${hint} Its next call may take up to ${BACKGROUND_CALL_TIMEOUT_MS / 60_000} minutes.` : hint,
     { outcome: 'unknown', retryable: safeToRepeat },
   );
 }
@@ -1498,12 +1570,21 @@ async function noteUse(
   owner: string,
   connectionId: string,
   toolName: string | null,
-  listChanged: boolean,
+  { listChanged, slow = false }: { listChanged: boolean; slow?: boolean },
   invocationId: string,
 ): Promise<void> {
   try {
-    if (toolName !== null) await ctx.catalog.recordUse(owner, connectionId, toolName);
+    if (toolName !== null) await ctx.catalog.recordUse(owner, connectionId, toolName, slow);
     if (listChanged) await markCatalogStale(ctx.db, owner, connectionId, ctx.now());
+  } catch (error) {
+    logFailure('gateway.tool', 'call_bookkeeping_failed', error, { invocationId, connectionId });
+  }
+}
+
+/** Remember that the tool ran out of time. Best effort, like {@link noteUse}. */
+async function noteSlow(ctx: GatewayContext, owner: string, connectionId: string, tool: string, invocationId: string) {
+  try {
+    await ctx.catalog.recordSlow(owner, connectionId, tool);
   } catch (error) {
     logFailure('gateway.tool', 'call_bookkeeping_failed', error, { invocationId, connectionId });
   }

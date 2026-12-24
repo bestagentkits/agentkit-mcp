@@ -2,8 +2,9 @@ import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import { SCOPES } from '../../auth/scopes.js';
 import { JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
-import { findOwnedJob, isTerminal, type Job, listOwnedJobs } from '../../tasks/job-store.js';
+import { findOwnedJob, isCallJob, isTerminal, type Job, listOwnedJobs } from '../../tasks/job-store.js';
 import { runDetached } from '../../tasks/mcp-tasks.js';
+import { resumeCall } from './background-calls.js';
 import {
   CATALOG_REFRESH_JOB,
   createRefreshJob,
@@ -38,7 +39,8 @@ export function jobView(job: Job, detail = false) {
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     expiresAt: job.expiresAt,
-    ...(detail && job.status === 'completed' ? { result: job.result } : {}),
+    // What a tool answered is for the client that called it, not for whoever manages the account.
+    ...(detail && job.status === 'completed' && !isCallJob(job.kind) ? { result: job.result } : {}),
     ...(detail && job.status === 'failed' ? { error: job.error } : {}),
   };
 }
@@ -127,9 +129,12 @@ export function registerJobRoutes(api: Hono<ApiEnv>): void {
     // A poll that finds the job abandoned by a stopped runtime resumes it in the background, or
     // finishes the cancellation that runtime could no longer honour.
     const runner = gatewayJobRunner(c.var.gateway);
-    const polled = await pollJob(runner, job, c.var.gateway.now(), JOB_START_GRACE_MS, () =>
-      startJob(runner, job, keepAlive(c), undefined),
-    );
+    const polled = await pollJob(runner, job, c.var.gateway.now(), JOB_START_GRACE_MS, () => {
+      // Looking at a call never sends it: one that never started is left to the client that made it.
+      if (isCallJob(job.kind)) {
+        if (job.attempts > 0) resumeCall(c.var.gateway, job.id);
+      } else startJob(runner, job, keepAlive(c), undefined);
+    });
     return c.json({ job: jobView(polled, true) });
   });
 

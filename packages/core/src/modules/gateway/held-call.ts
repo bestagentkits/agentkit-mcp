@@ -100,6 +100,10 @@ export async function openHeldCall(
   }
 }
 
+/** Whether an answer is over what is kept. */
+export const isTooLargeToKeep = (result: CallToolResult): boolean =>
+  new TextEncoder().encode(JSON.stringify(result)).byteLength > MAX_KEPT_RESULT_BYTES;
+
 /** The answer sealed for the agent; one too large to keep is replaced by a note that the call ran. */
 export async function sealKeptResult(
   ctx: GatewayContext,
@@ -109,14 +113,14 @@ export async function sealKeptResult(
   upstream: boolean,
 ): Promise<string> {
   let kept: KeptResult = { v: 1, approvalId, upstream, result };
-  if (new TextEncoder().encode(JSON.stringify(result)).byteLength > MAX_KEPT_RESULT_BYTES) {
+  if (isTooLargeToKeep(result)) {
     kept = {
       v: 1,
       approvalId,
       upstream: false,
       result: toolError(
         'result_too_large',
-        `The approved call ran, but its answer is over ${MAX_KEPT_RESULT_BYTES} bytes and was not kept`,
+        `The call ran, but its answer is over ${MAX_KEPT_RESULT_BYTES} bytes and was not kept`,
         'Do not repeat it if it changes something; read its effect with a smaller call instead.',
       ),
     };
@@ -128,8 +132,8 @@ export async function sealKeptResult(
 export const lostResult = (): CallToolResult =>
   toolError(
     'outcome_unknown',
-    'The gateway sent this call after its approval, but no answer was received',
-    'Check whether its effect happened before asking for it again; a repeat needs a new approval.',
+    'The gateway sent this call, but no answer was received',
+    'Check whether its effect happened before making it again; if it needed an approval, a repeat needs a new one.',
     { outcome: 'unknown', retryable: false },
   );
 
@@ -186,7 +190,8 @@ export async function keptAnswer(
   }
 }
 
-async function openKeptResult(
+/** The answer kept under `approvalId`: the approval's, or the id of the call's job (ADR 0064). */
+export async function openKeptResult(
   ctx: GatewayContext,
   owner: string,
   approvalId: string,

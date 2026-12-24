@@ -25,6 +25,7 @@ import { type BatchExtension, batchChanges, type SqlDatabase } from '../../store
 import { OPENCODE_GO_MAX_RESPONSE_BYTES, OPENCODE_GO_TIMEOUT_MS } from '../../subscriptions/opencode-go.js';
 import { refreshPort } from '../../subscriptions/refresh.js';
 import type { SubscriptionRefreshPort } from '../../subscriptions/refresh-port.js';
+import type { AttemptNews } from '../../tasks/job-runner.js';
 import type { OtlpExporter } from '../../telemetry/otlp-exporter.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
 import { credentialSecrets } from '../../upstream/credential.js';
@@ -148,6 +149,14 @@ export interface GatewayModuleOptions {
    */
   background?: (work: Promise<unknown>) => void;
   /**
+   * Where tool calls go on after their request ended (ADR 0064): `in-process` for a process that
+   * outlives its requests (Node), or a runtime's own place for them (the Worker's Durable Object).
+   * Without it every call ends with its request.
+   */
+  callBackground?: 'in-process' | CallBackground;
+  /** Longest a request waits for a call that runs in the background; `CALL_WAIT_MS` by default. */
+  callBackgroundWaitMs?: number;
+  /**
    * Builds the subscription refresh port over this runtime's gateway context, once per context and
    * only with `SUBSCRIPTIONS_ENABLED`, in place of the default: the device refresh of #76
    * (`refreshPort` in `subscriptions/refresh.ts`). The contract is in `subscriptions/refresh-port.ts`.
@@ -159,6 +168,16 @@ export interface GatewayModuleOptions {
    * inject `UNAVAILABLE_FUNCTION_RUNTIME` to turn execution off; tests wrap the default's broker.
    */
   functionRuntime?: FunctionRuntime;
+}
+
+/** A place where the attempt of a background job runs, whatever becomes of the request that made it. */
+export interface CallBackground {
+  /** Hand the job over. Resolves once it is certain to be tried; a job already running is left alone. */
+  start(jobId: string): Promise<void>;
+  /** Wait for the attempt to end or to report progress after `seen`, at most `waitMs`. */
+  watch(jobId: string, options: { waitMs: number; seen: number }): Promise<AttemptNews>;
+  /** Stop the attempt now, if it runs. */
+  cancel(jobId: string): Promise<void>;
 }
 
 /** What an entitlement decision is about, besides the linked AgentKit user. */
@@ -262,6 +281,12 @@ export interface GatewayContext {
   subscriptionRefresh?: SubscriptionRefreshPort;
   /** The injected function runtime (see {@link GatewayModuleOptions.functionRuntime}), if any. */
   functionRuntime?: FunctionRuntime;
+  /** Where long tool calls run; absent when this instance ends every call with its request. */
+  callBackground?: CallBackground;
+  /** Keeps work going past the request it began in (see {@link GatewayModuleOptions.background}). */
+  background?: (work: Promise<unknown>) => void;
+  /** Longest a request waits for one (see {@link GatewayModuleOptions.callBackgroundWaitMs}). */
+  callBackgroundWaitMs?: number;
   /** Ends at once what other modules still run for an owner who stopped every agent. */
   endStoppedWork?: (owner: string) => Promise<void>;
 }
@@ -289,14 +314,18 @@ export function destinationPolicyFor(config: GatewayConfig, resolver: Resolver):
 }
 
 /** Returns a per-runtime memoized context loader. A failed keyring import is retried on the next call. */
-export function contextLoader(options: GatewayModuleOptions) {
+export function contextLoader(
+  options: GatewayModuleOptions,
+  /** Where this context's long calls run (see {@link GatewayModuleOptions.callBackground}). */
+  callBackground: (context: GatewayContext) => CallBackground | undefined = () => undefined,
+) {
   // Validated now, so a bad option fails when the module is created rather than on a request.
   const rules = resolveRateLimitRules(options.rateLimits);
   const cache = new WeakMap<ModuleServices, Promise<GatewayContext>>();
   return (services: ModuleServices): Promise<GatewayContext> => {
     let pending = cache.get(services);
     if (!pending) {
-      pending = build(services, options, rules).catch((error: unknown) => {
+      pending = build(services, options, rules, callBackground).catch((error: unknown) => {
         cache.delete(services);
         // Never surface keyring details: the error names only that the keyring is unusable.
         logFailure('gateway.context', 'keyring_unavailable', error);
@@ -315,6 +344,7 @@ async function build(
   services: ModuleServices,
   options: GatewayModuleOptions,
   rules: RateLimitRules,
+  callBackground: (context: GatewayContext) => CallBackground | undefined,
 ): Promise<GatewayContext> {
   const { db, config } = services;
   if (!db || !config.dataEncryptionKeys) throw new GatewayUnavailableError('gateway prerequisites missing');
@@ -497,6 +527,10 @@ async function build(
     ...(services.endStoppedWork ? { endStoppedWork: services.endStoppedWork } : {}),
     ...(options.functionRuntime ? { functionRuntime: options.functionRuntime } : {}),
   };
+  const place = config.backgroundCallsEnabled ? callBackground(context) : undefined;
+  if (place) context.callBackground = place;
+  if (options.background) context.background = options.background;
+  if (options.callBackgroundWaitMs !== undefined) context.callBackgroundWaitMs = options.callBackgroundWaitMs;
   if (config.subscriptionsEnabled) {
     // The device refresh of #76 by default; a host may supply its own port.
     context.subscriptionRefresh = options.subscriptionRefresh ? options.subscriptionRefresh(context) : refreshPort(db);

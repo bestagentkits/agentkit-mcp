@@ -33882,7 +33882,7 @@ components:
           description: "Opaque job handle; the same id is the MCP `taskId` of a job created over MCP"
         kind:
           type: string
-          description: "What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact"
+          description: "What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact; `tool_call` and `approved_call` are tool calls that go on in the background, whose answers only their client gets"
         connectionId:
           description: "The connection a catalog refresh acts on; null for an export"
           type:

@@ -2,14 +2,17 @@ import type { CallToolResult } from '@modelcontextprotocol/server';
 import { endStoppedJobsStatement } from '../../apivault/device/device-store.js';
 import { type AuditEvent, durableCommit } from '../../audit/audit.js';
 import { type Principal, serviceOwnerLabel } from '../../auth/principal.js';
+import { logFailure } from '../../observability/log-line.js';
 import { STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE, stoppedAt } from '../../policy/owner-stop.js';
 import { ownerScope } from '../../store/owner-scope.js';
 import { batchChanges, batchRows } from '../../store/sql.js';
 import { stopRunsStatements } from '../../swarm/store.js';
 import { abortAttempts } from '../../tasks/job-runner.js';
-import { cancelOwnerJobsStatement } from '../../tasks/job-store.js';
+import { cancelOwnerJobsStatement, findOwnedJob, isCallJob, TOOL_CALL_JOB } from '../../tasks/job-store.js';
 import { toolError } from '../../tools/tool-results.js';
+import { gatewayJobRunner } from './catalog-refresh-jobs.js';
 import type { GatewayContext } from './context.js';
+import { MAX_BACKGROUND_CALLS } from './limits.js';
 
 /**
  * Stopping every agent of a person, and letting them work again (ADR 0061). Any client acting for the
@@ -18,6 +21,18 @@ import type { GatewayContext } from './context.js';
 
 export const STOP_ACTION = 'gateway.agents.stop';
 export const RESUME_ACTION = 'gateway.agents.resume';
+/** Calls with an unknown outcome one stop records; each costs three queries. */
+const MAX_RECORDED = 5;
+
+interface StoppedJob {
+  id: string;
+  owner: string;
+  kind: string;
+  status: string;
+  attempts: number;
+  /** 1 for a tool call that only reads, 0 for any other one. */
+  read: number | null;
+}
 
 /** Whether the principal may stop the person's agents: the person, or a client acting for them. */
 export const mayStop = (principal: Principal): boolean => principal.kind === 'user' || principal.kind === 'delegated';
@@ -52,8 +67,27 @@ export async function stopAgents(ctx: GatewayContext, principal: Principal): Pro
     ...stopRunsStatements(ctx.db, { owner, by: owner }, now),
     endStoppedJobsStatement(ctx.db, owner, now),
   ]);
-  const tasks = batchRows<{ id: string }>(results[1]);
-  abortAttempts(tasks.map(({ id }) => id));
+  const tasks = batchRows<StoppedJob>(results[1]);
+  const here = abortAttempts(tasks.map(({ id }) => id));
+  // A call that runs elsewhere hears of it at its next heartbeat anyway.
+  const calls = tasks
+    .filter(({ kind, status }) => isCallJob(kind) && status === 'working')
+    .slice(0, MAX_BACKGROUND_CALLS);
+  await Promise.allSettled(calls.map(({ id }) => ctx.callBackground?.cancel(id)));
+  // A call whose runtime had stopped before is ended here, so what is unknown about it is recorded here.
+  const dead = tasks.filter(
+    ({ id, kind, status, attempts, read }) =>
+      kind === TOOL_CALL_JOB && status === 'cancelled' && attempts > 0 && read === 0 && !here.has(id),
+  );
+  if (dead.length > MAX_RECORDED) {
+    logFailure('gateway.stop', 'interrupted_calls_not_recorded', new Error(`${dead.length - MAX_RECORDED} left out`));
+  }
+  await Promise.allSettled(
+    dead.slice(0, MAX_RECORDED).map(async ({ id, owner: of }) => {
+      const found = await findOwnedJob(ctx.db, of, id, now);
+      if (found.found) await gatewayJobRunner(ctx).recordInterrupted(found.job);
+    }),
+  );
   const swarmRuns = batchChanges(results[2]);
   if (swarmRuns > 0) await ctx.endStoppedWork?.(owner);
   return {

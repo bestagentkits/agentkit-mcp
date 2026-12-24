@@ -102,7 +102,8 @@ export async function createNodeGateway(
   // address the same policy allows, closing the gap between the DNS check and the connection.
   const egress = createPinnedFetch(
     { allowPrivateNetworks: config.upstreamAllowPrivateNetworks },
-    lookupOption(options),
+    // A long tool call may be silent for minutes; the gateway's own deadline ends every request.
+    { ...lookupOption(options), patient: true },
   );
   // MCP Events webhooks, artifact pulls, rerank model providers and subscription providers get their own pinned connections
   // that always refuse private addresses: their destinations are public only, so the upstream
@@ -124,6 +125,8 @@ export async function createNodeGateway(
     subscriptionProviderFetch: publicEgress.fetch,
     clientAddress: clientAddressOf,
     background: options.trackWork ?? (() => undefined),
+    // The process outlives its requests, so long tool calls simply go on in it (ADR 0064).
+    callBackground: 'in-process',
   });
   const swarmModule = createSwarmModule({
     runtime: config.swarmEnabled ? swarmRuntimeOverHttps(config, publicEgress.fetch) : undefined,

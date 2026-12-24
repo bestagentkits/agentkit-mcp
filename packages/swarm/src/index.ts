@@ -8,3 +8,4 @@ export * from './ports.js';
 export * from './prices.js';
 export * from './secrets.js';
 export * from './transport.js';
+export * from './workspace-meter.js';
