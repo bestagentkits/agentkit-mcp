@@ -44,7 +44,7 @@ The numbers below are the planned values. Once code exists, it owns them.
    are open per preview. A session ends 10 minutes after its last renewal. An open run page renews it, and
    each renewal passes the gateway's normal checks. Those are offline: a revoked grant, a removed scope or a
    disabled account counts only once the access token has expired ([auth
-   contract](../auth-contract.md#revocation-rotation-and-lifetime)). The console's own cookie is `__Host-` too
+contract](../auth-contract.md#revocation-rotation-and-lifetime)). The console's own cookie is `__Host-` too
    ([`session.ts`](../../packages/core/src/console/session.ts)), so it stays on the gateway's host. No gateway
    cookie or token is ever sent to the preview domain, and the gateway carries no preview traffic.
 5. **Every request is checked again.** The preview Worker has no route to commands, files or keys. It asks the
