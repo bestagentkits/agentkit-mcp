@@ -248,7 +248,7 @@ export function searchContainer(container: string, text: string): string {
       ...['exec', '-i', container, 'sh', '-c'],
       'grep -rlaF -f - /workspace /home /root /tmp /etc /run /var /proc/[0-9]*/environ /proc/[0-9]*/cmdline',
     ],
-    { input: text, encoding: 'utf8' },
+    { input: text, encoding: 'utf8', timeout: 60_000 },
   ).stdout;
 }
 

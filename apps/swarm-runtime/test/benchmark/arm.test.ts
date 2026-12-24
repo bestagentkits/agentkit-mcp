@@ -47,8 +47,9 @@ const CAPABILITIES = ['sandbox.exec', 'repo.read'] as const;
 const RESERVE_MS = 45 * MINUTE;
 
 const { BENCHMARK_PLAN, BENCHMARK_EVIDENCE, BENCHMARK_MACHINE_MINUTES, OPENCODE_API_KEY } = process.env;
-const { BENCHMARK_BATCH: batch = 'batch-1', BENCHMARK_ARM: arm = 'swarm' } = process.env;
-const out = resolve(ROOT, process.env.BENCHMARK_OUT ?? mkdtempSync(join(tmpdir(), 'swarm-benchmark-out-')));
+const batch = process.env.BENCHMARK_BATCH || 'batch-1';
+const arm = process.env.BENCHMARK_ARM || 'swarm';
+const out = resolve(ROOT, process.env.BENCHMARK_OUT || mkdtempSync(join(tmpdir(), 'swarm-benchmark-out-')));
 /** A hosted machine is taken away after some hours. The run has to end and be recorded before that. */
 const machineMs = BENCHMARK_MACHINE_MINUTES ? Number(BENCHMARK_MACHINE_MINUTES) * MINUTE : Number.POSITIVE_INFINITY;
 const breakOffAt = Date.now() + machineMs - RESERVE_MS;
@@ -191,7 +192,13 @@ test(`${batch}, ${arm} arm`, async () => {
       deadlineAt,
       expiresAt: deadlineAt + 24 * 60 * MINUTE,
     };
-    let state: State = { run: must(await client.submit(request)).run, events: [], calls: [] };
+    let submitted = await client.submit(request);
+    // The runtime may have stored a run whose answer was lost. The same request gives the same run.
+    for (let i = 0; i < 5 && !submitted.ok && submitted.error.code === 'runtime_unavailable'; i += 1) {
+      await wait(2_000);
+      submitted = await client.submit(request);
+    }
+    let state: State = { run: must(submitted).run, events: [], calls: [] };
     let [lookedAt, cancelled] = [0, false];
     const commandId = randomUUID();
     // After the end, the time of the last workspaces still has to be settled.
@@ -199,7 +206,7 @@ test(`${batch}, ${arm} arm`, async () => {
       !isTerminalRunState(run.state) ||
       ((run.spend.heldMicros > 0 || unsaved(run).length > 0) && Date.now() < run.updatedAt + 5 * MINUTE);
     while (isOpen(state.run)) {
-      await new Promise((done) => setTimeout(done, model ? 1_000 : 5_000));
+      await wait(model ? 1_000 : 5_000);
       const read = await readState();
       if (read) {
         state = read;
@@ -227,6 +234,10 @@ test(`${batch}, ${arm} arm`, async () => {
       // What was read last is recorded: tasks without an end get no outcome.
       if (Date.now() > Math.min(answeredAt, breakOffAt, deadlineAt) + 10 * MINUTE) {
         console.log('The runtime does not answer or does not end the run');
+        // Nothing may work or cost money while the patches are checked.
+        await client.command(access, runId, { commandId, kind: 'cancel' });
+        await wait(MINUTE);
+        state = (await readState()) ?? state;
         break;
       }
     }
@@ -246,7 +257,7 @@ test(`${batch}, ${arm} arm`, async () => {
       sha256,
       arm,
       runId,
-      evidence: [BENCHMARK_EVIDENCE ?? 'rehearsal'],
+      evidence: [BENCHMARK_EVIDENCE || 'rehearsal'],
       configuration: { ...configuration, maxConcurrent: maxConcurrent[arm] },
       snapshot: run,
       events: state.events,
@@ -272,8 +283,11 @@ test(`${batch}, ${arm} arm`, async () => {
       );
     }
   } finally {
-    writeFileSync(join(evidence, 'workers.log'), redact(stack.log()));
-    await stack.close();
+    try {
+      save('workers.log', stack.log());
+    } finally {
+      await stack.close();
+    }
     model?.close();
     rmSync(work, { recursive: true, force: true });
   }
@@ -356,6 +370,8 @@ function solutionsOf(dir: string, issues: { id: string; title: string }[]) {
     patch: readFileSync(join(dir, 'tasks', id, 'solution.patch'), 'utf8'),
   }));
 }
+
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 function minutes(since: number): string {
   return `${((Date.now() - since) / MINUTE).toFixed(1)} min`;
