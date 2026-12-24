@@ -4,17 +4,15 @@ import {
   type Result,
   type SwarmError,
   WORKSPACE_SLICE_MS,
+  WORKSPACE_START_SLICES,
   workspaceSliceId,
 } from '@agentkit-mcp/swarm';
 import { SandboxError, type WorkspaceMeter } from '@agentkit-mcp/swarm-sandbox/client';
 import { type Env, fundWorkspace } from './env.js';
 import type { RunPort } from './run-port.js';
 
-/**
- * Bought before a container starts: up to 5 minutes of setup, and more than the 4 minutes before the paid
- * end in which the sandbox starts no container.
- */
-export const START_AHEAD_MS = 2 * WORKSPACE_SLICE_MS;
+/** Bought before a container starts. */
+export const START_AHEAD_MS = WORKSPACE_START_SLICES * WORKSPACE_SLICE_MS;
 const TRIES = 3;
 const RETRY_MS = 250;
 

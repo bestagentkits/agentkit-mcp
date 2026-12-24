@@ -28915,7 +28915,7 @@ components:
                 - type: integer
                   minimum: 0
                 - type: "null"
-              description: "Limit on what the AI model may cost, in micro-dollars; null is no limit. Sandbox time is not counted yet"
+              description: "Limit on what the AI model and the running time of a workspace may cost together, in micro-dollars; null is no limit. Workspace time lost through a failure of the platform is paid by the platform and still counts toward the limit"
             priceVersion:
               type: string
             maxDurationMs:
@@ -29233,7 +29233,7 @@ components:
                 - type: integer
                   minimum: 0
                 - type: "null"
-              description: "Limit on what the AI model may cost, in micro-dollars; null is no limit. Sandbox time is not counted yet"
+              description: "Limit on what the AI model and the running time of a workspace may cost together, in micro-dollars; null is no limit. Workspace time lost through a failure of the platform is paid by the platform and still counts toward the limit"
             priceVersion:
               type: string
             maxDurationMs:
@@ -29464,17 +29464,19 @@ components:
                   minimum: 0
                   maximum: 1000000000000
                 - type: "null"
-              description: "Limit on what the AI model may cost, in micro-dollars; null when the run has no limit"
+              description: "Limit on what the AI model and the running time of a workspace may cost together, in micro-dollars; null when the run has no limit"
             actualMicros:
               type: integer
               minimum: 0
-              description: "What providers reported; it can pass the limit when one charges more than expected"
+              description: "What the AI model and the workspace cost so far; it can pass the limit when a provider charges more than expected"
             heldMicros:
               type: integer
               minimum: 0
+              description: "Set aside for model calls and workspace time that are not counted yet"
             unknownMicros:
               type: integer
               minimum: 0
+              description: "What may or may not have been spent, because nobody could confirm it; it counts toward the limit"
             remainingMicros:
               anyOf:
                 - type: integer
@@ -29482,6 +29484,14 @@ components:
                   maximum: 1000000000000
                 - type: "null"
               description: "What is left of the limit; null when the run has no limit"
+            modelMicros:
+              description: "The part of `actualMicros` for the AI model; only when workspace time counts too"
+              type: integer
+              minimum: 0
+            workspaceMicros:
+              description: "The part of `actualMicros` for the running time of a workspace"
+              type: integer
+              minimum: 0
             chargedMicros:
               type: integer
               minimum: 0
@@ -30521,17 +30531,19 @@ components:
                   minimum: 0
                   maximum: 1000000000000
                 - type: "null"
-              description: "Limit on what the AI model may cost, in micro-dollars; null when the run has no limit"
+              description: "Limit on what the AI model and the running time of a workspace may cost together, in micro-dollars; null when the run has no limit"
             actualMicros:
               type: integer
               minimum: 0
-              description: "What providers reported; it can pass the limit when one charges more than expected"
+              description: "What the AI model and the workspace cost so far; it can pass the limit when a provider charges more than expected"
             heldMicros:
               type: integer
               minimum: 0
+              description: "Set aside for model calls and workspace time that are not counted yet"
             unknownMicros:
               type: integer
               minimum: 0
+              description: "What may or may not have been spent, because nobody could confirm it; it counts toward the limit"
             remainingMicros:
               anyOf:
                 - type: integer
@@ -30539,6 +30551,14 @@ components:
                   maximum: 1000000000000
                 - type: "null"
               description: "What is left of the limit; null when the run has no limit"
+            modelMicros:
+              description: "The part of `actualMicros` for the AI model; only when workspace time counts too"
+              type: integer
+              minimum: 0
+            workspaceMicros:
+              description: "The part of `actualMicros` for the running time of a workspace"
+              type: integer
+              minimum: 0
             chargedMicros:
               type: integer
               minimum: 0
@@ -49004,7 +49024,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Model cost limit, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
+          description: "Cost limit for AI model and workspace time, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -49156,7 +49176,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Model cost limit, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
+          description: "Cost limit for AI model and workspace time, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000

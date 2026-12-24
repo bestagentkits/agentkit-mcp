@@ -37,6 +37,8 @@ interface HandoverDeps {
   /** A run as it is now, with its files on their way in once it is over. */
   current(run: StoredRun): Promise<StoredRun>;
   issuesPerRun: number;
+  /** The price list of new requests. */
+  priceVersion: string;
 }
 
 const ok = <T>(value: T): { ok: true; value: T } => ({ ok: true, value });
@@ -82,7 +84,7 @@ const savedNote = (saved: Saved | undefined) =>
  * Turns a request into work: one issue or task, or a list of them. A list is checked as a whole, with
  * GitHub and the runs of its owner, so a caller learns every problem at once and before anything is spent.
  */
-export function createHandover({ store, content, github, current, issuesPerRun }: HandoverDeps) {
+export function createHandover({ store, content, github, current, issuesPerRun, priceVersion }: HandoverDeps) {
   /** What the named work of one agent is. Without GitHub connections a caller gives the whole target itself. */
   async function resolve(owner: string, input: WorkInput): Promise<SwarmResult<ResolvedWork>> {
     if (github) return github.resolve(owner, input);
@@ -176,6 +178,7 @@ export function createHandover({ store, content, github, current, issuesPerRun }
     principal: JobPrincipal,
     input: WorkInput,
     earlier: { saved: Map<number, Saved>; repositoryId: number | null } | null,
+    capMicros: number | null,
   ): Promise<SwarmResult<Handover>> {
     const pick = input.repository && !('provider' in input.repository) ? input.repository : null;
     const issue = pick?.issue;
@@ -196,6 +199,8 @@ export function createHandover({ store, content, github, current, issuesPerRun }
       if (findings.length > 0) return refusal(findings.slice(0, 1), null);
     }
     const savedFor = new Map(saved?.file ? [[saved.file.id, MAIN_ID]] : []);
+    const tooLow = limitFinding(1, capMicros, { profile: input.profile, priceVersion });
+    if (tooLow.length > 0) return refusal(tooLow, null);
     const files = await attach(principal, input.files, savedFor);
     return files.ok
       ? ok({ work: { ...work.value, ...(drafts.length > 0 ? { drafts } : {}) }, files: files.value })
@@ -365,7 +370,7 @@ export function createHandover({ store, content, github, current, issuesPerRun }
       if (attached.ok) files = attached.value;
       else findings.push({ code: attached.error.code, message: attached.error.message, fix: null });
     }
-    findings.push(...limitFinding(kept.length, capMicros));
+    findings.push(...limitFinding(kept.length, capMicros, { profile: input.profile, priceVersion }));
     if (findings.length > 0) return refusal(findings, { input, kept });
     return ok({ work: { ...shared, tasks, ...(drafts.length > 0 ? { drafts } : {}) }, files });
   }
@@ -385,7 +390,7 @@ export function createHandover({ store, content, github, current, issuesPerRun }
       if (!earlier.ok) return earlier;
       return pieces
         ? list(filter, principal, input, pieces, earlier.value, capMicros)
-        : single(filter, principal, input, earlier.value);
+        : single(filter, principal, input, earlier.value, capMicros);
     },
 
     /** What became wrong with approved terms since they were shown; null when they still hold. */
@@ -404,7 +409,7 @@ export function createHandover({ store, content, github, current, issuesPerRun }
       }
       const findings = [
         ...(pick?.secondDraft ? [] : draftFindings(drafts)),
-        ...limitFinding(tasks?.length ?? 1, capMicros),
+        ...limitFinding(tasks?.length ?? 1, capMicros, terms),
       ];
       return findings.length > 0 ? refusal(findings, null) : null;
     },

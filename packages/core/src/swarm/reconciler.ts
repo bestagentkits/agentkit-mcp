@@ -56,6 +56,15 @@ const NOTHING_SPENT = { actualMicros: 0, unknownMicros: 0 };
 /** Which refusals mean that the runtime holds no such run (any more). */
 const isGone = (error: SwarmError) => error.code === 'not_found' || error.code === 'expired';
 
+/** Said to a person when the runtime is older than this gateway and does not know its price list. */
+function refusedSubmission(error: SwarmError): SwarmError {
+  if (error.code !== 'invalid_request' || !error.message.startsWith('budget.priceVersion')) return error;
+  return swarmError(
+    error.code,
+    'Nothing ran and nothing was spent: the service that runs the agents does not know the current prices yet. The operator of this gateway has to update that service first; then ask again with a new idempotencyKey',
+  );
+}
+
 /**
  * Moves a stored run forward from wherever the gateway left it: hold the money, create the job,
  * claim it, submit, follow, settle. Each step is safe to repeat with the ids in the run row, so a
@@ -122,7 +131,9 @@ export function createReconciler(deps: ReconcilerDeps) {
     // `not_found`: ended before anything was held. Any other refusal needs a person, not a retry
     // that would guess: the ledger keeps showing the amount as held.
     if (!settled.ok && settled.error.retryable) return wait(run, settled.error);
-    const reconciling = settled.ok && settled.hold.state === 'reconciling' && now() < run.expiresAt;
+    // An amount above the cap changes no charge, but the owner still sees it until the runtime settled it.
+    const isOpen = settled.ok && (settled.hold.state === 'reconciling' || end.unknownMicros > 0);
+    const reconciling = isOpen && now() < run.expiresAt;
     if (run.jobId) {
       const settlement: JobSettlement = end.connectionFailed
         ? {
@@ -199,7 +210,7 @@ export function createReconciler(deps: ReconcilerDeps) {
     const existed = known.error.code === 'expired' || answer.error.code === 'expired';
     return finish(run, {
       state: 'failed',
-      reason: answer.error,
+      reason: known.error.code === 'expired' ? known.error : refusedSubmission(answer.error),
       actualMicros: 0,
       // Without a cap there is no amount to name; the result says that the cost is not final.
       unknownMicros: existed ? (run.capMicros ?? 0) : 0,
@@ -234,10 +245,12 @@ export function createReconciler(deps: ReconcilerDeps) {
     const spend = run.snapshot?.spend;
     const actualMicros = spend?.actualMicros ?? 0;
     const cap = capOf(run);
+    // Without a report, a final `reason` would read as if the runtime had refused the run and it cost nothing.
+    const isMistakable = !run.snapshot && !reason.retryable && reason.code !== 'expired';
     const reserved = spend ? spend.heldMicros + spend.unknownMicros : 0;
     return finish(run, {
       state: 'failed',
-      reason,
+      reason: isMistakable ? swarmError('runtime_unavailable', reason.message) : reason,
       actualMicros,
       unknownMicros: cap === null ? reserved : Math.max(0, cap - actualMicros),
       connectionFailed: true,

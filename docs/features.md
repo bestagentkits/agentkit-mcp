@@ -1040,8 +1040,10 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     `after` sets the order, and a closing review reads all results. One spending limit covers everything.
     One issue can be stopped alone, and one that has not started can be moved in the order. The result says what came of each and how to continue the
     unfinished ones, without paying again for finished ones.
-  - The limit covers what the AI model costs; sandbox time is not counted yet. A repeated request
-    keeps the terms its approval showed, where it needed one. If the gateway's model, prices or limits changed so that they
+  - The limit covers what the AI model costs and, for coding, the time the agent's workspace runs.
+    Workspace time lost through a failure of the platform is paid by the platform but still counts
+    toward the limit. A finished run says that its cost is final only when nothing is reserved or
+    unknown any more. A repeated request keeps the terms its approval showed, where it needed one. If the gateway's model, prices or limits changed so that they
     no longer run, it is refused before anything starts, and the agent asks again with a new key.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
     page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;

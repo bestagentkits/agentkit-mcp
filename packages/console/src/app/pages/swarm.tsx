@@ -20,6 +20,7 @@ import {
   groupRuns,
   isContentGone,
   limitAmount,
+  limitCovers,
   limitLabel,
   privacyLabel,
   progressLabel,
@@ -131,7 +132,7 @@ function StartRequest({
           and the agent’s summary, checks, open points and cost to everyone who can read {repository.repository}.
         </p>
       ) : null}
-      <p class="meta">The limit covers what the AI model costs. Sandbox time is not counted yet.</p>
+      <p class="meta">{limitCovers(terms.capabilities.includes('sandbox.exec'))}</p>
       <p class="meta">
         Asked <Ago value={approval.createdAt} now={now} />. The request ends{' '}
         {approval.expiresAt > now ? `in ${limitLabel(approval.expiresAt - now)}` : 'now; ask your agent to try again'}.

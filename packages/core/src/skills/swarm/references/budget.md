@@ -8,7 +8,7 @@ The person may have a limit for each run, one for each day, both or none. Withou
 
 - Leave `capMicros` out: the run then gets what the limits leave. Name an amount only when the person does.
 - When they name more than the gateway allows, `swarm_start` refuses with `gateway_limit`. Say what is left, from `message`, and ask.
-- A limit covers what the AI model may cost. It is not a price or an estimate, and sandbox time is not counted yet. Say so when the person asks what is included, and never call it the most the whole run can cost.
+- A limit covers what the AI model costs and, for coding, the time the agent's workspace runs. It is not a price or an estimate. Workspace time lost through a failure of the platform is paid by the platform, but still counts toward the limit. Say so when the person asks what is included.
 - `swarm_limits` without arguments reads the limits: `perRunMicros`, `perDayMicros`, and `leftTodayMicros`. Null means no limit. The day ends at `dayEndsAt`: say it in the person's time zone.
 - To lower one, call it with the new amount, only when the person asks. It works at once, for runs that start from then on. When `workingRuns` lists a run, say that it goes on as it started and offer to cancel it.
 - To raise or remove one, give the person `settingsUrl`. You cannot do it, and neither can the console. Without that link, whoever runs the gateway can help.
@@ -39,7 +39,8 @@ You cannot approve, and a "yes" in this chat is not an approval.
 
 - `chargedMicros`: the cost so far, never above the limit. Report this one.
 - `capMicros`: the limit of the run, null without one. `remainingMicros`: what is left of it.
-- `heldMicros`, `unknownMicros`: reserved for calls in flight, or whose cost is unclear.
+- `heldMicros`, `unknownMicros`: reserved for model calls and workspace time not counted yet, or whose cost is unclear.
+- `modelMicros`, `workspaceMicros`: how `actualMicros` splits, where workspace time counts. Name both when the person asks what cost so much.
 - `noticePercent`: 50, 80 or 95 once that share of the limit is used. Mention it when you report.
 
 ## Over budget
@@ -55,4 +56,4 @@ Never cancel, start a second run or cut the goal on your own to get past the lim
 
 ## Final cost
 
-`swarm_result` has the final `spend`. While `spendSettled` is false the cost may still change: say so. When `unknownMicros` is above 0, name that amount too: it may have been charged for requests whose answer never arrived, for example because a restart or a pause cut them off and they were sent again.
+`swarm_result` has the final `spend`. While `spendSettled` is false the cost may still change: say so. When `heldMicros` or `unknownMicros` is above 0, name that amount too. Held is workspace time that is still being counted. Unknown may have been spent, on requests whose answer never arrived or on workspace time nobody could confirm: it can stay unknown, so never report it as nothing.

@@ -1,4 +1,5 @@
 import type { Micros } from './money.js';
+import { WORKSPACE_START_SLICES } from './workspace-meter.js';
 
 /**
  * The price list a run is charged by for DeepSeek models, named after the day its prices were read.
@@ -9,7 +10,7 @@ export const DEEPSEEK_PRICE_VERSION = '2026-12-22';
 
 /**
  * The same model prices, and the time of the workspaces counts too. A finished run under it can still hold
- * money, so a gateway may submit one only once it calls a charge final when nothing is held or unknown.
+ * money, so its charge is final only when nothing is held or unknown.
  */
 export const WORKSPACE_PRICE_VERSION = '2026-12-23';
 
@@ -24,4 +25,9 @@ const SLICE_MICROS: ReadonlyMap<string, Micros> = new Map([[WORKSPACE_PRICE_VERS
 /** The price of one slice, or null under a price list that does not count the workspace. */
 export function workspaceSliceMicros(priceVersion: string): Micros | null {
   return SLICE_MICROS.get(priceVersion) ?? null;
+}
+
+/** What an agent pays before its workspace starts; 0 under a price list that does not count the workspace. */
+export function workspaceStartMicros(priceVersion: string): Micros {
+  return WORKSPACE_START_SLICES * (workspaceSliceMicros(priceVersion) ?? 0);
 }

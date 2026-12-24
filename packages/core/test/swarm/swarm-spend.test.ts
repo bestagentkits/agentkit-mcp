@@ -1,6 +1,7 @@
-import { swarmError } from '@agentkit-mcp/swarm';
+import { type RunSnapshot, swarmError } from '@agentkit-mcp/swarm';
 import type { ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
+import { createRunBudget, UNBOUNDED_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
 import { SimulatedLedger } from '../../src/swarm/ledger.js';
@@ -344,6 +345,147 @@ describe('Swarm spend authority', () => {
     value(await h.service.allowClient(owner(), 'agent-client'));
     expect(code(await h.service.start(agent(), task('key-2', { goal: 'Later' }), 'mcp'))).toBe('approval_denied');
     expect(await ask(h, task(), other)).toBe(kept);
+  });
+});
+
+describe('the final cost of a run with a cap', () => {
+  const CAP = 1_000_000;
+  type Spend = Partial<RunSnapshot['spend']>;
+  async function capped(script: ScriptStep[] = [{ do: 'model', worstMicros: 50_000, actualMicros: 30_000 }]) {
+    const h = await createSwarmHarness([...script, ...FINISH]);
+    const { inspect } = h.link.runtime;
+    const reports = (spend: Spend) => {
+      h.link.runtime.inspect = async (access, runId) => {
+        const answer = await inspect(access, runId);
+        return answer.ok ? { ok: true, run: { ...answer.run, spend: { ...answer.run.spend, ...spend } } } : answer;
+      };
+    };
+    const answers = (error: Parameters<typeof swarmError>[0]) => {
+      h.link.runtime.inspect = async () => ({ ok: false, error: swarmError(error, 'It is gone') });
+    };
+    const input = task('key-1', { capMicros: CAP });
+    /** A finished run with an open amount is followed by the scheduled pass alone. */
+    const maintain = async () => {
+      await h.later(SWARM_LIMITS.reconcileAfterMs);
+      expect((await h.service.maintain(createRunBudget(UNBOUNDED_RUN_BUDGET))).reconciled).toBe(1);
+    };
+    const result = async (runId: string) => {
+      value(await h.service.status(agent(), runId));
+      return value(await h.service.result(agent(), runId));
+    };
+    return { ...h, input, reports, answers, maintain, result };
+  }
+
+  it.each(['heldMicros', 'unknownMicros'] as const)('is not final while %s is left, and then is', async (open) => {
+    const h = await capped();
+    const { runId } = await h.started(agent(), h.input);
+    h.reports({ actualMicros: 30_000, [open]: 6_168 });
+    await h.later();
+    expect(await h.result(runId)).toMatchObject({ state: 'completed', spendSettled: false, spend: { [open]: 6_168 } });
+    expect(await h.ledger(runId)).toMatchObject({ settle: 30_000, unknown: 6_168, open: 0 });
+    h.reports({ actualMicros: 34_000, heldMicros: 0, unknownMicros: 0 });
+    await h.maintain();
+    expect(await h.result(runId)).toMatchObject({ spendSettled: true, spend: { chargedMicros: 34_000 } });
+    expect(await h.ledger(runId)).toMatchObject({ settle: 34_000, open: 0 });
+  });
+
+  it('follows an open amount also when the whole cap is charged already', async () => {
+    const h = await capped();
+    const { runId } = await h.started(agent(), h.input);
+    h.reports({ actualMicros: CAP + 5, unknownMicros: 6_168, remainingMicros: 0 });
+    await h.later();
+    expect(await h.result(runId)).toMatchObject({ spendSettled: false, spend: { chargedMicros: CAP } });
+    h.reports({ actualMicros: CAP + 900, unknownMicros: 0, remainingMicros: 0 });
+    await h.maintain();
+    expect(await h.result(runId)).toMatchObject({ spendSettled: true, spend: { chargedMicros: CAP } });
+    expect(await h.ledger(runId)).toMatchObject({ hold: CAP, settle: CAP, open: 0 });
+  });
+
+  it('keeps what was reported when the runtime deleted the run, and never calls it final', async () => {
+    const h = await capped();
+    const { runId } = await h.started(agent(), h.input);
+    h.reports({ actualMicros: 30_000, heldMicros: 6_168 });
+    await h.later();
+    await h.result(runId);
+    h.answers('expired');
+    const known = { state: 'completed', spendSettled: false, spend: { chargedMicros: 30_000, heldMicros: 6_168 } };
+    await h.maintain();
+    expect(await h.result(runId)).toMatchObject(known);
+    const [row] = await h.rows<{ expires_at: number }>('SELECT expires_at FROM swarm_runs');
+    h.clock.now = row?.expires_at ?? 0;
+    await h.maintain();
+    expect(await h.rows('SELECT phase FROM swarm_runs')).toEqual([{ phase: 'ended' }]);
+    // Nobody can clear it up any more. It stays open rather than becoming nothing.
+    expect(await h.result(runId)).toMatchObject(known);
+    expect(await h.ledger(runId)).toMatchObject({ settle: 30_000, unknown: 6_168, open: 0 });
+  });
+
+  it.each(['not_found', 'expired'] as const)('counts the rest of a lost run as unknown: %s', async (error) => {
+    const h = await capped([{ do: 'model', worstMicros: 50_000, actualMicros: 30_000 }, { do: 'hang' }]);
+    const { runId } = await h.started(agent(), h.input);
+    await h.later();
+    value(await h.service.status(agent(), runId));
+    h.answers(error);
+    await h.later();
+    expect(await h.result(runId)).toMatchObject({
+      state: 'failed',
+      spendSettled: false,
+      spend: { actualMicros: 30_000, heldMicros: 0, unknownMicros: CAP - 30_000, remainingMicros: 0 },
+    });
+    expect(await h.ledger(runId)).toMatchObject({ settle: 30_000, unknown: CAP - 30_000, open: 0 });
+  });
+
+  it('does not call a run free that existed and never reported anything', async () => {
+    const h = await capped();
+    h.link.runtime.submit = async () => ({ ok: false, error: swarmError('expired', 'This run has expired') });
+    h.answers('expired');
+    const { runId } = await h.started(agent(), h.input);
+    const lost = { state: 'failed', spendSettled: false, spend: { actualMicros: 0, unknownMicros: CAP } };
+    expect(await h.result(runId)).toMatchObject(lost);
+    // Later the runtime may not even remember that the run expired.
+    h.answers('not_found');
+    await h.maintain();
+    expect(await h.result(runId)).toMatchObject(lost);
+    expect(await h.ledger(runId)).toMatchObject({ unknown: CAP, open: 0 });
+  });
+
+  it('says what to do when the runtime does not know the prices yet, and spends nothing', async () => {
+    const h = await capped();
+    h.link.runtime.submit = async () => ({
+      ok: false,
+      error: swarmError('invalid_request', 'budget.priceVersion: this runtime charges by 2026-12-22'),
+    });
+    const answer = value(await h.service.start(agent(), h.input, 'mcp'));
+    if (answer.status !== 'started') throw new Error('Expected a run');
+    expect(answer.message).toContain('Nothing ran and nothing was spent');
+    expect(answer.message).toContain('has to update that service first');
+    const { runId } = answer.run;
+    expect(await h.result(runId)).toMatchObject({
+      state: 'failed',
+      reason: { code: 'invalid_request', retryable: false },
+      spendSettled: true,
+      spend: { chargedMicros: 0, unknownMicros: 0, remainingMicros: CAP },
+    });
+    expect(await h.ledger(runId)).toMatchObject({ settle: 0, unknown: 0, release: CAP, open: 0 });
+  });
+
+  it('shows what the model and the workspace cost apart', async () => {
+    const h = await capped();
+    const { runId } = await h.started(agent(), h.input);
+    const { inspect } = h.link.runtime;
+    h.link.runtime.inspect = async (access, id) => {
+      const answer = await inspect(access, id);
+      if (!answer.ok) return answer;
+      const usage = answer.run.usage?.map((each) => ({
+        ...each,
+        workspace: { usedMs: 240_000, platformMs: 0, actualMicros: 4_935, isComplete: true },
+      }));
+      return { ok: true, run: { ...answer.run, usage } };
+    };
+    await h.later();
+    const { spend } = await h.result(runId);
+    expect(spend).toMatchObject({ modelMicros: spend.actualMicros, workspaceMicros: 4_935 });
+    expect(spend.modelMicros).toBeGreaterThan(0);
   });
 });
 
