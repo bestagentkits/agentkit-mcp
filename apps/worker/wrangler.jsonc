@@ -97,8 +97,8 @@
         // Anyone with an account can sign in to staging, and we pay for every run, so only the person in
         // the secret SWARM_OPENCODE_OWNER can start one. Startup refuses this setting without that secret.
         "SWARM_OWNER_ONLY": "true",
-        // SWARM_ISSUES_PER_RUN stays unset, so one request takes one issue, until a supervised staging run
-        // with several issues has passed (ADR 0065).
+        // For the supervised runs with several issues, which must pass before production sets it (ADR 0065).
+        "SWARM_ISSUES_PER_RUN": "10",
         // What Swarm runs may cost here in US dollars per UTC day, per person and for everyone. We pay
         // for them, so both stay set.
         "SWARM_MAX_USD_PER_OWNER_DAY": "20",

@@ -49,8 +49,8 @@ record owns the reasons.
    ended is part of it. What has not started can also be moved before other such work or to the end; it never
    passes work it depends on or that depends on it, and moving starts nothing.
 10. **One setting opens it.** The presets allow ten issues, three agents at once and eight hours, but
-    `SWARM_ISSUES_PER_RUN` stays at one until a supervised staging run with several issues has passed. The
-    shipped staging and production configuration leaves it unset.
+    `SWARM_ISSUES_PER_RUN` stays at one until a supervised staging run with several issues has passed. Staging
+    sets ten for those runs, and only its owner can start one there. Production leaves it unset.
 
 ## Rejected alternatives
 
