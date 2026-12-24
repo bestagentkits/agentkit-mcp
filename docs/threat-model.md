@@ -694,8 +694,8 @@ finished is refused after ten minutes and deleted by the next scheduled pass of 
 Without the code GitHub sends to the person's browser the verifier is worth nothing.
 
 Residual risk: the gateway does not learn that a session was revoked at the authorization server. A
-running run then continues until the owner stops it or revokes the client here, at most to the
-two-hour ceiling. Results and events are written by models and must be treated as untrusted content.
+running run then continues until the owner stops it or revokes the client here, at most for
+eight hours (two with a single issue). Results and events are written by models and must be treated as untrusted content.
 
 **Planned, not built: live preview of an agent's app.** Nothing serves such an app today.
 [ADR 0069](adr/0069-live-preview-isolation.md) decides that it will run on a separate domain, open only
