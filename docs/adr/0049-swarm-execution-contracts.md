@@ -155,8 +155,8 @@ tests own the details; this record owns the reasons.
    if every limit of the owner and the operator still has room in that same step, on the UTC day it
    starts. A run whose highest cost is not known leaves no room, rather than counting as nothing.
 
-   **Workspace time is bought before it is used.** This applies to runs under a price list that counts it;
-   the gateway does not submit such runs yet, and all others stay as they were approved. A slice of 5
+   **Workspace time is bought before it is used.** This applies to runs under a price list that counts it,
+   which the gateway names for every new run; earlier runs stay as they were approved. A slice of 5
    minutes is one reservation in the same ledger, so agents compete for it like for a model call. What the
    sandbox counted is the only thing that settles it. Slices that are used up settle at once, and the last
    one only when the container is gone, so no amount is given back while a container may still run. Until
@@ -187,8 +187,13 @@ tests own the details; this record owns the reasons.
    amount is left to call unknown. Then the run's usage says that the time may be higher, and a pull
    request does not call its cost final. After the final meter an attempt cannot buy more time.
 
-   A run can therefore end with an amount still reserved. Before the gateway submits runs under such a
-   price list, its `spendSettled` has to wait for reserved amounts too, not only for unknown ones.
+   A run can therefore end with an amount still reserved, so the gateway calls its spending settled only
+   when nothing is held and nothing is unknown. If the runtime lost the run or deleted its record first, the
+   gateway keeps the last amounts it knows. For a run that never reported an end, the rest of the cap is
+   unknown, never zero.
+
+   The gateway refuses a cap that cannot pay for the first two slices next to the smallest model limit,
+   before anybody is asked. Otherwise the run would end up waiting for money without having done anything.
 
    **A price is simulated, never charged.** [`tariff.ts`](../../packages/swarm/src/tariff.ts) shows what a
    run would earn under a versioned tariff. It only reads the ledger, so it cannot reserve, settle or stop
@@ -245,7 +250,7 @@ tests own the details; this record owns the reasons.
     exactly; newer terms need a new request and a new approval. New runs use one version of the price
     list, owned by the shared package, and a runtime refuses versions it does not know. The gateway
     offers private runs only with a model approved for private work; none is yet. The cap covers model
-    cost; sandbox time is not counted yet. The model is DeepSeek's own for everyone, except for the one
+    cost and workspace time. The model is DeepSeek's own for everyone, except for the one
     person named in `SWARM_OPENCODE_OWNER`, whose new requests use their own OpenCode Go subscription
     ([ADR 0029](0029-gateway-managed-opencode-go.md)). The person reads the model before they agree.
 

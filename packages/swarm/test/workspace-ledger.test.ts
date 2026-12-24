@@ -7,6 +7,7 @@ import {
   WORKSPACE_SLICE_MS,
   workspaceSliceId,
   workspaceSliceMicros,
+  workspaceStartMicros,
 } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { createFakeRuntime, exampleAssignment, exampleRun, type ScriptStep } from '../src/testing.js';
@@ -94,7 +95,9 @@ describe('the price of a workspace', () => {
     expect(workspaceSliceMicros(WORKSPACE_PRICE_VERSION)).toBe(SLICE);
     for (const version of [DEEPSEEK_PRICE_VERSION, 'other', 'constructor']) {
       expect(workspaceSliceMicros(version)).toBeNull();
+      expect(workspaceStartMicros(version)).toBe(0);
     }
+    expect(workspaceStartMicros(WORKSPACE_PRICE_VERSION)).toBe(2 * SLICE);
   });
 });
 

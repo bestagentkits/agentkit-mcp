@@ -41,8 +41,25 @@ export const spendAmounts = ({ capMicros, actualMicros, heldMicros, remainingMic
 ];
 
 /** Why the cost of a finished run is not final. Without a limit nothing bounds what was never reported. */
-export const unsettledNote = ({ capMicros }: Spend): string =>
-  capMicros === null ? 'The final cost is not known.' : 'The final cost is still being settled.';
+export function unsettledNote({ capMicros, heldMicros, unknownMicros }: Spend): string {
+  if (capMicros === null) return 'The final cost is not known.';
+  const open = heldMicros + unknownMicros;
+  return open > 0
+    ? `This cost is not final: up to ${formatMoney(open)} more may be counted.`
+    : 'The final cost is still being settled.';
+}
+
+/** What a limit pays for. Only an agent that runs commands has a workspace whose time counts. */
+export const limitCovers = (hasWorkspace: boolean): string =>
+  hasWorkspace
+    ? 'The limit covers the AI model and the time its workspace runs. We pay for workspace time lost through a failure on our side, but it still counts toward the limit.'
+    : 'The limit covers what the AI model costs.';
+
+/** What was spent on what, or null while no workspace time was counted. */
+export const spendSplit = ({ modelMicros, workspaceMicros }: Spend): string | null =>
+  modelMicros === undefined || !workspaceMicros
+    ? null
+    : `AI model ${formatMoney(modelMicros)}, workspace ${formatMoney(workspaceMicros)}.`;
 
 /** `1 hour 30 minutes`, the way a limit is said. */
 export function limitLabel(ms: number): string {

@@ -111,7 +111,7 @@ the review time begins, they get no new model request, but may still pay for the
 other agents.
 
 Whether the time a sandbox runs counts against the budget depends on the price version of the run. Under
-`DEEPSEEK_PRICE_VERSION` it does not. Under `WORKSPACE_PRICE_VERSION`, which the gateway does not submit yet,
+`DEEPSEEK_PRICE_VERSION` it does not. Under `WORKSPACE_PRICE_VERSION`, which the gateway names for new runs,
 an agent buys slices of 5 minutes before its container starts and while it runs. Both versions charge the same
 for models. The purchase is in [`src/workspace-time.ts`](src/workspace-time.ts), its thresholds are in
 [`src/agent-object.ts`](src/agent-object.ts), and the
@@ -126,7 +126,7 @@ for models. The purchase is in [`src/workspace-time.ts`](src/workspace-time.ts),
   also when the run has ended or its content was deleted. If the log keeps saying that the time of a
   workspace could not be settled, the sandbox Worker is out of reach or has no count of it.
 - A sandbox Worker that cannot count time is never used for such a run, so its agents get no workspace.
-  Deploy the sandbox first, then this runtime, then the gateway that submits the new version.
+  Follow the [deployment order](../../docs/release-and-deploy.md#swarm-deployment-order).
 
 ## Files
 
@@ -143,6 +143,26 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
 - **A deletion** takes a finished run and answers for each area what is gone. Files go at once.
   `workspace`, `snapshots` and `history` stay `failed` until every container and conversation is
   confirmed to be gone; the runtime keeps trying by itself, and the next call says how it went.
+
+## Live output
+
+The operation `output` shows what the commands of an assignment print, also while one runs. It takes the run, the
+assignment and the position of the last answer, and answers with the cleaned text since then
+([what is cleaned](../swarm-sandbox/README.md#watch-the-output)).
+
+- **Who may read:** whoever may read the run. Everyone else gets the answer for an unknown run. The gateway shows
+  the text only to the owner, and only as text: an unusual secret may still be in it.
+- **It only reads.** The run object asks the sandbox directly. No agent or container wakes, no time is bought, and
+  the text is neither stored nor logged here.
+- **At most two reads per second and run**, for all readers together. One more is refused with `limit_reached` and
+  can be repeated a second later.
+- **`state` says what there is to see:** `none` before the work starts and always for research, `running`, `waiting`
+  while the agent waits or is replaced, `ended`, or `unavailable` when the sandbox does not answer within 3
+  seconds or is of an earlier release. None of them is a failure of the run.
+- **After a new attempt** the output is that of its new workspace, and `missed` tells the reader to start again.
+
+Deploy the sandbox first, then this runtime, then the gateway. A runtime of an earlier release answers with
+`capability_denied`, and so does a run that still works with its code.
 
 ## Messages between tasks
 

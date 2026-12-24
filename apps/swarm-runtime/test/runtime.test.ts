@@ -6,9 +6,12 @@ import {
   DEEPSEEK_PRICE_VERSION,
   isTerminalAssignmentState,
   isTerminalRunState,
+  OutputBuffer,
+  type OutputCursor,
   type Result,
   type RunAccess,
   type RunCommand,
+  type RunLive,
   type RunRequest,
   type RunSnapshot,
   type SwarmRuntime,
@@ -87,10 +90,26 @@ async function command(runId: string, change: Omit<RunCommand, 'commandId'> & Re
 async function events(runId: string) {
   return must(await client.events(access, runId, { after: 0, limit: 200 })).events;
 }
+let restarts = 0;
+/** Counted before and after, so that `until` knows which of its reads the restart cut off. */
+async function restartAll(): Promise<void> {
+  restarts += 1;
+  await abortAllDurableObjects();
+  restarts += 1;
+}
+/** A read that a restart of the test cut off is asked again, as the runtime's answer says. */
 async function until<T>(read: () => Promise<T> | T, done: (value: T) => boolean, what: string): Promise<T> {
   const deadline = Date.now() + 40_000;
   for (;;) {
-    const value = await read();
+    const before = restarts;
+    let value: T;
+    try {
+      value = await read();
+    } catch (error) {
+      if (restarts === before || Date.now() > deadline) throw error;
+      await scheduler.wait(25);
+      continue;
+    }
     if (done(value)) return value;
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(value)}`);
     await scheduler.wait(25);
@@ -792,7 +811,7 @@ describe('what the owner says', () => {
     const { run, saving } = await endAtTheLimit(ways[0][1]);
     await command(run.runId, { kind: 'steer', text: 'Thanks', assignmentId: 'issue-1' });
     await told(run.runId);
-    await abortAllDurableObjects();
+    await restartAll();
     saving.open();
     await runDurableObjectAlarm(await agentStub(run.runId));
     await wroteIt(run);
@@ -816,7 +835,7 @@ describe('what the owner says', () => {
       (count) => count === 1,
       'the save',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     // Woken only by the run and the agent themselves, before the grace of the stop is over.
     const [assignment] = (await inState(run.runId, 'paused')).assignments;
     expect(assignment?.checkpoint?.patch?.sha256).toBe(await sha256Of(JSON.stringify([['a.txt', 'one']])));
@@ -997,7 +1016,7 @@ describe('what the owner says', () => {
 describe('interruptions', () => {
   describe('a restart during an open model request', () => {
     const restart = async (runId: string) => {
-      await abortAllDurableObjects();
+      await restartAll();
       await runDurableObjectAlarm(await agentStub(runId));
     };
     const notes = async (runId: string) =>
@@ -1103,7 +1122,7 @@ describe('interruptions', () => {
       (count) => count === 1,
       'the command',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     await runDurableObjectAlarm(await agentStub(run.runId));
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Saw the interruption');
     expect(world.commands).toEqual(['deploy']);
@@ -2050,7 +2069,7 @@ describe('tools', () => {
         (count) => count === 1,
         'the command',
       );
-      await abortAllDurableObjects();
+      await restartAll();
       await runDurableObjectAlarm(await agentStub(run.runId));
       await asked(3);
       await scheduler.wait(500);
@@ -2068,7 +2087,7 @@ describe('tools', () => {
         // A restart does not reach into the container, where the command goes on.
         for (const files of world.workspaces.values()) files.set('late.txt', '2');
         world.looseWriteMs = 0;
-        await abortAllDurableObjects();
+        await restartAll();
         await runDurableObjectAlarm(await agentStub(run.runId));
         patch.push(['late.txt', '2']);
       }
@@ -2117,7 +2136,7 @@ describe('tools', () => {
       (count) => count === 1,
       'the write',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     await runDurableObjectAlarm(await agentStub(run.runId));
     await asked(2);
     expect(writes).toBe(2);
@@ -2274,7 +2293,7 @@ describe('tools', () => {
         state.storage.kv.delete('writing');
       });
       hangs = true;
-      await abortAllDurableObjects();
+      await restartAll();
       await command(run.runId, { kind: 'pause' });
       await inState(run.runId, 'paused');
       expect(attaches).toBe(1);
@@ -2640,7 +2659,7 @@ describe('tools', () => {
       (count) => count === 1,
       'the saving',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     await runDurableObjectAlarm(await agentStub(run.runId));
     const [assignment] = (await ended(run.runId)).assignments;
     expect(assignment?.state).toBe('succeeded');
@@ -2739,7 +2758,7 @@ describe('tools', () => {
     await submit(run);
     await asked(2);
     world.workspaces.clear();
-    await abortAllDurableObjects();
+    await restartAll();
     answer.open();
     await runDurableObjectAlarm(await agentStub(run.runId));
     const [assignment] = (await ended(run.runId)).assignments;
@@ -2827,7 +2846,7 @@ describe('tools', () => {
         reading.open();
         await command(run.runId, { kind: 'resume' });
       } else {
-        await abortAllDurableObjects();
+        await restartAll();
         reading.open();
         await runDurableObjectAlarm(await agentStub(run.runId));
       }
@@ -2944,7 +2963,7 @@ describe('tools', () => {
     /** Restarts the agent and loses the answer to the opening that its next call needs. */
     const restart = async (runId: string, gone: boolean, by: 'error' | 'reset' = 'error') => {
       if (gone) world.workspaces.clear();
-      await abortAllDurableObjects();
+      await restartAll();
       const opens = world.opened.length;
       const cut = gate();
       world.onOpened = async () => {
@@ -2962,7 +2981,7 @@ describe('tools', () => {
         (count) => count > opens,
         'the opening',
       );
-      await abortAllDurableObjects();
+      await restartAll();
       cut.open();
       await woken;
       await wake();
@@ -3104,7 +3123,7 @@ describe('tools', () => {
         if (!mayBeLost(context)) return say('Done');
         return toolResult(context)?.includes('Written') ? say('Done') : answer(write('a.txt'));
       };
-      await abortAllDurableObjects();
+      await restartAll();
       const [runId = ''] = started;
       await runDurableObjectAlarm(await agentStub(runId));
       expect([...(await patchOf(await repairing)).keys()]).toEqual(['a.txt']);
@@ -3220,14 +3239,14 @@ describe('tools', () => {
         world.onDiff = async () => {
           if (failures-- > 0) throw new Error('Not now');
         };
-        await abortAllDurableObjects();
+        await restartAll();
         const woken = runDurableObjectAlarm(await agentStub(runId)).catch(() => {});
         await until(
           () => world.opened.length,
           (count) => count > opens,
           'the opening',
         );
-        await abortAllDurableObjects();
+        await restartAll();
         opening.open();
         await woken;
         await runDurableObjectAlarm(await agentStub(runId));
@@ -3249,7 +3268,7 @@ describe('tools', () => {
         (count) => count > 0,
         'the opening',
       );
-      await abortAllDurableObjects();
+      await restartAll();
       await runDurableObjectAlarm(await agentStub(run.runId));
       const done = await ended(run.runId);
       expect(done.assignments[0]).toMatchObject({ state: 'succeeded', attempts: 1 });
@@ -3338,7 +3357,7 @@ describe('tools', () => {
         (done) => done,
         'the first failure',
       );
-      await abortAllDurableObjects();
+      await restartAll();
       await runDurableObjectAlarm(await agentStub(run.runId));
       expect((await ended(run.runId)).assignments[0]?.summary).toBe('Understood');
       expect(world.requests).toHaveLength(6);
@@ -3537,7 +3556,7 @@ describe('any order of events', () => {
       }
       if (what === 'restart' && restarts < 3 && (await insist(() => attemptIds(run.runId))).length > 0) {
         restarts += 1;
-        await abortAllDurableObjects();
+        await restartAll();
         const stub = await insist(() => agentStub(run.runId));
         await insist(() => runDurableObjectAlarm(stub));
       }
@@ -3696,7 +3715,7 @@ describe('the draft pull request', () => {
       (count) => count === 1,
       'the pull request',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     world.github.onPublished = async () => {};
     answer.open();
     const done = await ended(run.runId);
@@ -3825,7 +3844,7 @@ describe('the draft pull request', () => {
       (count) => count === 1,
       'the end',
     );
-    await abortAllDurableObjects();
+    await restartAll();
     world.onFinish = async () => {};
     held.open();
     await runDurableObjectAlarm(await agentStub(run.runId));
@@ -4644,7 +4663,7 @@ describe('messages between linked tasks', () => {
     expect(results[0]).toContain('] finding from Assignment a (a): Tabs are lost');
     expect(await inboxOf(runId, 'b')).toMatchObject({ unread: [{ text: 'Tabs are lost' }] });
     restarted = true;
-    await abortAllDurableObjects();
+    await restartAll();
     const done = await ended(runId);
     expect(summaryIn(done, 'b')).toBe('Read it');
     expect(later(requestsOf('b').at(-1)).split('Tabs are lost')).toHaveLength(2);
@@ -4762,7 +4781,7 @@ describe('messages between linked tasks', () => {
     await asleep(runId);
     await received(runId, 'b');
     restarted = true;
-    await abortAllDurableObjects();
+    await restartAll();
     const done = await ended(runId);
     expect(done.state).toBe('completed');
     expect(summaryIn(done, 'a')).toBe('Used tabs');
@@ -5505,7 +5524,7 @@ describe('workspace time', () => {
     world.heartbeatMs = SOON;
     time().onPay = async () => {
       payments += 1;
-      if (payments === 1) await abortAllDurableObjects();
+      if (payments === 1) await restartAll();
       if (payments === 1) throw new Error('The connection was lost');
     };
     world.model = (context) => (toolResult(context)?.includes('ok') ? say('Done') : look());
@@ -6081,7 +6100,7 @@ describe('workspace time', () => {
     let restarts = 0;
     world.onOpened = async () => {
       restarts += 1;
-      if (restarts === 1) await abortAllDurableObjects();
+      if (restarts === 1) await restartAll();
     };
     world.model = (context) => (toolResult(context)?.includes('ok') ? say('Done') : look());
     const run = counted();
@@ -6156,5 +6175,274 @@ describe('workspace time', () => {
     // Another size costs another amount, so it needs its own price list.
     expect([...sandboxSource.matchAll(/instance: '([^']+)'/g)].map(([, size]) => size)).toEqual(['standard-1']);
     expect([WORKSPACE_SLICE_MS, workspaceSliceMicros(WORKSPACE_PRICE_VERSION)]).toEqual([5 * MINUTE, SLICE_MICROS]);
+  });
+});
+
+describe('live output', () => {
+  const live = client.live as RunLive;
+  const UNAVAILABLE = { ok: true, state: 'unavailable', output: null };
+  const LIMITED = { ok: false, error: { code: 'limit_reached', retryable: true } };
+
+  /** One read, once the limit allows it. */
+  const read = (runId: string, cursor: OutputCursor | null = null, assignmentId = 'issue-1', by = owner) =>
+    until(
+      () => live.output(by, runId, assignmentId, cursor),
+      (answer) => answer.ok || answer.error.code !== 'limit_reached',
+      'a read within the limit',
+    );
+  /** The workspace of the last attempt begins a command, which prints this. */
+  async function print(runId: string, text: string): Promise<OutputBuffer> {
+    const key = await lastAttempt(runId);
+    const buffer = world.output.buffers.get(key) ?? new OutputBuffer();
+    world.output.buffers.set(key, buffer);
+    buffer.begin(Date.now());
+    buffer.write(new TextEncoder().encode(text), Date.now());
+    return buffer;
+  }
+  /** A run whose agent waits for a command that prints and does not end by itself. */
+  async function working(overrides: Partial<RunRequest> = {}): Promise<string> {
+    world.exec = never;
+    world.model = () => use('shell', { command: 'npm test', timeoutSeconds: 600 });
+    const { runId } = await submit(coding(overrides));
+    await until(
+      () => world.commands.length,
+      (count) => count > 0,
+      'the command',
+    );
+    return runId;
+  }
+
+  it('shows what a command prints while it runs, and goes on from the last position', async () => {
+    const held = gate();
+    world.exec = async () => {
+      await held.wait();
+      return { exitCode: 0, output: 'ok', truncated: false, timedOut: false };
+    };
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('shell', { command: 'npm test', timeoutSeconds: 600 });
+    const run = coding({ assignments: [exampleAssignment('issue-1'), exampleAssignment('issue-2', ['issue-1'])] });
+    await submit(run);
+    await until(
+      () => world.commands.length,
+      (count) => count === 1,
+      'the command',
+    );
+    expect(must(await read(run.runId))).toEqual({ ok: true, state: 'running', output: null });
+    expect(must(await read(run.runId, null, 'issue-2'))).toEqual({ ok: true, state: 'none', output: null });
+
+    const buffer = await print(run.runId, 'one\n');
+    const first = must(await read(run.runId));
+    expect(first).toMatchObject({
+      state: 'running',
+      output: { text: 'one\n', missed: false, more: false, command: { number: 1, endedAt: null } },
+    });
+    if (!first.output) throw new Error('No output');
+    buffer.write(new TextEncoder().encode('two\n'), Date.now());
+    const cursor = { epoch: first.output.epoch, after: first.output.next };
+    expect(must(await read(run.runId, cursor)).output).toMatchObject({ text: 'two\n', from: cursor.after });
+
+    held.open();
+    await ended(run.runId);
+    const { length } = world.output.reads;
+    expect(must(await read(run.runId, cursor))).toEqual({ ok: true, state: 'ended', output: null });
+    expect(world.output.reads).toHaveLength(length);
+  });
+
+  it('answers a stranger as for a run that does not exist, before anything reaches the sandbox', async () => {
+    const runId = await working();
+    await print(runId, 'private words\n');
+    const nowhere = `swr_${crypto.randomUUID()}`;
+    const strangers: RunAccess[] = [
+      { as: 'owner', owner: 'owner-2' },
+      { as: 'client', principal: { owner: 'owner-1', clientId: 'client-2', grantId: 'grant-1' } },
+    ];
+    for (const stranger of strangers) {
+      // More often than the limit allows, which must neither show that the run is there nor use up its reads.
+      for (let i = 0; i < 4; i += 1) {
+        const answer = await live.output(stranger, runId, 'issue-1', null);
+        expect(answer).toEqual(await live.output(owner, nowhere, 'issue-1', null));
+        expect(answer).toEqual(await client.inspect(stranger, runId));
+        expect(answer).toEqual(await live.output(stranger, runId, 'issue-9', null));
+      }
+    }
+    expect(world.output.reads).toEqual([]);
+    expect(await live.output(access, runId, 'issue-1', null)).toMatchObject({ output: { text: 'private words\n' } });
+  });
+
+  it('knows no assignment that is not in the run, also when a workspace has that key', async () => {
+    const runId = await working();
+    await print(runId, 'x\n');
+    for (const id of ['issue-9', await lastAttempt(runId)]) {
+      expect(await live.output(owner, runId, id, null)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    }
+    expect(world.output.reads).toEqual([]);
+  });
+
+  it('allows two reads per second and run, for all readers and assignments together', async () => {
+    const runId = await working();
+    await print(runId, 'x\n');
+    const answers = await Promise.all(
+      [owner, access, owner, access, owner].map((by) => live.output(by, runId, 'issue-1', null)),
+    );
+    expect(answers.filter(({ ok }) => ok)).toHaveLength(2);
+    for (const answer of answers.filter(({ ok }) => !ok)) expect(answer).toMatchObject(LIMITED);
+    expect(world.output.reads).toHaveLength(2);
+    await scheduler.wait(1_100);
+    expect(await live.output(owner, runId, 'issue-1', null)).toMatchObject({ ok: true, state: 'running' });
+  });
+
+  it('says that nothing can be shown when the sandbox is old, broken or silent, and the run goes on', async () => {
+    const held = gate();
+    world.exec = async () => {
+      await held.wait();
+      return { exitCode: 0, output: 'ok', truncated: false, timedOut: false };
+    };
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('shell', { command: 'npm test', timeoutSeconds: 600 });
+    const run = coding();
+    await submit(run);
+    await until(
+      () => world.commands.length,
+      (count) => count === 1,
+      'the command',
+    );
+    await print(run.runId, 'x\n');
+    world.output.isShown = false;
+    expect(await read(run.runId)).toEqual(UNAVAILABLE);
+    world.output.isShown = true;
+    world.output.onRead = async () => {
+      throw new Error('The connection was lost');
+    };
+    expect(await read(run.runId)).toEqual(UNAVAILABLE);
+    world.output.onRead = never;
+    const since = Date.now();
+    expect(await read(run.runId)).toEqual(UNAVAILABLE);
+    expect(Date.now() - since).toBeLessThan(8_000);
+    world.output.onRead = async () => {};
+    expect(await read(run.runId)).toMatchObject({ state: 'running', output: { text: 'x\n' } });
+    held.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+  });
+
+  it('stores and logs nothing, wakes nothing and costs nothing', async () => {
+    world.heartbeatMs = TOO_LATE;
+    const runId = await working();
+    await print(runId, 'a very private line\n');
+    const agent = await agentStub(runId);
+    const state = async () => [
+      await dump(runStub(runId)),
+      await dump(agent),
+      await runInDurableObject(runStub(runId), (_run, { storage }) => storage.getAlarm()),
+      await runInDurableObject(agent, (_agent, { storage }) => storage.getAlarm()),
+      JSON.stringify([world.time.log, world.opened, world.commands, world.stopped, world.requests.length]),
+      JSON.stringify([await inspect(runId), await events(runId)]),
+    ];
+    // The agent still saves a little while its command runs, about a second after the start.
+    let before = await state();
+    await until(
+      async () => {
+        const last = before;
+        await scheduler.wait(2_500); // Longer than the reads below take.
+        before = await state();
+        return JSON.stringify(before) === JSON.stringify(last);
+      },
+      (isStill) => isStill,
+      'an agent that only waits',
+    );
+    for (let i = 0; i < 3; i += 1) expect(must(await read(runId)).output?.text).toBe('a very private line\n');
+    expect(await live.output(owner, runId, 'issue-9', null)).toMatchObject({ ok: false });
+    const after = await state();
+    expect(after).toEqual(before);
+    expect(after.join('\n')).not.toContain('a very private line');
+    expect(logged.join('\n')).not.toContain('a very private line');
+  });
+
+  it('shows the workspace of the new attempt after the old one was lost', async () => {
+    const runId = await working();
+    await print(runId, 'old\n');
+    const old = must(await read(runId)).output;
+    if (!old) throw new Error('No output');
+    const [lost] = await attemptIds(runId);
+    await runInDurableObject(runStub(runId), (run) =>
+      (run as unknown as SwarmRun).finish(
+        { attemptId: lost ?? '', fence: 1 },
+        { status: 'failed', error: { code: 'sandbox_unavailable', message: 'Gone', retryable: true } },
+      ),
+    );
+    await until(
+      () => world.commands.length,
+      (count) => count === 2,
+      'the command of the new attempt',
+    );
+    expect(await attemptIds(runId)).toHaveLength(2);
+    await print(runId, 'new\n');
+    const next = must(await read(runId, { epoch: old.epoch, after: old.next }));
+    expect(next).toMatchObject({ state: 'running', output: { text: 'new\n', missed: true } });
+    expect(next.output?.epoch).not.toBe(old.epoch);
+    expect(world.output.reads.at(-1)).toBe(await lastAttempt(runId));
+  });
+
+  it('goes on after the run object restarted, with the same position', async () => {
+    const runId = await working();
+    await print(runId, 'one\n');
+    const { epoch, next: after } = must(await read(runId)).output ?? { epoch: '', next: 0 };
+    await evictDurableObject(runStub(runId));
+    expect(must(await read(runId, { epoch, after })).output).toMatchObject({ epoch, text: '', missed: false });
+  });
+
+  it('keeps showing the last output while the agent waits for the owner', async () => {
+    world.model = (context) =>
+      toolResult(context)
+        ? use('request_approval', { action: 'Wait' })
+        : use('shell', { command: 'ls', timeoutSeconds: 5 });
+    const { runId } = await submit(coding());
+    await inState(runId, 'waiting_approval');
+    (await print(runId, 'last\n')).finish(0, Date.now());
+    expect(must(await read(runId))).toMatchObject({
+      state: 'waiting',
+      output: { text: 'last\n', command: { exitCode: 0 } },
+    });
+  });
+
+  it('shows nothing of a run that was stopped or deleted while the sandbox answered', async () => {
+    const runId = await working();
+    await print(runId, 'x\n');
+    const held = gate();
+    world.output.onRead = held.wait;
+    // The run is over long before the time for the answer is.
+    const reading = live.output(owner, runId, 'issue-1', null);
+    await until(
+      () => world.output.reads.length,
+      (count) => count === 1,
+      'the read',
+    );
+    await command(runId, { kind: 'revoke' });
+    held.open();
+    expect(await reading).toEqual({ ok: true, state: 'ended', output: null });
+    await ended(runId);
+    must((await client.files?.purge(owner, runId)) as never);
+    expect(await live.output(owner, runId, 'issue-1', null)).toEqual(await client.inspect(owner, runId));
+  });
+
+  it('has nothing to show for research', async () => {
+    world.model = never;
+    const { runId } = await submit(request());
+    await asked(1).catch(() => {});
+    expect(must(await read(runId))).toEqual({ ok: true, state: 'none', output: null });
+    expect(world.output.reads).toEqual([]);
+  });
+
+  it('is told apart as missing when the object of the run is still of an earlier release', async () => {
+    // Any object without the method answers as such a run does.
+    const mixed = { SWARM_RUN: env.SWARM_AGENT, SWARM_RUNTIME_KEY: env.SWARM_RUNTIME_KEY } as Env;
+    const remote = createRuntimeClient({
+      url: 'https://runtime.test',
+      key: env.SWARM_RUNTIME_KEY ?? '',
+      fetch: (sent) => runtimeWorker.fetch(sent as never, mixed),
+    });
+    expect(await remote.live?.output(owner, `swr_${crypto.randomUUID()}`, 'issue-1', null)).toMatchObject({
+      ok: false,
+      error: { code: 'capability_denied', retryable: false },
+    });
   });
 });

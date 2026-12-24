@@ -203,7 +203,8 @@ needs its own `skills:read` grant to read skills.
 ## Follow Swarm runs
 
 **Swarm** is in the menu only while the operator runs AgentKit Swarm. Costs are simulated for now:
-nothing is charged.
+AgentKit charges nothing. A run on your own OpenCode Go subscription still uses its allowance or
+balance there.
 
 1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The run
    starts and appears here, and your agent tells you its limit and how to end it.
@@ -211,7 +212,8 @@ nothing is charged.
    your clock. Without a limit, runs have none. Set a limit for each run or each day, or lower one, and it
    applies at once to runs that start afterwards; the page offers to stop one that is still working. To
    raise or remove a limit, follow the button to your account page. The limit covers what the AI model
-   costs; sandbox time is not counted yet.
+   costs and, for coding, the time the agent's workspace runs. The platform pays for workspace time lost
+   through its own failure, but that time still counts toward the limit.
 3. Your agent asks you first only when a run would pass a limit you set, or when little of the day is
    left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
    its time limit and its privacy. Choose **Approve** or **Decline**, then tell your agent to go ahead. The

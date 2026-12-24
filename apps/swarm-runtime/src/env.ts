@@ -1,9 +1,11 @@
+import type { LiveOutput, OutputCursor } from '@agentkit-mcp/swarm';
 import type { GitHubDeliveryRpc } from '@agentkit-mcp/swarm-github/client';
 import {
   createSandboxProvider,
   SandboxError,
   type SandboxServiceRpc,
   type WorkspaceMeter,
+  type WorkspaceOutputRpc,
   type WorkspaceTimeRpc,
 } from '@agentkit-mcp/swarm-sandbox/client';
 
@@ -21,7 +23,7 @@ export interface Env {
    */
   SWARM_OPENCODE_OWNER?: string;
   /** The `SandboxService` entrypoint of the sandbox Worker. Without it there are no coding runs. */
-  SANDBOX?: SandboxServiceRpc & Partial<WorkspaceTimeRpc>;
+  SANDBOX?: SandboxServiceRpc & Partial<WorkspaceTimeRpc & WorkspaceOutputRpc>;
   /** The `GitHubDelivery` entrypoint of the GitHub Worker. Without it no run may open a pull request. */
   GITHUB?: GitHubDeliveryRpc;
 }
@@ -35,4 +37,14 @@ export async function destroyWorkspace({ SANDBOX: service }: Env, key: string): 
 export async function fundWorkspace({ SANDBOX: service }: Env, key: string, paidMs: number): Promise<WorkspaceMeter> {
   if (!service) throw new SandboxError('sandbox_unavailable', 'This runtime has no sandbox');
   return createSandboxProvider({ service, loadPatch: async () => null }).fund(key, paidMs);
+}
+
+/** What a workspace printed, or null when there is nothing. Throws when the sandbox cannot say. Checks no access. */
+export async function readOutput(
+  { SANDBOX: service }: Env,
+  key: string,
+  cursor: OutputCursor | null,
+): Promise<LiveOutput | null> {
+  if (!service) throw new SandboxError('sandbox_unavailable', 'This runtime has no sandbox');
+  return createSandboxProvider({ service, loadPatch: async () => null }).output(key, cursor);
 }

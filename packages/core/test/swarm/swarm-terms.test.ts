@@ -1,4 +1,4 @@
-import { DEEPSEEK_PRICE_VERSION } from '@agentkit-mcp/swarm';
+import { DEEPSEEK_PRICE_VERSION, WORKSPACE_PRICE_VERSION } from '@agentkit-mcp/swarm';
 import { describe, expect, it } from 'vitest';
 import { sha256Hex } from '../../src/artifacts/artifact-service.js';
 import { canonicalJson } from '../../src/policy/canonical-json.js';
@@ -61,7 +61,7 @@ describe('the OpenCode Go subscription of one person', () => {
     const { naming, sent } = await setup();
     const service = naming('user-1');
     const { terms, dataHandling } = value(await service.preview(agent(), task()));
-    expect(terms).toMatchObject({ model: GO, priceVersion: DEEPSEEK_PRICE_VERSION });
+    expect(terms).toMatchObject({ model: GO, priceVersion: WORKSPACE_PRICE_VERSION });
     expect(dataHandling.sharedWith[0]?.name).toBe('OpenCode Go');
     expect(dataHandling.notes.join(' ')).toMatch(/DeepSeek V4\.1 Flash through your own OpenCode Go subscription/);
     expect(dataHandling.notes.join(' ')).toMatch(/counted at DeepSeek's peak price/);
@@ -131,7 +131,7 @@ describe('repeated requests and changed presets', () => {
     const { terms } = value(await h.serviceOver(h.db, SWARM_MODEL_PRESET).preview(agent(), task()));
     expect(terms).toMatchObject({
       model: SWARM_MODEL_PRESET.model,
-      priceVersion: DEEPSEEK_PRICE_VERSION,
+      priceVersion: WORKSPACE_PRICE_VERSION,
       capMicros: SWARM_LIMITS.defaultCapMicros,
     });
   });
@@ -172,6 +172,37 @@ describe('repeated requests and changed presets', () => {
     });
     // The approval was left alone, so it still starts where its terms run.
     expect(value(await h.service.start(agent(), task(), 'mcp')).status).toBe('started');
+  });
+
+  it('lets no approval of the model prices alone pay for workspace time', async () => {
+    const h = await createSwarmHarness();
+    const before = h.serviceOver(h.db, { ...SWARM_MODEL_PRESET, priceVersion: DEEPSEEK_PRICE_VERSION });
+    const { approvalId } = await ask(before);
+    value(await before.decideApproval(owner(), approvalId, 'approved'));
+    const now = h.serviceOver(h.db, SWARM_MODEL_PRESET);
+    expect(code(await now.start(agent(), task(), 'mcp'))).toBe('approval_expired');
+    expect(h.link.state.submitted).toEqual([]);
+    expect((await ask(now, task('key-2'))).terms.priceVersion).toBe(WORKSPACE_PRICE_VERSION);
+  });
+
+  it('ends and settles a run under the prices it started with', async () => {
+    const h = await createSwarmHarness();
+    const before = h.serviceOver(h.db, { ...SWARM_MODEL_PRESET, priceVersion: DEEPSEEK_PRICE_VERSION });
+    const first = value(await before.start(agent(), task(), 'mcp'));
+    if (first.status !== 'started') throw new Error('Expected a started run');
+    const now = h.serviceOver(h.db, SWARM_MODEL_PRESET);
+    expect(value(await now.start(agent(), task(), 'mcp'))).toMatchObject({ status: 'started', replayed: true });
+    await h.later();
+    const { runId } = first.run;
+    expect(value(await now.status(agent(), runId)).state).toBe('completed');
+    const { spend, spendSettled } = value(await now.result(agent(), runId));
+    expect(spendSettled).toBe(true);
+    expect(spend).not.toHaveProperty('workspaceMicros');
+    expect(h.link.state.submitted.map(({ budget }) => budget.priceVersion)).toEqual([DEEPSEEK_PRICE_VERSION]);
+    expect(await h.rows('SELECT DISTINCT price_version AS v FROM swarm_ledger')).toEqual([
+      { v: DEEPSEEK_PRICE_VERSION },
+    ]);
+    expect((await h.ledger(runId)).open).toBe(0);
   });
 
   it.each([

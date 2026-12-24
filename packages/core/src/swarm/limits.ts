@@ -1,4 +1,4 @@
-import { type Capability, DEEPSEEK_PRICE_VERSION, type RunRequest } from '@agentkit-mcp/swarm';
+import { type Capability, type RunRequest, WORKSPACE_PRICE_VERSION } from '@agentkit-mcp/swarm';
 import { STORAGE_TIMEOUT_MS } from '../artifacts/storage.js';
 import type { RunCost } from '../modules/gateway/run-budget.js';
 
@@ -106,13 +106,13 @@ export interface ModelPreset {
 /** No provider call has been verified with it, and no model is approved for private work yet. */
 export const SWARM_MODEL_PRESET: ModelPreset = {
   model: { provider: 'deepseek', model: 'deepseek-flash' },
-  priceVersion: DEEPSEEK_PRICE_VERSION,
+  priceVersion: WORKSPACE_PRICE_VERSION,
   approvedForPrivate: false,
 };
 /** For the one person named in `SWARM_OPENCODE_OWNER`, through their own OpenCode Go subscription. */
 export const SWARM_OPENCODE_PRESET: ModelPreset = {
   model: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
-  priceVersion: DEEPSEEK_PRICE_VERSION,
+  priceVersion: WORKSPACE_PRICE_VERSION,
   approvedForPrivate: false,
 };
 

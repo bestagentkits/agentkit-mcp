@@ -3,11 +3,13 @@ import * as z from 'zod/v4';
 import {
   CONTRACT_LIMITS,
   IdSchema,
+  OutputCursorSchema,
   PurgeEvidenceSchema,
   RunAccessSchema,
   RunCommandSchema,
   RunIdSchema,
   RunInputSchema,
+  RunOutputSchema,
   RunPrincipalSchema,
   RunRequestSchema,
   RunSnapshotSchema,
@@ -57,6 +59,14 @@ const OPERATIONS = {
     .strict(),
   file: z.object({ access: RunAccessSchema, runId: RunIdSchema, artifactId: IdSchema }).strict(),
   purge: z.object({ access: RunAccessSchema, runId: RunIdSchema }).strict(),
+  output: z
+    .object({
+      access: RunAccessSchema,
+      runId: RunIdSchema,
+      assignmentId: IdSchema,
+      cursor: OutputCursorSchema.nullable(),
+    })
+    .strict(),
 };
 type Operation = keyof typeof OPERATIONS;
 
@@ -73,10 +83,13 @@ const RESPONSES = {
   input: z.union([z.object({ ok: z.literal(true) }), failure]),
   file: z.union([z.object({ ok: z.literal(true), content: base64Of(CONTRACT_LIMITS.outputBytes) }), failure]),
   purge: z.union([z.object({ ok: z.literal(true), evidence: PurgeEvidenceSchema }), failure]),
+  output: z.union([RunOutputSchema.extend({ ok: z.literal(true) }), failure]),
 };
 
 const UNKNOWN_OPERATION = 'Unknown operation';
 const NO_FILES = refuse('capability_denied', 'This runtime does not move or purge files');
+/** Also the answer of a runtime whose run still works with the code of a release that shows no output. */
+export const NO_LIVE_OUTPUT = refuse('capability_denied', 'This runtime does not show live output');
 
 function toBase64(content: Uint8Array): string {
   let binary = '';
@@ -204,6 +217,10 @@ async function call(
       const { access, runId } = OPERATIONS.purge.parse(json);
       return (await runtime(runId).files?.purge(access, runId)) ?? NO_FILES;
     }
+    case 'output': {
+      const { access, runId, assignmentId, cursor } = OPERATIONS.output.parse(json);
+      return (await runtime(runId).live?.output(access, runId, assignmentId, cursor)) ?? NO_LIVE_OUTPUT;
+    }
   }
 }
 
@@ -255,20 +272,27 @@ export function createRuntimeClient(options: {
     command: (access, runId, command) => send('command', { access, runId, command }, RESPONSES.command),
     files: {
       putInput: (principal, runId, input, content) =>
-        send('input', { principal, runId, input, content: toBase64(content) }, RESPONSES.input).then(known),
+        send('input', { principal, runId, input, content: toBase64(content) }, RESPONSES.input).then(orNoFiles),
       readFile: async (access, runId, artifactId) => {
-        const read = known(await send('file', { access, runId, artifactId }, RESPONSES.file));
+        const read = orNoFiles(await send('file', { access, runId, artifactId }, RESPONSES.file));
         return read.ok ? { ok: true, content: fromBase64(read.content) } : read;
       },
-      purge: (access, runId) => send('purge', { access, runId }, RESPONSES.purge).then(known),
+      purge: (access, runId) => send('purge', { access, runId }, RESPONSES.purge).then(orNoFiles),
+    },
+    live: {
+      output: (access, runId, assignmentId, cursor) =>
+        send('output', { access, runId, assignmentId, cursor }, RESPONSES.output).then(knownOr(NO_LIVE_OUTPUT)),
     },
   };
 }
 
 /** A runtime that predates an operation answers that it does not know it. That is not a missing run. */
-function known<T extends object>(result: T | typeof lost): T | typeof lost {
-  const { error } = result as Partial<typeof lost>;
-  return error?.code === 'not_found' && error.message === UNKNOWN_OPERATION ? NO_FILES : result;
+function knownOr(denial: typeof lost) {
+  return <T extends object>(result: T | typeof lost): T | typeof lost => {
+    const { error } = result as Partial<typeof lost>;
+    return error?.code === 'not_found' && error.message === UNKNOWN_OPERATION ? denial : result;
+  };
 }
+const orNoFiles = knownOr(NO_FILES);
 
 const lost = refuse('runtime_unavailable', 'The Swarm runtime did not answer');

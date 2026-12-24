@@ -29,6 +29,7 @@ import {
   type Spend,
   type SwarmEvent,
   type Usage,
+  type WorkspaceState,
 } from './contracts.js';
 import { describeIssues, type Result, refuse, type SwarmError, swarmError } from './errors.js';
 import { linkedGroup, Mailbox, MESSAGE_SCHEMA, type Member, type Question } from './messages.js';
@@ -366,6 +367,35 @@ export class SwarmCoordinator implements SwarmRuntime {
     return this.sql.transaction(() => {
       const found = this.readable(access, runId);
       return found.ok ? { ok: true, run: this.snapshot(found.row) } : found;
+    });
+  }
+
+  /**
+   * The workspace that an assignment has now, for who may read the run. Its key is the id of the attempt and stays
+   * inside the runtime. Changes nothing.
+   */
+  workspace(
+    access: RunAccess,
+    runId: string,
+    assignmentId: string,
+  ): Result<{ state: WorkspaceState; key: string | null }> {
+    return this.sql.transaction((): Result<{ state: WorkspaceState; key: string | null }> => {
+      const found = this.readable(access, runId);
+      if (!found.ok) return found;
+      const work = this.assignments(runId).find(({ id }) => id === assignmentId);
+      if (!work) return refuse('not_found', 'No such assignment');
+      if (this.request(found.row).profile !== 'coding' || work.attempts === 0) {
+        return { ok: true, state: 'none', key: null };
+      }
+      const attempt = this.liveAttempt(runId, assignmentId);
+      if (attempt && !GONE.includes(attempt.state)) {
+        return { ok: true, state: attempt.state === 'parked' ? 'waiting' : 'running', key: attempt.attempt_id };
+      }
+      const isOver =
+        found.row.ending !== null ||
+        isTerminalAssignmentState(work.state) ||
+        (this.endOf(runId, assignmentId)?.ending ?? null) !== null;
+      return { ok: true, state: isOver ? 'ended' : 'waiting', key: null };
     });
   }
 

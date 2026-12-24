@@ -107,7 +107,7 @@ const SwarmTerms = z.object({
   capMicros: count()
     .nullable()
     .describe(
-      'Limit on what the AI model may cost, in micro-dollars; null is no limit. Sandbox time is not counted yet',
+      'Limit on what the AI model and the running time of a workspace may cost together, in micro-dollars; null is no limit. Workspace time lost through a failure of the platform is paid by the platform and still counts toward the limit',
     ),
   priceVersion: z.string(),
   maxDurationMs: count(),
@@ -154,14 +154,24 @@ const { shape: assignment } = AssignmentViewSchema.extend({
 });
 const spend = RunSnapshotSchema.shape.spend.extend({
   capMicros: RunSnapshotSchema.shape.spend.shape.capMicros.describe(
-    'Limit on what the AI model may cost, in micro-dollars; null when the run has no limit',
+    'Limit on what the AI model and the running time of a workspace may cost together, in micro-dollars; null when the run has no limit',
   ),
   remainingMicros: RunSnapshotSchema.shape.spend.shape.remainingMicros.describe(
     'What is left of the limit; null when the run has no limit',
   ),
   actualMicros: RunSnapshotSchema.shape.spend.shape.actualMicros.describe(
-    'What providers reported; it can pass the limit when one charges more than expected',
+    'What the AI model and the workspace cost so far; it can pass the limit when a provider charges more than expected',
   ),
+  heldMicros: RunSnapshotSchema.shape.spend.shape.heldMicros.describe(
+    'Set aside for model calls and workspace time that are not counted yet',
+  ),
+  unknownMicros: RunSnapshotSchema.shape.spend.shape.unknownMicros.describe(
+    'What may or may not have been spent, because nobody could confirm it; it counts toward the limit',
+  ),
+  modelMicros: count()
+    .optional()
+    .describe('The part of `actualMicros` for the AI model; only when workspace time counts too'),
+  workspaceMicros: count().optional().describe('The part of `actualMicros` for the running time of a workspace'),
   chargedMicros: count().describe('What the owner is charged so far, never above `capMicros`'),
   simulated,
   noticePercent: count().describe('Highest budget notice reached: 0, 50, 80 or 95'),

@@ -10,12 +10,14 @@ import type {
   RunAccess,
   RunCommand,
   RunInput,
+  RunOutput,
   RunPrincipal,
   RunRequest,
   RunSnapshot,
   SwarmEvent,
 } from './contracts.js';
 import type { Result, SwarmError } from './errors.js';
+import type { OutputCursor } from './live-output.js';
 import type { Micros } from './money.js';
 
 /** The gateway's view of a runtime. Every call is safe to repeat. */
@@ -31,6 +33,24 @@ export interface SwarmRuntime {
   command(access: RunAccess, runId: string, command: RunCommand): Promise<Result<{ run: RunSnapshot }>>;
   /** Absent in a runtime that moves no files. Over HTTP every call then answers `capability_denied`. */
   readonly files?: RunFiles;
+  /** Absent in a runtime that shows no output. Over HTTP every call then answers `capability_denied`. */
+  readonly live?: RunLive;
+}
+
+/** What can be watched while a run works. */
+export interface RunLive {
+  /**
+   * What the commands in the workspace of an assignment printed since `cursor`, or the latest of it without one.
+   * It only reads: nothing is stored, started, paid for or delayed. Refused like {@link SwarmRuntime.inspect}, with
+   * `not_found` for an unknown assignment, and with the retryable `limit_reached` when a run is read too often. The
+   * text is untrusted: show it only to the owner, only as text, and keep it nowhere.
+   */
+  output(
+    access: RunAccess,
+    runId: string,
+    assignmentId: string,
+    cursor: OutputCursor | null,
+  ): Promise<Result<RunOutput>>;
 }
 
 /** The files of a run, in both directions, and the end of everything the runtime keeps for it. */

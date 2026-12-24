@@ -44,6 +44,7 @@ import {
   spendAmounts,
   spendLabel,
   spendNow,
+  spendSplit,
   splitRequests,
   stoppingLabel,
   suggestedCap,
@@ -93,7 +94,18 @@ describe('what a run used', () => {
       ['Left', '$0.65'],
       ['Limit', '$1.00'],
     ]);
-    expect(unsettledNote(capped)).toContain('still being settled');
+    expect(unsettledNote({ ...capped, unknownMicros: 20_000 })).toBe(
+      'This cost is not final: up to $0.12 more may be counted.',
+    );
+    expect(unsettledNote({ ...capped, heldMicros: 0 })).toContain('still being settled');
+  });
+
+  it('is split into the AI model and the workspace once workspace time counts', () => {
+    expect(spendSplit(capped)).toBeNull();
+    expect(spendSplit({ ...capped, modelMicros: 250_000, workspaceMicros: 0 })).toBeNull();
+    expect(spendSplit({ ...capped, modelMicros: 110_000, workspaceMicros: 140_000 })).toBe(
+      'AI model $0.11, workspace $0.14.',
+    );
   });
 
   it('is shown without an amount left when there is no limit', () => {

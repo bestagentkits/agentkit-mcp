@@ -9,6 +9,7 @@ import {
   formatMoney,
   LIMIT_RANGE,
   limitAmount,
+  limitCovers,
   parseLimit,
   suggestedLimit,
   titleOf,
@@ -111,7 +112,7 @@ function Today({ data }: { data: SwarmLimitsView }) {
       />
       <p class="meta">
         A run counts toward the day it started, with what is still reserved for it.
-        {data.simulated ? ' These are test prices. No money is charged. Sandbox time is not counted yet.' : ''}
+        {data.simulated ? ` ${limitCovers(true)} These are test prices. No money is charged.` : ''}
       </p>
     </>
   );
