@@ -403,9 +403,10 @@ it('deletes text, binary, empty and linked files, also one that is too large to 
     'gone/empty.txt': '',
     'gone/link': '->../README.md',
     'gone/end.txt': 'no newline',
-    'gone/large.bin': randomBytes(20 * 1024 * 1024),
+    // Zeros, because Git needs seconds to pack as many random bytes.
+    'gone/large.bin': Buffer.alloc(20 * 1024 * 1024),
   });
-  // Without the reverse content, which would be over the limit of a patch.
+  // Without the reverse content, which for most files of this size would be over the limit of a patch.
   const wanted = request({}, (work) => rmSync(join(work, 'gone'), { recursive: true }));
   const text = Buffer.from(wanted.patch).toString('latin1');
   const patch = text.replace(/\nliteral 20971520\n[\s\S]*?\n\n/, '\n');
