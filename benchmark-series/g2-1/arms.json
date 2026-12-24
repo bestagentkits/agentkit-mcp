@@ -1,0 +1,1 @@
+[{"batch": "batch-1", "arm": "swarm"}, {"batch": "batch-1", "arm": "control"}, {"batch": "batch-2", "arm": "control"}, {"batch": "batch-2", "arm": "swarm"}, {"batch": "batch-3", "arm": "swarm"}, {"batch": "batch-3", "arm": "control"}]
