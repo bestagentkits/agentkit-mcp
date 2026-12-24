@@ -4,6 +4,7 @@ import {
   type AssignmentRequest,
   type AssignmentState,
   type AssignmentView,
+  type AttemptUsage,
   type Capability,
   type Checkpoint,
   CheckpointSchema,
@@ -43,6 +44,8 @@ import type {
   SyncSql,
   WorkResult,
 } from './ports.js';
+import { workspaceSliceMicros } from './prices.js';
+import { WORKSPACE_SLICE_MS, type WorkspaceMeter, WorkspaceMeterSchema, workspaceSliceId } from './workspace-meter.js';
 
 /**
  * The durable state machine of a run. It is the only writer of run state and the only place that
@@ -260,7 +263,7 @@ export interface PublishTerms {
   github: NonNullable<RunRequest['github']>;
   /** What this assignment cost, without the rest of the run. */
   actualMicros: Micros;
-  /** False while the cost of one of its calls is unknown, so that the real cost may be higher. */
+  /** False while a cost is unknown, or workspace time is not settled or not fully counted: it may be higher. */
   isCostKnown: boolean;
   deadlineAt: number;
   /** The run has a closing review that has not succeeded so far. */
@@ -652,6 +655,11 @@ export class SwarmCoordinator implements SwarmRuntime {
   /**
    * Reserve the worst case of one paid call. Send the call only after this returns ok, and at most
    * once: a repeated call id is refused, because the first one may already have been sent.
+   *
+   * `compute` buys the next slice of workspace time. It costs exactly the price of the run's price list,
+   * and slices follow each other without a gap, so that all time used falls into one of them. For a slice
+   * the refusal of a repeated id means that it is already bought. {@link settleWorkspace} settles it, and
+   * after the final meter there is no next slice.
    */
   beginCall(
     ref: AttemptRef,
@@ -660,6 +668,20 @@ export class SwarmCoordinator implements SwarmRuntime {
     return this.asWorker(ref, call.capability ?? null, (run, attempt) => {
       if (!isMicros(call.worstMicros)) return refuse('invalid_request', 'worstMicros must be whole micro-USD');
       if (this.call(run.run_id, call.callId)) return refuse('state_conflict', 'This call was already reserved');
+      if (call.kind === 'compute') {
+        const price = workspaceSliceMicros(this.request(run).budget.priceVersion);
+        if (price === null) return refuse('invalid_request', 'The price list of this run does not count the workspace');
+        const bought = this.slices(attempt.attempt_id);
+        // Only the final meter settles the last slice. If it came again it would charge a new one for old time.
+        const last = bought.at(-1);
+        if (last && last.state !== 'held') {
+          return refuse('invalid_request', 'The workspace of this attempt is gone');
+        }
+        const next = workspaceSliceId(attempt.attempt_id, bought.length + 1);
+        if (call.callId !== next || call.worstMicros !== price) {
+          return refuse('invalid_request', `The next slice of workspace time is ${next} for ${price} micro-USD`);
+        }
+      }
       const assignment = this.assignment(run.run_id, attempt.assignment_id);
       const { limits } = this.request(run);
       if (call.kind === 'model' && assignment.turns >= limits.maxTurns) {
@@ -686,7 +708,8 @@ export class SwarmCoordinator implements SwarmRuntime {
         call.worstMicros,
         this.now(),
       );
-      this.clearControl(attempt);
+      // A slice is not what a woken agent waited to pay, so the money promised to it stays its own.
+      if (call.kind !== 'compute') this.clearControl(attempt);
       if (call.kind === 'model') {
         this.sql.all(
           'UPDATE swarm_assignment SET turns = turns + 1 WHERE run_id = ? AND id = ?',
@@ -721,6 +744,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (!attempt || attempt.fence !== ref.fence || call?.attempt_id !== ref.attemptId) {
         return refuse('not_found', 'No such call');
       }
+      if (call.kind === 'compute') return refuse('invalid_request', 'Only the meter settles workspace time');
       if (outcome.status === 'settled' && !isMicros(outcome.actualMicros)) {
         return refuse('invalid_request', 'actualMicros must be whole micro-USD');
       }
@@ -750,15 +774,70 @@ export class SwarmCoordinator implements SwarmRuntime {
         else if (this.isHalted(attempt)) this.noteCutOff(attempt, call, false);
       }
       this.touch(attempt.run_id);
-      if (actual > call.reserved) {
-        this.emit(attempt.run_id, 'budget.overrun', {
-          attempt,
-          data: { callId: callId.slice(0, 500), kind: call.kind, reservedMicros: call.reserved, actualMicros: actual },
-        });
-      }
+      if (actual > call.reserved) this.noteOverrun(attempt, call, actual);
       this.noticeSpend(attempt.run_id);
       this.advance(attempt.run_id);
       return DONE;
+    });
+  }
+
+  /**
+   * Settle the slices of an attempt's workspace by what the sandbox counted. Nothing else writes their
+   * cost. Like {@link settleCall} it is accepted late, here even after the run's content was deleted, and
+   * an older or repeated meter changes nothing.
+   *
+   * Slices that are used up settle at once. The last one stays open until the meter is `final`: it then
+   * costs its used part, rounded up, or more than its reservation when the container outlived the bought
+   * time, and what was not used is given back. A final meter that is not `complete` gives nothing back:
+   * the slices that were counted in full are charged, and every other one becomes `unknown`, because it
+   * may have been used and nobody can say so.
+   */
+  settleWorkspace(ref: AttemptRef, meter: WorkspaceMeter): Result<object> {
+    const parsed = WorkspaceMeterSchema.safeParse(meter);
+    if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
+    const { usedMs, platformMs, final, complete } = parsed.data;
+    return this.change(() => {
+      // Absent once the content was deleted. Then only the ledger names it, and there is no fence to compare.
+      const attempt = this.attempt(ref.attemptId);
+      if (attempt && attempt.fence !== ref.fence) return refuse('not_found', 'No such attempt');
+      const slices = this.slices(ref.attemptId);
+      const overruns: { call: CallRow; actual: number }[] = [];
+      let runId: string | null = null;
+      for (const [index, slice] of slices.entries()) {
+        if (slice.state === 'settled' || slice.state === 'released') continue;
+        const isLast = index === slices.length - 1;
+        const left = Math.max(0, usedMs - index * WORKSPACE_SLICE_MS);
+        const isFull = left >= WORKSPACE_SLICE_MS;
+        if (!final && (isLast || !isFull)) continue;
+        const state = !isFull && !complete ? 'unknown' : left > 0 ? 'settled' : 'released';
+        if (state === slice.state) continue;
+        const used = isLast ? left : Math.min(left, WORKSPACE_SLICE_MS);
+        const actual = state === 'settled' ? Math.ceil((slice.reserved * used) / WORKSPACE_SLICE_MS) : 0;
+        this.sql.all(
+          'UPDATE swarm_call SET state = ?, actual = ?, usage = ? WHERE run_id = ? AND call_id = ?',
+          state,
+          actual,
+          JSON.stringify({ usedMs, platformMs, complete }),
+          slice.run_id,
+          slice.call_id,
+        );
+        if (actual > slice.reserved) overruns.push({ call: slice, actual });
+        runId = slice.run_id;
+      }
+      if (runId === null) return DONE;
+      this.touch(runId);
+      if (!attempt) return DONE;
+      for (const { call, actual } of overruns) this.noteOverrun(attempt, call, actual);
+      this.noticeSpend(runId);
+      this.advance(runId);
+      return DONE;
+    });
+  }
+
+  private noteOverrun(attempt: AttemptRow, call: CallRow, actualMicros: Micros): void {
+    this.emit(attempt.run_id, 'budget.overrun', {
+      attempt,
+      data: { callId: call.call_id.slice(0, 500), kind: call.kind, reservedMicros: call.reserved, actualMicros },
     });
   }
 
@@ -861,7 +940,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         target: assignment.target,
         github,
         actualMicros,
-        isCostKnown: unknownMicros === 0,
+        isCostKnown: unknownMicros === 0 && this.isWorkspaceTimeKnown(run.run_id, assignment.id),
         deadlineAt: run.deadline_at,
         isUnreviewed: this.isUnreviewed(run),
         overlaps: assignments
@@ -1562,11 +1641,17 @@ export class SwarmCoordinator implements SwarmRuntime {
     );
   }
 
-  /** Whatever the attempt had in flight has no known result from here on. */
+  /**
+   * Whatever the attempt had in flight has no known result from here on. Workspace time is not in flight:
+   * the sandbox goes on counting it, so it stays held until the meter settles it.
+   */
   private closeWork(attempt: AttemptRow): void {
     this.clearControl(attempt);
     if (this.isHalted(attempt)) for (const call of this.openCalls(attempt)) this.noteCutOff(attempt, call, false);
-    this.sql.all(`UPDATE swarm_call SET state = 'unknown' WHERE attempt_id = ? AND state = 'held'`, attempt.attempt_id);
+    this.sql.all(
+      `UPDATE swarm_call SET state = 'unknown' WHERE attempt_id = ? AND state = 'held' AND kind <> 'compute'`,
+      attempt.attempt_id,
+    );
     const open = this.sql.all<EffectRow>(
       `SELECT * FROM swarm_effect WHERE attempt_id = ? AND state = 'started'`,
       attempt.attempt_id,
@@ -2053,6 +2138,28 @@ export class SwarmCoordinator implements SwarmRuntime {
   private call(runId: string, callId: string): CallRow | undefined {
     return this.sql.all<CallRow>('SELECT * FROM swarm_call WHERE run_id = ? AND call_id = ?', runId, callId)[0];
   }
+  /** The workspace time that an attempt bought, in order. */
+  private slices(attemptId: string): (CallRow & { run_id: string })[] {
+    return this.sql.all(`SELECT * FROM swarm_call WHERE attempt_id = ? AND kind = 'compute' ORDER BY rowid`, attemptId);
+  }
+  /** Workspace time of the run that is bought and not settled. */
+  private openSliceMicros(runId: string): Micros {
+    const [row] = this.sql.all<{ total: number | null }>(
+      `SELECT SUM(reserved) AS total FROM swarm_call WHERE run_id = ? AND kind = 'compute' AND state = 'held'`,
+      runId,
+    );
+    return row?.total ?? 0;
+  }
+  /** Whether all workspace time of the assignment is settled, and none may have run without being counted. */
+  private isWorkspaceTimeKnown(runId: string, assignmentId: string): boolean {
+    const open = this.sql.all(
+      `SELECT 1 FROM swarm_call WHERE run_id = ? AND assignment_id = ? AND kind = 'compute'
+         AND (state = 'held' OR json_extract(usage, '$.complete') = 0) LIMIT 1`,
+      runId,
+      assignmentId,
+    );
+    return open.length === 0;
+  }
   private effect(runId: string, key: string): EffectRow | undefined {
     return this.sql.all<EffectRow>('SELECT * FROM swarm_effect WHERE run_id = ? AND effect_key = ?', runId, key)[0];
   }
@@ -2083,7 +2190,8 @@ export class SwarmCoordinator implements SwarmRuntime {
   /**
    * What this assignment may reserve now: endless without a cap, below zero once a call cost more than
    * its reservation. `returning` may still come back, because others only hold it or have it promised;
-   * money spent or unaccounted for does not. A promise counts only while its agent works, because a
+   * money spent or unaccounted for does not, nor does workspace time, which is bought to be used and stays
+   * held while its agent waits. A promise counts only while its agent works, because a
    * release that does not know promises leaves them behind. What is kept for the closing review is not
    * free for other work until the review has ended.
    */
@@ -2097,12 +2205,13 @@ export class SwarmCoordinator implements SwarmRuntime {
       run.run_id,
       assignmentId,
     );
-    const returning = heldMicros + (others?.promised ?? 0);
+    const bought = this.openSliceMicros(run.run_id);
+    const returning = heldMicros - bought + (others?.promised ?? 0);
     const review = this.keptReview(run);
     const isKept =
       review && review.id !== assignmentId && !isTerminalAssignmentState(this.assignment(run.run_id, review.id).state);
     const cap = (capMicros ?? Number.POSITIVE_INFINITY) - (isKept ? review.reserveMicros : 0);
-    return { free: cap - actualMicros - unknownMicros - returning, returning };
+    return { free: cap - actualMicros - unknownMicros - bought - returning, returning };
   }
 
   /** Without an amount the assignment waits from now on; with one it was woken to reserve that much. */
@@ -2199,6 +2308,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       goal: request.goal,
       profile: request.profile,
       capabilities: this.capabilities(run, attempt.assignment_id),
+      ...(this.countsWorkspace(run) && { priceVersion: request.budget.priceVersion }),
       model: request.model,
       privacy: request.privacy,
       maxTurns: request.limits.maxTurns,
@@ -2286,12 +2396,75 @@ export class SwarmCoordinator implements SwarmRuntime {
       })),
       ...(kept && { reviewStartsAt: kept.startsAt, reviewReserveMicros: kept.reserveMicros }),
       ...(review && { overlaps: this.overlaps(run) }),
+      ...(this.countsWorkspace(run) && { usage: this.usage(run.run_id) }),
       createdAt: run.created_at,
       updatedAt: run.updated_at,
       deadlineAt: run.deadline_at,
       expiresAt: run.expires_at,
       authorityUntil: run.authority_until,
     };
+  }
+
+  private countsWorkspace(run: RunRow): boolean {
+    return workspaceSliceMicros(this.request(run).budget.priceVersion) !== null;
+  }
+
+  /** What each attempt used, from the ledger. */
+  private usage(runId: string): AttemptUsage[] {
+    const rows = this.sql.all<{
+      attempt_id: string;
+      assignment_id: string;
+      kind: 'model' | 'tool' | 'compute';
+      calls: number;
+      actual: number;
+      open: number;
+      input: number | null;
+      cached: number | null;
+      output: number | null;
+      used: number | null;
+      platform: number | null;
+      complete: number | null;
+    }>(
+      `SELECT attempt_id, assignment_id, kind, SUM(state <> 'released') AS calls, SUM(actual) AS actual,
+         SUM(CASE WHEN state IN ('held', 'unknown') THEN reserved ELSE 0 END) AS open,
+         SUM(json_extract(usage, '$.inputUnits')) AS input, SUM(json_extract(usage, '$.cachedInputUnits')) AS cached,
+         SUM(json_extract(usage, '$.outputUnits')) AS output,
+         MAX(json_extract(usage, '$.usedMs')) AS used, MAX(json_extract(usage, '$.platformMs')) AS platform,
+         MIN(json_extract(usage, '$.complete')) AS complete
+       FROM swarm_call WHERE run_id = ? GROUP BY attempt_id, assignment_id, kind ORDER BY MIN(rowid)`,
+      runId,
+    );
+    const byAttempt = new Map<string, AttemptUsage>();
+    for (const row of rows) {
+      const usage: AttemptUsage = byAttempt.get(row.attempt_id) ?? {
+        assignmentId: row.assignment_id,
+        attemptId: row.attempt_id,
+        model: { calls: 0, inputUnits: 0, cachedInputUnits: 0, outputUnits: 0, actualMicros: 0 },
+        workspace: { usedMs: 0, platformMs: 0, actualMicros: 0, isComplete: true },
+        toolMicros: 0,
+        openMicros: 0,
+      };
+      byAttempt.set(row.attempt_id, usage);
+      usage.openMicros += row.open;
+      if (row.kind === 'tool') usage.toolMicros = row.actual;
+      else if (row.kind === 'model') {
+        usage.model = {
+          calls: row.calls,
+          inputUnits: row.input ?? 0,
+          cachedInputUnits: row.cached ?? 0,
+          outputUnits: row.output ?? 0,
+          actualMicros: row.actual,
+        };
+      } else {
+        usage.workspace = {
+          usedMs: row.used ?? 0,
+          platformMs: row.platform ?? 0,
+          actualMicros: row.actual,
+          isComplete: row.complete !== 0,
+        };
+      }
+    }
+    return [...byAttempt.values()];
   }
 
   private progress(

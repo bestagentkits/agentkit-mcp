@@ -1,6 +1,27 @@
+import type { Micros } from './money.js';
+
 /**
  * The price list a run is charged by for DeepSeek models, named after the day its prices were read.
  * The gateway puts it into the terms a person approves and the runtime refuses any other, so both
  * import it from here. New prices get a new version.
  */
 export const DEEPSEEK_PRICE_VERSION = '2026-12-22';
+
+/**
+ * The same model prices, and the time of the workspaces counts too. A finished run under it can still hold
+ * money, so a gateway may submit one only once it calls a charge final when nothing is held or unknown.
+ */
+export const WORKSPACE_PRICE_VERSION = '2026-12-23';
+
+/**
+ * What one slice of workspace time costs. The rate is the list price of a `standard-1` container at full
+ * CPU, 20.56 micro-USD per second (https://developers.cloudflare.com/containers/platform/pricing/). CPU is
+ * billed by use, which nobody measures here, so the real price can only be lower. Another container size
+ * needs a new version.
+ */
+const SLICE_MICROS: ReadonlyMap<string, Micros> = new Map([[WORKSPACE_PRICE_VERSION, 6_168]]);
+
+/** The price of one slice, or null under a price list that does not count the workspace. */
+export function workspaceSliceMicros(priceVersion: string): Micros | null {
+  return SLICE_MICROS.get(priceVersion) ?? null;
+}
