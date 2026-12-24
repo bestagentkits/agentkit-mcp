@@ -452,6 +452,7 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     container.lose();
     // Nobody reports the end.
     container.running = true;
+    await container.commandEnded();
     expect(await settled(running, 20_000)).toBe('object ended');
     expect(container.aborts).toBe(1);
     vi.useRealTimers();

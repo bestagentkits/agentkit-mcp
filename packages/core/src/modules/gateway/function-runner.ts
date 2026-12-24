@@ -11,10 +11,12 @@ import {
 import { createFunctionStore } from '../../functions/store.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { envelopeOf } from '../../tools/error-envelope.js';
+import type { BackgroundTurn } from './background-code.js';
 import { sandboxOwner } from './code-mode-broker.js';
 import type { GatewayContext } from './context.js';
 import { openContinuation, type ReplayEntry, sealContinuation } from './function-continuation.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
+import { MAX_BACKGROUND_CODE_MS, MAX_REQUEST_FUNCTION_MS } from './limits.js';
 import { runBudgetFor } from './run-budget.js';
 import { validateArguments } from './schema-validate.js';
 import { authorityLapsed, stepRequest } from './workflow-runner.js';
@@ -108,6 +110,8 @@ export interface RunOptions {
   approvals?: readonly string[];
   /** The sealed continuation of that answer: completed calls are replayed, not sent again. */
   continuation?: string;
+  /** What the run has where it goes on without its request (ADR 0067). */
+  background?: BackgroundTurn;
   /** A test run: nothing is sent, calls are answered from these stubs. */
   dry?: { stubs: readonly DryStub[] };
 }
@@ -177,9 +181,8 @@ export function functionRuntimeOf(ctx: GatewayContext): FunctionRuntime {
 }
 
 /** Most nested calls the deployment's D1 budget allows one function call (at least 0). */
-export function nestedCallBudget(ctx: GatewayContext): number {
-  const budget = runBudgetFor(ctx.config.scheduledRunBudget).queries;
-  return Math.max(0, budget - FUNCTION_CALL_OVERHEAD_QUERIES);
+export function nestedCallBudget(ctx: GatewayContext, budget = runBudgetFor(ctx.config.scheduledRunBudget)): number {
+  return Math.max(0, budget.queries - FUNCTION_CALL_OVERHEAD_QUERIES);
 }
 
 /**
@@ -210,6 +213,8 @@ export async function runFunction(
       calls,
     };
   }
+  const { background } = options;
+  const timeoutMs = Math.min(definition.timeoutMs, background ? MAX_BACKGROUND_CODE_MS : MAX_REQUEST_FUNCTION_MS);
   const runtime = functionRuntimeOf(ctx);
   if (!runtime.languages.includes(definition.language)) {
     const unavailable = runtime.languages.length === 0;
@@ -245,13 +250,13 @@ export async function runFunction(
   }
   const store = createFunctionStore(ctx.db, ctx.now);
   const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(), definition.timeoutMs);
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
   const live = 'mcpReq' in request ? (request as ServerContext) : null;
   const signal = AbortSignal.any([
     live ? live.mcpReq.signal : (request as { signal: AbortSignal }).signal,
     deadline.signal,
   ]);
-  const budget = options.dry ? Number.POSITIVE_INFINITY : nestedCallBudget(ctx);
+  const budget = options.dry ? Number.POSITIVE_INFINITY : nestedCallBudget(ctx, background?.budget);
   const stubs = [...(options.dry?.stubs ?? [])];
   const held: HeldCall[] = [];
   const completed: ReplayEntry[] = [];
@@ -390,6 +395,7 @@ export async function runFunction(
       return { ok: false, error: halt.error };
     }
     const invocationId = crypto.randomUUID();
+    background?.called();
     const result = await invokeTool(
       ctx,
       principal,
@@ -400,7 +406,11 @@ export async function runFunction(
         ...(approvalId === undefined ? {} : { approvalId }),
       },
       stepRequest(liveRequest, signal),
-      { invocationId, functionCall: options.callId },
+      {
+        invocationId,
+        functionCall: options.callId,
+        ...(background ? { detached: true, sharedResumes: background.resumes } : {}),
+      },
     );
     const hold = heldFor(result);
     if (hold) {
@@ -461,8 +471,8 @@ export async function runFunction(
       input: JSON.parse(JSON.stringify(input)) as Record<string, unknown>,
       broker,
       signal,
-      owner: sandboxOwner(ctx, principal),
-      limits: { timeoutMs: definition.timeoutMs, maxOutputBytes: FUNCTION_LIMITS.maxOutputBytes },
+      owner: sandboxOwner(ctx, principal, background !== undefined),
+      limits: { timeoutMs, maxOutputBytes: FUNCTION_LIMITS.maxOutputBytes },
     });
   } catch {
     ran = { ok: false, code: 'function_error', message: 'The function runtime failed' };
@@ -491,7 +501,7 @@ export async function runFunction(
     return {
       status: 'failed',
       code,
-      message: code === 'timeout' ? `The function did not finish within ${definition.timeoutMs} ms` : ran.message,
+      message: code === 'timeout' ? `The function did not finish within ${timeoutMs} ms` : ran.message,
       ...(remediation === undefined ? {} : { remediation }),
       calls,
     };

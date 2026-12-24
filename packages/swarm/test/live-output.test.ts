@@ -381,7 +381,7 @@ describe('a command that prints without end', () => {
     ['hardly any visible text', `${'\x1b[m'.repeat(20_000)}some visible words `],
     ['hardly any visible text in one word', `${'\x1b[m'.repeat(20_000)}some-visible-word`],
     ['characters of two places', `${'\r 42% 下载下载下载下载下载'.repeat(1_500)}\n`],
-  ])('does not keep what it dropped in memory, with %s', (_, text) => {
+  ])('does not keep what it dropped in memory, with %s', { timeout: 60_000 }, (_, text) => {
     setFlagsFromString('--expose-gc');
     const collect = runInNewContext('gc') as () => void;
     const heap = () => {

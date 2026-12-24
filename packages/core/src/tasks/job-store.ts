@@ -1,3 +1,4 @@
+import { enterpriseBinding } from '../enterprise/ema-tokens.js';
 import { canonicalJson } from '../policy/canonical-json.js';
 import type { OwnerScope } from '../store/owner-scope.js';
 import { batchChanges, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
@@ -25,17 +26,20 @@ const ACTIVE = "('working', 'input_required')";
 export const TOOL_CALL_JOB = 'tool_call';
 export const APPROVED_CALL_JOB = 'approved_call';
 export const WORKFLOW_RUN_JOB = 'workflow_run';
+/** A Code Mode run or function call (ADR 0067). */
+export const CODE_RUN_JOB = 'code_run';
 /** A call not started, or not resumed, by then is not sent any more: its caller has moved on. */
 export const CALL_START_WINDOW_MS = 15 * 60_000;
 /** How long maintenance leaves a call or run whose runtime stopped to the runner that settles it. */
 const INTERRUPTED_CALL_GRACE_MS = 60 * 60_000;
-const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}', '${WORKFLOW_RUN_JOB}')`;
+const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}', '${WORKFLOW_RUN_JOB}', '${CODE_RUN_JOB}')`;
 
-/** Whether the job is a tool call, or a run of them, in the background (ADR 0064, ADR 0066). */
+/** Whether the job is a tool call, or a run of them, in the background (ADR 0064, ADR 0066, ADR 0067). */
 export const isCallJob = (kind: string): boolean => hasCallResult(kind) || kind === APPROVED_CALL_JOB;
 
 /** Whether the job keeps, sealed, the answer its caller comes back for. */
-export const hasCallResult = (kind: string): boolean => kind === TOOL_CALL_JOB || kind === WORKFLOW_RUN_JOB;
+export const hasCallResult = (kind: string): boolean =>
+  kind === TOOL_CALL_JOB || kind === WORKFLOW_RUN_JOB || kind === CODE_RUN_JOB;
 
 export function isTerminal(status: JobStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
@@ -211,18 +215,37 @@ export type CreateJobResult =
 
 const SELECT_BY_KEY = 'SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND grant_id IS ? AND idempotency_key = ?';
 
-/** The principal's unexpired job made under this idempotency key. */
-export async function findJobByKey(
+/** Runs whose key holds for the client after a new sign-in, which must not start the same run twice. */
+const KEYED_RUNS = `('${WORKFLOW_RUN_JOB}', '${CODE_RUN_JOB}')`;
+const isKeyedRun = (kind: string): boolean => kind === WORKFLOW_RUN_JOB || kind === CODE_RUN_JOB;
+/**
+ * The grants a run is found under, given one twice: each sign-in of a person has its own, and they stand for
+ * the same. An organization's stays apart, since it reaches only what that organization approved.
+ */
+const LINKED = enterpriseBinding('');
+const SAME_GRANT = `(grant_id IS ? OR NOT (COALESCE(grant_id, '') LIKE '${LINKED}%' OR COALESCE(?, '') LIKE '${LINKED}%'))`;
+
+/** The unexpired job a run's idempotency key stands for: a run of the client, or another job of this sign-in. */
+export async function findRunByKey(
   db: SqlDatabase,
   principal: JobPrincipal,
   key: string,
   now: number,
 ): Promise<Job | undefined> {
   const row = await db
-    .prepare(`${SELECT_BY_KEY} AND expires_at > ?`)
-    .bind(principal.owner, principal.clientId, principal.grantId, key, now)
+    .prepare(
+      `SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND idempotency_key = ? AND expires_at > ?
+         AND (grant_id IS ? OR (kind IN ${KEYED_RUNS} AND ${SAME_GRANT}))
+       ORDER BY kind IN ${KEYED_RUNS} DESC LIMIT 1`,
+    )
+    .bind(principal.owner, principal.clientId, key, now, principal.grantId, principal.grantId, principal.grantId)
     .first<JobRow>();
   return row ? toJob(row) : undefined;
+}
+
+/** Free the idempotency key of an ended job that did nothing, so that a repeat starts it anew. */
+export async function freeKey(db: SqlDatabase, id: string): Promise<void> {
+  await db.prepare(`UPDATE jobs SET idempotency_key = NULL WHERE id = ? AND status NOT IN ${ACTIVE}`).bind(id).run();
 }
 
 /**
@@ -288,6 +311,13 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
     now,
     now - CALL_START_WINDOW_MS,
     input.maxActivePerOwner,
+    key !== null && isKeyedRun(input.kind) ? 0 : 1,
+    principal.owner,
+    principal.clientId,
+    key,
+    now,
+    principal.grantId,
+    principal.grantId,
   ];
   const row = await db
     .prepare(
@@ -297,12 +327,19 @@ export async function createJob(db: SqlDatabase, input: NewJob, now: number): Pr
        WHERE (SELECT COUNT(*) FROM jobs WHERE owner = ? AND status IN ${ACTIVE} AND expires_at > ?
          AND (kind IN ${CALL_KINDS}) = ?
          AND (? OR lease_until > ? OR (attempts = 0 AND created_at > ?))) < ?
+         AND (? OR NOT EXISTS (SELECT 1 FROM jobs WHERE owner = ? AND client_id = ? AND idempotency_key = ?
+           AND kind IN ${KEYED_RUNS} AND expires_at > ? AND ${SAME_GRANT}))
        ON CONFLICT DO NOTHING
        RETURNING *`,
     )
     .bind(...values)
     .first<JobRow>();
-  if (!row) return (await existing()) ?? { ok: false, reason: 'quota_exceeded' };
+  if (!row) {
+    const taken = await existing();
+    if (taken) return taken;
+    const elsewhere = key !== null && isKeyedRun(input.kind) && (await findRunByKey(db, principal, key, now));
+    return { ok: false, reason: elsewhere ? 'idempotency_conflict' : 'quota_exceeded' };
+  }
   return { ok: true, job: toJob(row), created: true };
 }
 
@@ -315,10 +352,14 @@ export async function findJobForPrincipal(
   principal: JobPrincipal,
   id: string,
   now: number,
+  /** For a run its client named by the idempotency key, which holds after a new sign-in. */
+  byKey = false,
 ): Promise<JobLookup> {
   const row = await db
-    .prepare('SELECT * FROM jobs WHERE id = ? AND owner = ? AND client_id = ? AND grant_id IS ?')
-    .bind(id, principal.owner, principal.clientId, principal.grantId)
+    .prepare(
+      `SELECT * FROM jobs WHERE id = ? AND owner = ? AND client_id = ? AND ${byKey ? SAME_GRANT : 'grant_id IS ?'}`,
+    )
+    .bind(id, principal.owner, principal.clientId, principal.grantId, ...(byKey ? [principal.grantId] : []))
     .first<JobRow>();
   if (!row) return { found: false, expired: false };
   if (row.expires_at <= now) return { found: false, expired: true };
@@ -659,7 +700,7 @@ export async function maintainJobs(
            status_message = 'Cancelled; the interrupted attempt may have applied part of its work',
            lease_id = NULL, lease_until = NULL, updated_at = ?1
          WHERE id IN (SELECT id FROM jobs WHERE status IN ${ACTIVE} AND cancel_requested_at IS NOT NULL
-           AND (lease_until IS NULL OR lease_until <= ?1 - CASE WHEN kind IN ('${TOOL_CALL_JOB}', '${WORKFLOW_RUN_JOB}') THEN ?3 ELSE 0 END)
+           AND (lease_until IS NULL OR lease_until <= ?1 - CASE WHEN kind IN ('${TOOL_CALL_JOB}', '${WORKFLOW_RUN_JOB}', '${CODE_RUN_JOB}') THEN ?3 ELSE 0 END)
            LIMIT ?2)`,
       )
       // An interrupted tool call is left a while to those who also record what became of it.

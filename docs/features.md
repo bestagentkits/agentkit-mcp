@@ -751,7 +751,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   would break callers need a new major; diff, restore, rollback and stubbed test runs are included,
   and `api_functions` (`mcp:manage`) reaches the same routes. Functions run on the Code Mode
   QuickJS sandbox even with `GATEWAY_CODE_MODE_ENABLED` off, which gates only `mcp_run_code`
-  ([ADR 0043](adr/0043-api-vault-functions.md)).
+  ([ADR 0043](adr/0043-api-vault-functions.md)). A function whose `timeoutMs` is over 30 seconds, at most 10
+  minutes, goes on in the background like long code ([ADR 0067](adr/0067-code-and-functions-go-on-in-the-background.md)).
 
 - **REST connections, the API Vault** (`API_VAULT_ENABLED=true` with `MODULES=gateway`, off by
   default): a person with an `mcp:manage` token (without `mcp:invoke`) adds a REST API as a
@@ -898,7 +899,11 @@ turns them on; anything marked "off by default" does nothing until an operator e
   total sized by `SCHEDULED_RUN_BUDGET`). Every call is its own governed call with its own policy
   decision, limit charge and audit row; a call that needs approval stops the run. `mcp_code_types`
   (`mcp:discover`) returns TypeScript declarations of the tools you may call
-  ([ADR 0042](adr/0042-api-vault-code-mode.md)).
+  ([ADR 0042](adr/0042-api-vault-code-mode.md)). Code that asks for more than 30 seconds (`timeoutMs`, at
+  most 10 minutes) goes on in the background, even when the agent disconnects: past 20 seconds it answers
+  `{status: "running", callId}` and `mcp_get_call_result` gives the answer. Code that is cut off is never
+  run again; its answer names the calls it had made. The same `idempotencyKey` finds the same run again
+  ([ADR 0067](adr/0067-code-and-functions-go-on-in-the-background.md)).
 
 - **MCP Events webhooks** (`MCP_EVENTS_ENABLED=true` with `MODULES=gateway`, off by default): a
   person with an `mcp:manage` token (a person acting directly, not a service principal or delegated token, and without `mcp:invoke`)

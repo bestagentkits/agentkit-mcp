@@ -9,6 +9,7 @@ import { batchChanges, batchRows } from '../../store/sql.js';
 import { stopRunsStatements } from '../../swarm/store.js';
 import { abortAttempts } from '../../tasks/job-runner.js';
 import {
+  CODE_RUN_JOB,
   cancelOwnerJobsStatement,
   findOwnedJob,
   isCallJob,
@@ -88,7 +89,9 @@ export async function stopAgents(ctx: GatewayContext, principal: Principal): Pro
     ({ id, kind, status, attempts, read }) =>
       status === 'cancelled' &&
       !here.has(id) &&
-      (kind === WORKFLOW_RUN_JOB || (kind === TOOL_CALL_JOB && attempts > 0 && read === 0)),
+      (kind === WORKFLOW_RUN_JOB ||
+        (kind === CODE_RUN_JOB && attempts > 0) ||
+        (kind === TOOL_CALL_JOB && attempts > 0 && read === 0)),
   );
   if (dead.length > MAX_RECORDED) {
     logFailure('gateway.stop', 'interrupted_calls_not_recorded', new Error(`${dead.length - MAX_RECORDED} left out`));
