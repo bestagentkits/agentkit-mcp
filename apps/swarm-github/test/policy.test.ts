@@ -210,6 +210,7 @@ describe('pull request text', () => {
       evidence: Array.from({ length: 100 }, () => 'b'.repeat(5_000)),
     });
     expect(title).toHaveLength(201);
+    expect(text({ title: 'fix #1 '.repeat(100) }).title).toHaveLength(201);
     // GitHub accepts at most 65,536 characters.
     expect(body.length).toBeLessThan(40_000);
     expect(body).toContain('- and 80 more');

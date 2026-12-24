@@ -1,5 +1,6 @@
 # Runs one planned series of the Swarm benchmark (docs/swarm-benchmark.md). It spends money, so it exists
-# only on this branch and is never merged. Each arm runs once: a push continues with the arms that are left.
+# only on this branch and is never merged. Each arm runs once: a push or a re-run continues with the arms
+# that are left.
 name: Swarm benchmark
 
 on:
@@ -37,7 +38,6 @@ jobs:
 
   arm:
     needs: series
-    if: github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 355
     strategy:

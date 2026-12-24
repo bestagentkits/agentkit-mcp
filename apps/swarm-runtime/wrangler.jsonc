@@ -12,10 +12,10 @@
   // name of a secret, under "vars" here: a declared value replaces the one that is set.
   "keep_vars": true,
   "observability": { "enabled": true },
-  // A new version waits until an object is idle, at most two hours: the longest run of the gateway. Agents
+  // A new version waits until an object is idle, at most eight hours: the longest run of the gateway. Agents
   // at work then finish on the version they began with, instead of being reset during a paid request.
   "durable_objects": {
-    "code_update_strategy": { "mode": "deferred", "max_delay": 7200 },
+    "code_update_strategy": { "mode": "deferred", "max_delay": 28800 },
     "bindings": [
       { "name": "SWARM_RUN", "class_name": "SwarmRun" },
       { "name": "SWARM_AGENT", "class_name": "SwarmAgent" }
@@ -34,7 +34,7 @@
         { "binding": "GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubDelivery" }
       ],
       "durable_objects": {
-        "code_update_strategy": { "mode": "deferred", "max_delay": 7200 },
+        "code_update_strategy": { "mode": "deferred", "max_delay": 28800 },
         "bindings": [
           { "name": "SWARM_RUN", "class_name": "SwarmRun" },
           { "name": "SWARM_AGENT", "class_name": "SwarmAgent" }
@@ -44,7 +44,7 @@
     "production": {
       "name": "agentkit-swarm-runtime",
       "durable_objects": {
-        "code_update_strategy": { "mode": "deferred", "max_delay": 7200 },
+        "code_update_strategy": { "mode": "deferred", "max_delay": 28800 },
         "bindings": [
           { "name": "SWARM_RUN", "class_name": "SwarmRun" },
           { "name": "SWARM_AGENT", "class_name": "SwarmAgent" }

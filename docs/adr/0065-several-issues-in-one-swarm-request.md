@@ -49,8 +49,8 @@ record owns the reasons.
    ended is part of it. What has not started can also be moved before other such work or to the end; it never
    passes work it depends on or that depends on it, and moving starts nothing.
 10. **One setting opens it.** The presets allow ten issues, three agents at once and eight hours, but
-    `SWARM_ISSUES_PER_RUN` stays at one until a supervised staging run with several issues has passed. The
-    shipped staging and production configuration leaves it unset.
+    `SWARM_ISSUES_PER_RUN` stays at one until a supervised staging run with several issues has passed. Staging
+    sets ten for those runs, and only its owner can start one there. Production leaves it unset.
 
 ## Rejected alternatives
 
@@ -65,12 +65,10 @@ record owns the reasons.
 - Deploy a runtime that knows the closing review before raising the setting.
 - Issues with `after` do not get the earlier change in their branch, only its result as a file. Their drafts may
   conflict; the run names files that several finished issues change.
-- With several issues, each draft pull request is called "Issue #" and its number, not by the title of the
-  issue, and so are the other issues in its note about shared files. The runtime uses one title for the agent's
-  assignment and for the draft, and the words of others must not reach the agent as its owner's. The draft still
-  closes its issue. A repository that squashes with the title of the pull request gets that name in its history
-  unless the person changes it before merging. A separate title for the draft, which no agent reads, needs a
-  change of the runtime.
+- A draft pull request is called like its issue: the GitHub Worker reads the issue again before it writes and
+  uses its title, cleaned of mentions and closing words. The agent's assignment is still called "Issue #" and
+  its number, because the words of others must not reach the agent as its owner's, and so are the other issues
+  in the note about shared files.
 - An issue that is still saving its work when the whole run is cancelled counts as cancelled with the run, even
   if the person had stopped it alone a moment before. The runtime keeps only one reason.
 - The check for drafts knows only this gateway's runs whose content is not deleted yet. It does not search GitHub.

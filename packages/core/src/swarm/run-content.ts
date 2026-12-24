@@ -797,11 +797,13 @@ function lasting(ms: number): string {
   return `${amount} ${unit}${amount === 1 ? '' : 's'}`;
 }
 
-/** The runtime names a draft after its assignment: the goal, or with several issues the number of each. */
-const draftOf = ({ tasks }: SwarmTerms) =>
+/** The GitHub Worker names a draft after its issue, and only without one after the goal. */
+const draftOf = ({ tasks, repository }: SwarmTerms) =>
   tasks
-    ? 'a draft pull request for each issue, named "Issue #" and its number, with a link to the issue'
-    : 'a draft pull request with the start of the goal';
+    ? 'a draft pull request for each issue, with the title of the issue and a link to it'
+    : repository?.issue
+      ? 'a draft pull request with the title of the issue and a link to it'
+      : 'a draft pull request with the start of the goal';
 
 export function dataHandling(terms: SwarmTerms): DataHandlingView {
   const { retention, privacy } = terms;

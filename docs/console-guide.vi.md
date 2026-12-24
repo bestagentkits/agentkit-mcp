@@ -227,8 +227,8 @@ Nếu trang có mục **GitHub**, agent còn có thể sửa code cho bạn. Ch�
 trên GitHub; bạn quay lại đúng trang này. Agent chỉ làm được trên những repository bạn có quyền push. Khi
 kết nối, bạn cho phép agent mở draft pull request ở đó mà không hỏi lại: mỗi issue bạn nêu có một draft, nên một
 yêu cầu có thể mở tới mười. Ai đọc được
-repository đều thấy draft, kèm phần đầu của mục tiêu, tóm tắt, các bước kiểm tra, điểm còn mở và chi phí. Khi có nhiều issue, mỗi draft
-mang tên "Issue #" kèm số của issue thay cho mục tiêu; bạn có thể đổi tên trên GitHub trước khi merge. Link nằm trong
+repository đều thấy draft, mang tiêu đề của issue (không có issue thì là phần đầu của mục tiêu), kèm tóm tắt, các bước
+kiểm tra, điểm còn mở và chi phí. Bạn có thể đổi tên trên GitHub trước khi merge. Link nằm trong
 phần kết quả của run; nếu không có, phần đó nói rõ lý do và thay đổi vẫn nằm trong **Files**. Không
 có gì được merge thay bạn. Khi agent báo chưa kết nối GitHub, hãy mở đường link agent gửi. **Disconnect
 GitHub** ngừng quyền này ngay: các run đang sửa code sẽ dừng, còn draft đã mở vẫn nằm trên GitHub. Kết nối

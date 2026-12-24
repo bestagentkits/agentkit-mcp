@@ -13,6 +13,7 @@ import {
   pullRequestText,
   quoted,
   refuseSecrets,
+  titleText,
 } from './policy.js';
 import {
   type CheckResult,
@@ -73,7 +74,8 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       const access = await Access.open(this.github, installationId, target.repositoryId);
       const existing = await access.findPullRequest(branch, request);
       if (existing) return { pullRequest: existing, created: false };
-      if (target.issue !== null) await access.openIssue(target.issue);
+      // People recognise their issue by its own title. What the caller sends may be a whole instruction.
+      if (target.issue !== null) text.title = titleText((await access.openIssue(target.issue)).title);
       await access.checkBase(target.baseBranch, target.baseSha);
 
       const confirmed = () => access.confirmPublishing(request.userId, mayPublish);

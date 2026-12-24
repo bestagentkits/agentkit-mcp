@@ -200,6 +200,11 @@ and Cloudflare deletes it after 30 days.
 
 ## Roll back
 
+A new version, an earlier one or a changed variable reaches a busy workspace only when it is idle, after
+eight hours at most (`code_update_strategy` in `wrangler.jsonc`). For something urgent add
+`--durable-objects-code-update-mode immediate` to the deploy or rollback command. It cuts off commands at
+work; the agent is told and they are not repeated.
+
 - **Snapshots misbehave:** set `NATIVE_SNAPSHOTS` to `off`. Restores use the patch. Keep the account id
   and token until old snapshots are deleted, or cleanup cannot finish.
 - **A release misbehaves:** go back with `npx wrangler rollback --env <environment>` from this folder.

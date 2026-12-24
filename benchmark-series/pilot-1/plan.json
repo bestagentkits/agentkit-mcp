@@ -1,14 +1,14 @@
 {
   "synthetic": false,
   "gate": "G2",
-  "createdAt": "2026-12-24T08:47:42Z",
+  "createdAt": "2026-12-24T09:13:47Z",
   "deadlineMinutes": 480,
   "capMicros": 6666666,
   "configuration": {
     "provider": "opencode-go",
     "model": "deepseek-v4.1-flash",
     "priceVersion": "2026-12-23",
-    "runtimeCommit": "864ed0558d2a1b51751ed9e23c946e217ca5575e",
+    "runtimeCommit": "f4c844c33915035461fa300cbb06bc9e97056e4a",
     "imageDigest": "sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6",
     "tools": [
       "sandbox.exec",

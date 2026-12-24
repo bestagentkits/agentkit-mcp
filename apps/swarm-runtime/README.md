@@ -222,7 +222,7 @@ times; if it stays so, the run fails.
 - **Stop everything:** revoke the runs from the gateway. If the gateway is gone, delete
   `DEEPSEEK_API_KEY` (and `OPENCODE_API_KEY`, if set), then run
   `npx wrangler deploy --env production --durable-objects-code-update-mode immediate`,
-  as agents at work may otherwise keep the key for two hours. They then fail with `credential_missing` at
+  as agents at work may otherwise keep the key for eight hours. They then fail with `credential_missing` at
   their next dispatch. Rotate the key at the provider to stop them at once.
 - **The model provider refuses requests (429 or 402):** nothing to do for a rate limit. For an empty
   account, top it up. Each agent asks again by itself after 30 seconds, then after twice as long each
@@ -235,7 +235,7 @@ times; if it stays so, the run fails.
   repeated.
 - **Rotate `SWARM_RUNTIME_KEY`:** put the new value here, then in the gateway. Calls fail in between and
   are safe to repeat. Running agents are not affected.
-- **Deploy a new version:** agents at work keep the old version until they are idle, for two hours at most,
+- **Deploy a new version:** agents at work keep the old version until they are idle, for eight hours at most,
   the longest run of the gateway (`code_update_strategy` in `wrangler.jsonc`). Both versions work side by
   side until then, so each has to understand the other. For an urgent fix add
   `--durable-objects-code-update-mode immediate` to the deploy or rollback command: it restarts every agent
