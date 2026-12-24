@@ -12,7 +12,9 @@ import {
   type Sandbox,
   type SwarmError,
   swarmError,
+  WORKSPACE_SLICE_MS,
   type WorkResult,
+  workspaceSliceMicros,
 } from '@agentkit-mcp/swarm';
 import { DELIVERY_LIMITS } from '@agentkit-mcp/swarm-github/client';
 import { createSandboxProvider, SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
@@ -23,12 +25,13 @@ import { createRegistry, Harness } from '@earendil-works/pi-durable';
 import { PiHarness } from 'agents/harness/pi';
 import { Lifecycle, LifecycleCapability, type LifecycleJobOutcome } from 'agents/lifecycle';
 import { MAX_ARTIFACT_BYTES, sha256 } from './artifacts.js';
-import { destroyWorkspace, type Env } from './env.js';
+import { destroyWorkspace, type Env, fundWorkspace } from './env.js';
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
 import { type CatalogModel, resolveModel } from './models.js';
 import { type RunPort, runPort } from './run-port.js';
 import { installTools, messagesText, type ToolHost, type WebProvider } from './tools.js';
+import { type Bought, buyTime, meterOf, START_AHEAD_MS, settleTime } from './workspace-time.js';
 
 type Outcome =
   /**
@@ -96,6 +99,13 @@ const STOP_SAVE_MS = 20_000;
 /** How long to wait before each further try to save finished work. */
 const SAVE_AGAIN_MS = [1_000, 5_000];
 const STOP_WORKSPACE_MS = 5_000;
+/** While a container runs, more time is bought when less than this is left. */
+const RENEW_MS = 7 * 60_000;
+/** With less than this left and no more to be had, the agent saves and waits. The sandbox stops a minute later. */
+const LAST_MS = 5 * 60_000;
+const METER_EVERY_MS = 60_000;
+/** How long the timer waits for a purchase, which goes on without it. */
+const BUY_MS = 30_000;
 /** Within what a sandbox gets on top of a command's own limit, so a command's answer is never lost to it. */
 const COMPARE_MS = 10_000;
 /** How long a termination waits for running work before it goes on without it. */
@@ -184,6 +194,9 @@ export class SwarmAgent extends DurableObject<Env> {
   private reporting = false;
   private destroyed = false;
   private sandbox: Promise<Sandbox> | null = null;
+  private renewing = false;
+  /** When to look again how much bought workspace time is left. */
+  private lookAt = 0;
   /** Leaves a save that is under way only the time a stopping agent has. */
   private hurry: (() => void) | null = null;
   /** Unread messages that a tool result since the last answer of the model holds already. */
@@ -249,6 +262,9 @@ export class SwarmAgent extends DurableObject<Env> {
   protected saveAgainMs(): number[] {
     return SAVE_AGAIN_MS;
   }
+  protected meterEveryMs(): number {
+    return METER_EVERY_MS;
+  }
   protected web(): WebProvider | null {
     return null;
   }
@@ -309,6 +325,7 @@ export class SwarmAgent extends DurableObject<Env> {
       await cutOff(WIND_DOWN_MS, undefined, () =>
         Promise.allSettled([this.abortWork(attempt), this.sandbox ?? undefined]),
       );
+      await this.recordTime(attempt);
     }
     await destroyWorkspace(this.env, ref.attemptId);
     await this.wipe();
@@ -363,6 +380,7 @@ export class SwarmAgent extends DurableObject<Env> {
     }
     await this.reconcile(attempt);
     if (this.reporting) return this.later(attempt);
+    this.renewTime(attempt);
     const askAgainAt = kv.get<number>('askAgainAt');
     if (askAgainAt !== undefined && !this.stopping(attempt)) {
       if (askAgainAt > Date.now()) return this.later(attempt);
@@ -388,6 +406,11 @@ export class SwarmAgent extends DurableObject<Env> {
       if (!model.ok) {
         this.end(failed(model.error));
         return this.report(attempt, null);
+      }
+      if (kv.get('waitsForTime') !== undefined) {
+        // It was woken to pay for a start, so it pays before the turn can spend the money on anything else.
+        await cutOff(BUY_MS, undefined, () => this.payStart(attempt)).catch(() => {}); // The opening asks again.
+        if (this.outcome(attempt) || this.stopping(attempt)) return this.report(attempt, null);
       }
       await this.submit(attempt, operation);
     }
@@ -698,6 +721,9 @@ export class SwarmAgent extends DurableObject<Env> {
     if (this.stopping(attempt) && isOwn(outcome) && error.code === 'sandbox_unavailable') return STOP;
     // Work that was not saved is lost with the workspace, so it cannot count as done.
     if (!isSuccess(outcome)) return outcome;
+    // The sandbox keeps it while the attempt waits for the money to open the workspace once more.
+    const needMicros = this.ctx.storage.kv.get<Micros>('waitsForTime');
+    if (needMicros !== undefined && isMoney(error)) return refused(error, needMicros);
     const meant = refused(error, 0);
     return isStop(meant) || meant.do === 'leave' ? meant : failed(error);
   }
@@ -708,7 +734,7 @@ export class SwarmAgent extends DurableObject<Env> {
    */
   private async stopWorkspace(attempt: AttemptDispatch): Promise<void> {
     const { kv } = this.ctx.storage;
-    if (!kv.get('opened') && !kv.get('opening')) return;
+    if (!kv.get('opened') && !kv.get('opening') && !this.sandbox) return;
     const operation = kv.get('operation');
     const waits = () => !this.terminated() && kv.get('operation') === operation;
     const stop = async () => {
@@ -717,6 +743,8 @@ export class SwarmAgent extends DurableObject<Env> {
       await sandbox.stop();
       // Whatever still ran there has ended with it.
       if (waits()) kv.delete('writing');
+      const meter = slicePrice(attempt) === null ? null : await meterOf(this.env, attempt);
+      if (meter) await settleTime(this.run(attempt), refOf(attempt), meter);
     };
     const work = stop().catch(() => {});
     this.driver.keepAlive(work);
@@ -1054,6 +1082,26 @@ export class SwarmAgent extends DurableObject<Env> {
         return found.content;
       },
     });
+    const opening = this.open(attempt, provider, attachOnly);
+    this.sandbox = opening;
+    opening.catch(() => {
+      if (this.sandbox === opening) this.sandbox = null;
+    });
+    return opening;
+  }
+
+  private async open(
+    attempt: AttemptDispatch,
+    provider: ReturnType<typeof createSandboxProvider>,
+    attachOnly: boolean,
+  ): Promise<Sandbox> {
+    // Attaching starts no container, so there is nothing to pay for.
+    if (!attachOnly && slicePrice(attempt) !== null) {
+      await this.payStart(attempt);
+      if (this.terminated() || this.stopping(attempt)) {
+        throw new SandboxError('sandbox_unavailable', 'The attempt was stopped before its workspace opened');
+      }
+    }
     const { kv } = this.ctx.storage;
     const spec = {
       key: attempt.attemptId,
@@ -1068,7 +1116,7 @@ export class SwarmAgent extends DurableObject<Env> {
     const patches = [...new Set([...(unanswered?.patches ?? []), checkpoint?.patch?.sha256 ?? null])];
     // Stored first: if the answer is lost, the next opening finds the replacement and not the loss.
     if (!attachOnly) kv.put('opening', { id: crypto.randomUUID(), dirty, patches } satisfies Opening);
-    const opening = provider.open(spec, checkpoint, { attachOnly }).then((sandbox) => {
+    return provider.open(spec, checkpoint, { attachOnly }).then((sandbox) => {
       const wasOpened = kv.get('opened') === true;
       // Of a workspace that was stopped, everything came back but what still ran.
       if (sandbox.origin === 'parked') kv.delete('writing');
@@ -1080,11 +1128,106 @@ export class SwarmAgent extends DurableObject<Env> {
       if (isNew || !wasOpened || !unanswered || !dirty) kv.delete('opening');
       return sandbox;
     });
-    this.sandbox = opening;
-    opening.catch(() => {
-      if (this.sandbox === opening) this.sandbox = null;
+  }
+
+  // ---------------------------------------------------------------- workspace time
+
+  /** Buys the time a container needs to start. When the run refuses, the attempt waits for the money and this throws. */
+  private async payStart(attempt: AttemptDispatch): Promise<void> {
+    const price = slicePrice(attempt);
+    if (price === null) return;
+    const { meter, refusal } = await this.buyTime(attempt, price, START_AHEAD_MS);
+    if (this.terminated()) return;
+    // A container that still runs, found again after a restart, needs no start.
+    const isRunning = meter.startedAt !== null && meter.paidMs - meter.usedMs >= LAST_MS;
+    if (!refusal || (isRunning && isMoney(refusal.error))) {
+      this.ctx.storage.kv.delete('waitsForTime');
+      return;
+    }
+    this.waitForTime(attempt, refusal);
+    throw new SandboxError(refusal.error.code, refusal.error.message);
+  }
+
+  /** End this dispatch until the run can pay for a start. */
+  private waitForTime(attempt: AttemptDispatch, { error, needMicros }: NonNullable<Bought['refusal']>): void {
+    // A late refusal must not end the work of a later dispatch.
+    if (this.terminated() || this.attempt()?.dispatchId !== attempt.dispatchId) return;
+    this.ctx.storage.kv.put('waitsForTime', needMicros);
+    this.endRefused(error, needMicros);
+  }
+
+  /** Buys more time in the background while a container runs. A stopped one costs nothing, so nothing is bought. */
+  private renewTime(attempt: AttemptDispatch): void {
+    const { kv } = this.ctx.storage;
+    const price = slicePrice(attempt);
+    const mayRun = kv.get('opened') || kv.get('opening');
+    if (price === null || !mayRun || this.renewing || Date.now() < this.lookAt) return;
+    if (this.stopping(attempt) || this.outcome(attempt) || this.isDelivering()) return;
+    this.renewing = true;
+    const work = this.renew(attempt, price)
+      // A sandbox that does not answer stops by itself when the paid time ends, and keeps the work.
+      .catch(() => {})
+      .finally(() => {
+        this.renewing = false;
+      });
+    this.driver.keepAlive(work);
+  }
+
+  private async renew(attempt: AttemptDispatch, price: Micros): Promise<void> {
+    const seen = await meterOf(this.env, attempt);
+    if (!seen || seen.startedAt === null) {
+      this.lookAt = Date.now() + this.meterEveryMs();
+      return;
+    }
+    const { meter, refusal } = await this.buyTime(attempt, price, RENEW_MS);
+    const left = meter.paidMs - meter.usedMs;
+    if (!refusal) {
+      this.lookAt = Date.now() + Math.min(Math.max(left - RENEW_MS, 0), this.meterEveryMs());
+      return;
+    }
+    // Until then it asks again with every step, as other agents may give money back.
+    if (left >= LAST_MS || this.stopping(attempt) || this.outcome(attempt)) return;
+    this.waitForTime(attempt, refusal);
+    // A command would be cut off with the container. A model request is paid for, so its answer is awaited.
+    if (this.isWriting()) await this.abortWork(attempt);
+    else if (this.ctx.storage.kv.get('dirty')) {
+      // Found again after a restart without paying for a start.
+      await this.opened(attempt, true);
+      await this.saveWork(attempt, 'Saved before the workspace time ran out');
+    }
+    await this.driver.kick();
+  }
+
+  /** Buys workspace time until `aheadMs` of it are left. */
+  private buyTime(attempt: AttemptDispatch, price: Micros, aheadMs: number): Promise<Bought> {
+    const { kv } = this.ctx.storage;
+    return buyTime({
+      env: this.env,
+      run: this.run(attempt),
+      ref: refOf(attempt),
+      price,
+      aheadMs,
+      asking: (slice) => {
+        if (this.terminated() || this.stopping(attempt)) {
+          throw new SandboxError('sandbox_unavailable', 'The attempt was stopped before it bought workspace time');
+        }
+        kv.put('slices', Math.max(slice, kv.get<number>('slices') ?? 0));
+      },
     });
-    return opening;
+  }
+
+  /**
+   * Before the workspace is destroyed: a slice may be reserved of which the sandbox never heard. With a record
+   * it can say that nothing was used, and the money returns. Without one the run could never know.
+   */
+  private async recordTime(attempt: AttemptDispatch): Promise<void> {
+    const slices = this.ctx.storage.kv.get<number>('slices');
+    if (!slices) return;
+    const record = async () => {
+      if (await meterOf(this.env, attempt)) return;
+      await fundWorkspace(this.env, attempt.attemptId, slices * WORKSPACE_SLICE_MS);
+    };
+    await cutOff(WIND_DOWN_MS, undefined, record).catch(() => {}); // Must not keep the workspace alive.
   }
 
   /**
@@ -1426,6 +1569,11 @@ async function hashOf(patch: Uint8Array): Promise<string | null> {
   return patch.byteLength ? sha256(patch) : null;
 }
 
+/** What a slice of workspace time costs this attempt; null when its run does not count it. */
+function slicePrice({ priceVersion }: AttemptDispatch): Micros | null {
+  return priceVersion === undefined ? null : workspaceSliceMicros(priceVersion);
+}
+
 function refOf({ attemptId, fence }: AttemptRef): AttemptRef {
   return { attemptId, fence };
 }
@@ -1537,6 +1685,10 @@ function isAboutMessage(error: SwarmError): boolean {
 function pause(ms: number) {
   const park = { for: 'timer' as const, until: Date.now() + ms };
   return { do: 'park' as const, park, short: ms < LONG_WAIT_MS };
+}
+
+function isMoney({ code }: SwarmError): boolean {
+  return code === 'budget_exhausted' || code === 'limit_reached';
 }
 
 /** What a refusal from the run means for the attempt: wait, stop, or end. */

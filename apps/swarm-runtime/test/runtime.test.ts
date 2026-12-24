@@ -11,11 +11,16 @@ import {
   type RunRequest,
   type RunSnapshot,
   type SwarmRuntime,
+  WORKSPACE_PRICE_VERSION,
+  WORKSPACE_SLICE_MS,
+  type WorkspaceMeter,
+  workspaceSliceMicros,
 } from '@agentkit-mcp/swarm';
 import { exampleAssignment, exampleRun } from '@agentkit-mcp/swarm/testing';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import { fauxAssistantMessage, fauxText, fauxToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import sandboxSource from '../../swarm-sandbox/src/sandbox.ts?raw';
 import { SwarmAgent } from '../src/agent-object.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
@@ -5254,5 +5259,463 @@ describe('files', () => {
     await ended(research.runId);
     await quiet(research.runId);
     expect(await evidence(research.runId)).toEqual({ ...nothing, history: 'deleted' });
+  });
+});
+
+describe('workspace time', () => {
+  const SLICE_MICROS = 6_168;
+  /** A slice that was used in part costs only that part. */
+  const THREE_MINUTES = Math.ceil((SLICE_MICROS * 3) / 5);
+  const MINUTE = 60_000;
+  const START = ['ask 1 ok', 'ask 2 ok', 'pay 2', 'open'];
+  const counted = (overrides: Partial<RunRequest> = {}) =>
+    coding({
+      budget: { capMicros: 1_000_000, priceVersion: WORKSPACE_PRICE_VERSION, approvalId: 'approval-1' },
+      ...overrides,
+    });
+  const look = () => use('shell', { command: 'ls', timeoutSeconds: 5 });
+  const write = () => use('write_file', { path: 'a.txt', content: 'fix' });
+  const time = () => world.time;
+  /** What was bought and used, without the model requests. */
+  const bought = () => time().log.filter((step) => step !== 'model');
+  const logs = (step: string) =>
+    until(
+      () => time().log,
+      (log) => log.includes(step),
+      step,
+    );
+  /** Moves the clock of the workspace that is not gone yet. */
+  const useUp = (minutes: number) => {
+    const [key, meter] = [...time().meters].find(([, { final }]) => !final) ?? [];
+    if (!key || !meter) throw new Error('Nothing was paid');
+    time().meters.set(key, { ...meter, usedMs: minutes * MINUTE });
+  };
+  /** Leaves the run no money but what this cap still allows. */
+  const setCap = (runId: string, cap: number) =>
+    runInDurableObject(
+      runStub(runId),
+      (_run, state) => void state.storage.sql.exec('UPDATE swarm_run SET cap = ?', cap),
+    );
+  const raise = (runId: string) =>
+    command(runId, { kind: 'raise_cap', capMicros: 1_000_000, approvalId: 'approval-2' });
+  const slices = (runId: string) =>
+    runInDurableObject(runStub(runId), (_run, state) =>
+      state.storage.sql
+        .exec<{ state: string; actual: number }>(
+          "SELECT state, actual FROM swarm_call WHERE kind = 'compute' ORDER BY call_id",
+        )
+        .toArray(),
+    );
+  const need = (runId: string) =>
+    runInDurableObject(
+      runStub(runId),
+      (_run, state) =>
+        state.storage.sql.exec<{ wait_need: number }>('SELECT wait_need FROM swarm_attempt').toArray()[0]?.wait_need,
+    );
+  /** The money that nothing decided yet, once the run has nothing left to deliver. */
+  const undecided = async (runId: string) => {
+    await quiet(runId);
+    const { spend } = await inspect(runId);
+    return [spend.heldMicros, spend.unknownMicros];
+  };
+
+  it('buys nothing and settles nothing under a price list without it', async () => {
+    let settled = 0;
+    time().onSettle = () => {
+      settled += 1;
+    };
+    world.model = (context) => (toolResult(context) ? say('Done') : look());
+    const run = coding();
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    await quiet(run.runId);
+    expect(time().log.filter((step) => /^(ask|pay)/.test(step))).toEqual([]);
+    expect(settled).toBe(0);
+  });
+
+  it('is bought and paid for before the workspace opens, and settled by its last meter', async () => {
+    world.model = (context) => {
+      if (!toolResult(context)) return look();
+      useUp(3);
+      return say('Done');
+    };
+    const run = counted();
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(time().log.slice(0, 6)).toEqual(['model', ...START, 'model']);
+    expect(await undecided(run.runId)).toEqual([0, 0]);
+    expect((await slices(run.runId)).map(({ actual }) => actual)).toEqual([THREE_MINUTES, 0]);
+  });
+
+  it('is not bought when the work needs no workspace', async () => {
+    world.model = () => say('Known by heart');
+    const run = counted();
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    await quiet(run.runId);
+    expect(time().log).toEqual(['model']);
+  });
+
+  it('gives back what was bought and not used', async () => {
+    world.model = (context) => (toolResult(context) ? say('Done') : look());
+    const run = counted();
+    await submit(run);
+    await ended(run.runId);
+    expect(await undecided(run.runId)).toEqual([0, 0]);
+    expect((await slices(run.runId)).map(({ actual }) => actual)).toEqual([0, 0]);
+  });
+
+  it('is asked for again, and bought once, when the answer of the run is lost', async () => {
+    let lost = 0;
+    time().onGranted = () => {
+      lost += 1;
+      if (lost === 1) throw new Error('The answer was lost');
+    };
+    world.model = (context) => (toolResult(context) ? say('Done') : look());
+    const run = counted();
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(bought().slice(0, 3)).toEqual(['ask 1 ok', 'ask 1 state_conflict', 'ask 2 ok']);
+    expect(await slices(run.runId)).toHaveLength(2);
+    expect(world.opened).toHaveLength(1);
+  });
+
+  it('is paid with the slices that are already reserved when the agent restarts before it paid', async () => {
+    let payments = 0;
+    world.heartbeatMs = SOON;
+    time().onPay = async () => {
+      payments += 1;
+      if (payments === 1) await abortAllDurableObjects();
+      if (payments === 1) throw new Error('The connection was lost');
+    };
+    world.model = (context) => (toolResult(context)?.includes('ok') ? say('Done') : look());
+    const run = counted();
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(bought().slice(0, 6)).toEqual([
+      'ask 1 ok',
+      'ask 2 ok',
+      'ask 1 state_conflict',
+      'ask 2 state_conflict',
+      'pay 2',
+      'open',
+    ]);
+    expect(await slices(run.runId)).toHaveLength(2);
+  });
+
+  it('returns slices that were reserved and never reached the sandbox', async () => {
+    let failures = 2;
+    time().onPay = async () => {
+      failures -= 1;
+      if (failures >= 0) throw new Error('The sandbox is out of reach');
+    };
+    world.model = look;
+    const run = counted();
+    run.limits = { ...run.limits, maxAttempts: 1 };
+    await submit(run);
+    await ended(run.runId);
+    expect(await undecided(run.runId)).toEqual([0, 0]);
+    expect(world.opened).toHaveLength(0);
+    expect((await slices(run.runId)).map(({ actual }) => actual)).toEqual([0, 0]);
+  });
+
+  it('is renewed while a command runs, one slice at a time', async () => {
+    const command = gate();
+    world.heartbeatMs = 50;
+    world.exec = async () => {
+      await command.wait();
+      return { exitCode: 0, output: 'ok', truncated: false, timedOut: false };
+    };
+    world.model = (context) => (toolResult(context) ? say('Done') : look());
+    const run = counted();
+    await submit(run);
+    await until(
+      () => world.commands.length,
+      (count) => count === 1,
+      'the command',
+    );
+    await scheduler.wait(300);
+    expect(bought()).toEqual(START);
+    useUp(4);
+    await logs('pay 3');
+    await scheduler.wait(300);
+    expect(bought()).toEqual([...START, 'ask 3 ok', 'pay 3']);
+    command.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(world.opened).toHaveLength(1);
+  });
+
+  it('is not bought while the agent waits without a workspace, and what is left is used later', async () => {
+    world.heartbeatMs = 50;
+    world.model = () => {
+      const turn = world.requests.length;
+      if (turn === 2) return use('request_approval', { action: 'Go on?' });
+      return turn < 4 ? look() : say('Done');
+    };
+    const run = counted();
+    await submit(run);
+    await inState(run.runId, 'waiting_approval');
+    await logs('stop');
+    await scheduler.wait(300);
+    expect(bought()).toEqual([...START, 'stop']);
+    const question = (await events(run.runId)).find((event) => event.type === 'approval.requested');
+    const requestId = String(question?.data.requestId);
+    await command(run.runId, { kind: 'resolve_approval', requestId, decision: 'approved' });
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(bought().slice(0, 6)).toEqual([...START, 'stop', 'open']);
+  });
+
+  it('saves the work and waits for the owner when no more can be bought, and then goes on', async () => {
+    const cut = gate();
+    world.heartbeatMs = 50;
+    world.onCancel = () => cut.open();
+    world.exec = async () => {
+      await cut.wait();
+      return { exitCode: 143, output: '', truncated: false, timedOut: false };
+    };
+    world.model = () => {
+      const turn = world.requests.length;
+      return turn === 1 ? write() : turn === 2 ? look() : say('Done');
+    };
+    const run = counted();
+    await submit(run);
+    await until(
+      () => world.commands.length,
+      (count) => count === 1,
+      'the command',
+    );
+    await setCap(run.runId, 1);
+    // Enough is left to go on, so nothing is cut off yet.
+    useUp(4);
+    await logs('ask 3 budget_exhausted');
+    await scheduler.wait(300);
+    expect((await inspect(run.runId)).assignments[0]?.state).toBe('running');
+    useUp(5.5);
+    const waiting = await inState(run.runId, 'waiting_budget');
+    expect(await patchOf(waiting)).toEqual(new Map([['a.txt', 'fix']]));
+    await logs('stop');
+    const key = await lastAttempt(run.runId);
+    expect(world.parked.get(key)?.get('a.txt')).toBe('fix');
+    expect(await need(run.runId)).toBe(2 * SLICE_MICROS);
+    await raise(run.runId);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
+    expect(done.assignments[0]?.attempts).toBe(1);
+  });
+
+  it('awaits the answer of a model that is paid for before the agent waits for money', async () => {
+    const answer = gate();
+    world.heartbeatMs = 50;
+    world.model = async () => {
+      const turn = world.requests.length;
+      if (turn === 1) return write();
+      if (turn === 2) await answer.wait();
+      return say('Answered');
+    };
+    const run = counted();
+    await submit(run);
+    await asked(2);
+    await setCap(run.runId, 1);
+    useUp(6);
+    await logs('ask 3 budget_exhausted');
+    const saved = await until(
+      () => inspect(run.runId),
+      ({ assignments }) => Boolean(assignments[0]?.checkpoint?.patch),
+      'the save',
+    );
+    expect(await patchOf(saved)).toEqual(new Map([['a.txt', 'fix']]));
+    answer.open();
+    const done = await until(
+      () => inspect(run.runId),
+      ({ assignments: [work], state }) => isTerminalRunState(state) || work?.state === 'waiting_budget',
+      'the answer',
+    );
+    expect(world.requests).toHaveLength(2);
+    expect(done.spend.unknownMicros).toBe(0);
+    if (!isTerminalRunState(done.state)) await raise(run.runId);
+    expect((await ended(run.runId)).state).toBe('completed');
+  });
+
+  it('waits for exactly what a start costs, and buys it before the next model request', async () => {
+    let runId = '';
+    world.model = async (context) => {
+      if (world.requests.length === 1) await setCap(runId, SLICE_MICROS - 1);
+      if (toolResult(context)?.includes('ok')) return say('Done');
+      return look();
+    };
+    const run = counted();
+    runId = run.runId;
+    await submit(run);
+    await inState(runId, 'waiting_budget');
+    expect(await need(runId)).toBe(2 * SLICE_MICROS);
+    expect(time().log.filter((step) => step !== 'stop')).toEqual(['model', 'ask 1 budget_exhausted']);
+    expect(world.opened).toHaveLength(0);
+    await raise(runId);
+    expect((await ended(runId)).state).toBe('completed');
+    const after = time()
+      .log.filter((step) => step !== 'stop')
+      .slice(2);
+    // The start is paid with the money that was kept for it, so the next reservation finds the promise used.
+    expect(after.slice(0, 4)).toEqual(['ask 1 ok', 'ask 2 ok', 'pay 2', 'model']);
+    expect(await slices(runId)).toHaveLength(2);
+  });
+
+  it('keeps finished work until its saving can be paid for', async () => {
+    let runId = '';
+    world.model = async () => {
+      if (world.requests.length === 1) return write();
+      const key = await lastAttempt(runId);
+      // The workspace stopped by itself, and all paid time is used.
+      world.parked.set(key, new Map(world.workspaces.get(key)));
+      world.workspaces.delete(key);
+      useUp(10);
+      await setCap(runId, 1);
+      return say('Done');
+    };
+    const run = counted();
+    runId = run.runId;
+    await submit(run);
+    await inState(runId, 'waiting_budget');
+    expect(await need(runId)).toBe(2 * SLICE_MICROS);
+    await raise(runId);
+    const done = await ended(runId);
+    // The end that the agent gave stands, so it is not asked again.
+    expect(world.requests).toHaveLength(2);
+    expect(done).toMatchObject({ state: 'completed', assignments: [{ summary: 'Done', attempts: 1 }] });
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
+    expect(await slices(runId)).toHaveLength(4);
+  });
+
+  it('never uses a sandbox that cannot count, and holds no money for it', async () => {
+    time().isSold = false;
+    world.model = (context) => (toolResult(context) ? say('No workspace') : look());
+    const run = counted();
+    await submit(run);
+    await ended(run.runId);
+    await quiet(run.runId);
+    expect(world.opened).toEqual([]);
+    expect(await slices(run.runId)).toEqual([]);
+  });
+
+  it.each(['ended', 'was cancelled', 'was deleted'])('is settled until that works after a run %s', async (how) => {
+    let failures = 2;
+    const finals: WorkspaceMeter[] = [];
+    time().onSettle = (meter) => {
+      if (!meter.final) return;
+      finals.push(meter);
+      if (finals.length <= failures) throw new Error('The run is out of reach');
+    };
+    const hold = gate();
+    world.model = async (context) => {
+      if (!toolResult(context)) return look();
+      useUp(3);
+      if (how === 'was cancelled') await hold.wait();
+      return say('Done');
+    };
+    if (how === 'was deleted') failures = 1_000;
+    const run = counted();
+    await submit(run);
+    if (how === 'was cancelled') {
+      await asked(2);
+      await command(run.runId, { kind: 'cancel' });
+    }
+    await ended(run.runId);
+    if (how === 'was deleted') {
+      await until(
+        () => finals.length,
+        (count) => count > 0,
+        'a failure',
+      );
+      must((await client.files?.purge(owner, run.runId)) as never);
+      failures = 0;
+    }
+    await quiet(run.runId);
+    expect(finals.length).toBeGreaterThan(1);
+    const rows = await slices(run.runId);
+    expect(rows.map(({ actual }) => actual)).toEqual([THREE_MINUTES, 0]);
+    expect(rows.map(({ state }) => state)).toEqual(['settled', 'released']);
+  });
+
+  it('is bought once when the agent and the run restart', async () => {
+    world.heartbeatMs = SOON;
+    let restarts = 0;
+    world.onOpened = async () => {
+      restarts += 1;
+      if (restarts === 1) await abortAllDurableObjects();
+    };
+    world.model = (context) => (toolResult(context)?.includes('ok') ? say('Done') : look());
+    const run = counted();
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(bought().filter((step) => step.endsWith(' ok') || step.startsWith('pay'))).toEqual(START.slice(0, 3));
+    expect(await undecided(run.runId)).toEqual([0, 0]);
+    expect(await slices(run.runId)).toHaveLength(2);
+  });
+
+  it('buys the third slice only when the agent wakes from its question and works on', async () => {
+    let runId = '';
+    const isA = (context: TranscriptContext) => transcript(context).includes('Your assignment: Assignment a');
+    const stateOfA = async () => (await inspect(runId)).assignments.find(({ id }) => id === 'a')?.state;
+    let turnsOfA = 0;
+    world.model = async (context) => {
+      if (isA(context)) {
+        turnsOfA += 1;
+        if (turnsOfA === 2) {
+          // Enough to work on, but not for another start.
+          useUp(2.5);
+          return use('send_message', { kind: 'question', to: 'b', text: 'Tabs or spaces?', wait: 'yes' });
+        }
+        return turnsOfA < 4 ? look() : say('Used tabs');
+      }
+      if (!transcript(context).includes('Your assignment: Assignment b') || toolResult(context)) return say('Ready');
+      await until(stateOfA, (state) => state === 'sleeping', 'the wait');
+      await scheduler.wait(200);
+      time().log.push('asleep');
+      const [question] = await runInDurableObject(runStub(runId), (_run, state) =>
+        state.storage.sql.exec<{ id: string }>('SELECT id FROM swarm_question').toArray(),
+      );
+      return use('send_message', { kind: 'reply', answers: question?.id, text: 'Use tabs' });
+    };
+    const run = counted({
+      assignments: [
+        exampleAssignment('start'),
+        { ...exampleAssignment('a'), dependsOn: ['start'] },
+        { ...exampleAssignment('b'), dependsOn: ['start'] },
+      ],
+    });
+    run.limits = { ...run.limits, maxConcurrent: 2 };
+    world.heartbeatMs = 50;
+    runId = run.runId;
+    await submit(run);
+    const done = await ended(runId);
+    expect(done.assignments.map(({ id, reason }) => [id, reason])).toEqual([
+      ['start', null],
+      ['a', null],
+      ['b', null],
+    ]);
+    expect(bought().slice(0, 9)).toEqual([...START, 'stop', 'asleep', 'ask 3 ok', 'pay 3', 'open']);
+    expect(await undecided(runId)).toEqual([0, 0]);
+    expect(await slices(runId)).toHaveLength(3);
+  });
+
+  it('is named as open in the cost of a draft pull request', async () => {
+    world.model = (context) =>
+      toolResult(context) ? use('finish', { summary: 'Fixed it', completed: 'yes', checks: '', gaps: '' }) : write();
+    const run = counted({
+      capabilities: ['sandbox.exec', 'repo.read', 'repo.publish_draft'],
+      github: { installationId: 77, userId: 501 },
+    });
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(world.github.delivered[0]?.gaps).toContain(
+      'The cost is not final: some model calls or workspace time are not settled yet.',
+    );
+  });
+
+  it('is priced for the container that the sandbox starts', () => {
+    // Another size costs another amount, so it needs its own price list.
+    expect([...sandboxSource.matchAll(/instance: '([^']+)'/g)].map(([, size]) => size)).toEqual(['standard-1']);
+    expect([WORKSPACE_SLICE_MS, workspaceSliceMicros(WORKSPACE_PRICE_VERSION)]).toEqual([5 * MINUTE, SLICE_MICROS]);
   });
 });
