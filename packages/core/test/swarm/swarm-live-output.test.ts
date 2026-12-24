@@ -326,7 +326,9 @@ describe('the live output of a run', () => {
     s.link.state.down = 'before';
     expect((await s.read()).status).toBe(503);
     const added = (await traces()).filter(({ span_id }) => !earlier.some((trace) => trace.span_id === span_id));
-    expect(added).toMatchObject([{ kept: 'error', name: 'GET /api/v1/swarm/*' }]);
+    expect(added).toMatchObject([
+      { kept: 'error', name: 'GET /api/v1/swarm/runs/:runId/assignments/:assignmentId/output' },
+    ]);
   }, 60_000);
 
   it('is on unless the operator turns it off', async () => {

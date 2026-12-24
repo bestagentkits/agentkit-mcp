@@ -291,8 +291,8 @@ describe('telemetry controls and cost attribution', () => {
       // A trace is stored after its answer, so the last ones may still be on their way.
       if (!optedIn) await vi.waitFor(async () => expect(await stored()).toBeGreaterThan(3));
       else {
-        const reads =
-          "SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ? AND name = 'GET /api/v1/observability/*'";
+        const reads = `SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = ? AND name IN
+          ('GET /api/v1/observability/telemetry/controls', 'GET /api/v1/observability/usage')`;
         await vi.waitFor(async () => expect(await countRows(h, reads, 'user-1')).toBe(2));
         expect(await stored()).toBe(3);
       }
