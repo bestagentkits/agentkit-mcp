@@ -11,8 +11,16 @@ import { backoffMs, inTime } from './swarm-feed.js';
 export const KEPT_CHARS = 256 * 1024;
 const RUNNING_MS = 1_000;
 const IDLE_MS = 5_000;
-/** The runtime takes two reads a second and run, so the rest of a long answer is not asked for at once. */
-const MORE_MS = 500;
+/**
+ * The runtime takes two reads a second for a whole run, shared by every section, tab and device. A page
+ * starts fewer, so that reads which arrive closer together than they left are not refused.
+ */
+const GAP_MS = 600;
+/** After a refused read the page pauses, longer each time and never the same, so that no reader always loses. */
+const PAUSE_MS = 500;
+const PAUSE_MAX_MS = 8_000;
+/** So many refusals in a row, and the person is told that updates are slower. */
+const SLOWER_AFTER = 3;
 const QUIET_MS = 10_000;
 
 type Output = NonNullable<SwarmOutputView['output']>;
@@ -31,16 +39,26 @@ export interface LiveView {
     | 'unsupported'
     | 'denied'
     | 'gone';
-  /** When the gateway last answered. */
-  checkedAt: number;
+  /** How long, at the last answer, this browser had seen nothing new. The sandbox's clock may differ. */
+  quietMs: number;
+  /** Reads were refused several times in a row. */
+  slower: boolean;
   failure: Failure | null;
 }
 
-export interface LivePorts {
-  read: (cursor: Cursor | null, signal: AbortSignal) => Promise<ApiResult<SwarmOutputView>>;
+export interface PagePorts {
   visible: () => boolean;
   now: () => number;
-  onChange: (view: LiveView) => void;
+  random: () => number;
+}
+
+export type ReadOutput = (cursor: Cursor | null, signal: AbortSignal) => Promise<ApiResult<SwarmOutputView>>;
+
+export interface LivePage {
+  /** Reads the output of one agent until the returned function is called. */
+  follow: (read: ReadOutput, onChange: (view: LiveView) => void) => () => void;
+  /** Read again soon: the tab is shown or the network is back. */
+  poke: () => void;
 }
 
 /** The newest `KEPT_CHARS` of the parts, beginning with a whole line where one begins. */
@@ -75,77 +93,146 @@ function endOf({ kind, code }: Failure): LiveView['link'] | null {
   return kind === 'missing' || code === 'content_deleted' || code === 'expired' ? 'gone' : null;
 }
 
-export function liveStatus({ link, state, command, checkedAt }: LiveView): { state: string; detail: string | null } {
-  const only = (text: string) => ({ state: text, detail: null });
-  if (link === 'loading') return only('Loading the output…');
+/**
+ * `announce` changes only with the connection and at the end, so it can be read aloud. `lines` is what the
+ * commands are doing, which changes too often for that.
+ */
+export function liveStatus({ link, state, command, quietMs, slower }: LiveView): { announce: string; lines: string[] } {
+  const slow = slower ? ['Updates are slower: this output is being read a lot.'] : [];
+  const only = (announce: string) => ({ announce, lines: [] });
+  if (link === 'loading') return { announce: 'Loading the output…', lines: slow };
   if (link === 'reconnecting') return only('Reconnecting.');
   if (link === 'unsupported') return only('Not available for this run.');
   if (link === 'gone') return only('This output is not available any more.');
   if (link === 'denied') return only('Sign in again to see this output.');
-  if (state === 'none') return only('Nothing has run yet.');
   if (state === 'ended') return only('This workspace has ended.');
-  if (state === 'waiting') return only('The agent is waiting. No command is running.');
-  if (state === 'unavailable') return only('The output cannot be read right now.');
-  if (!command || command.endedAt !== null) return only('No command is running.');
-  const quiet = checkedAt - (command.lastOutputAt ?? command.startedAt);
-  if (quiet < QUIET_MS) return only('A command is running.');
-  return { state: 'Still running.', detail: `No output for ${Math.floor(quiet / 1_000)} seconds.` };
+  const says = (...lines: string[]) => ({ announce: 'Connected.', lines: [...lines, ...slow] });
+  if (state === 'none') return says('Nothing has run yet.');
+  if (state === 'waiting') return says('The agent is waiting. No command is running.');
+  if (state === 'unavailable') return says('The output cannot be read right now.');
+  if (!command || command.endedAt !== null) return says('No command is running.');
+  if (quietMs < QUIET_MS) return says('A command is running.');
+  return says('Still running.', `No output for ${Math.floor(quietMs / 1_000)} seconds.`);
 }
 
-/** Reads one answer at a time, never two at once, and nothing at all while the tab is hidden. */
-export function followOutput(ports: LivePorts): { poke: () => void; stop: () => void } {
-  let view: LiveView = { parts: [], state: null, command: null, link: 'loading', checkedAt: 0, failure: null };
-  let cursor: Cursor | null = null;
-  let retries = 0;
-  let more = false;
+interface Follower {
+  read: ReadOutput;
+  onChange: (view: LiveView) => void;
+  view: LiveView;
+  cursor: Cursor | null;
+  /** When this one wants to read again. The longest waiting goes first. */
+  dueAt: number;
+  retries: number;
+  /** The last thing the latest command was seen to have printed, and since when in this browser. */
+  printed: string;
+  since: number;
+}
+
+/**
+ * Takes the open sections of one page in turns: one read at a time, never faster than `GAP_MS`, and
+ * nothing at all while the tab is hidden.
+ */
+export function createLivePage(ports: PagePorts): LivePage {
+  const followers = new Set<Follower>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reading = false;
-  let stopped = false;
+  let notBefore = 0;
+  let refusals = 0;
 
-  const show = (next: Partial<LiveView>) => {
-    view = { ...view, ...next };
-    ports.onChange(view);
+  const show = (one: Follower, next: Partial<LiveView>) => {
+    one.view = { ...one.view, ...next };
+    one.onChange(one.view);
   };
 
-  /** How long to wait before the next read, or null when there is nothing left to ask. */
-  async function read(): Promise<number | null> {
-    const answer = await inTime((signal) => ports.read(cursor, signal), ports.now);
-    if (stopped) return null;
-    if (!answer.ok) {
-      if (answer.code === 'limit_reached') return RUNNING_MS;
-      const end = endOf(answer);
-      retries += 1;
-      show({ link: end ?? 'reconnecting', failure: answer });
-      return end ? null : backoffMs(retries, answer);
+  const refused = (times: number) => {
+    const slower = times >= SLOWER_AFTER;
+    refusals = times;
+    for (const one of followers) if (one.view.slower !== slower) show(one, { slower });
+  };
+
+  async function read(one: Follower): Promise<void> {
+    const answer = await inTime((signal) => one.read(one.cursor, signal), ports.now);
+    if (!followers.has(one)) return;
+    if (!answer.ok && answer.code === 'limit_reached') {
+      // It keeps its turn; the whole page waits.
+      refused(refusals + 1);
+      const pause = Math.min(PAUSE_MAX_MS, PAUSE_MS * 2 ** refusals) * (0.5 + ports.random());
+      notBefore = Math.max(notBefore, ports.now() + pause);
+      return;
     }
+    if (!answer.ok) {
+      const end = endOf(answer);
+      one.retries += 1;
+      one.dueAt = ports.now() + backoffMs(one.retries, answer);
+      if (end) followers.delete(one);
+      show(one, { link: end ?? 'reconnecting', failure: answer });
+      return;
+    }
+    refused(0);
     const { state, output } = answer.data;
-    const parts = output ? withOutput(view.parts, output, cursor !== null) : view.parts;
-    if (output) cursor = { epoch: output.epoch, after: output.next };
-    retries = 0;
-    more = output?.more === true;
+    const parts = output ? withOutput(one.view.parts, output, one.cursor !== null) : one.view.parts;
+    if (output) one.cursor = { epoch: output.epoch, after: output.next };
     const command = output ? output.command : null;
-    show({ parts, state, command, link: 'connected', checkedAt: ports.now(), failure: null });
-    if (state === 'ended') return null;
-    if (more) return MORE_MS;
-    return state === 'running' && command && command.endedAt === null ? RUNNING_MS : IDLE_MS;
+    const at = ports.now();
+    const printed = command ? `${command.number}:${command.lastOutputAt}` : '';
+    if (printed !== one.printed) {
+      one.printed = printed;
+      one.since = at;
+    }
+    const busy = state === 'running' && command && command.endedAt === null;
+    one.retries = 0;
+    one.dueAt = at + (output?.more ? 0 : busy ? RUNNING_MS : IDLE_MS);
+    if (state === 'ended') followers.delete(one);
+    show(one, { parts, state, command, link: 'connected', quietMs: at - one.since, failure: null });
   }
 
-  async function next(): Promise<void> {
+  function turn(): void {
     clearTimeout(timer);
-    if (reading || stopped || !ports.visible()) return;
+    if (reading || !ports.visible()) return;
+    let first: Follower | undefined;
+    for (const one of followers) if (!first || one.dueAt < first.dueAt) first = one;
+    if (!first) return;
+    const wait = Math.max(first.dueAt, notBefore) - ports.now();
+    if (wait > 0) {
+      timer = setTimeout(turn, wait);
+      return;
+    }
     reading = true;
-    const delay = await read();
-    reading = false;
-    if (delay === null) stopped = true;
-    else if (!stopped && ports.visible()) timer = setTimeout(next, delay);
+    notBefore = ports.now() + GAP_MS;
+    void read(first).finally(() => {
+      reading = false;
+      turn();
+    });
   }
 
-  void next();
   return {
-    poke: () => void next(),
-    stop() {
-      stopped = true;
-      clearTimeout(timer);
+    follow(read, onChange) {
+      const one: Follower = {
+        read,
+        onChange,
+        view: {
+          parts: [],
+          state: null,
+          command: null,
+          link: 'loading',
+          quietMs: 0,
+          slower: refusals >= SLOWER_AFTER,
+          failure: null,
+        },
+        cursor: null,
+        dueAt: ports.now(),
+        retries: 0,
+        printed: '',
+        since: ports.now(),
+      };
+      followers.add(one);
+      turn();
+      // A timer that is set finds the others, and none is read while a whole page closes.
+      return () => void followers.delete(one);
+    },
+    poke() {
+      for (const one of followers) one.dueAt = Math.min(one.dueAt, ports.now());
+      turn();
     },
   };
 }

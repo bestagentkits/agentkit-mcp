@@ -233,6 +233,8 @@ balance there.
    reading; closing it or leaving the tab stops that. The newest line is followed until you scroll up,
    and **Latest** returns to it. Kinds of secrets that are known are removed, but an unusual one may
    still show, so take care who sees your screen. Only you see it, not your agents.
+   A run can be read only about twice a second, and all open sections, tabs and devices share that. The
+   more of them are open, the less often each one is updated; a section says when updates are slower.
 5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
    **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
    keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under

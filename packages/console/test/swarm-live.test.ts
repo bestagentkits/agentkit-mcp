@@ -1,7 +1,7 @@
 import type { SwarmOutputView } from '@agentkit-mcp/core/console-api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiResult, Failure } from '../src/app/api.js';
-import { followOutput, KEPT_CHARS, type LiveView, liveStatus } from '../src/app/swarm-live.js';
+import { createLivePage, KEPT_CHARS, type LiveView, liveStatus } from '../src/app/swarm-live.js';
 
 type Output = NonNullable<SwarmOutputView['output']>;
 type Command = NonNullable<Output['command']>;
@@ -36,19 +36,72 @@ function follow(...answers: ApiResult<SwarmOutputView>[]) {
   const tab = { visible: true };
   const cursors: ({ epoch: string; after: number } | null)[] = [];
   let view: LiveView | null = null;
-  const follower = followOutput({
-    read: async (cursor) => {
+  const page = createLivePage({ visible: () => tab.visible, now: Date.now, random: () => 0.5 });
+  const stop = page.follow(
+    async (cursor) => {
       cursors.push(cursor);
       return answers[Math.min(cursors.length, answers.length) - 1] as ApiResult<SwarmOutputView>;
     },
-    visible: () => tab.visible,
-    now: Date.now,
-    onChange: (next) => {
+    (next) => {
       view = next;
     },
-  });
+  );
   const after = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
-  return { follower, cursors, tab, after, view: () => view as unknown as LiveView };
+  return { page, stop, cursors, tab, after, view: () => view as unknown as LiveView };
+}
+
+/**
+ * The runtime's limit of two reads a second for a run, and pages of sections behind it. Every request and
+ * answer takes up to `latency` on its way.
+ */
+async function share(sections: number[], latency: number, ms = 120_000) {
+  let seed = 7;
+  const random = () => {
+    seed = (seed * 48_271) % 2_147_483_647;
+    return seed / 2_147_483_647;
+  };
+  const wait = () => new Promise((resolve) => setTimeout(resolve, random() * latency));
+  let taken: number[] = [];
+  const pages = sections.map((count) => {
+    const page = createLivePage({ visible: () => true, now: Date.now, random });
+    let inFlight = 0;
+    let most = 0;
+    const read = async () => {
+      most = Math.max(most, ++inFlight);
+      await wait();
+      taken = taken.filter((at) => Date.now() - at < 1_000);
+      const allowed = taken.length < 2;
+      if (allowed) taken.push(Date.now());
+      await wait();
+      inFlight -= 1;
+      return allowed ? found('', 0) : failure('rate_limited', { code: 'limit_reached' });
+    };
+    const followers = Array.from({ length: count }, () => {
+      const answered = [Date.now()];
+      let refusedReads = 0;
+      let slower = false;
+      page.follow(
+        async () => {
+          const result = await read();
+          if (result.ok) answered.push(Date.now());
+          else refusedReads += 1;
+          return result;
+        },
+        (view) => {
+          slower ||= view.slower;
+        },
+      );
+      return {
+        reads: () => answered.length - 1,
+        refused: () => refusedReads,
+        slower: () => slower,
+        longestGap: () => Math.max(...[...answered, Date.now()].slice(1).map((at, i) => at - (answered[i] as number))),
+      };
+    });
+    return { followers, most: () => most };
+  });
+  await vi.advanceTimersByTimeAsync(ms);
+  return pages;
 }
 
 beforeEach(() => vi.useFakeTimers({ now: 0 }));
@@ -75,7 +128,7 @@ describe('watching the output of one agent', () => {
     expect(f.cursors).toHaveLength(2);
     await f.after(1);
     expect(f.cursors).toHaveLength(3);
-    await f.after(500);
+    await f.after(600);
     expect(f.cursors).toHaveLength(4);
   });
 
@@ -118,11 +171,11 @@ describe('watching the output of one agent', () => {
     await f.after(60_000);
     expect(f.cursors).toHaveLength(1);
     f.tab.visible = true;
-    f.follower.poke();
+    f.page.poke();
     await f.after();
     expect(f.cursors).toHaveLength(2);
-    f.follower.stop();
-    f.follower.poke();
+    f.stop();
+    f.page.poke();
     await f.after(60_000);
     expect(f.cursors).toHaveLength(2);
   });
@@ -141,13 +194,36 @@ describe('watching the output of one agent', () => {
     expect(f.view()).toMatchObject({ link: 'connected', parts: ['kept\nnext\n'] });
   });
 
-  it('asks again a second later when the run was just read, without calling that an outage', async () => {
-    const f = follow(found('a', 0), failure('rate_limited', { code: 'limit_reached', retryAfter: 60 }), found('b', 1));
+  it('pauses longer each time a read is refused, without calling that an outage, and says so', async () => {
+    const busy = failure('rate_limited', { code: 'limit_reached', retryAfter: 60 });
+    const f = follow(found('a', 0), busy, busy, busy, found('b', 1));
     await f.after();
     await f.after(1_000);
-    expect(f.view().link).toBe('connected');
+    expect(f.view()).toMatchObject({ link: 'connected', slower: false });
     await f.after(1_000);
-    expect(f.cursors).toHaveLength(3);
+    await f.after(2_000);
+    expect(f.cursors).toHaveLength(4);
+    expect(f.view()).toMatchObject({ link: 'connected', slower: true });
+    await f.after(3_999);
+    expect(f.cursors).toHaveLength(4);
+    await f.after(1);
+    expect(f.view()).toMatchObject({ slower: false, parts: ['ab'] });
+  });
+
+  it('counts silence from when this browser last saw something new, whatever the sandbox says', async () => {
+    // A sandbox clock that is an hour behind.
+    const at = (lastOutputAt: number) => ({ command: { ...running, startedAt: -3_600_000, lastOutputAt } });
+    const f = follow(
+      found('a', 0, at(-3_600_000)),
+      ...Array(12).fill(found('', 1, at(-3_600_000))),
+      found('b', 1, at(-3_587_000)),
+    );
+    await f.after();
+    expect(liveStatus(f.view()).lines).toEqual(['A command is running.']);
+    await f.after(12_000);
+    expect(liveStatus(f.view()).lines).toEqual(['Still running.', 'No output for 12 seconds.']);
+    await f.after(1_000);
+    expect(liveStatus(f.view()).lines).toEqual(['A command is running.']);
   });
 
   it.each([
@@ -165,41 +241,71 @@ describe('watching the output of one agent', () => {
   });
 });
 
+describe('open sections that share the read limit of a run', () => {
+  it.each([
+    [3, 100],
+    [3, 900],
+    [10, 100],
+    [10, 900],
+  ])('lets each of %i go on, %i ms away', async (count, latency) => {
+    const [page] = await share([count], latency);
+    expect(page?.most()).toBe(1);
+    for (const section of page?.followers ?? []) {
+      // A turn takes the pause between reads or the way there and back, and now and then a refusal.
+      expect(section.longestGap()).toBeLessThan(count * Math.max(600, 2 * latency) + 5_000);
+      expect(section.reads()).toBeGreaterThan(5);
+    }
+  });
+
+  it('is not refused when the answers come quickly', async () => {
+    const [page] = await share([10], 100);
+    expect(page?.followers.reduce((sum, section) => sum + section.refused(), 0)).toBe(0);
+  });
+
+  it('lets every page of a run go on when together they ask for more than it gives', async () => {
+    const pages = await share([3, 3, 3, 1], 100, 600_000);
+    for (const section of pages.flatMap((page) => page.followers)) {
+      expect(section.reads()).toBeGreaterThan(20);
+      expect(section.longestGap()).toBeLessThan(90_000);
+    }
+    expect(pages.some((page) => page.followers.some((section) => section.slower()))).toBe(true);
+  });
+});
+
 describe('what is said about the output', () => {
   const view = (more: Partial<LiveView>): LiveView => ({
     parts: [],
     state: 'running',
     command: null,
     link: 'connected',
-    checkedAt: 50_000,
+    quietMs: 0,
+    slower: false,
     failure: null,
     ...more,
   });
   const said = (more: Partial<LiveView>) => liveStatus(view(more));
 
-  it('counts silence from the last thing a running command printed', () => {
-    expect(said({ command: { ...running, lastOutputAt: 8_000 } })).toEqual({
-      state: 'Still running.',
-      detail: 'No output for 42 seconds.',
-    });
-    expect(said({ command: { ...running, lastOutputAt: 45_000 } })).toEqual({
-      state: 'A command is running.',
-      detail: null,
-    });
-    expect(said({ command: running }).detail).toBe('No output for 50 seconds.');
+  it('announces the connection and the end, never what the commands do', () => {
+    const connected = [{ command: running }, { command: done }, { command: running, quietMs: 42_000 }, {}];
+    const other = [{ state: 'none' }, { state: 'waiting' }, { state: 'unavailable' }] as const;
+    for (const more of [...connected, ...other]) expect(said(more).announce).toBe('Connected.');
+    expect(said({ state: 'ended' }).announce).toBe('This workspace has ended.');
+    expect(said({ link: 'loading', state: null }).announce).toBe('Loading the output…');
+    expect(said({ link: 'reconnecting' }).announce).toBe('Reconnecting.');
+    expect(said({ link: 'unsupported' }).announce).toBe('Not available for this run.');
+    expect(said({ link: 'gone' }).announce).toBe('This output is not available any more.');
+    expect(said({ link: 'denied' }).announce).toBe('Sign in again to see this output.');
   });
 
-  it('names each other state', () => {
-    expect(said({ command: done }).state).toBe('No command is running.');
-    expect(said({}).state).toBe('No command is running.');
-    expect(said({ state: 'none' }).state).toBe('Nothing has run yet.');
-    expect(said({ state: 'waiting' }).state).toBe('The agent is waiting. No command is running.');
-    expect(said({ state: 'ended' }).state).toBe('This workspace has ended.');
-    expect(said({ state: 'unavailable' }).state).toBe('The output cannot be read right now.');
-    expect(said({ link: 'loading', state: null }).state).toBe('Loading the output…');
-    expect(said({ link: 'reconnecting' }).state).toBe('Reconnecting.');
-    expect(said({ link: 'unsupported' }).state).toBe('Not available for this run.');
-    expect(said({ link: 'gone' }).state).toBe('This output is not available any more.');
-    expect(said({ link: 'denied' }).state).toBe('Sign in again to see this output.');
+  it('names what the commands do', () => {
+    expect(said({ command: running, quietMs: 9_999 }).lines).toEqual(['A command is running.']);
+    expect(said({ command: running, quietMs: 42_900 }).lines).toEqual(['Still running.', 'No output for 42 seconds.']);
+    expect(said({ command: done }).lines).toEqual(['No command is running.']);
+    expect(said({}).lines).toEqual(['No command is running.']);
+    expect(said({ state: 'none' }).lines).toEqual(['Nothing has run yet.']);
+    expect(said({ state: 'waiting' }).lines).toEqual(['The agent is waiting. No command is running.']);
+    expect(said({ state: 'unavailable' }).lines).toEqual(['The output cannot be read right now.']);
+    expect(said({ state: 'ended' }).lines).toEqual([]);
+    expect(said({ command: done, slower: true }).lines.at(-1)).toMatch(/^Updates are slower/);
   });
 });

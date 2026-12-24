@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Panel } from '../components.js';
 import { useConsole } from '../state.js';
 import { titleOf } from '../swarm.js';
-import { followOutput, type LiveView, liveStatus } from '../swarm-live.js';
+import { createLivePage, type LivePage, type LiveView, liveStatus } from '../swarm-live.js';
 
 type Agent = SwarmRunView['assignments'][number];
 
@@ -12,54 +12,63 @@ type Agent = SwarmRunView['assignments'][number];
 const NEAR_END_PX = 8;
 const OVER = new Set<Agent['state']>(['succeeded', 'failed', 'blocked', 'cancelled']);
 
+interface OutputProps {
+  page: LivePage;
+  runId: string;
+  assignmentId: string;
+  label: string;
+}
+
 /** Reads while it is on the page and the tab is shown. */
-function Output({ runId, assignmentId, label }: { runId: string; assignmentId: string; label: string }) {
+function Output({ page, runId, assignmentId, label }: OutputProps) {
   const { client, onSignedOut } = useConsole();
   const [view, setView] = useState<LiveView | null>(null);
   const [follows, setFollows] = useState(true);
   const box = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    const follower = followOutput({
-      read: (cursor, signal) =>
+    const stop = page.follow(
+      (cursor, signal) =>
         client.get(
           'GET /swarm/runs/{runId}/assignments/{assignmentId}/output',
           { runId, assignmentId },
           cursor ?? {},
           signal,
         ),
-      visible: () => document.visibilityState === 'visible',
-      now: Date.now,
-      onChange: (next) => {
+      (next) => {
         setView(next);
         if (next.failure?.kind === 'signed_out') onSignedOut();
       },
-    });
+    );
     const wake = () => {
-      if (document.visibilityState === 'visible') follower.poke();
+      if (document.visibilityState === 'visible') page.poke();
     };
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('online', wake);
     return () => {
-      follower.stop();
+      stop();
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('online', wake);
     };
-  }, [client, runId, assignmentId, onSignedOut]);
+  }, [page, client, runId, assignmentId, onSignedOut]);
 
   const parts = view?.parts ?? [];
   useLayoutEffect(() => {
     if (follows && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [parts, follows]);
 
-  const { state, detail } = view ? liveStatus(view) : { state: 'Loading the output…', detail: null };
+  const { announce, lines } = view ? liveStatus(view) : { announce: 'Loading the output…', lines: [] };
   return (
     <>
-      {/* Only a change of state is announced: neither new lines nor the passing seconds. */}
-      <p class="meta" role="status">
-        {state}
+      {/* Only the connection and the end are announced: neither commands, new lines nor the passing seconds. */}
+      <p class={announce === 'Connected.' ? 'visually-hidden' : 'meta'} role="status">
+        {announce}
       </p>
-      {detail ? <p class="meta">{detail}</p> : null}
+      {lines.map((line) => (
+        <p key={line} class="meta">
+          {line}
+        </p>
+      ))}
       {parts.length > 0 ? (
         <section
           class="swarm-output"
@@ -102,6 +111,14 @@ function Output({ runId, assignmentId, label }: { runId: string; assignmentId: s
  */
 export function LiveOutputPanel({ run }: { run: SwarmRunView }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  // One for the whole page: the open sections take turns.
+  const [page] = useState(() =>
+    createLivePage({
+      visible: () => document.visibilityState === 'visible',
+      now: Date.now,
+      random: Math.random,
+    }),
+  );
   const listed = run.assignments.filter(
     (agent) =>
       open.has(agent.id) ||
@@ -131,7 +148,7 @@ export function LiveOutputPanel({ run }: { run: SwarmRunView }) {
           >
             <summary>Live output of {title}</summary>
             {open.has(agent.id) ? (
-              <Output runId={run.runId} assignmentId={agent.id} label={`Live output of ${title}`} />
+              <Output page={page} runId={run.runId} assignmentId={agent.id} label={`Live output of ${title}`} />
             ) : null}
           </details>
         );
