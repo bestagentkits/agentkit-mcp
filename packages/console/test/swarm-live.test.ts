@@ -286,6 +286,33 @@ describe('the open sections of one page', () => {
     expect(all[1]?.signals.length).toBeGreaterThan(3);
   });
 
+  it('do not say that the others are cut off while only one keeps failing', async () => {
+    const { all } = sections(
+      async () => failure('error', { status: 500 }),
+      async () => found('', 0),
+    );
+    await after(60_000);
+    expect(all[0]?.views.at(-1)?.link).toBe('reconnecting');
+    expect(new Set(all[1]?.views.map(({ link }) => link))).toEqual(new Set(['connected']));
+  });
+
+  it('read again at once when the network came back during a read that then fails', async () => {
+    let fail = () => {};
+    const { page, all } = sections((n) => {
+      if (n < 6) return Promise.resolve(failure('offline'));
+      if (n > 6) return Promise.resolve(found('back', 0));
+      return new Promise((resolve) => {
+        fail = () => resolve(failure('offline'));
+      });
+    });
+    await after(62_000);
+    expect(all[0]?.signals).toHaveLength(6);
+    page.poke();
+    fail();
+    await after(1_000);
+    expect(all[0]?.views.at(-1)).toMatchObject({ link: 'connected', parts: ['back'] });
+  });
+
   it('give up the read of a section that closes, and do not wait for it', async () => {
     const { all } = sections(never, async () => found('', 0));
     await after();

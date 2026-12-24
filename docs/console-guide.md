@@ -235,7 +235,7 @@ balance there.
    still show, so take care who sees your screen. Only you see it, not your agents.
    The sections open in one window take turns, so the more are open, the less often each one is updated. A
    run can be read only about six times a second, shared by all windows and devices; with more than three of
-   them, updates get slower and a section says so.
+   them, updates may get slower and a section then says so.
 5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
    **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
    keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under

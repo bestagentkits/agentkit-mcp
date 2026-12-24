@@ -145,6 +145,8 @@ export function createLivePage(ports: PagePorts): LivePage {
   /** Reads that failed in a row. The whole page waits, so that more open sections do not ask more in an outage. */
   let failures = 0;
   let offUntil = 0;
+  /** Poked during a read, whose failure then says nothing about now. */
+  let poked = false;
 
   const show = (one: Follower, next: Partial<LiveView>) => {
     one.view = { ...one.view, ...next };
@@ -173,11 +175,14 @@ export function createLivePage(ports: PagePorts): LivePage {
       const end = endOf(answer);
       if (end) followers.delete(one);
       else {
-        failures += 1;
-        offUntil = ports.now() + backoffMs(failures, answer);
+        if (!poked) {
+          failures += 1;
+          offUntil = ports.now() + backoffMs(failures, answer);
+        }
         // Another section tries next.
         one.dueAt = ports.now();
-        for (const other of followers) if (other !== one) show(other, { link: 'reconnecting' });
+        // One failure may be that section's alone; the others have not been cut off until another read fails.
+        if (failures > 1) for (const other of followers) if (other !== one) show(other, { link: 'reconnecting' });
       }
       show(one, { link: end ?? 'reconnecting', failure: answer });
       return;
@@ -212,6 +217,7 @@ export function createLivePage(ports: PagePorts): LivePage {
       return;
     }
     reading = true;
+    poked = false;
     notBefore = ports.now() + GAP_MS;
     void read(first).finally(() => {
       reading = false;
@@ -250,6 +256,8 @@ export function createLivePage(ports: PagePorts): LivePage {
     },
     poke() {
       offUntil = 0;
+      failures = 0;
+      poked = reading;
       for (const one of followers) one.dueAt = Math.min(one.dueAt, ports.now());
       turn();
     },

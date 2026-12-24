@@ -115,7 +115,8 @@ export function LiveOutputPanel({ run }: { run: SwarmRunView }) {
   const [page] = useState(() =>
     createLivePage({
       visible: () => document.visibilityState === 'visible',
-      now: Date.now,
+      // Setting the clock of the computer back must not stop the reading.
+      now: () => performance.now(),
       random: Math.random,
     }),
   );
