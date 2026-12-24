@@ -1273,6 +1273,19 @@ describe('interruptions', () => {
     expect(toolResult(world.requests[1] as TranscriptContext)).toContain('had 1000 ms');
   });
 
+  it('tells an agent whose command never ended how to use a server', async () => {
+    world.model = (context) =>
+      toolResult(context) ? say('Knows now') : use('shell', { command: 'node server.js', timeoutSeconds: 30 });
+    world.exec = async () => ({ exitCode: 124, output: 'listening', truncated: false, timedOut: true });
+    const run = coding();
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Knows now');
+    const answer = toolResult(world.requests[1] as TranscriptContext);
+    expect(answer).toContain('timed out after 30 seconds and was ended. Everything a command started ends with it.');
+    expect(answer).toContain('start it in the background with & and use it in the same command');
+    expect(answer).toContain('listening');
+  });
+
   it('says that nothing ran when the workspace did not open in time', async () => {
     const opening = gate();
     world.onOpen = opening.wait;

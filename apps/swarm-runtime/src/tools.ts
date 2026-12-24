@@ -108,6 +108,9 @@ const NOT_TEXT =
   'This file is not UTF-8 text, so it cannot be read here. Do not guess what it says: name it in your summary as a file you could not read, and ask for its content as UTF-8 text or CSV.';
 const DEFAULT_COMMAND_S = 120;
 const MAX_COMMAND_S = 600;
+/** An agent that starts a server in the foreground waits for the whole limit, and one that starts it in an earlier command finds it gone. */
+const USE_A_SERVER =
+  'Everything a command started ends with it. To try out a server or anything else that does not end by itself, start it in the background with & and use it in the same command.';
 const IO_TIMEOUT_MS = 120_000;
 const NOTHING_RAN = 'The tool was stopped before it began. Nothing ran.';
 /** What a sandbox gets on top of a command's own limit to report that it timed out. */
@@ -259,7 +262,7 @@ export function installTools(
       tool(
         {
           name: 'shell',
-          description: `Run a shell command in the workspace. timeoutSeconds: 1 to ${MAX_COMMAND_S}.`,
+          description: `Run a shell command in the workspace and wait for its end. timeoutSeconds: 1 to ${MAX_COMMAND_S}; take what the command needs, not the most. ${USE_A_SERVER}`,
           parameters: obj({ command: str(), timeoutSeconds: num() }),
           capability: 'sandbox.exec',
           repeatable: false,
@@ -281,9 +284,12 @@ export function installTools(
               // Many commands only look or test, and some undo what was done. Those leave nothing that could be
               // lost. One that used up its time leaves none for this.
               if (!done.timedOut) await host.compare(sandbox, signal);
-              const state = done.timedOut ? 'timed out' : `exit code ${done.exitCode}`;
+              const cut = done.truncated ? ', output cut' : '';
+              const state = done.timedOut
+                ? `timed out after ${commandMs(args) / 1_000} seconds and was ended${cut}. ${USE_A_SERVER}`
+                : `exit code ${done.exitCode}${cut}`;
               return {
-                text: `${state}${done.truncated ? ', output cut' : ''}\n${done.output}`,
+                text: `${state}\n${done.output}`,
                 isError: done.timedOut || done.exitCode !== 0,
               };
             },

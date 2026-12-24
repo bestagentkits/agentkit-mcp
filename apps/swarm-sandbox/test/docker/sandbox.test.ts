@@ -131,6 +131,14 @@ test('commands run as a normal user, within their limits, and leave nothing runn
   const [container = ''] = stack.workspaces();
   expect(docker('top', container)).not.toContain('sleep 7777');
 
+  // What the runtime tells an agent that wants to try out a server.
+  const server = `require('http').createServer((_, answer) => answer.end('served')).listen(4321)`;
+  const ask = `fetch('http://localhost:4321').then((answer) => answer.text()).then(console.log)`;
+  const both = `node -e "${server}" & sleep 2; node -e "${ask}"`;
+  const served = await workspace.exec(['sh', '-c', both], { timeoutMs: 60_000 });
+  expect(served).toMatchObject({ exitCode: 0, output: 'served\n', timedOut: false });
+  expect(docker('top', container)).not.toContain('4321');
+
   const loud = await workspace.exec(['node', '-e', 'process.stdout.write("x".repeat(3e6))'], { maxOutputBytes: 1_000 });
   expect(loud).toMatchObject({ exitCode: 0, truncated: true });
   expect(loud.output).toHaveLength(1_000);
