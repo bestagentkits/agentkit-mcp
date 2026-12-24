@@ -333,7 +333,10 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     });
     if (!started.ok || started.value.status !== 'started') {
       await store.dropIntent(key);
-      await comments.refused(rule, key, started.ok ? 'approval_required' : started.error.code);
+      // A runtime that did not answer for a moment is no refusal to announce on the issue.
+      if (started.ok || started.error.code !== 'runtime_unavailable') {
+        await comments.refused(rule, key, started.ok ? 'approval_required' : started.error.code);
+      }
       return started.ok
         ? { outcome: 'refused', reason: 'approval_required', retryable: false }
         : { outcome: 'refused', reason: started.error.code, retryable: started.error.retryable };

@@ -932,6 +932,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             if (useless) return useless;
             return ok(askedView(asked, plan.value.why, web));
           }
+          // New terms would name the price list without search, and the run would pay a model that cannot search.
+          if (web && !web.ok) return failWith(web.error);
           ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web);
           if (!ready.ok) return ready;
           if (unattended && !fitsRule(unattended, ready.value)) {
