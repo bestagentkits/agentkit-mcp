@@ -131,8 +131,10 @@ function StartRequest({
       {repository && terms.capabilities.includes('repo.publish_draft') ? (
         <p class="meta">
           {terms.tasks
-            ? 'Each draft pull request is named “Issue #” and its number, links to the issue and shows its change'
-            : 'The draft pull request shows the change, the start of the goal'}{' '}
+            ? 'Each draft pull request has the title of its issue, links to it and shows its change'
+            : repository.issue === null
+              ? 'The draft pull request shows the change, the start of the goal'
+              : 'The draft pull request has the title of the issue, links to it and shows the change'}{' '}
           and the agent’s summary, checks, open points and cost to everyone who can read {repository.repository}.
         </p>
       ) : null}

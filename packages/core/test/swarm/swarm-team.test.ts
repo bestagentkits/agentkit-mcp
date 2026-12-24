@@ -129,16 +129,16 @@ describe('one request for several issues', () => {
     expect(run).toMatchObject({ reviewReserveMicros: 2_000_000 });
   });
 
-  it('says before the start that each draft is named after the number of its issue', async () => {
+  it('says before the start that each draft is named after its issue', async () => {
     const h = await harness();
     const seen = async (input: Parameters<typeof h.service.preview>[1]) =>
       value(await h.service.preview(agent(), input)).dataHandling.sharedWith.find(({ name }) => name === 'GitHub')
         ?.sees;
     const several = await seen(issues('names', [12, 13]));
-    expect(several).toContain('a draft pull request for each issue, named "Issue #" and its number');
+    expect(several).toContain('a draft pull request for each issue, with the title of the issue');
     expect(several).not.toContain('start of the goal');
     expect(several).toContain('Everyone who can read acme/app can read them');
-    expect(await seen(issues('names', [12]))).toContain('a draft pull request with the start of the goal');
+    expect(await seen(issues('names', [12]))).toContain('a draft pull request with the title of the issue');
   });
 
   it('hands over the title of an issue only as quoted text, and still shows it to the person', async () => {

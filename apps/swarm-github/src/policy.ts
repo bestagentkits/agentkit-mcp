@@ -98,7 +98,9 @@ export function pullRequestText(request: DeliverRequest): { title: string; body:
 
 /** A title is plain text, where an escaped character would be shown as such. */
 export function titleText(title: string): string {
-  return clean(cut(oneLine(title), DELIVERY_LIMITS.titleChars)).trim() || 'Changes';
+  // Cleaning can make the text longer, and GitHub refuses a title that is too long.
+  const cleaned = clean(cut(oneLine(title), DELIVERY_LIMITS.titleChars));
+  return cut(cleaned, DELIVERY_LIMITS.titleChars).trim() || 'Changes';
 }
 
 function oneLine(text: string): string {

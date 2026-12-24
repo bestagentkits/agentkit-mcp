@@ -277,8 +277,9 @@ tests own the details; this record owns the reasons.
     the work fails if that does not help.
 
     Nobody reads the change before it is published. The preview and the approval therefore say what
-    everyone who can read the repository will see: the change, the start of the goal as the title, and
-    the agent's summary, checks, open points and what this assignment cost, not the whole run.
+    everyone who can read the repository will see: the change, the title of the issue or without one the
+    start of the goal, and the agent's summary, checks, open points and what this assignment cost, not
+    the whole run.
 
     The exact delivery is stored with the run before the effect begins, with a reference to the patch
     instead of its bytes. Every repeat, also one of a replacement attempt, sends that same delivery and

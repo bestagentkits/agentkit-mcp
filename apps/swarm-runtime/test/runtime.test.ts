@@ -3913,7 +3913,7 @@ describe('the draft pull request', () => {
       await ended(run.runId);
       return JSON.stringify(world.requests.at(-1)?.messages.filter(({ role }) => role === 'system'));
     };
-    const note = 'the system opens one draft pull request';
+    const note = 'the system tries to open one draft pull request';
     expect(await told(publishing())).toContain(note);
     const without = await told(coding());
     expect(without).toContain('Work on the assignment');
