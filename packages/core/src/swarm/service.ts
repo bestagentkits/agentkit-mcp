@@ -144,7 +144,7 @@ export interface QuoteView {
   /** With several issues or tasks: their order, and what the run may do and cost, in plain words. For one, only which draft it repeats. */
   plan?: string[];
   dataHandling: DataHandlingView;
-  /** Prices are simulated: nobody is charged. */
+  /** Prices are simulated: AgentKit charges nothing. */
   simulated: true;
   /** Whether a person has to agree before the run starts, because of their own limits. */
   approvalRequired: boolean;

@@ -833,7 +833,7 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
       `The AI model is ${modelInWords(terms.model)}. No other model or provider takes over when it cannot be used.`,
       ...(terms.model.provider === 'opencode-go'
         ? [
-            "The subscription has no price per token. So that every limit still holds, its use is counted at DeepSeek's peak price; that amount is not a bill.",
+            "The run uses the allowance of your OpenCode Go subscription, or your paid balance there when you allow that. So that every limit still holds, its use is counted at DeepSeek's peak price; OpenCode's usage page shows what it really took.",
           ]
         : []),
       privacy === 'private'

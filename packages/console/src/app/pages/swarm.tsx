@@ -103,7 +103,10 @@ function StartRequest({
           ...(repository && !terms.tasks
             ? [['Issue', repository.issue === null ? 'None' : `#${repository.issue}`] as [string, string]]
             : []),
-          ['Limit', `${limitAmount(terms.capMicros)}${approval.simulated ? ' (test prices, no charge)' : ''}`],
+          [
+            'Limit',
+            `${limitAmount(terms.capMicros)}${approval.simulated ? ' (test prices, AgentKit charges nothing)' : ''}`,
+          ],
           ['Time limit', limitLabel(terms.maxDurationMs)],
           ['Privacy', privacyLabel(terms.privacy)],
           ['It may', abilitiesLabel(terms.capabilities)],
@@ -160,7 +163,7 @@ function ApprovedRequest({ approval, now }: { approval: SwarmApprovalView; now: 
       <p class="meta">
         {terms.repository ? `${terms.repository.repository} · ` : ''}
         Limit {limitAmount(terms.capMicros)}
-        {approval.simulated ? ' (test prices, no charge)' : ''}
+        {approval.simulated ? ' (test prices, AgentKit charges nothing)' : ''}
       </p>
       <p class="meta">
         Asked by {approval.clientId}.{' '}

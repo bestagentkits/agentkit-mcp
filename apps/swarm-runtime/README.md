@@ -101,7 +101,7 @@ stays held as unknown, and a repeated request reserves again. After a restart or
 a request is repeated at most three times per assignment; then the assignment ends with its saved work.
 A pause also stops an open request, which is sent again after the resume. That does not count towards
 the three. The progress names each possible double cost, and the final cost includes them as unknown. Prices are in
-[`src/models.ts`](src/models.ts). A price change needs a new `DEEPSEEK_PRICE_VERSION` in
+[`src/models.ts`](src/models.ts). A price change needs a new `WORKSPACE_PRICE_VERSION` in
 [`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Deploy
 the runtime first: it refuses a run with a version it does not know.
 

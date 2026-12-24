@@ -2,14 +2,14 @@
 
 Cancelling and deleting / Hủy và xóa: [deletion.md](deletion.md). Several issues / Nhiều issue: [several-issues.md](several-issues.md).
 
-Fill in the brackets, and leave out what you do not know. Adapt the tone to the person.
-Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưng hô hợp với người dùng.
+Fill in the brackets and leave out what does not apply. Adapt the tone.
+Thay phần trong ngoặc vuông, bỏ phần không hợp; xưng hô cho hợp.
 
 ## Ask for approval / Xin duyệt
 
-> The work has not started: [reason]. Open [console link], check the goal, and approve [amount] USD for the AI model [and workspace time] before [time]. The results stay here for [time kept]. Costs are simulated: nobody is charged. Then tell me here, so that I can start it.
+> The work has not started: [reason]. Open [console link], check the goal, and approve [amount] USD for the AI model [and workspace time] before [time]. The results stay here for [time kept]. Costs are simulated: AgentKit charges nothing. [Own OpenCode Go: it uses your balance there.] Then tell me here to start it.
 
-> Việc chưa chạy: [lý do]. Bạn mở [liên kết console], xem lại mục tiêu rồi duyệt [số tiền] USD cho mô hình AI [và giờ chạy máy] trước [giờ] nhé. Kết quả được giữ ở đây trong [thời gian giữ]. Chi phí chỉ là mô phỏng, không ai bị trừ tiền. Duyệt xong, bạn báo tôi ở đây để tôi cho chạy.
+> Việc chưa chạy: [lý do]. Bạn mở [liên kết console], xem mục tiêu rồi duyệt [số tiền] USD cho mô hình AI [và giờ chạy máy] trước [giờ]. Kết quả được giữ ở đây trong [thời gian giữ]. Chi phí chỉ là mô phỏng, AgentKit không trừ tiền. [OpenCode Go riêng: dùng số dư của bạn ở đó.] Duyệt xong, bạn báo tôi ở đây nhé.
 
 ## Before a private run / Trước khi chạy riêng tư
 
@@ -41,7 +41,7 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 > It is running: [goal]. It can spend up to [amount] USD on the AI model [and workspace time], simulated. It goes on when you close this chat, until [time] at the latest. To end it, tell me or open [console link]. I cannot message you when it is done. Ask me "how did it go?".
 
-> Việc đang chạy: [mục tiêu]. Tối đa [số tiền] USD cho mô hình AI [và giờ chạy máy], chỉ là mô phỏng. Việc vẫn chạy khi bạn đóng cuộc trò chuyện, chậm nhất đến [giờ]. Muốn dừng, bạn bảo tôi hoặc mở [liên kết console]. Tôi không tự nhắn cho bạn khi xong được. Khi cần, bạn hỏi "việc đó thế nào rồi?".
+> Việc đang chạy: [mục tiêu]. Tối đa [số tiền] USD cho mô hình AI [và giờ chạy máy], chỉ là mô phỏng. Việc vẫn chạy khi bạn đóng cuộc trò chuyện, chậm nhất đến [giờ]. Muốn dừng, bạn bảo tôi hoặc mở [liên kết console]. Tôi không tự nhắn khi xong được. Bạn cứ hỏi "việc đó thế nào rồi?".
 
 ## No limit / Chưa đặt giới hạn
 
@@ -63,13 +63,13 @@ Thay phần trong ngoặc vuông, bỏ phần chưa biết, và dùng cách xưn
 
 > Still working. So far: [progress]. Cost so far: [amount] of [limit] USD, simulated.
 
-> Việc vẫn đang chạy. Đến giờ đã xong: [tiến độ]. Chi phí đến giờ: [số tiền] trên [giới hạn] USD, chỉ là mô phỏng.
+> Việc vẫn đang chạy. Đã xong: [tiến độ]. Chi phí: [số tiền] trên [giới hạn] USD, chỉ là mô phỏng.
 
 ## Nothing found / Không thấy việc nào
 
 > I see no such work from this app and sign-in. If you started it in another app, ask there. If it waited for your approval and you did not come back within 30 minutes, it did not start. What was it about? I can start it again.
 
-> Tôi không thấy việc nào như vậy trong ứng dụng và phiên đăng nhập này. Nếu bạn giao ở ứng dụng khác thì hỏi ở đó nhé. Nếu việc chờ bạn duyệt mà bạn không quay lại trong 30 phút, thì việc chưa chạy. Việc đó về chuyện gì vậy? Tôi có thể cho chạy lại.
+> Tôi không thấy việc nào như vậy trong ứng dụng và phiên đăng nhập này. Nếu bạn giao ở ứng dụng khác thì hỏi ở đó. Nếu việc chờ bạn duyệt mà bạn không quay lại trong 30 phút, thì việc chưa chạy. Việc đó là gì? Tôi có thể cho chạy lại.
 
 ## Over budget / Chạm giới hạn
 

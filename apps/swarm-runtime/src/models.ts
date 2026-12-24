@@ -12,7 +12,7 @@ import { DEEPSEEK_MODELS } from '@earendil-works/pi-ai/providers/deepseek.models
 import { sha256 } from './artifacts.js';
 import type { Env } from './env.js';
 
-/** Micro-USD per million tokens. Every change needs a new `DEEPSEEK_PRICE_VERSION`. */
+/** Micro-USD per million tokens. Every change needs a new `WORKSPACE_PRICE_VERSION`, the one new runs name. */
 interface Prices {
   cachedInput: Micros;
   input: Micros;

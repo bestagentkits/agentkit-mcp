@@ -112,7 +112,7 @@ function Today({ data }: { data: SwarmLimitsView }) {
       />
       <p class="meta">
         A run counts toward the day it started, with what is still reserved for it.
-        {data.simulated ? ` ${limitCovers(true)} These are test prices. No money is charged.` : ''}
+        {data.simulated ? ` ${limitCovers(true)} These are test prices. AgentKit charges nothing.` : ''}
       </p>
     </>
   );

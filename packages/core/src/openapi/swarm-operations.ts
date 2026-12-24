@@ -41,7 +41,7 @@ import type { Operation } from './document.js';
 
 const count = () => z.number().int().nonnegative();
 const time = () => count().describe('Milliseconds since the Unix epoch');
-const simulated = z.literal(true).describe('Prices are simulated: nobody is charged');
+const simulated = z.literal(true).describe('Prices are simulated: AgentKit charges nothing');
 const state = z.enum(['starting', ...RUN_STATES]);
 const reason = RunSnapshotSchema.shape.reason;
 const profile = z.enum(['research', 'coding']);

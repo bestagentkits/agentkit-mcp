@@ -1,6 +1,6 @@
 # Limits and approval
 
-Amounts are in micro-dollars: 1000000 is 1 USD. Tell people USD. Always add that costs are simulated and nobody is charged.
+Amounts are in micro-dollars: 1000000 is 1 USD. Tell people USD. Always add that costs are simulated and AgentKit charges nothing. When the model runs through the person's own OpenCode Go subscription, also say that the run uses its allowance, or its paid balance.
 
 ## Limits
 
