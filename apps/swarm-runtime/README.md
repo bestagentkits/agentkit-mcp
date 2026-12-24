@@ -78,10 +78,11 @@ stays the provider of everyone else. Set two secrets here, and the second one on
   setting is missing. The runtime compares it with the owner in the request the gateway signed, when a
   run is submitted, before each step and before each model request. The subscription does not cover
   serving other people ([ADR 0029](../../docs/adr/0029-gateway-managed-opencode-go.md)).
-- **In the OpenCode settings:** the model needs the "Global" region under Privacy. Keep "Use balance" off,
-  so that a used-up allowance never spends a paid balance.
+- **In the OpenCode settings:** the model needs the "Global" region under Privacy. "Use balance" is
+  the subscriber's choice. Off, a used-up allowance stops the work. On, further requests spend the paid
+  balance: real money, which the run's limit also covers, because it counts every request at the peak price.
 - **Cost:** the subscription has no price per token. Each request is still counted at DeepSeek's peak price,
-  so that every limit holds. That amount is not a bill.
+  so that every limit holds. That amount is not a bill: OpenCode's usage page shows what it charged.
 - **A used-up allowance** pauses the work and says why, as with any provider that refuses for now.
 - Requests carry the user agent `agentkit-swarm/1` and an `x-opencode-session` header: a hash that stays the
   same for one assignment and tells nothing about the owner, the run or the repository.
