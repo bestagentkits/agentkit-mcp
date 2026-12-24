@@ -1,0 +1,53 @@
+{
+  "synthetic": false,
+  "gate": "G2",
+  "createdAt": "2026-12-24T08:47:42Z",
+  "deadlineMinutes": 480,
+  "capMicros": 6666666,
+  "configuration": {
+    "provider": "opencode-go",
+    "model": "deepseek-v4.1-flash",
+    "priceVersion": "2026-12-23",
+    "runtimeCommit": "864ed0558d2a1b51751ed9e23c946e217ca5575e",
+    "imageDigest": "sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6",
+    "tools": [
+      "sandbox.exec",
+      "repo.read"
+    ],
+    "turnLimit": 200,
+    "attemptLimit": 2
+  },
+  "maxConcurrent": {
+    "swarm": 3,
+    "control": 1
+  },
+  "batches": [
+    {
+      "id": "batch-1",
+      "sha256": "f2887f44f6a895de5db9bccef9520a1839376a4a1973f45054dba1c83e3a0fe0",
+      "first": "swarm",
+      "runIds": {
+        "swarm": "swr_e475dadd-a83f-40b6-aaa1-c19b8e863e43",
+        "control": "swr_749c45f7-9efd-45b8-9ae5-4e26bf3616ce"
+      }
+    },
+    {
+      "id": "batch-2",
+      "sha256": "3c4b5660c2d3f11ca130a619c08cb6729989513a05fa90579c85640bf1369c00",
+      "first": "control",
+      "runIds": {
+        "swarm": "swr_cdf31675-c910-4362-9b27-0a82f1158e57",
+        "control": "swr_cb92f8b9-56c8-4bfe-8d21-ef4bfca65ac4"
+      }
+    },
+    {
+      "id": "batch-3",
+      "sha256": "95995952adcfd150b30c487187954d698372bff514b36daf12b28b2d197744d7",
+      "first": "swarm",
+      "runIds": {
+        "swarm": "swr_9683470d-c35a-4170-ad81-10bcce7a976d",
+        "control": "swr_a41fe34a-58ad-42bd-9fb2-fb2b7b251900"
+      }
+    }
+  ]
+}

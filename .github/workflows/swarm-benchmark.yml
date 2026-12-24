@@ -1,0 +1,95 @@
+# Runs one planned series of the Swarm benchmark (docs/swarm-benchmark.md). It spends money, so it exists
+# only on this branch and is never merged. Each arm runs once: a push continues with the arms that are left.
+name: Swarm benchmark
+
+on:
+  push:
+    branches: [claude/swarm-benchmark-run]
+    paths: [benchmark-series/**]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: swarm-benchmark
+  cancel-in-progress: false
+
+jobs:
+  series:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.plan.outputs.name }}
+      arms: ${{ steps.plan.outputs.arms }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          HAS_KEY: ${{ secrets.OPENCODE_API_KEY != '' }}
+        run: |
+          test "$HAS_KEY" = true || { echo "::error::The secret OPENCODE_API_KEY is missing"; exit 1; }
+          cd benchmark-series
+          name=$(cat current)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "arms=$(jq -c . "$name/arms.json")" >> "$GITHUB_OUTPUT"
+
+  arm:
+    needs: series
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: true
+      # One after the other, in the order of the list: runs at the same time compete for the quota.
+      max-parallel: 1
+      matrix:
+        run: ${{ fromJSON(needs.series.outputs.arms) }}
+    env:
+      SERIES: ${{ needs.series.outputs.name }}
+      ARM: ${{ matrix.run.batch }}-${{ matrix.run.arm }}
+    steps:
+      - name: Never repeat an arm
+        id: done
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$SERIES-$ARM" --jq .total_count)
+          test "$count" = 0 && echo "run=true" >> "$GITHUB_OUTPUT" || echo "::notice::$SERIES $ARM ran already"
+      - if: steps.done.outputs.run
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: steps.done.outputs.run
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - if: steps.done.outputs.run
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.done.outputs.run
+        run: pnpm install --frozen-lockfile
+      - name: Run the arm
+        id: arm
+        if: steps.done.outputs.run
+        working-directory: apps/swarm-runtime
+        env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          BENCHMARK_PLAN: benchmark-series/${{ env.SERIES }}/plan.json
+          BENCHMARK_BATCH: ${{ matrix.run.batch }}
+          BENCHMARK_ARM: ${{ matrix.run.arm }}
+          BENCHMARK_OUT: ${{ runner.temp }}/benchmark
+          BENCHMARK_EVIDENCE: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          BENCHMARK_MACHINE_MINUTES: 340
+        run: pnpm benchmark
+      # Without the log of the Workers: only this machine should hold messages that nobody looked at.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && steps.arm.outcome != 'skipped'
+        with:
+          name: ${{ env.SERIES }}-${{ env.ARM }}
+          path: |
+            ${{ runner.temp }}/benchmark
+            !${{ runner.temp }}/benchmark/**/workers.log
+          retention-days: 90
