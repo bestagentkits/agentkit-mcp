@@ -503,6 +503,10 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/swarm/controls/stop'],
       ['POST', '/api/v1/swarm/controls/resume'],
       ['POST', '/api/v1/swarm/limits/lower'],
+      ['POST', '/api/v1/swarm/triggers'],
+      ['POST', '/api/v1/swarm/triggers/swt_1/pause'],
+      ['POST', '/api/v1/swarm/triggers/swt_1/resume'],
+      ['POST', '/api/v1/swarm/triggers/swt_1/revoke'],
     ];
     for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
     const refused: [string, string][] = [
@@ -542,11 +546,31 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/swarm/controls/stop/extra'],
       ['POST', '/api/v1/swarm/limits'],
       ['PUT', '/api/v1/swarm/limits'],
+      // A rule is made and then only paused, resumed or ended, never edited.
+      ['PATCH', '/api/v1/swarm/triggers/swt_1'],
+      ['DELETE', '/api/v1/swarm/triggers/swt_1'],
+      ['POST', '/api/v1/swarm/triggers/swt_1/delete'],
     ];
     for (const [method, path] of refused) expect(consoleChange(method, path), `${method} ${path}`).toBeUndefined();
     expect(consoleAllow('/api/v1/connections/c1')).toBe('PATCH, DELETE');
     expect(consoleAllow('/api/v1/connections')).toBe('POST');
     expect(consoleAllow('/api/v1/policies')).toBe('GET, HEAD');
+  });
+
+  it('replays a trigger rule with only the fields its form sends', () => {
+    const { fields } = consoleChange('POST', '/api/v1/swarm/triggers') ?? {};
+    const sent = {
+      repository: 'acme/shop',
+      triggers: ['labeled'],
+      actors: [],
+      perRunMicros: 1,
+      perDayMicros: 1,
+      expiresInDays: 30,
+      activate: false,
+    };
+    expect(fields).toEqual(Object.keys(sent));
+    expect(bodyFieldsAllowed(JSON.stringify({ ...sent, assignee: 'somebody' }), fields)).toBe(false);
+    expect(consoleChange('POST', '/api/v1/swarm/triggers/swt_1/revoke')?.fields).toEqual([]);
   });
 
   it('sends only the body fields a change allows, so a page script cannot widen it', async () => {
@@ -646,6 +670,25 @@ describe('console API proxy', () => {
     );
     expect(missing.status).toBe(404);
     expect(((await missing.json()) as { error: string }).error).toBe('not_found');
+  });
+
+  it('offers trigger rules to the console only while the feature is on', async () => {
+    const github = {
+      ...SWARM_ON,
+      SWARM_GITHUB_ENABLED: 'true',
+      SWARM_GITHUB_WEBHOOK_SECRET: 'synthetic-webhook-secret-of-32-bytes',
+      CONSOLE_OAUTH_CLIENT_ID: CONSOLE_CLIENT_ID,
+    };
+    const { runtime } = createFakeRuntime({ sql: openNodeSyncSql(), script: () => [{ do: 'hang' }] });
+    for (const on of [true, false]) {
+      const h = await createGatewayHarness(
+        { ...ON, ...github, SWARM_GITHUB_TRIGGERS_ENABLED: String(on) },
+        {},
+        { consoleAssets: ASSETS, extraModules: [createSwarmModule({ runtime })] },
+      );
+      const { json } = await signIn(h, await h.token('mcp:manage swarm:manage', 'user-1', CONSOLE_CLIENT_ID));
+      expect((json.session as Record<string, unknown>).swarmGitHubTriggers).toBe(on ? true : undefined);
+    }
   });
 
   it('takes a Swarm run from the request to the stop through the console alone', async () => {

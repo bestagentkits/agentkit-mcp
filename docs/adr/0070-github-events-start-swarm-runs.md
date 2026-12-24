@@ -49,9 +49,18 @@ request from the internet that can lead to spending, and the text around it is w
    missing permission, not configured) is named as such, not as a person without access.
 10. **Pause stops new starts; revoke is final and also ends the rule's runs.** Neither is rate limited.
     A single run is cancelled on the Swarm page as any other.
-11. **The status comment (next step, not built)** is one comment per intent with the state (started, ended,
-    refused with a fixed reason) and a link to the console. No log, code, summary, amount or issue text.
-    It needs Issues write on the App and an entrypoint that can do only that.
+11. **The status comment** is one comment per intent on the issue, edited in place: started, finished
+    (with the link to the draft pull request), stopped, or not started with a fixed reason, and a link to
+    the console. It holds no log, code, summary, amount or issue text. The gateway picks only a state and a
+    reason from a closed list; `GitHubStatus` in `apps/swarm-github` owns the words and can do nothing but
+    write them. A comment is found again by its id, or by a hidden marker on a comment the App itself wrote,
+    so a lost answer or a redelivery edits it and never adds a second one. Comments made through an App do
+    not trigger rules. Only runs a rule started or refused get one; a refusal is told only after GitHub
+    confirmed the sender, so a stranger cannot make the App write. Posting happens beside the work: a
+    failure is retried with a growing pause, at most 8 times, and never changes a run. After a rule was
+    revoked or its account disconnected, an existing comment is still put right, and none is added.
+    It needs **Issues: Read and write** on the App, which is optional: without it rules and runs work as
+    before, no comment appears, and the console says so.
 12. **A rule does not outlive its owner's account.** The gateway checks no token at a delivery, so it
     refuses `owner_not_allowed` where `GATEWAY_OWNER_SUBJECT` names another account, and
     `owner_sign_in_needed` when the owner was not seen on the console for 14 days. Only a token of the
@@ -68,8 +77,17 @@ request from the internet that can lead to spending, and the text around it is w
 
 The operator turns on the webhook of the GitHub App with the URL above, a random secret and the events
 Issues and Issue comment, then sets `SWARM_GITHUB_WEBHOOK_SECRET` and `SWARM_GITHUB_TRIGGERS_ENABLED=true`.
-The owner connects GitHub and makes the rule: today with `POST /api/v1/swarm/triggers` from the console's
-client, first without and then with `activate`. A console page is the next step.
+For status comments the operator also sets the App's Issues permission to **Read and write** and the owner of
+each installation accepts it. The owner connects GitHub and makes the rule on the console at
+`/console/swarm/triggers` (Swarm, then **Work from GitHub**): a check shows what would happen, then **Turn on**.
+
+The GitHub Worker is deployed before the gateway that binds its `GitHubStatus` entrypoint
+(`pnpm deploy:swarm:staging`, before the merge, since CI deploys only the gateway).
+
+**Roll back.** Removing `SWARM_GITHUB_TRIGGERS_ENABLED` stops every delivery and keeps the rules; no code
+change is needed. To undo the code, roll back the gateway first, which drops the binding, then the GitHub
+Worker. Migration `0079_swarm_trigger_comments` only adds a table and a column, so an earlier gateway runs
+on it unchanged. Comments already on issues stay.
 
 ## Rejected alternatives
 
@@ -85,7 +103,10 @@ client, first without and then with `activate`. A console page is the next step.
   the gateway has no way to ask the authorization server about an account. Revoking the rule or
   disconnecting GitHub stops it at once.
 - A refused trigger is visible only in the rule's last 20 outcomes (`GET /swarm/triggers`), which holds
-  no text of an issue. The status comment of step 11 remains a condition for enabling the feature.
+  no text of an issue, and, where the App may write issues, in the comment.
+- Granting Issues write lets the holder of the App key edit issues and comments of the installed
+  repositories. The only code that uses the grant is `GitHubStatus`, with a token narrowed to Issues write
+  on one repository.
 - A person with push access can hold the one rule of a shared repository until it expires, they revoke it,
   or they lose access and somebody else asks for the rule.
 - Logins of further actors can change hands on GitHub; the push check still applies.

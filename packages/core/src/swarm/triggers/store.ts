@@ -19,10 +19,16 @@ export interface TriggerOutcome {
   kind: string;
   result: string;
   reason?: string;
+  /** The run that was started or linked. */
+  runId?: string;
 }
 
 /** The client a triggered run belongs to. A paused or revoked rule starts nothing under it. */
 export const triggerClientId = (ruleId: string) => `github-trigger:${ruleId}`;
+
+/** Marks the one status comment of an intent; no two rules or intents share it. */
+export const triggerCommentKey = (ruleId: string, { issue, generation }: { issue: number; generation: number }) =>
+  `${ruleId}-${issue}-${generation}`;
 
 interface RuleRow {
   id: string;
@@ -42,6 +48,7 @@ interface RuleRow {
   expires_at: number;
   owner_seen_at: number;
   outcomes: string;
+  comment_block: string | null;
 }
 const toRule = (row: RuleRow): TriggerRule => ({
   id: row.id,
@@ -61,8 +68,12 @@ const toRule = (row: RuleRow): TriggerRule => ({
   expiresAt: row.expires_at,
   ownerSeenAt: row.owner_seen_at,
 });
-export type StoredRule = TriggerRule & { lastOutcomes: TriggerOutcome[] };
-const toStored = (row: RuleRow): StoredRule => ({ ...toRule(row), lastOutcomes: JSON.parse(row.outcomes) });
+export type StoredRule = TriggerRule & { lastOutcomes: TriggerOutcome[]; commentsBlocked: boolean };
+const toStored = (row: RuleRow): StoredRule => ({
+  ...toRule(row),
+  lastOutcomes: JSON.parse(row.outcomes),
+  commentsBlocked: row.comment_block !== null,
+});
 
 export interface IntentKey {
   owner: string;
@@ -128,6 +139,11 @@ export function createTriggerStore(db: SqlDatabase) {
         )
         .bind(now, owner, now - SEEN_STEP_MS)
         .run();
+    },
+
+    /** The App lacks what a status comment needs; the owner is told on the console. */
+    async blockComments(ruleId: string): Promise<void> {
+      await db.prepare(`UPDATE swarm_triggers SET comment_block = 'permission' WHERE id = ?`).bind(ruleId).run();
     },
 
     /** Newest first, and no more than the last few. */
@@ -383,6 +399,17 @@ export async function purgeTriggerRecords(db: SqlDatabase, now: number, limit: n
              LIMIT ?)`,
       )
       .bind(before, triggerClientId(''), limit),
+    // A comment's row lasts as long as its intent, which is as long as a repeat could name it.
+    db
+      .prepare(
+        `DELETE FROM swarm_trigger_comments WHERE rowid IN
+           (SELECT c.rowid FROM swarm_trigger_comments c
+             WHERE c.updated_at < ? AND NOT EXISTS
+               (SELECT 1 FROM swarm_trigger_intents i WHERE i.owner = c.owner AND i.repository_id = c.repository_id
+                  AND i.issue = c.issue AND i.generation = c.generation)
+             LIMIT ?)`,
+      )
+      .bind(before, limit),
   ]);
-  return batchChanges(results[0]) + batchChanges(results[1]);
+  return results.reduce<number>((sum, result) => sum + batchChanges(result), 0);
 }

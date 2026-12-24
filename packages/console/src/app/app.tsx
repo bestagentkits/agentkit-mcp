@@ -24,6 +24,7 @@ import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscri
 import { SubscriptionsPage } from './pages/subscriptions.js';
 import { SwarmPage } from './pages/swarm.js';
 import { SwarmRunPage } from './pages/swarm-run.js';
+import { SwarmTriggersPage } from './pages/swarm-triggers.js';
 import { TelemetryPage } from './pages/telemetry.js';
 import { ToolExplorerPage } from './pages/tools.js';
 import { TracePage, TracesPage } from './pages/traces.js';
@@ -57,7 +58,7 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
       {
         label: 'Swarm',
         path: '/swarm',
-        pages: ['swarm', 'swarm_run', 'swarm_github'],
+        pages: ['swarm', 'swarm_run', 'swarm_github', 'swarm_triggers'],
         scope: MANAGE_SWARM,
         icon: 'swarm',
         module: 'swarm',
@@ -175,6 +176,7 @@ export const TITLES: Record<Route['page'], string> = {
   swarm: 'Swarm',
   swarm_run: 'Swarm run',
   swarm_github: 'Swarm',
+  swarm_triggers: 'Work from GitHub',
   not_found: 'Not found',
 };
 
@@ -280,7 +282,7 @@ function Shell({
   const swarmOff =
     capabilities !== undefined &&
     !capabilities.modules.some(({ id, enabled }) => id === 'swarm' && enabled) &&
-    (route.page === 'swarm' || route.page === 'swarm_run' || route.page === 'swarm_github');
+    ['swarm', 'swarm_run', 'swarm_github', 'swarm_triggers'].includes(route.page);
 
   const signOut = async () => {
     const answer = await client.signOut();
@@ -474,6 +476,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <SwarmPage />;
     case 'swarm_github':
       return <SwarmPage back={query} />;
+    case 'swarm_triggers':
+      return <SwarmTriggersPage />;
     case 'swarm_run':
       return <SwarmRunPage key={route.id} id={route.id} />;
     default:

@@ -1552,8 +1552,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         budget.charge(SWARM_DUE_COST);
         done.purged += await purgeGitHubSignIns(db, now(), SWARM_LIMITS.purgeBatch);
       }
-      // Two statements in one batch, one for each table.
-      const triggerPurge = { ...SWARM_DUE_COST, queries: 2 };
+      // Three statements in one batch, one for each table.
+      const triggerPurge = { ...SWARM_DUE_COST, queries: 3 };
       if (budget.canAfford(triggerPurge)) {
         budget.charge(triggerPurge);
         done.purged += await purgeTriggerRecords(db, now(), SWARM_LIMITS.purgeBatch);

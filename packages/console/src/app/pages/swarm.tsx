@@ -366,6 +366,14 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
         </Panel>
       ) : null}
       {session.swarmGitHub ? <GitHubPanel back={back} now={now} /> : null}
+      {session.swarmGitHubTriggers ? (
+        <Panel title="Work from GitHub">
+          <p>
+            Let a label or a comment on an issue start work, within limits you set.{' '}
+            <a href={href('/swarm/triggers')}>Manage rules for GitHub issues</a>
+          </p>
+        </Panel>
+      ) : null}
       {controls.result && !controls.result.ok ? (
         <>
           <p>

@@ -1,8 +1,11 @@
+import type { ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../src/artifacts/artifact-service.js';
 import { parseConfig } from '../../src/config.js';
 import { createRateLimiter } from '../../src/modules/gateway/rate-limit.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
+import type { GitHubStatusConnector, StatusComment } from '../../src/swarm/github-connection.js';
+import { createStatusComments } from '../../src/swarm/triggers/comments.js';
 import { parseGitHubDelivery, verifyGitHubSignature } from '../../src/swarm/triggers/github-delivery.js';
 import { GITHUB_WEBHOOK_PATH } from '../../src/swarm/triggers/route.js';
 import { createTriggerService, type TriggerInput } from '../../src/swarm/triggers/service.js';
@@ -66,8 +69,16 @@ const RULE: TriggerInput = {
   activate: true,
 };
 
-async function harness(more: { ownerSubject?: string } = {}) {
-  const h = await createSwarmHarness();
+async function harness(more: { ownerSubject?: string; script?: ScriptStep[] } = {}) {
+  const { script, ...options } = more;
+  const h = await createSwarmHarness(script);
+  const status = statusFake();
+  const comments = createStatusComments({
+    db: h.db,
+    now: () => h.clock.now,
+    connector: status.connector,
+    consoleUrl: 'https://gw.test/console/swarm',
+  });
   const github = createGitHubFake();
   const service = h.serviceOver(h.db, undefined, { connector: github.connector, origin: 'https://gw.test' });
   const { url } = value(await service.connectGitHub(owner()));
@@ -80,7 +91,8 @@ async function harness(more: { ownerSubject?: string } = {}) {
     swarm: service,
     github: github.connector,
     rateLimiter: createRateLimiter(h.db, { now: () => h.clock.now }),
-    ...more,
+    comments,
+    ...options,
   });
   const rule = async (input: Partial<TriggerInput> = {}) => {
     const made = value(await triggers.create(owner(), { ...RULE, ...input })).trigger;
@@ -98,7 +110,30 @@ async function harness(more: { ownerSubject?: string } = {}) {
     h.rows<{ id: string; client_id: string; cap_micros: number; ending: string | null }>(
       'SELECT id, client_id, cap_micros, ending FROM swarm_runs ORDER BY created_at',
     );
-  return { ...h, github, service, triggers, rule, send, comment, runs };
+  return { ...h, github, service, triggers, rule, send, comment, runs, status, comments };
+}
+
+/** The `GitHubStatus` entrypoint: one comment per key, and what was asked of it. */
+function statusFake() {
+  const calls: StatusComment[] = [];
+  const written = new Map<string, StatusComment & { id: number }>();
+  const state = { permitted: true, failing: null as string | null };
+  const refuse = (reason: string) => ({ ok: false as const, reason, error: { message: 'No' } });
+  const connector: GitHubStatusConnector = {
+    permitted: async () => ({ ok: true, permitted: state.permitted }),
+    comment: async (request) => {
+      calls.push(request);
+      if (!state.permitted) return refuse('permission_missing');
+      if (state.failing === 'throw') throw new Error('lost');
+      if (state.failing) return refuse(state.failing);
+      const before = written.get(request.key);
+      if (!before && !request.create) return { ok: true, commentId: null };
+      const id = before?.id ?? written.size + 1;
+      written.set(request.key, { ...request, id });
+      return { ok: true, commentId: id };
+    },
+  };
+  return { connector, calls, written, state, all: () => [...written.values()] };
 }
 
 const runId = (result: { outcome: string; runId?: string | null }) => {
@@ -502,6 +537,159 @@ describe('what a delivery leaves behind', () => {
     await h.db.prepare('DELETE FROM swarm_runs WHERE id = ?').bind(id).run();
     await purgeTriggerRecords(h.db, h.clock.now, 100);
     expect(await h.rows('SELECT generation FROM swarm_trigger_intents')).toHaveLength(2);
+  });
+});
+
+describe('the status comment', () => {
+  const PULL = 'https://github.com/acme/app/pull/34';
+  const DRAFT: ScriptStep[] = [
+    { do: 'model', worstMicros: 50_000, actualMicros: 30_000 },
+    { do: 'effect', key: 'pr', capability: 'sandbox.exec', kind: 'pull_request', target: 'acme/app', receipt: PULL },
+    { do: 'finish', summary: 'do-not-leak-this-summary' },
+  ];
+  const finish = async (h: Awaited<ReturnType<typeof harness>>, id: string) => {
+    await h.later();
+    value(await h.service.status(owner(), id));
+    await h.comments.postDue(10);
+  };
+
+  it('is written once for a run and then edited to its end, with the draft', async () => {
+    const h = await harness({ script: DRAFT });
+    const rule = await h.rule();
+    const id = runId(await h.send());
+    await Promise.all([h.comments.postDue(10), h.comments.postDue(10)]);
+    expect(await h.send()).toEqual({ outcome: 'duplicate', runId: id });
+    expect(await h.send({ action: 'assigned', assignee: 'octo-ann' })).toEqual({ outcome: 'linked', runId: id });
+    expect(h.status.calls).toHaveLength(1);
+    expect(h.status.calls[0]).toMatchObject({
+      key: `${rule.id}-12-1`,
+      issue: 12,
+      state: 'started',
+      reason: null,
+      pullRequest: null,
+      consoleUrl: `https://gw.test/console/swarm/${id}`,
+      commentId: null,
+      create: true,
+    });
+    // Nothing is due while the run works.
+    expect(await h.comments.postDue(10)).toBe(0);
+    await finish(h, id);
+    await h.comments.postDue(10);
+    expect(h.status.calls).toHaveLength(2);
+    expect(h.status.all()).toMatchObject([{ id: 1, state: 'finished', pullRequest: 34, commentId: 1 }]);
+    expect(JSON.stringify(h.status.calls)).not.toContain('do-not-leak');
+  });
+
+  it('only puts right what stands once the rule is revoked or the account disconnected', async () => {
+    for (const end of ['revoke', 'disconnect', 'disconnect before the comment'] as const) {
+      const h = await harness({ script: [{ do: 'hang' }] });
+      const rule = await h.rule();
+      const id = runId(await h.send());
+      if (end !== 'disconnect before the comment') await h.comments.postDue(10);
+      if (end === 'revoke') value(await h.triggers.change(owner(), rule.id, 'revoke'));
+      else value(await h.service.disconnectGitHub(owner()));
+      await finish(h, id);
+      expect(h.status.calls.at(-1), end).toMatchObject({ create: false });
+      if (end === 'disconnect before the comment') expect(h.status.all()).toEqual([]);
+      else expect(h.status.all()).toMatchObject([{ state: 'stopped', reason: 'cancelled' }]);
+    }
+  });
+
+  it('never fails a run when it cannot be written, and is tried again later', async () => {
+    for (const failing of ['throw', 'unavailable']) {
+      const h = await harness();
+      await h.rule();
+      h.status.state.failing = failing;
+      expect((await h.send()).outcome).toBe('started');
+      await h.comments.postDue(10);
+      expect(await h.comments.postDue(10)).toBe(0);
+      h.status.state.failing = null;
+      h.clock.now += 61_000;
+      expect(await h.comments.postDue(10)).toBe(1);
+      expect(h.status.all()).toHaveLength(1);
+      expect((await h.runs())[0]?.ending).toBeNull();
+    }
+    const h = await harness();
+    await h.rule();
+    h.status.state.failing = 'refused';
+    await h.send();
+    for (let n = 0; n < 12; n += 1) {
+      await h.comments.postDue(10);
+      h.clock.now += 3_600_001;
+    }
+    expect(h.status.calls).toHaveLength(8);
+  });
+
+  it('says on the console that the App may not comment, and starts the work anyway', async () => {
+    const h = await harness();
+    h.status.state.permitted = false;
+    const made = value(await h.triggers.create(owner(), RULE));
+    expect(made).toMatchObject({ comments: 'permission_missing', trigger: { commentsBlocked: true } });
+    expect((await h.send()).outcome).toBe('started');
+    await h.comments.postDue(10);
+    const listed = async () => value(await h.triggers.list(owner(), { limit: 10, offset: 0 })).triggers[0];
+    expect(await listed()).toMatchObject({ commentsBlocked: true });
+    expect(await h.comments.postDue(10)).toBe(0);
+    h.status.state.permitted = true;
+    await h.send({ issue: { number: 13 } });
+    h.clock.now += 1_000;
+    await h.comments.postDue(10);
+    // Refused while the first run works; the comment that says so shows the permission is there now.
+    expect(await listed()).toMatchObject({ commentsBlocked: false });
+  });
+
+  it('tells a refusal with fixed words, to people who may ask only, and reuses the comment', async () => {
+    const h = await harness();
+    await h.rule();
+    await h.comment({ sender: { id: 103, login: 'mallory' } });
+    await h.comment({ at: h.clock.now - 2 * 3_600_000 });
+    expect(await h.comments.postDue(10)).toBe(0);
+    value(await h.service.stopAll(owner()));
+    expect(await h.send()).toMatchObject({ outcome: 'refused', reason: 'emergency_stopped' });
+    await h.comments.postDue(10);
+    expect(h.status.all()).toMatchObject([
+      { state: 'refused', reason: 'owner_stopped', consoleUrl: 'https://gw.test/console/swarm/triggers' },
+    ]);
+    value(await h.service.liftStop(owner()));
+    h.clock.now += 1_000;
+    const id = runId(await h.comment());
+    await h.comments.postDue(10);
+    expect(h.status.all()).toMatchObject([{ id: 1, state: 'started', commentId: 1 }]);
+    expect(h.status.calls.at(-1)?.consoleUrl).toBe(`https://gw.test/console/swarm/${id}`);
+  });
+
+  it('says nothing of a day limit when the rule was paused, revoked or ran out while GitHub was asked', async () => {
+    for (const change of ["state = 'paused'", "state = 'revoked'", 'expires_at = 0']) {
+      const h = await harness();
+      await h.rule();
+      const { confirm } = h.github.connector;
+      h.github.connector.confirm = async (request) => {
+        await h.db.prepare(`UPDATE swarm_triggers SET ${change}`).run();
+        return confirm(request);
+      };
+      expect(await h.comment()).toMatchObject({ outcome: 'refused' });
+      expect(await h.rows('SELECT * FROM swarm_trigger_comments'), change).toEqual([]);
+      expect(await h.runs()).toEqual([]);
+    }
+  });
+
+  it('cannot start work again: a comment of an App or a bot is no command', () => {
+    const own = JSON.parse(payload({ event: 'issue_comment', at: 0 }).text);
+    own.comment.performed_via_github_app = { id: 4711 };
+    expect(parseGitHubDelivery('issue_comment', JSON.stringify(own))).toEqual({ ok: false, ignored: 'bot' });
+  });
+
+  it('is purged with the intent it belongs to', async () => {
+    const h = await harness();
+    await h.rule();
+    const id = runId(await h.send());
+    await finish(h, id);
+    h.clock.now += 2 * 86_400_000;
+    await purgeTriggerRecords(h.db, h.clock.now, 100);
+    expect(await h.rows('SELECT * FROM swarm_trigger_comments')).toHaveLength(1);
+    await h.db.prepare('DELETE FROM swarm_runs WHERE id = ?').bind(id).run();
+    await purgeTriggerRecords(h.db, h.clock.now, 100);
+    expect(await h.rows('SELECT * FROM swarm_trigger_comments')).toEqual([]);
   });
 });
 

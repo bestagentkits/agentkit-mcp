@@ -7,17 +7,21 @@ import {
   type AuthorizeRequest,
   type CloneTarget,
   CloneTargetSchema,
+  type CommentRequest,
   type ConfirmRequest,
   type DeliverRequest,
   type GitHubConnectionRpc,
   type GitHubDeliveryRpc,
+  type GitHubStatusRpc,
   type IdentifyRequest,
   type InspectRequest,
   type MayPublish,
+  type PermitRequest,
   type ReconcileRequest,
   type ResolveForRequest,
   type ResolveRequest,
 } from './protocol.js';
+import { GitHubStatus as Status } from './status.js';
 
 export interface GitHubEnv {
   GITHUB_APP_ID?: string;
@@ -71,6 +75,16 @@ export class GitHubConnection extends WorkerEntrypoint<GitHubEnv> implements Git
   }
   confirm(request: ConfirmRequest) {
     return new Connection(github(this.env)).confirm(request);
+  }
+}
+
+/** For the gateway only: one status comment with fixed words on an issue, and nothing else. */
+export class GitHubStatus extends WorkerEntrypoint<GitHubEnv> implements GitHubStatusRpc {
+  permitted(request: PermitRequest) {
+    return new Status(github(this.env)).permitted(request);
+  }
+  comment(request: CommentRequest) {
+    return new Status(github(this.env)).comment(request);
   }
 }
 

@@ -72,4 +72,5 @@ describe('starts at the same moment on D1', () => {
   it('never make a limit larger when two callers lower it', races.lowerings, 60_000);
   it('start one run when two GitHub triggers arrive together', triggers.twoDeliveries, 60_000);
   it('start nothing past a pause or a revoke of the rule', triggers.againstPauseAndRevoke, 60_000);
+  it('write one status comment when two passes meet', triggers.twoCommentPosts, 60_000);
 });

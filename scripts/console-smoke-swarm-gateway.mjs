@@ -260,10 +260,17 @@ const github = {
   confirm: async () => ({ ok: true, repository: 'acme/shop', login: 'smoke-person' }),
 };
 
+/** The App as it is today: it may read issues, not comment on them. */
+const githubStatus = {
+  permitted: async () => ({ ok: true, permitted: false }),
+  comment: async () => ({ ok: false, reason: 'permission_missing', error: { message: 'No' } }),
+};
+
 const config = parseConfig(process.env, { version: 'smoke' });
 const swarm = createSwarmModule({
   runtime: fake.runtime,
   github,
+  githubStatus,
   // No shipped model is approved for private work; the scripted one sends nothing anywhere.
   preset: { ...SWARM_MODEL_PRESET, approvedForPrivate: true },
 });

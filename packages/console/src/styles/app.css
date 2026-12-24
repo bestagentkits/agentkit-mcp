@@ -1495,6 +1495,56 @@ button.danger:hover:not(:disabled) {
   margin: 0;
 }
 
+.swarm-rule-form {
+  display: grid;
+  gap: var(--ak-space-4);
+  max-width: 40rem;
+}
+
+.swarm-rule-form fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.swarm-rule-form legend {
+  padding: 0;
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
+}
+
+.swarm-rule-form .field-check {
+  align-items: flex-start;
+  font-weight: inherit;
+}
+
+.swarm-rule-form .field-check input {
+  flex: none;
+  margin-top: 0.2em;
+}
+
+.swarm-rule-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  align-items: end;
+  gap: var(--ak-space-3);
+}
+
+.swarm-rule-form p {
+  margin: 0;
+}
+
+.swarm-rule-quote {
+  margin-top: var(--ak-space-4);
+}
+
+.swarm-outcomes {
+  margin: var(--ak-space-2) 0 0;
+  padding-left: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
 .swarm-timeline {
   margin: 0 0 var(--ak-space-3);
   padding: 0;

@@ -2,6 +2,7 @@ import { expect } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { createRateLimiter } from '../../src/modules/gateway/rate-limit.js';
 import type { SqlDatabase } from '../../src/store/sql.js';
+import { createStatusComments } from '../../src/swarm/triggers/comments.js';
 import type { GitHubDelivery } from '../../src/swarm/triggers/github-delivery.js';
 import { createTriggerService } from '../../src/swarm/triggers/service.js';
 import { purgeTriggerRecords } from '../../src/swarm/triggers/store.js';
@@ -18,7 +19,22 @@ export function triggerRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
     const person = owner({ subject: `person-${crypto.randomUUID()}` });
     const { url } = value(await service.connectGitHub(person));
     value(await service.completeGitHub(person, github.signIn(url, 101)));
+    /** How often the GitHub Worker was asked to write. */
+    const written: string[] = [];
+    const comments = createStatusComments({
+      db: h.db,
+      now: () => h.clock.now,
+      consoleUrl: 'https://gw.test/console/swarm',
+      connector: {
+        permitted: async () => ({ ok: true, permitted: true }),
+        comment: async (request) => {
+          written.push(request.key);
+          return { ok: true, commentId: 1 };
+        },
+      },
+    });
     const triggers = createTriggerService({
+      comments,
       db: h.db,
       audit: sqlAuditSink(h.db),
       now: () => h.clock.now,
@@ -50,7 +66,7 @@ export function triggerRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
       h.rows<{ id: string; ending: string | null }>(
         `SELECT id, ending FROM swarm_runs WHERE owner = '${person.subject}'`,
       );
-    return { ...h, triggers, person, rule: made, send, working };
+    return { ...h, triggers, comments, written, person, rule: made, send, working };
   }
 
   return {
@@ -63,6 +79,13 @@ export function triggerRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
       expect(list.triggers[0]?.lastOutcomes).toHaveLength(2);
       await purgeTriggerRecords(h.db, h.clock.now + 2 * 86_400_000, 100);
       expect(await h.rows('SELECT * FROM swarm_trigger_deliveries')).toEqual([]);
+    },
+
+    async twoCommentPosts() {
+      const h = await ready();
+      await h.send('labeled');
+      await Promise.all([h.comments.postDue(5), h.comments.postDue(5)]);
+      expect(h.written.filter((key) => key.startsWith(h.rule.id))).toHaveLength(1);
     },
 
     async againstPauseAndRevoke() {

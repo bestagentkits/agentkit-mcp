@@ -2730,6 +2730,33 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0079_swarm_trigger_comments',
+    // The one status comment of a triggered intent on its issue (ADR 0070): ids, a state and a fixed
+    // reason, no text. `comment_block` says why a rule gets none. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_trigger_comments (
+        owner TEXT NOT NULL,
+        repository_id INTEGER NOT NULL,
+        issue INTEGER NOT NULL,
+        generation INTEGER NOT NULL,
+        rule_id TEXT NOT NULL,
+        run_id TEXT,
+        refusal TEXT,
+        posted TEXT,
+        comment_id INTEGER,
+        tries INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER,
+        lease_until INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, repository_id, issue, generation)
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_trigger_comments_due ON swarm_trigger_comments (next_at)',
+    ],
+    columns: [{ table: 'swarm_triggers', column: 'comment_block', definition: 'TEXT' }],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

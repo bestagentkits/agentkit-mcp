@@ -10,4 +10,10 @@ globalThis.fetch = (input, init) => {
   return real(new Request(env.UPSTREAM + pathname + search, request));
 };
 
-export { default, GitHubConnection, GitHubDelivery, RepositoryCredentials } from '../../src/index.js';
+export {
+  default,
+  GitHubConnection,
+  GitHubDelivery,
+  GitHubStatus,
+  RepositoryCredentials,
+} from '../../src/index.js';

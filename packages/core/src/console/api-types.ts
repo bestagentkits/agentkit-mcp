@@ -164,4 +164,5 @@ export type {
   ResultView as SwarmResultView,
   RunView as SwarmRunView,
 } from '../swarm/service.js';
+export type { TriggerQuote as SwarmTriggerQuote, TriggerView as SwarmTriggerView } from '../swarm/triggers/service.js';
 export type { SkillCatalog } from './skill-catalog.js';

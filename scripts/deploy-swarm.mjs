@@ -33,7 +33,7 @@ export const WORKERS = [
     title: 'GitHub Worker',
     dir: 'apps/swarm-github',
     name: GITHUB,
-    entrypoints: ['GitHubDelivery', 'RepositoryCredentials', 'GitHubConnection'],
+    entrypoints: ['GitHubDelivery', 'RepositoryCredentials', 'GitHubConnection', 'GitHubStatus'],
     services: [],
     variables: { GITHUB_APP_ID: 'the App id of the GitHub App', GITHUB_APP_CLIENT_ID: 'the client id of that App' },
     secrets: {
@@ -73,6 +73,7 @@ export const WORKERS = [
     services: [
       { binding: 'SWARM_RUNTIME', service: RUNTIME },
       { binding: 'SWARM_GITHUB', service: GITHUB, entrypoint: 'GitHubConnection' },
+      { binding: 'SWARM_GITHUB_STATUS', service: GITHUB, entrypoint: 'GitHubStatus' },
     ],
     variables: {},
     secrets: { SWARM_RUNTIME_KEY: 'the same value as in the runtime' },

@@ -11,6 +11,7 @@ import {
   DEFAULT_MODULES,
   type GatewayConfig,
   type GitHubConnector,
+  type GitHubStatusConnector,
   gatewayModule,
   type ModuleServices,
   parseConfig,
@@ -190,6 +191,8 @@ export interface Env {
   SWARM_LIVE_OUTPUT_ENABLED?: string;
   /** Service binding to the `GitHubConnection` entrypoint of `apps/swarm-github`. */
   SWARM_GITHUB?: GitHubConnector;
+  /** Service binding to the `GitHubStatus` entrypoint; without it triggered work leaves no comment. */
+  SWARM_GITHUB_STATUS?: GitHubStatusConnector;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
   /** The console's public client at the authorization server; set, the console offers "Sign in with AgentKit" (needs `CONSOLE_ENABLED`). */
@@ -237,6 +240,7 @@ const swarmModuleFor = (env: Env, config: GatewayConfig) =>
   createSwarmModule({
     runtime: config.swarmEnabled ? swarmRuntimeOverBinding(config, env.SWARM_RUNTIME) : undefined,
     github: env.SWARM_GITHUB,
+    githubStatus: env.SWARM_GITHUB_STATUS,
   });
 
 const modulesFor = (env: Env, config: GatewayConfig) => {
@@ -259,6 +263,7 @@ function configFor(env: Env): GatewayConfig {
     ARTIFACTS: _artifacts,
     SWARM_RUNTIME: _swarmRuntime,
     SWARM_GITHUB: _swarmGitHub,
+    SWARM_GITHUB_STATUS: _swarmGitHubStatus,
     BACKGROUND_CALLS: _backgroundCalls,
     ...vars
   } = env;
@@ -348,6 +353,7 @@ function appFor(env: Env): Promise<App> {
     env.SWARM_GITHUB_TRIGGERS_ENABLED,
     env.SWARM_GITHUB_WEBHOOK_SECRET,
     Boolean(env.SWARM_GITHUB),
+    Boolean(env.SWARM_GITHUB_STATUS),
     env.SWARM_LIVE_OUTPUT_ENABLED,
     // Kept in memory only.
     env.SWARM_OPENCODE_OWNER,

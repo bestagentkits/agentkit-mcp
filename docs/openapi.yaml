@@ -31632,6 +31632,9 @@ components:
                   - assigned
                   - labeled
                   - comment
+              runId:
+                description: "The run that was started or linked"
+                type: string
               result:
                 type: string
                 enum:
@@ -31647,6 +31650,9 @@ components:
               - result
             additionalProperties: false
           description: "What the last deliveries led to, newest first; no text of an issue"
+        commentsBlocked:
+          type: boolean
+          description: "The GitHub App lacks Issues write, so no status comment is written"
       required:
         - id
         - repositoryId
@@ -31662,6 +31668,7 @@ components:
         - expiresAt
         - ownerSeenAt
         - lastOutcomes
+        - commentsBlocked
       additionalProperties: false
     SwarmTriggerQuote:
       type: object
@@ -31709,10 +31716,18 @@ components:
             - wouldStart
             - blockedBy
           additionalProperties: false
+        comments:
+          type: string
+          enum:
+            - "on"
+            - permission_missing
+            - unavailable
+          description: "Whether a status comment can be written on issues of this repository"
       required:
         - trigger
         - estimate
         - decision
+        - comments
       additionalProperties: false
     SwarmTriggerList:
       type: object

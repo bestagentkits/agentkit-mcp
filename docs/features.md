@@ -1071,6 +1071,11 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     one draft pull request for each issue; connecting GitHub is the consent for it, and disconnecting ends coding runs
     that still work. If that is not possible, the person gets the patch
     file and the reason.
+  - With `SWARM_GITHUB_TRIGGERS_ENABLED` (off by default) an issue can start the work
+    ([ADR 0070](adr/0070-github-events-start-swarm-runs.md)): the owner makes a rule per repository on the
+    console's **Work from GitHub** page (who may ask, what a run and a day may cost, when the rule ends),
+    checks what it would do, turns it on, and can pause or end it there. One comment on the issue says how
+    the work stands, where the GitHub App may write issues.
   - `privacy` is chosen before the start; the preview and an approval show retention and who sees the content.
     `standard` keeps goal, results and files 30 days and logs 14. `private` keeps results for one
     hour after the run so they can be taken out, then deletes them and the attached files; a

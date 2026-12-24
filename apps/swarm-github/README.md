@@ -22,6 +22,10 @@ The Worker has no public route. Bind its entrypoints:
 "services": [
   { "binding": "SWARM_GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubConnection" }
 ]
+// The gateway, for the status comment of triggered work
+"services": [
+  { "binding": "SWARM_GITHUB_STATUS", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubStatus" }
+]
 // The sandbox Worker, to clone private repositories
 "services": [
   {
@@ -33,10 +37,15 @@ The Worker has no public route. Bind its entrypoints:
 ```
 
 ```ts
-import { createGitHubDelivery } from '@agentkit-mcp/swarm-github/client';
+import { createGitHubDelivery } from "@agentkit-mcp/swarm-github/client";
 
 const github = createGitHubDelivery(env.GITHUB);
-const resolved = await github.resolve({ installationId, repository: 'acme/shop', issue: 12, baseBranch: null });
+const resolved = await github.resolve({
+  installationId,
+  repository: "acme/shop",
+  issue: 12,
+  baseBranch: null,
+});
 if (!resolved.ok) return resolved.error; // Give resolved.target to the run.
 ```
 
@@ -69,6 +78,13 @@ A person may use a repository when the App is installed for it and GitHub report
 for their user id right now. Until that is proven, every refusal reads the same (`repository_unavailable`),
 so nobody learns whether a private repository exists. `confirm` is asked about a stored choice and also
 says when the installation is suspended or lacks a permission.
+
+`GitHubStatus` is for the gateway only. It can write one kind of comment and nothing else:
+
+| Method      | What it does                                                                                          |
+| ----------- | ----------------------------------------------------------------------------------------------------- |
+| `permitted` | Whether the installation grants Issues write                                                          |
+| `comment`   | Creates or edits the one status comment of a key on an issue, from a closed set of states and reasons |
 
 `RepositoryCredentials.token({ installationId, repositoryId })` returns a read token for that repository or
 throws. It never answers "no token", so a clone stops instead of going on without the right to do so. The
@@ -114,7 +130,11 @@ sandbox asks with the installation id that was approved with the run.
    | Commit statuses | Read           | CI state                               |
    | Metadata        | Read           | GitHub always adds it                  |
 
+   One grant is optional and only for triggers: **Issues: Read and write** instead of Read lets
+   `GitHubStatus` comment how the work stands. Without it everything else works.
+
    Metadata also covers the question whether a person may push. Do not grant Workflows. Without it GitHub itself refuses changes to workflow files.
+
 2. Set the App id as the variable `GITHUB_APP_ID` and the client id as `GITHUB_APP_CLIENT_ID` in the
    Cloudflare dashboard of the Worker, as type Text. A deploy keeps them (`keep_vars`).
 3. Generate a private key in the App settings and store it from this folder with
