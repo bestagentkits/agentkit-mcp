@@ -31,7 +31,7 @@ export const CALL_START_WINDOW_MS = 15 * 60_000;
 const INTERRUPTED_CALL_GRACE_MS = 60 * 60_000;
 const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}', '${WORKFLOW_RUN_JOB}')`;
 
-/** Whether the job is a tool call, or a run of them, in the background (ADR 0064, ADR 0065). */
+/** Whether the job is a tool call, or a run of them, in the background (ADR 0064, ADR 0066). */
 export const isCallJob = (kind: string): boolean => hasCallResult(kind) || kind === APPROVED_CALL_JOB;
 
 /** Whether the job keeps, sealed, the answer its caller comes back for. */

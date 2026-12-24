@@ -734,7 +734,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   even when the agent disconnects or the gateway restarts: past 20 seconds it answers
   `{status: "running", callId}` and `mcp_get_call_result` gives the answer. It goes on from the last
   finished step, and never repeats a step that may have changed something. The same `idempotencyKey` finds
-  the same run again ([ADR 0065](adr/0065-workflow-runs-go-on-in-the-background.md)). `GET
+  the same run again ([ADR 0066](adr/0066-workflow-runs-go-on-in-the-background.md)). `GET
 /api/v1/workflows/{id}/skill` exports a workflow as SKILL.md text; run history keeps statuses, codes,
   digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)).
 

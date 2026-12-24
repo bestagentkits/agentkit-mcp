@@ -3,7 +3,7 @@
 Status: accepted for #155 on 2026-12-17 by the owner-directed run that implemented it. The feature
 ships **disabled** behind its own flag, `GATEWAY_WORKFLOWS_ENABLED`, which needs the `gateway`
 module. The owner may revise any decision below before an operator turns it on. Since
-[ADR 0065](0065-workflow-runs-go-on-in-the-background.md) (2026-12-24) a run goes on in the background and
+[ADR 0066](0066-workflow-runs-go-on-in-the-background.md) (2026-12-24) a run goes on in the background and
 the limits in 9 and 10 apply only to a run that stays in its request; the stored state holds up to 512 KiB.
 
 ## Context

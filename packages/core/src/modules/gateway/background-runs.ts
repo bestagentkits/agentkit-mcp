@@ -46,7 +46,7 @@ import {
 import { getRunToCarryOn, type RunToCarryOn } from './workflow-store.js';
 
 /**
- * Workflow runs that outlive the request that started them (ADR 0065). The run is a durable job in the
+ * Workflow runs that outlive the request that started them (ADR 0066). The run is a durable job in the
  * same place as a long tool call (ADR 0064). It works in attempts: each carries the run on from its last
  * checkpoint, and gives it back between two entries while there is still time to store where it stands.
  *

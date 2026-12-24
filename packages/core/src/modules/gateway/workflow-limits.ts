@@ -40,7 +40,7 @@ export interface RunTimes {
   run: { fallback: number; most: number };
 }
 
-/** In the background, where a run outlives its request (ADR 0065). */
+/** In the background, where a run outlives its request (ADR 0066). */
 export const BACKGROUND_TIMES: RunTimes = {
   step: { fallback: 5 * MINUTE_MS, most: MAX_STEP_TIMEOUT_MS },
   run: { fallback: 30 * MINUTE_MS, most: MAX_RUN_DEADLINE_MS },

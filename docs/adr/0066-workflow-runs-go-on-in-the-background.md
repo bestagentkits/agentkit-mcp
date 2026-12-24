@@ -1,4 +1,4 @@
-# ADR 0065: A workflow run goes on in the background, from step to step
+# ADR 0066: A workflow run goes on in the background, from step to step
 
 Status: accepted for [#289](https://github.com/bestagentkits/agentkit-mcp/issues/289) on 2026-12-24
 by the owner-directed run that implemented it. It gives the saved workflows of
@@ -75,6 +75,6 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
 
 ## Consequences
 
-- Migration `0075_background_runs` adds five columns to `gateway_workflow_runs`. An older build ignores
+- Migration `0076_background_runs` adds five columns to `gateway_workflow_runs`. An older build ignores
   them; a run in progress then is ended by its scheduled purge.
 - `mcp_get_call_result` is listed for an organization's client too when workflows are on.

@@ -2649,8 +2649,8 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    id: '0075_background_runs',
-    // Workflow runs that go on without their request (ADR 0065): the entry a run goes on from (its sealed
+    id: '0076_background_runs',
+    // Workflow runs that go on without their request (ADR 0066): the entry a run goes on from (its sealed
     // state is `resume_state`), its latest job, that job's last attempt to take it, whether that one still
     // holds it, and when it ends at the latest. Additive.
     statements: [],
