@@ -35,11 +35,12 @@ describe('the Swarm limits of the hosted gateway', () => {
     expect(config.swarmLimitsClientId).toBe('agentkit-mcp-approvals');
   });
 
-  it('take one issue in one request on every shipped deployment', () => {
-    for (const shipped of [wrangler, wrangler.env.staging, wrangler.env.production]) {
+  it('take several issues in one request only on staging, where only the owner can start a run', () => {
+    for (const shipped of [wrangler, wrangler.env.production]) {
       expect(shipped?.vars).toBeDefined();
       expect(shipped?.vars).not.toHaveProperty('SWARM_ISSUES_PER_RUN');
     }
+    expect(wrangler.env.staging?.vars).toMatchObject({ SWARM_ISSUES_PER_RUN: '10', SWARM_OWNER_ONLY: 'true' });
   });
 
   it('are left out of the local defaults, where the operator chooses', () => {
