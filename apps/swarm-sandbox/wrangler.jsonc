@@ -8,6 +8,9 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
   "preview_urls": false,
+  // Keeps variables set in the Cloudflare dashboard on every deploy. Never declare one of those names, or the
+  // name of a secret, under "vars" here: a declared value replaces the one that is set.
+  "keep_vars": true,
   "observability": { "enabled": true },
   "exports": { "SwarmSandbox": { "type": "durable-object", "storage": "sqlite" } },
   "durable_objects": { "bindings": [{ "name": "SANDBOXES", "class_name": "SwarmSandbox" }] },
@@ -23,6 +26,14 @@
   "env": {
     "staging": {
       "name": "agentkit-swarm-sandbox-staging",
+      // Lets a workspace clone a private repository.
+      "services": [
+        {
+          "binding": "REPOSITORY_CREDENTIALS",
+          "service": "agentkit-swarm-github-staging",
+          "entrypoint": "RepositoryCredentials"
+        }
+      ],
       "durable_objects": { "bindings": [{ "name": "SANDBOXES", "class_name": "SwarmSandbox" }] },
       "containers": [
         {

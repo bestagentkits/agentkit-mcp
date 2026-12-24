@@ -4,7 +4,9 @@
 // Guards, checked before anything runs:
 // - the selected environment must route exactly its own host, so a copy-paste mistake in
 //   wrangler.jsonc cannot publish one environment's build on the other's domain;
-// - production refuses to run while its D1 database_id is still the all-zero placeholder.
+// - production refuses to run while its D1 database_id is still the all-zero placeholder;
+// - with SWARM_ENABLED set, the service bindings of Swarm and the secret SWARM_RUNTIME_KEY must exist,
+//   because the gateway would otherwise refuse to start and stop answering altogether.
 //
 // Production steps: record the D1 Time Travel bookmark in the job log (the restore point for a
 // rollback), apply wrangler D1 migrations when a migrations directory exists (the gateway schema
@@ -15,6 +17,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseJsonc } from './lib/jsonc.mjs';
+import { swarmGuard } from './lib/swarm-guard.mjs';
 
 const TARGETS = {
   staging: {
@@ -60,30 +64,6 @@ function parseArgs(argv) {
   return { env, dryRun };
 }
 
-/** Strips JSONC comments and trailing commas outside string literals, then parses. */
-function parseJsonc(text) {
-  let out = '';
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === '"') {
-      let j = i + 1;
-      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
-      out += text.slice(i, j + 1);
-      i = j;
-    } else if (ch === '/' && text[i + 1] === '/') {
-      while (i < text.length && text[i] !== '\n') i += 1;
-      out += '\n';
-    } else if (ch === '/' && text[i + 1] === '*') {
-      i = text.indexOf('*/', i + 2);
-      if (i === -1) fail('wrangler.jsonc has an unterminated block comment');
-      i += 1;
-    } else {
-      out += ch;
-    }
-  }
-  return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
-}
-
 const { env, dryRun } = parseArgs(process.argv.slice(2));
 const target = TARGETS[env];
 
@@ -119,6 +99,12 @@ if (bucket?.bucket_name !== target.bucket) {
     `Refusing to deploy: env.${env} must bind ARTIFACTS to ${target.bucket} (found: ${bucket?.bucket_name ?? 'none'}).`,
   );
 }
+const services = (envConfig.services ?? []).map((service) => service.binding);
+const swarm = swarmGuard(envConfig);
+if (swarm.unbound.length > 0) {
+  fail(`Refusing to deploy: env.${env} turns Swarm on without the service binding ${swarm.unbound.join(' and ')}.`);
+}
+const requiredSecrets = [...target.requiredSecrets, ...swarm.secrets];
 const otherIds = [
   config,
   ...Object.entries(config.env ?? {})
@@ -172,8 +158,8 @@ console.log(`Deploying ${version} (${commit.slice(0, 12)}) to https://${target.h
 if (target.d1Steps && !hasMigrations) {
   console.log('No D1 migrations directory: the gateway schema migrates itself on first use after deploy.');
 }
-if (target.requiredSecrets.length > 0) {
-  console.log(`${dryRun ? 'plan' : 'run'}: check Worker secrets exist: ${target.requiredSecrets.join(', ')}`);
+if (requiredSecrets.length > 0) {
+  console.log(`${dryRun ? 'plan' : 'run'}: check Worker secrets exist: ${requiredSecrets.join(', ')}`);
 }
 for (const step of steps) console.log(`${dryRun ? 'plan' : 'run'}: ${step.label}: wrangler ${step.args.join(' ')}`);
 if (dryRun) {
@@ -184,7 +170,7 @@ if (dryRun) {
 for (const name of ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ACCOUNT_ID']) {
   if (!process.env[name]) fail(`${name} is not set. Export it (from your secret store) and retry.`);
 }
-if (target.requiredSecrets.length > 0) {
+if (requiredSecrets.length > 0) {
   // stdout is parsed, never echoed: the listing holds secret names and types only, but stays quiet.
   const listed = spawnSync('npx', ['wrangler', 'secret', 'list', '--env', env, '--format', 'json'], {
     cwd: workerDir,
@@ -198,7 +184,7 @@ if (target.requiredSecrets.length > 0) {
   } catch {
     fail(`Could not parse the output of wrangler secret list --env ${env}; deploy skipped.`);
   }
-  const missing = target.requiredSecrets.filter((name) => !names.includes(name));
+  const missing = requiredSecrets.filter((name) => !names.includes(name));
   if (missing.length > 0) {
     fail(
       `Refusing to deploy ${env}: missing Worker secrets ${missing.join(', ')}; put them with wrangler secret put <NAME> --env ${env} (see ${DOCS}).`,
@@ -208,5 +194,10 @@ if (target.requiredSecrets.length > 0) {
 for (const step of steps) {
   console.log(`\n== ${step.label}`);
   const result = spawnSync('npx', ['wrangler', ...step.args], { cwd: workerDir, stdio: 'inherit' });
+  if (result.status !== 0 && step.args[0] === 'deploy' && services.length > 0) {
+    console.error(
+      `The version that served before still serves. This Worker is bound to ${services.join(' and ')}: if Cloudflare says that a service does not exist, deploy the Swarm Workers first (docs/release-and-deploy.md, section "Swarm on staging").`,
+    );
+  }
   if (result.status !== 0) fail(`${step.label} failed (exit ${result.status ?? 'signal'}); later steps were skipped.`);
 }

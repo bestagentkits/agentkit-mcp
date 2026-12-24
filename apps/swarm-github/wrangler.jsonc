@@ -2,7 +2,7 @@
 // Workers reach it through service bindings to its named entrypoints. See README.md.
 //
 // Each environment also needs GITHUB_APP_ID and the secret GITHUB_APP_PRIVATE_KEY, and for the sign-in of
-// people GITHUB_APP_CLIENT_ID and the secret GITHUB_APP_CLIENT_SECRET.
+// people GITHUB_APP_CLIENT_ID and the secret GITHUB_APP_CLIENT_SECRET. None of them is written here.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "agentkit-swarm-github-dev",
@@ -10,6 +10,9 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
   "preview_urls": false,
+  // Keeps variables set in the Cloudflare dashboard on every deploy. Never declare one of those names, or the
+  // name of a secret, under "vars" here: a declared value replaces the one that is set.
+  "keep_vars": true,
   "observability": { "enabled": true },
   "env": {
     "staging": { "name": "agentkit-swarm-github-staging" },
