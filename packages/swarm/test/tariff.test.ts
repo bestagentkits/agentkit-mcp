@@ -143,6 +143,20 @@ describe('what the platform pays', () => {
     });
   });
 
+  it.each(['heldMicros', 'unknownMicros'])('is taken from settled time first while a slice counts as %s', (state) => {
+    // Two of seven minutes failed. They may lie in the open slice, but the use of the agent cannot say so.
+    const workspace = { usedMs: 7 * MINUTE, platformMs: 2 * MINUTE, actualMicros: SLICE };
+    const spend = { heldMicros: 0, unknownMicros: 0, [state]: SLICE };
+    const failureMicros = Math.ceil((2 * SLICE) / 5);
+    const usefulMicros = SLICE - failureMicros;
+    expect(simulate([{ workspace, open: SLICE }], spend)).toMatchObject({
+      usefulMicros,
+      platformPaid: { failureMicros, overLimitMicros: 0 },
+      revenueMicros: 3 * usefulMicros,
+      gross: { profitMicros: 3 * usefulMicros - 2 * SLICE },
+    });
+  });
+
   it('is also what the rest cost above the limit', () => {
     expect(simulate([{ model: 1_200 }], { capMicros: 1_000 })).toMatchObject({
       usefulMicros: 1_000,

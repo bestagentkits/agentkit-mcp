@@ -53,11 +53,15 @@ export interface Margin {
 
 export interface SimulatedRun {
   tariffVersion: string;
-  /** Settled cost by resource. Null means not measured, which is not 0. */
+  /**
+   * Settled cost by resource. Null means not measured, which is not 0. `workspace` is counted time at the
+   * rate of the price list, not a measured bill: `WORKSPACE_PRICE_VERSION` assumes full CPU all the time.
+   */
   direct: Record<DirectPart, Micros | null>;
   /**
-   * The parts of which some or all cost is missing above. While there are any, call the margins "at most",
-   * and only once nothing is held or unknown: an amount that settles later may still earn.
+   * The parts of which some or all cost is missing above. The margins are therefore estimates and no limit
+   * in either direction: missing cost would lower them, but the real cost of a workspace can be lower than
+   * its price at full CPU, and an amount that is still held may cost less or earn something later.
    */
   incomplete: DirectPart[];
   /** Units of answered model calls. Their prices differ by hour, so only their common cost is known. */
@@ -66,7 +70,11 @@ export interface SimulatedRun {
   usefulMicros: Micros;
   /** Settled cost that the platform bears. With `usefulMicros` it adds up to all settled cost. */
   platformPaid: {
-    /** Workspace time that was certainly the platform's failure. */
+    /**
+     * Workspace time that failed on the platform's side. The use of an attempt does not say in which slice
+     * it failed, so settled cost is taken first. While a slice is held or unknown, this can be too high and
+     * the price too low, and after an incomplete final meter it stays so.
+     */
     failureMicros: Micros;
     /** What the rest cost above the limit of the run. */
     overLimitMicros: Micros;
@@ -158,8 +166,9 @@ export function simulateTariff(
 }
 
 /**
- * The settled cost of failed workspace time. Of an attempt it is never more than its workspace cost: failed
- * time in a slice that is still open or unknown is no settled cost.
+ * The settled cost that failed workspace time may have caused. Of an attempt it is never more than its
+ * settled workspace cost. Failed time may lie in a slice that is still held or unknown, but nothing says so,
+ * and a price must not include time that may have failed.
  */
 function failedCost(tariff: ResourceTariff, usage: readonly AttemptUsage[]): Micros {
   const slice = BigInt(WORKSPACE_SLICE_MS);
