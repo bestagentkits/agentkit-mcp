@@ -32,12 +32,24 @@ export interface ToolHost {
   readInput(tool: string, name: string): Promise<Result<{ content: Uint8Array }> | 'stopped'>;
   /** The bytes of a file from the result of other work, under the same conditions. */
   readResult(tool: string, file: string): Promise<Result<{ content: Uint8Array }> | 'stopped'>;
-  /** Send linked work a message, once per call. The answer is the id of the message. */
-  sendMessage(callId: string, draft: Omit<MessageDraft, 'id'>): Promise<SendResult<{ id: string }> | 'stopped'>;
+  /**
+   * Send linked work a message, once per call. The answer is the id of the message. With `waits` the
+   * attempt then parks until its question is answered or can no longer be.
+   */
+  sendMessage(
+    callId: string,
+    draft: Omit<MessageDraft, 'id'>,
+    waits: boolean,
+  ): Promise<SendResult<{ id: string }> | 'stopped'>;
   /** All of one message, or the short form of every one. */
   readMessages(id?: string): Promise<Result<{ messages: PeerMessage[] }> | 'stopped'>;
   /** What linked work wrote that neither `shown` nor an earlier result holds, as text for the agent. */
   news(shown: string): string | null;
+  /**
+   * The proof that these messages were shown, to be added to the text that shows them. It holds a secret of
+   * the conversation, which `asData` removes, so text from elsewhere cannot pass for it.
+   */
+  delivered(messages: readonly PeerMessage[]): string;
   workspace(): Promise<Sandbox>;
   /** How long opening the workspace may take, its setup included. */
   openMs: number;
@@ -83,6 +95,8 @@ interface Reply {
   isError?: boolean;
   /** End the turn: the attempt has recorded why it stops. */
   end?: boolean;
+  /** The messages that `text` shows. */
+  messages?: readonly PeerMessage[];
 }
 
 const MAX_OUTPUT = 50_000;
@@ -151,13 +165,14 @@ export function installTools(
           const unknown = spec.repeatable ? '' : ` ${MAY_HAVE_RUN}`;
           return reply ?? { text: `The tool was stopped before it answered.${unknown}`, isError: true };
         };
-        const { text, isError, end } = await call();
+        const { text, isError, end, messages } = await call();
         // What failed is for the model to read before it ends the work.
         if (!isError && !end) host.completed(api.callId);
         const isStopped = end || context.abortSignal?.aborted || host.stopped();
         const stuck =
           isError && !isStopped ? await host.failed(api.callId, JSON.stringify([spec.name, args, text])) : null;
-        const shown = host.asData(clip(text));
+        const data = host.asData(clip(text));
+        const shown = messages?.length ? `${data}\n${host.delivered(messages)}` : data;
         const told = stuck ? `${shown}\n${stuck.text}` : shown;
         // An agent that ends here has no use for it, and it must not keep one at work.
         const news = isStopped || stuck?.end ? null : host.news(told);
@@ -379,7 +394,7 @@ export function installTools(
   const sendMessage = tool(
     {
       name: 'send_message',
-      description: `Tell linked tasks something they need for their own work. kind: "finding", "correction" (of the message in corrects) or "decision" (on one topic, for all; to replace your own, give its version in basedOn). to: a task id, or leave it out for all linked tasks. files: ids of result files they may read, one per line. Up to ${CONTRACT_LIMITS.messageChars} characters; the first line has to say it all in short. No thanks, no progress reports.`,
+      description: `Tell linked tasks something they need for their own work. kind: "finding", "correction" (of the message in corrects), "decision" (on one topic, for all; to replace your own, give its version in basedOn), "question" (to one task; minutes: how long it can be answered, 10 when left out, ${CONTRACT_LIMITS.questionMinutes} at most; wait: "yes" when you cannot go on without the answer) or "reply" (to the question in answers; only the first one counts). to: a task id, or leave it out for all linked tasks and in a reply. files: ids of result files they may read, one per line. Up to ${CONTRACT_LIMITS.messageChars} characters; the first line has to say it all in short. No thanks, no progress reports.`,
       parameters: obj({
         kind: str(),
         text: str(),
@@ -388,6 +403,9 @@ export function installTools(
         corrects: opt(str()),
         topic: opt(str()),
         basedOn: opt(num()),
+        answers: opt(str()),
+        minutes: opt(num()),
+        wait: opt(str()),
       }),
       repeatable: true,
     },
@@ -397,20 +415,28 @@ export function installTools(
       const files = given(args.files)
         ?.split(/[\s,]+/)
         .filter(Boolean);
-      const sent = await host.sendMessage(callId, {
-        kind: String(args.kind).trim().toLowerCase() as MessageDraft['kind'],
+      const kind = String(args.kind).trim().toLowerCase() as MessageDraft['kind'];
+      const waits = kind === 'question' && ['yes', 'true'].includes(String(args.wait).trim().toLowerCase());
+      const draft = {
+        kind,
         text: String(args.text),
-        to: given(args.to) ?? null,
+        // The run knows who asked.
+        to: kind === 'reply' ? null : (given(args.to) ?? null),
         files,
         corrects: given(args.corrects),
         topic: given(args.topic),
         basedOn: args.basedOn ? Number(args.basedOn) : undefined,
-      });
+        answers: given(args.answers),
+        minutes: args.minutes ? Number(args.minutes) : undefined,
+      };
+      const sent = await host.sendMessage(callId, draft, waits);
       if (sent === 'stopped') return STOPPED;
       if (!sent.ok) {
         const { text } = refused(sent.error);
-        return { text: sent.current ? `${text}\n${messagesText([sent.current])}` : text, isError: true };
+        if (!sent.current) return { text, isError: true };
+        return { text: `${text}\n${messagesText([sent.current])}`, isError: true, messages: [sent.current] };
       }
+      if (waits) return { text: `Sent as message ${sent.id}. Waiting for the reply`, end: true };
       return { text: `Sent as message ${sent.id}${sent.version ? `, version ${sent.version}` : ''}` };
     },
   );
@@ -425,7 +451,8 @@ export function installTools(
       const read = await host.readMessages(id ? String(id).trim() : undefined);
       if (read === 'stopped') return STOPPED;
       if (!read.ok) return refused(read.error);
-      return { text: read.messages.length > 0 ? messagesText(read.messages) : 'There are no messages' };
+      const { messages } = read;
+      return messages.length > 0 ? { text: messagesText(messages), messages } : { text: 'There are no messages' };
     },
   );
 
@@ -470,11 +497,6 @@ export function installTools(
   });
 }
 
-/** Finds a message again in the transcript. */
-export function messageMark({ id }: PeerMessage): string {
-  return `[message ${id}]`;
-}
-
 /** Messages for the agent. Nothing in the text of one can pass for the beginning of another. */
 export function messagesText(messages: readonly PeerMessage[]): string {
   const quoted = (text: string) =>
@@ -483,13 +505,16 @@ export function messagesText(messages: readonly PeerMessage[]): string {
       .split(LINE_END)
       .join('\n> ');
   const lines = messages.map((message) => {
-    const { kind, topic, version, corrects, from, fromTitle, to, files, isShort, isReplaced, text } = message;
+    const { id, kind, topic, version, corrects, from, fromTitle, to, files, isShort, isReplaced, text } = message;
+    const { answers, answerBy } = message;
     return [
-      `${messageMark(message)} ${kind}`,
+      `[message ${id}] ${kind}`,
       topic && ` on "${quoted(topic)}", version ${version}${isReplaced ? ' (replaced by a later one)' : ''}`,
       corrects && ` of message ${corrects}`,
+      answers && ` answering message ${answers}`,
       ` from ${fromTitle} (${from})${to ? ` to ${to}` : ''}: ${quoted(text)}`,
       isShort && ' [more: read_messages with this id]',
+      answerBy !== undefined && ` [can be answered until ${new Date(answerBy).toISOString().slice(11, 16)} UTC]`,
       files.length > 0 && `\nFiles, to be read with read_result: ${files.join(', ')}`,
     ]
       .filter(Boolean)

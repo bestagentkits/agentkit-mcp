@@ -1393,7 +1393,7 @@ describe('deleting a run', () => {
     await t.start({ assignments: [exampleAssignment('issue-1'), exampleAssignment('next', ['issue-1'])] });
     const ref = t.ref();
     await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
-    expect(code(t.runtime.sendMessage(ref, { id: 'm', kind: 'finding', to: null, text: 'Found it' }))).toBe('ok');
+    expect(code(t.runtime.sendMessage(ref, { id: 'm', kind: 'question', to: 'next', text: 'Tabs?' }))).toBe('ok');
     t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1 });
     t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });
     t.runtime.saveArtifact(ref, artifact, ['src/a.ts']);
@@ -1822,47 +1822,47 @@ describe('reading the result of other work', () => {
   });
 });
 
-describe('messages between linked assignments', () => {
-  /** After `base`, three that work at the same time, one that waits for `b`, and one linked to none of them. */
-  const linked = async (sql?: SyncSql) => {
-    const t = setup(({ assignment: { id } }) => (id === 'base' ? [...saves('base'), DONE] : [HANG]), sql);
-    await t.start({
-      assignments: [
-        exampleAssignment('base'),
-        exampleAssignment('a', ['base']),
-        exampleAssignment('b', ['base']),
-        exampleAssignment('c', ['base']),
-        exampleAssignment('later', ['b']),
-        exampleAssignment('alone'),
-      ],
-      limits: { ...LIMITS, maxConcurrent: 4, attemptLeaseMs: 120_000 },
-    });
-    let sent = 0;
-    const ref = (id: string) => t.executor.dispatched.filter((d) => d.assignment.id === id).at(-1) as AttemptDispatch;
-    return {
-      ...t,
-      ref,
-      send: (from: string, draft: Partial<MessageDraft> = {}) =>
-        t.runtime.sendMessage(ref(from), {
-          id: `m${++sent}`,
-          kind: 'finding',
-          to: null,
-          text: 'The parser drops tabs',
-          ...draft,
-        }),
-      unread: (id: string, seen = 0) => {
-        const beat = t.runtime.heartbeat(ref(id), seen);
-        return beat.ok ? (beat.messages ?? []) : [];
-      },
-      read: (id: string, message?: string) => {
-        const read = t.runtime.readMessages(ref(id), message);
-        return read.ok ? read.messages : [];
-      },
-    };
+/** After `base`, three that work at the same time, one that waits for `b`, and one linked to none of them. */
+const linked = async (sql?: SyncSql) => {
+  const t = setup(({ assignment: { id } }) => (id === 'base' ? [...saves('base'), DONE] : [HANG]), sql);
+  await t.start({
+    assignments: [
+      exampleAssignment('base'),
+      exampleAssignment('a', ['base']),
+      exampleAssignment('b', ['base']),
+      exampleAssignment('c', ['base']),
+      exampleAssignment('later', ['b']),
+      exampleAssignment('alone'),
+    ],
+    limits: { ...LIMITS, maxConcurrent: 4, attemptLeaseMs: 120_000 },
+  });
+  let sent = 0;
+  const ref = (id: string) => t.executor.dispatched.filter((d) => d.assignment.id === id).at(-1) as AttemptDispatch;
+  return {
+    ...t,
+    ref,
+    send: (from: string, draft: Partial<MessageDraft> = {}) =>
+      t.runtime.sendMessage(ref(from), {
+        id: `m${++sent}`,
+        kind: 'finding',
+        to: null,
+        text: 'The parser drops tabs',
+        ...draft,
+      }),
+    unread: (id: string, seen = 0) => {
+      const beat = t.runtime.heartbeat(ref(id), seen);
+      return beat.ok ? (beat.messages ?? []) : [];
+    },
+    read: (id: string, message?: string) => {
+      const read = t.runtime.readMessages(ref(id), message);
+      return read.ok ? read.messages : [];
+    },
   };
-  const ids = (messages: { id: string }[]) => messages.map(({ id }) => id);
-  const messageOf = (result: { ok: boolean; error?: { message: string } }) => result.error?.message ?? '';
+};
+const ids = (messages: { id: string }[]) => messages.map(({ id }) => id);
+const messageOf = (result: { ok: boolean; error?: { message: string } }) => result.error?.message ?? '';
 
+describe('messages between linked assignments', () => {
   it('names the sender itself, gives one line first and all of it on request', async () => {
     const t = await linked();
     const text = `The parser drops tabs\n${'x'.repeat(300)}`;
@@ -2146,6 +2146,463 @@ describe('messages between linked assignments', () => {
     ]);
     const all = JSON.stringify([sql.all('SELECT * FROM swarm_message'), await t.events()]);
     for (const part of [token, 'MIIabc']) expect(all).not.toContain(part);
+  });
+});
+
+describe('questions between linked assignments', () => {
+  /** `linked`, where one can ask another and wait. */
+  const asking = async (sql?: SyncSql) => {
+    const t = await linked(sql);
+    const ask = (from: string, to: string, minutes?: number) => {
+      const id = `${from}-asks-${to}`;
+      const sent = t.runtime.sendMessage(t.ref(from), { id, kind: 'question', to, text: 'Tabs or spaces?', minutes });
+      return { id, sent };
+    };
+    const wait = (from: string, questionId: string) => t.runtime.park(t.ref(from), { for: 'reply', questionId });
+    return {
+      ...t,
+      ask,
+      wait,
+      askAndWait: (from: string, to: string, minutes?: number) => {
+        const { id, sent } = ask(from, to, minutes);
+        expect(code(sent)).toBe('ok');
+        return wait(from, id);
+      },
+      reply: (from: string, answers: string, id = `${from}-replies`, text = 'Tabs') =>
+        t.runtime.sendMessage(t.ref(from), { id, kind: 'reply', to: null, text, answers }),
+      starts: (id: string) => t.executor.dispatched.filter((d) => d.assignment.id === id).length,
+    };
+  };
+
+  it('wakes the one that asked with the reply, which goes to it alone', async () => {
+    const t = await asking();
+    const spent = (await t.run()).spend;
+    expect(code(t.askAndWait('a', 'b'))).toBe('ok');
+    expect(view(await t.run(), 'a').state).toBe('sleeping');
+    expect(t.unread('b')).toMatchObject([{ id: 'a-asks-b', kind: 'question', answerBy: START + 10 * MINUTE }]);
+    // The question itself starts nothing for the one asked.
+    await t.settle();
+    expect([t.starts('a'), t.starts('b')]).toEqual([1, 1]);
+    expect(code(t.reply('b', 'a-asks-b'))).toBe('ok');
+    await t.settle();
+    expect(t.ref('a')).toMatchObject({ wake: 'reply' });
+    expect(view(await t.run(), 'a').state).toBe('running');
+    expect(t.unread('a')).toMatchObject([
+      { id: 'b-replies', kind: 'reply', to: 'a', text: 'Tabs', answers: 'a-asks-b' },
+    ]);
+    expect(t.unread('c')).toEqual([]);
+    expect((await t.run()).spend).toEqual(spent);
+    const told = (await t.events()).filter(({ type }) => type === 'activity').map(({ text }) => text);
+    expect(told).toEqual(['Sent a question to "Assignment b"', 'Sent a reply to "Assignment a"']);
+  });
+
+  it('goes on at once when the reply came before the wait, and without a wait gets it like any message', async () => {
+    const t = await asking();
+    t.ask('a', 'b');
+    t.reply('b', 'a-asks-b');
+    await t.settle();
+    expect(t.starts('a')).toBe(1);
+    expect(ids(t.unread('a'))).toEqual(['b-replies']);
+    expect(code(t.wait('a', 'a-asks-b'))).toBe('ok');
+    await t.settle();
+    expect(t.ref('a')).toMatchObject({ wake: 'reply' });
+  });
+
+  it('goes on without a reply at the deadline, and keeps a late one as information only', async () => {
+    const t = await asking();
+    t.askAndWait('a', 'b', 1);
+    await t.pass(MINUTE - 1);
+    expect(t.starts('a')).toBe(1);
+    await t.pass(1);
+    expect(t.ref('a')).toMatchObject({ wake: 'unanswered' });
+    t.reply('b', 'a-asks-b');
+    await t.settle();
+    expect(t.starts('a')).toBe(2);
+    expect(t.unread('a')).toMatchObject([{ kind: 'finding', text: 'Tabs', answers: 'a-asks-b' }]);
+  });
+
+  it('wakes as unanswered when a reply came too late but before there was a place', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'base' ? [DONE] : [HANG]));
+    const assignments = [exampleAssignment('base'), exampleAssignment('a', ['base']), exampleAssignment('b', ['base'])];
+    await t.start({ assignments, limits: { ...LIMITS, maxConcurrent: 1, attemptLeaseMs: 3_600_000 } });
+    const latest = () => t.executor.dispatched.at(-1) as AttemptDispatch;
+    t.runtime.sendMessage(latest(), { id: 'q', kind: 'question', to: 'b', text: 'Tabs?', minutes: 1 });
+    expect(code(t.runtime.park(latest(), { for: 'reply', questionId: 'q' }))).toBe('ok');
+    await t.settle();
+    const b = latest();
+    await t.pass(MINUTE);
+    expect(code(t.runtime.sendMessage(b, { id: 'r', kind: 'reply', to: null, text: 'Tabs', answers: 'q' }))).toBe('ok');
+    t.runtime.finish(b, { status: 'succeeded', summary: 'Done' });
+    await t.settle();
+    expect(latest()).toMatchObject({ assignment: { id: 'a' }, wake: 'unanswered' });
+    expect(t.runtime.heartbeat(latest(), 0)).toMatchObject({ messages: [{ id: 'r', kind: 'finding' }] });
+  });
+
+  it('starts nothing again with a reply to work that has ended', async () => {
+    const t = await asking();
+    t.ask('a', 'b');
+    t.runtime.finish(t.ref('a'), { status: 'succeeded', summary: 'Done' });
+    await t.settle();
+    const late = t.reply('b', 'a-asks-b');
+    expect(code(late)).toBe('state_conflict');
+    expect(messageOf(late)).toContain('Say it in your summary');
+    await t.settle();
+    expect(t.starts('a')).toBe(1);
+    expect(view(await t.run(), 'a').state).toBe('succeeded');
+  });
+
+  it('counts the first reply, repeats its answer for a replay and shows it to a second one', async () => {
+    const t = await asking();
+    t.askAndWait('a', 'b');
+    const first = t.reply('b', 'a-asks-b');
+    expect(t.reply('b', 'a-asks-b')).toEqual(first);
+    expect(code(t.reply('b', 'a-asks-b', 'b-replies', 'Spaces'))).toBe('idempotency_conflict');
+    const second = t.reply('b', 'a-asks-b', 'again', 'Spaces');
+    expect(second).toMatchObject({ error: { code: 'state_conflict' }, current: { id: 'b-replies', text: 'Tabs' } });
+    await t.settle();
+    expect(ids(t.unread('a'))).toEqual(['b-replies']);
+    expect(t.starts('a')).toBe(2);
+  });
+
+  it('takes a reply from the one asked only, and tells others nothing about the question', async () => {
+    const t = await asking();
+    t.ask('a', 'b');
+    const unknown = t.reply('c', 'no-such-question');
+    expect(code(unknown)).toBe('not_found');
+    expect(t.reply('c', 'a-asks-b')).toEqual(unknown);
+    expect(t.reply('a', 'a-asks-b')).toEqual(unknown);
+    // Only the one that asked can wait for it.
+    expect(code(t.wait('c', 'a-asks-b'))).toBe('not_found');
+    expect(t.wait('c', 'a-asks-b')).toEqual(t.wait('c', 'no-such-question'));
+    expect(view(await t.run(), 'c').state).toBe('running');
+  });
+
+  it.each<[string, Partial<MessageDraft>]>([
+    ['a question to all', { kind: 'question', to: null }],
+    ['a question without an end', { kind: 'question', to: 'b', minutes: CONTRACT_LIMITS.questionMinutes + 1 }],
+    ['a time limit of a finding', { kind: 'finding', minutes: 5 }],
+    ['a reply to no question', { kind: 'reply' }],
+    ['a reply to someone else', { kind: 'reply', answers: 'q', to: 'b' }],
+    ['a finding that answers', { kind: 'finding', answers: 'q' }],
+  ])('refuses %s', async (_name, draft) => {
+    const t = await asking();
+    expect(code(t.send('a', draft))).toBe('invalid_request');
+  });
+
+  it('refuses a wait that would form a circle, for work that needs the asker, or in too long a row', async () => {
+    const t = await asking();
+    const refused = (result: ReturnType<typeof t.wait>, reason: string) => {
+      expect(code(result)).toBe('state_conflict');
+      expect(messageOf(result)).toContain(reason);
+      expect(messageOf(result)).toContain('Go on without the answer');
+    };
+    // `later` needs b, so b must not wait for it, and a must not wait in between.
+    refused(t.askAndWait('b', 'later'), 'waits for this work');
+    expect(code(t.askAndWait('a', 'later'))).toBe('ok');
+    refused(t.askAndWait('b', 'a'), 'waits for this work');
+    // a waits for `later`; one more may wait for a, and no other one for that.
+    expect(code(t.askAndWait('c', 'a'))).toBe('ok');
+    refused(t.askAndWait('b', 'c'), 'waits for this work');
+    expect(view(await t.run(), 'b').state).toBe('running');
+    // Without a wait it may ask any of them.
+    expect(code(t.send('b', { kind: 'question', to: 'a' }))).toBe('ok');
+
+    const chain = await asking();
+    expect(code(chain.askAndWait('a', 'b'))).toBe('ok');
+    refused(chain.askAndWait('b', 'a'), 'waits for this work');
+    expect(code(chain.askAndWait('b', 'c'))).toBe('ok');
+    // Settled questions hold nobody up any more.
+    chain.reply('c', 'b-asks-c');
+    chain.reply('b', 'a-asks-b');
+    expect(code(chain.askAndWait('c', 'a'))).toBe('ok');
+  });
+
+  it('lets at most two wait in a row, wherever the new wait joins', async () => {
+    const four = ['a', 'b', 'c', 'd'];
+    for (const [order, last] of [
+      [['a-b', 'b-c'], 'c-d'],
+      [['c-d', 'b-c'], 'a-b'],
+      [['a-b', 'c-d'], 'b-c'],
+    ] as [string[], string][]) {
+      const t = setup(({ assignment: { id } }) => (id === 'base' ? [DONE] : [HANG]));
+      await t.start({
+        assignments: [exampleAssignment('base'), ...four.map((id) => exampleAssignment(id, ['base']))],
+        limits: { ...LIMITS, maxConcurrent: 4 },
+      });
+      const wait = (pair: string) => {
+        const [from, to = null] = pair.split('-');
+        const ref = t.executor.dispatched.find((d) => d.assignment.id === from) as AttemptDispatch;
+        expect(code(t.runtime.sendMessage(ref, { id: pair, kind: 'question', to, text: 'Which?' }))).toBe('ok');
+        return t.runtime.park(ref, { for: 'reply', questionId: pair });
+      };
+      for (const pair of order) expect(code(wait(pair))).toBe('ok');
+      const refusal = wait(last);
+      expect(code(refusal)).toBe('state_conflict');
+      expect(messageOf(refusal)).toContain('Too many tasks');
+    }
+  });
+
+  it.each<[string, (t: Awaited<ReturnType<typeof asking>>) => unknown]>([
+    ['finishes', (t) => t.runtime.finish(t.ref('b'), { status: 'succeeded', summary: 'Done' })],
+    [
+      'fails',
+      (t) =>
+        t.runtime.finish(t.ref('b'), {
+          status: 'failed',
+          error: { code: 'internal', message: 'Down', retryable: false },
+        }),
+    ],
+    ['only publishes', (t) => t.runtime.markDelivering(t.ref('b'))],
+    ['is stopped', (t) => t.command({ kind: 'stop_assignment', assignmentId: 'b' })],
+  ])('goes on without a reply once the one asked %s', async (_name, end) => {
+    const t = await asking();
+    t.askAndWait('a', 'b');
+    await end(t);
+    await t.settle();
+    expect(t.ref('a')).toMatchObject({ wake: 'unanswered' });
+    expect(t.starts('a')).toBe(2);
+  });
+
+  it('goes on without a reply when the one asked is blocked before it starts', async () => {
+    const t = await asking();
+    t.askAndWait('a', 'later');
+    await t.command({ kind: 'stop_assignment', assignmentId: 'b' });
+    expect(view(await t.run(), 'later').state).toBe('blocked');
+    expect(t.ref('a')).toMatchObject({ wake: 'unanswered' });
+  });
+
+  it('gives its place to other work, also to the one it asks, and waits again for a place', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'base' ? [DONE] : [HANG]));
+    const assignments = [exampleAssignment('base'), exampleAssignment('a', ['base']), exampleAssignment('b', ['base'])];
+    await t.start({ assignments, limits: { ...LIMITS, maxConcurrent: 1, attemptLeaseMs: 3_600_000 } });
+    const working = async () => (await t.run()).assignments.filter(({ state }) => state === 'running').map((a) => a.id);
+    expect(await working()).toEqual(['a']);
+    const a = t.executor.dispatched.at(-1) as AttemptDispatch;
+    t.runtime.sendMessage(a, { id: 'q', kind: 'question', to: 'b', text: 'Tabs?' });
+    t.runtime.park(a, { for: 'reply', questionId: 'q' });
+    await t.settle();
+    expect(await working()).toEqual(['b']);
+    const b = t.executor.dispatched.at(-1) as AttemptDispatch;
+    expect(t.runtime.heartbeat(b, 0)).toMatchObject({ messages: [{ id: 'q' }] });
+    t.runtime.sendMessage(b, { id: 'r', kind: 'reply', to: null, text: 'Tabs', answers: 'q' });
+    await t.settle();
+    expect(await working()).toEqual(['b']);
+    t.runtime.finish(b, { status: 'succeeded', summary: 'Done' });
+    await t.settle();
+    expect(await working()).toEqual(['a']);
+    expect(t.executor.dispatched.at(-1)).toMatchObject({ wake: 'reply' });
+  });
+
+  it('keeps the wait over a pause, and ends it with a stop, a cancel or a revoked access', async () => {
+    const t = await asking();
+    t.askAndWait('a', 'b', 5);
+    await t.command({ kind: 'pause' });
+    await t.pass(6 * MINUTE);
+    expect(t.starts('a')).toBe(1);
+    await t.command({ kind: 'resume' });
+    await t.pass(1);
+    expect(t.ref('a')).toMatchObject({ wake: 'unanswered' });
+
+    for (const [command, state] of [
+      [{ kind: 'stop_assignment', assignmentId: 'a' }, 'cancelled'],
+      [{ kind: 'cancel' }, 'cancelled'],
+      [{ kind: 'revoke' }, 'cancelled'],
+    ] as [NewCommand, string][]) {
+      const other = await asking();
+      other.askAndWait('a', 'b');
+      await other.command(command);
+      other.reply('b', 'a-asks-b');
+      await other.pass(11 * MINUTE);
+      expect(view(await other.run(), 'a').state).toBe(state);
+      expect(other.starts('a')).toBe(1);
+    }
+  });
+
+  it('survives a restart of the run', async () => {
+    const sql = openNodeSyncSql();
+    const t = await asking(sql);
+    t.askAndWait('a', 'b');
+    t.reply('b', 'a-asks-b');
+    // Another process finds the reply that nobody acted on yet.
+    const woken: AttemptDispatch[] = [];
+    const again = createFakeRuntime({ sql, script: () => [HANG], now: () => t.clock.now });
+    vi.spyOn(again.executor, 'dispatch').mockImplementation(async (dispatch) => void woken.push(dispatch));
+    await again.settle();
+    expect(woken).toMatchObject([{ assignment: { id: 'a' }, wake: 'reply' }]);
+  });
+
+  it('never waits into the time of the review', async () => {
+    const t = setup([HANG]);
+    const assignments = ['base', 'a', 'b', 'review'].map((id) =>
+      exampleAssignment(id, id === 'a' || id === 'b' ? ['base'] : []),
+    );
+    await t.start(reviewed({ assignments }));
+    t.runtime.finish(t.ref(), { status: 'succeeded', summary: 'Done' });
+    await t.settle();
+    const a = t.executor.dispatched.find((d) => d.assignment.id === 'a') as AttemptDispatch;
+    await workUntil(t, REVIEW_STARTS - 5 * MINUTE);
+    const ask = (id: string) => t.runtime.sendMessage(a, { id, kind: 'question', to: 'b', text: 'Tabs?', minutes: 30 });
+    expect(code(ask('q'))).toBe('ok');
+    expect(t.runtime.readMessages(a, 'q')).toMatchObject({ messages: [{ answerBy: REVIEW_STARTS - MINUTE }] });
+    expect(code(t.runtime.park(a, { for: 'reply', questionId: 'q' }))).toBe('ok');
+    await workUntil(t, REVIEW_STARTS - MINUTE);
+    expect(t.executor.dispatched.at(-1)).toMatchObject({ assignment: { id: 'a' }, wake: 'unanswered' });
+    const tooLate = ask('q2');
+    expect(code(tooLate)).toBe('state_conflict');
+    expect(messageOf(tooLate)).toContain('No time is left');
+  });
+
+  it('limits the questions of one task', async () => {
+    const t = await asking();
+    for (let count = 0; count < CONTRACT_LIMITS.questionsPerSender; count += 1) {
+      expect(code(t.send('a', { kind: 'question', to: count % 2 ? 'b' : 'c' }))).toBe('ok');
+    }
+    expect(code(t.send('a', { kind: 'question', to: 'b' }))).toBe('limit_reached');
+    expect(code(t.send('a'))).toBe('ok');
+  });
+
+  it('takes a reply in time past the limits of both sides, and no other message', async () => {
+    const t = await asking();
+    const { messagesPerSender, messagesPerRecipient } = CONTRACT_LIMITS;
+    // a gets all it can, from b, which thereby sends all it can.
+    for (let n = 0; n < messagesPerRecipient; n += 1) expect(code(t.send('b', { to: 'a' }))).toBe('ok');
+    expect(messageOf(t.send('b', { to: 'c' }))).toContain(`sent its ${messagesPerSender} messages`);
+    t.ask('a', 'c', 1);
+    expect(code(t.askAndWait('a', 'b'))).toBe('ok');
+    expect(code(t.reply('b', 'a-asks-b'))).toBe('ok');
+    await t.settle();
+    expect(t.ref('a')).toMatchObject({ wake: 'reply' });
+    expect(t.unread('a').at(-1)).toMatchObject({ id: 'b-replies', kind: 'reply' });
+    expect(code(t.reply('b', 'a-asks-b', 'again'))).toBe('state_conflict');
+    expect(messageOf(t.send('c', { to: 'a' }))).toContain('Task a already has');
+    // Nobody waits for a late reply, so it counts like any other message.
+    await t.pass(MINUTE);
+    expect(messageOf(t.reply('c', 'a-asks-c'))).toContain('Task a already has');
+  });
+});
+
+describe('three steps that build on each other', () => {
+  it('carries a contract, its changes and a correction to those who start later', async () => {
+    const t = setup(({ assignment: { id } }) => (id === 'contract' ? [...saves(id), HANG] : [HANG]));
+    await t.start({
+      assignments: [
+        exampleAssignment('contract'),
+        exampleAssignment('frontend', ['contract']),
+        exampleAssignment('qa', ['frontend']),
+      ],
+    });
+    const ref = () => t.executor.dispatched.at(-1) as AttemptDispatch;
+    const send = (id: string, draft: Partial<MessageDraft>) =>
+      t.runtime.sendMessage(ref(), { id, kind: 'finding', to: null, text: 'Text', ...draft });
+    const news = () => {
+      const beat = t.runtime.heartbeat(ref(), 0);
+      return beat.ok ? (beat.messages ?? []) : [];
+    };
+    const finish = async (summary: string) => {
+      expect(code(t.runtime.finish(ref(), { status: 'succeeded', summary }))).toBe('ok');
+      await t.settle();
+    };
+    const decide = (id: string, text: string, basedOn?: number) =>
+      send(id, { kind: 'decision', topic: 'API', text, basedOn, files: ['patch-contract'] });
+
+    expect(decide('v1', 'GET /items')).toEqual({ ok: true, version: 1 });
+    expect(decide('v2', 'GET /v2/items', 1)).toEqual({ ok: true, version: 2 });
+    // A change of an old version does not win, and a repeat changes nothing.
+    expect(decide('v2b', 'POST /items', 1)).toMatchObject({
+      error: { code: 'state_conflict' },
+      current: { version: 2, text: 'GET /v2/items' },
+    });
+    expect(decide('v1', 'GET /items')).toEqual({ ok: true, version: 1 });
+    await finish('The contract');
+
+    expect(ref().assignment.id).toBe('frontend');
+    // Only what stands is news; the replaced version is there on request.
+    expect(news()).toMatchObject([{ id: 'v2', isReplaced: false, files: ['patch-contract'] }]);
+    expect(t.runtime.readMessages(ref(), 'v1')).toMatchObject({ messages: [{ isReplaced: true }] });
+    expect(code(t.runtime.authorizeResult(ref(), 'patch-contract'))).toBe('ok');
+    expect(code(decide('mine', 'Another path', 2))).toBe('capability_denied');
+    expect(code(send('ask', { kind: 'question', to: 'contract' }))).toBe('state_conflict');
+    expect(code(send('fix', { kind: 'correction', corrects: 'v2', text: 'The list is under "data"' }))).toBe('ok');
+    await finish('The frontend');
+
+    expect(ref().assignment.id).toBe('qa');
+    expect(ids(news())).toEqual(['v2', 'fix']);
+    expect(news().at(-1)).toMatchObject({ from: 'frontend', kind: 'correction', corrects: 'v2' });
+    expect(code(t.runtime.authorizeResult(ref(), 'patch-contract'))).toBe('ok');
+    const qa = ref();
+    await t.command({ kind: 'revoke' });
+    expect(code(t.runtime.authorizeResult(qa, 'patch-contract'))).not.toBe('ok');
+  });
+});
+
+describe('the order of work that has not started', () => {
+  const start = async () => {
+    const t = setup([HANG]);
+    await t.start({
+      assignments: [
+        exampleAssignment('first'),
+        exampleAssignment('a'),
+        exampleAssignment('b'),
+        exampleAssignment('c', ['b']),
+        exampleAssignment('d'),
+      ],
+    });
+    const move = (assignmentId: string, before: string | null, access?: RunAccess) =>
+      t.command({ kind: 'move_assignment', assignmentId, before }, access);
+    const order = async () => (await t.run()).assignments.map(({ id }) => id);
+    return { ...t, move, order };
+  };
+
+  it('starts what was moved forward next, and shows the new order', async () => {
+    const t = await start();
+    expect(code(await t.move('d', 'a', CLIENT))).toBe('ok');
+    expect(await t.order()).toEqual(['first', 'd', 'a', 'b', 'c']);
+    expect(code(await t.move('a', null))).toBe('ok');
+    expect(await t.order()).toEqual(['first', 'd', 'b', 'c', 'a']);
+    for (const id of ['first', 'd', 'b', 'c', 'a']) {
+      expect(t.executor.dispatched.at(-1)?.assignment.id).toBe(id);
+      t.runtime.finish(t.executor.dispatched.at(-1) as AttemptDispatch, { status: 'succeeded', summary: 'Done' });
+      await t.settle();
+    }
+    expect((await t.events()).filter(({ type }) => type === 'activity').map(({ text }) => text)).toEqual([
+      'Moved before "Assignment a"',
+      'Moved to the end of the order',
+    ]);
+  });
+
+  it('answers a repeated command without moving anything again', async () => {
+    const t = await start();
+    const command = { commandId: 'same', kind: 'move_assignment', assignmentId: 'd', before: 'a' } as const;
+    const first = await t.runtime.command(OWNER, RUN_ID, command);
+    await t.move('d', null);
+    expect(code(first)).toBe('ok');
+    expect(code(await t.runtime.command(OWNER, RUN_ID, command))).toBe('ok');
+    expect(await t.order()).toEqual(['first', 'a', 'b', 'c', 'd']);
+  });
+
+  it('keeps started work, the review and every dependency in place', async () => {
+    const t = await start();
+    const before = await t.order();
+    for (const [id, other] of [
+      ['first', null],
+      ['a', 'first'],
+      ['c', 'a'],
+      ['b', 'd'],
+      ['b', null],
+    ] as [string, string | null][]) {
+      expect(code(await t.move(id, other))).toBe('state_conflict');
+    }
+    expect(messageOf(await t.move('c', 'a'))).toContain('"Assignment c" needs the result of "Assignment b"');
+    expect(code(await t.move('a', 'nobody'))).toBe('not_found');
+    expect(await t.order()).toEqual(before);
+
+    const review = setup([HANG]);
+    await review.start(reviewed({ limits: { ...LIMITS, maxConcurrent: 1 } }));
+    const move = (assignmentId: string, other: string | null) =>
+      review.command({ kind: 'move_assignment', assignmentId, before: other });
+    expect(code(await move('review', 'b'))).toBe('state_conflict');
+    expect(code(await move('b', null))).toBe('ok');
+    expect((await review.run()).assignments.map(({ id }) => id)).toEqual(['a', 'b', 'review']);
   });
 });
 
