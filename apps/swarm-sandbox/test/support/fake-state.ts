@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import type { EgressPolicy } from '../../src/egress.js';
-import { REAP, RUN } from '../../src/scripts.js';
+import { CONTROL, PREVIEW, PREVIEW_EXIT } from '../../src/preview-scripts.js';
+import { REAP, REAP_SPARING, RUN, RUN_SPARING } from '../../src/scripts.js';
 
 /** Durable storage that survives a restart of the object. */
 export class FakeStorage {
@@ -51,6 +52,23 @@ export type Call =
 
 export const never = () => new Promise<never>(() => {});
 
+/**
+ * What the preview programs would find in the container. They signal every process of their user, so the fake
+ * never runs them; the Docker tests do.
+ */
+export interface FakeServer {
+  /** Whether the port answers HTTP. */
+  answers: boolean;
+  alive: boolean;
+  listeners: 'open' | 'loopback' | 'none';
+  log: string;
+  freeze: number;
+  resume: number;
+  kill: number;
+  /** How many processes had left the server's session at its start. */
+  strangers: number;
+}
+
 /** A container whose workspace is a directory of this machine. Git finds `github.com` in `upstream`. */
 export class FakeContainer {
   running = false;
@@ -70,6 +88,24 @@ export class FakeContainer {
   readonly calls: Call[] = [];
   /** How many objects ended themselves. */
   aborts = 0;
+  readonly server: FakeServer = {
+    answers: true,
+    alive: true,
+    listeners: 'open',
+    log: 'listening\n',
+    freeze: 0,
+    resume: 0,
+    kill: 0,
+    strangers: 0,
+  };
+  /** The preview programs that were asked for, in order. */
+  readonly programs: string[] = [];
+  /** For each command: the session its cleanup spared, or null. */
+  readonly spared: (string | null)[] = [];
+  /** Each request that reached a port. */
+  readonly visits: { port: number; url: string }[] = [];
+  /** The server processes that were started. */
+  readonly servers: { argv: string[]; user: string; environment: Record<string, string> }[] = [];
   private child: ChildProcess | undefined;
   private childEnd: Promise<unknown> = Promise.resolve();
   private readonly survivors: ChildProcess[] = [];
@@ -131,16 +167,26 @@ export class FakeContainer {
   /** The wrapper would end the processes of whoever runs the tests, so only its command runs. */
   async exec(
     argv: string[],
-    options: { cwd: string; env: Record<string, string>; stdin?: ReadableStream<Uint8Array>; stderr: string },
+    options: {
+      cwd: string;
+      user: string;
+      env: Record<string, string>;
+      stdin?: ReadableStream<Uint8Array>;
+      stderr: string;
+    },
   ) {
-    await this.called(argv[2] === REAP ? 'reap' : 'exec');
+    const reap = argv[2] === REAP || argv[2] === REAP_SPARING;
+    await this.called(reap ? 'reap' : 'exec');
     if (!this.running) throw new Error('not running');
-    if (argv[2] === REAP) {
+    if (reap) {
       this.child?.kill('SIGKILL');
       return { stdout: null, exitCode: Promise.resolve(0) };
     }
-    const wrapped = argv[2] === RUN;
-    const [command = '', ...args] = (wrapped ? argv.slice(5) : argv).map((part) => this.onHost(part));
+    if (argv.includes(PREVIEW) || argv.includes(CONTROL)) return this.program(argv, options);
+    const sparing = argv[2] === RUN_SPARING;
+    const wrapped = argv[2] === RUN || sparing;
+    if (wrapped) this.spared.push(sparing ? `${argv[4]} ${argv[5]}` : null);
+    const [command = '', ...args] = (wrapped ? argv.slice(sparing ? 7 : 5) : argv).map((part) => this.onHost(part));
     const child = spawn(command, args, {
       cwd: options.cwd === '/' ? '/' : this.onHost(options.cwd),
       env: {
@@ -162,6 +208,51 @@ export class FakeContainer {
     });
     if (wrapped) this.childEnd = exitCode.catch(() => {});
     return { stdout: Readable.toWeb(child.stdout as Readable) as unknown as ReadableStream<Uint8Array>, exitCode };
+  }
+
+  getTcpPort(port: number) {
+    return {
+      fetch: async (input: string) => {
+        this.visits.push({ port, url: String(input) });
+        if (!this.running || !this.server.answers) throw new Error('connection refused');
+        return new Response('hello');
+      },
+    };
+  }
+
+  private program(argv: string[], options: { user: string; env: Record<string, string> }) {
+    const [mode = '', ...args] = argv.slice(argv.indexOf('--') + 1);
+    this.programs.push(mode);
+    const { server } = this;
+    const answer = (code: number, text = '') => ({
+      stdout: new Blob([text]).stream() as ReadableStream<Uint8Array>,
+      exitCode: Promise.resolve(code),
+    });
+    if (mode === 'launch') {
+      server.alive = true;
+      this.servers.push({ argv: args.slice(1), user: options.user, environment: options.env });
+      return answer(0, `${100 + this.servers.length} 5000`);
+    }
+    // The arguments after the mode are the session, its start time, the user and whatever the mode takes.
+    if (mode === 'alive') {
+      if (!server.alive) return answer(PREVIEW_EXIT.gone);
+      return answer(args[3] && server.listeners === 'none' ? PREVIEW_EXIT.deaf : 0);
+    }
+    if (mode === 'spare') return answer(server.alive ? 0 : PREVIEW_EXIT.gone, String(server.strangers));
+    if (mode === 'check') return answer(server.resume);
+    if (mode === 'end') {
+      if (server.kill === 0) server.alive = false;
+      return answer(server.kill);
+    }
+    if (mode === 'freeze') return answer(server.alive ? server.freeze : PREVIEW_EXIT.gone);
+    if (mode === 'resume') return answer(server.resume);
+    if (mode === 'kill') {
+      if (server.kill === 0) server.alive = false;
+      return answer(server.kill);
+    }
+    if (mode === 'listeners') return answer(0, server.listeners);
+    if (mode === 'tail') return answer(0, server.log);
+    throw new Error(`unknown program ${mode}`);
   }
 
   async setInactivityTimeout(milliseconds: number): Promise<void> {

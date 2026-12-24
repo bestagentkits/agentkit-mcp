@@ -2,9 +2,13 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import * as real from '../../src/index.js';
 import { deleteSnapshot } from '../../src/native-snapshots.js';
+import { PREVIEW_LIMITS } from '../../src/preview.js';
 import type { SandboxEnv } from '../../src/sandbox.js';
 
 export { SandboxService } from '../../src/index.js';
+
+/** Workspaces of tests that only wait for a preview limit to pass. The unit tests cover the real limits. */
+const IMPATIENT = ['broken', 'stopper', 'leaver'];
 
 type TestEnv = SandboxEnv & { UPSTREAM: string; TEST_TOKEN: string };
 
@@ -18,6 +22,15 @@ export class OutboundGateway extends real.OutboundGateway {
 
 export class SwarmSandbox extends real.SwarmSandbox {
   protected override readonly idleMs = this.ctx.id.name === 'idle' ? 3_000 : 600_000;
+  protected override readonly previewLimits = IMPATIENT.includes(this.ctx.id.name ?? '')
+    ? { startMs: 8_000, deafMs: 8_000 }
+    : PREVIEW_LIMITS;
+
+  /** A command of this name ends this object, as the platform may at any time; its container stays. */
+  override exec(request: Parameters<real.SwarmSandbox['exec']>[0]) {
+    if (request.argv[0] === 'end-the-object') this.ctx.abort('the test ends this object');
+    return super.exec(request);
+  }
 
   /** Local images have only a tag. */
   protected override imageDigest(): string {

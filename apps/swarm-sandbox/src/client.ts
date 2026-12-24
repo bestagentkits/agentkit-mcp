@@ -1,17 +1,24 @@
 import type { ArtifactRef, LiveOutput, OutputCursor, Result, SandboxProvider } from '@agentkit-mcp/swarm';
 import {
+  type PreviewRequest,
+  type PreviewState,
   SandboxError,
   type SandboxServiceRpc,
   type WorkspaceMeter,
   type WorkspaceOutputRpc,
+  type WorkspacePreviewRpc,
   type WorkspaceTimeRpc,
 } from './protocol.js';
 
 export {
+  type PreviewCloseReason,
+  type PreviewRequest,
+  type PreviewState,
   SandboxError,
   type SandboxServiceRpc,
   type WorkspaceMeter,
   type WorkspaceOutputRpc,
+  type WorkspacePreviewRpc,
   type WorkspaceTimeRpc,
 } from './protocol.js';
 
@@ -29,14 +36,31 @@ export interface MeteredSandboxProvider extends SandboxProvider {
 }
 
 /**
+ * The one preview server a workspace can have. It does not reach the outside; who visits it is decided
+ * elsewhere.
+ */
+export interface PreviewSandboxProvider {
+  /** Answers with `ready`, or with `closed` and the reason why the server did not start. */
+  startPreview(key: string, request: PreviewRequest): Promise<PreviewState>;
+  stopPreview(key: string, reason?: 'stopped' | 'publishing'): Promise<PreviewState>;
+  previewStatus(key: string): Promise<PreviewState>;
+}
+
+/**
  * The sandbox Worker as a {@link SandboxProvider}. `service` is a service binding to its
  * `SandboxService` entrypoint; `loadPatch` reads the artifact store, which only the caller can reach.
  */
 export function createSandboxProvider(options: {
-  service: SandboxServiceRpc & Partial<WorkspaceTimeRpc & WorkspaceOutputRpc>;
+  service: SandboxServiceRpc & Partial<WorkspaceTimeRpc & WorkspaceOutputRpc & WorkspacePreviewRpc>;
   loadPatch: (patch: ArtifactRef) => Promise<Uint8Array | null>;
-}): MeteredSandboxProvider {
+}): MeteredSandboxProvider & PreviewSandboxProvider {
   const { service, loadPatch } = options;
+  // A binding to an earlier release offers every name, and the call then fails.
+  const preview = async (call: Promise<Result<{ preview: PreviewState }>> | undefined) => {
+    const answer = await call?.catch(() => undefined);
+    if (!answer) throw new SandboxError('sandbox_unavailable', 'This sandbox could not run a preview');
+    return unwrap(answer).preview;
+  };
   return {
     async open({ key, target, installationId, capabilities }, checkpoint, { attachOnly = false } = {}) {
       const patch = checkpoint?.patch && !attachOnly ? await loadPatch(checkpoint.patch) : null;
@@ -93,6 +117,9 @@ export function createSandboxProvider(options: {
       if (!answer) throw new SandboxError('sandbox_unavailable', 'This sandbox could not show the output');
       return unwrap(answer).output;
     },
+    startPreview: (key, request) => preview(service.startPreview?.(key, { ...request, argv: [...request.argv] })),
+    stopPreview: (key, reason = 'stopped') => preview(service.stopPreview?.(key, reason)),
+    previewStatus: (key) => preview(service.previewStatus?.(key)),
   };
 }
 

@@ -4,8 +4,10 @@ import { type EgressPolicy, forward } from './egress.js';
 import type {
   ExecRequest,
   OpenRequest,
+  PreviewRequest,
   SandboxServiceRpc,
   WorkspaceOutputRpc,
+  WorkspacePreviewRpc,
   WorkspaceRpc,
   WorkspaceTimeRpc,
 } from './protocol.js';
@@ -18,7 +20,7 @@ type ServiceEnv = SandboxEnv & { SANDBOXES: { getByName(key: string): WorkspaceR
 /** The only way in: a service binding to this entrypoint. The Worker has no public route. */
 export class SandboxService
   extends WorkerEntrypoint<ServiceEnv>
-  implements SandboxServiceRpc, WorkspaceTimeRpc, WorkspaceOutputRpc
+  implements SandboxServiceRpc, WorkspaceTimeRpc, WorkspaceOutputRpc, WorkspacePreviewRpc
 {
   open(key: string, request: OpenRequest) {
     return answer(this.env.SANDBOXES.getByName(key).open(request));
@@ -52,6 +54,15 @@ export class SandboxService
   }
   output(key: string, cursor: OutputCursor | null) {
     return answer(this.env.SANDBOXES.getByName(key).output(cursor));
+  }
+  startPreview(key: string, request: PreviewRequest) {
+    return answer(this.env.SANDBOXES.getByName(key).startPreview(request));
+  }
+  stopPreview(key: string, reason: 'stopped' | 'publishing') {
+    return answer(this.env.SANDBOXES.getByName(key).stopPreview(reason));
+  }
+  previewStatus(key: string) {
+    return answer(this.env.SANDBOXES.getByName(key).previewStatus());
   }
 }
 
