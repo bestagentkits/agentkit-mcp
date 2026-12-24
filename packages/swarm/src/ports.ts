@@ -107,9 +107,13 @@ export interface PeerMessage {
   version: number | null;
   /** A later version of this decision exists. */
   isReplaced: boolean;
+  /** The question that this answers. A finding has one too when it was a reply that came too late. */
+  answers?: string;
+  /** Until when this question can be answered. */
+  answerBy?: number;
 }
 
-/** `current` is the decision that stands, when it is the reason for the refusal. */
+/** `current` is the decision or the reply that stands, when it is the reason for the refusal. */
 export type SendResult<T = object> =
   | ({ ok: true; version: number | null } & T)
   | { ok: false; error: SwarmError; current?: PeerMessage };
@@ -149,8 +153,11 @@ export interface AttemptDispatch extends AttemptRef {
   linked?: readonly { id: string; title: string }[];
   /** The last acknowledged checkpoint, if any. */
   checkpoint: Checkpoint | null;
-  /** Null on the first start; otherwise why the attempt was woken. */
-  wake: 'approved' | 'denied' | 'budget' | 'resumed' | 'timer' | null;
+  /**
+   * Null on the first start; otherwise why the attempt was woken. `unanswered` when no reply came in
+   * time or none can come any more.
+   */
+  wake: 'approved' | 'denied' | 'budget' | 'resumed' | 'timer' | 'reply' | 'unanswered' | null;
   /**
    * Everything the owner has told this assignment so far, oldest first. Each start and wake carries
    * all of it, so nothing is lost with an attempt or a pause. Tell the agent what is not yet in its

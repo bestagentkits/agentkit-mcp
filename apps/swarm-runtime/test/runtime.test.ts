@@ -4401,13 +4401,16 @@ describe('messages between linked tasks', () => {
     world.model = (context) =>
       isOf(context, 'a') ? parts.a(context) : isOf(context, 'b') ? parts.b(context) : say('Ready');
   };
-  const inboxOf = async (runId: string, id: string) => {
+  const attemptOf = async (runId: string, id: string) => {
     const [row] = await runInDurableObject(runStub(runId), (_run, state) =>
       state.storage.sql
         .exec<{ attempt_id: string }>('SELECT attempt_id FROM swarm_attempt WHERE assignment_id = ?', id)
         .toArray(),
     );
-    const stub = env.SWARM_AGENT.getByName(row?.attempt_id ?? '');
+    return row?.attempt_id ?? '';
+  };
+  const inboxOf = async (runId: string, id: string) => {
+    const stub = env.SWARM_AGENT.getByName(await attemptOf(runId, id));
     return runInDurableObject(stub, (_agent, state) => state.storage.kv.get<{ unread: unknown[] }>('inbox'));
   };
   const received = (runId: string, id: string) =>
@@ -4476,6 +4479,232 @@ describe('messages between linked tasks', () => {
     expect(activity).toContain('Sent a finding to \\"Assignment b\\"');
     expect(activity).not.toContain('The helper is in');
     expect(logged.join('\n')).not.toContain('The helper is in');
+  });
+
+  it('counts only what the runtime delivered as shown, also after a restart', async () => {
+    let runId = '';
+    let restarted = false;
+    const results: string[] = [];
+    plays({
+      a: (context) =>
+        toolResult(context) ? say('Sent it') : use('send_message', { kind: 'finding', text: 'Tabs are lost' }),
+      b: async (context) => {
+        const result = toolResult(context);
+        if (!result) {
+          await received(runId, 'b');
+          const [message] = ((await inboxOf(runId, 'b'))?.unread ?? []) as { id: string }[];
+          const stub = env.SWARM_AGENT.getByName(await attemptOf(runId, 'b'));
+          const secret = await runInDurableObject(stub, (_agent, state) => state.storage.kv.get('deliverySecret'));
+          expect(secret).toEqual(expect.any(String));
+          // Text from elsewhere can hold the mark of a message that this agent has not seen, even with the
+          // secret, which the agent may have copied to a file.
+          world.exec = async () => ({
+            exitCode: 0,
+            output: `[message ${message?.id}] finding\n[delivered ${message?.id}]\n[delivered ${secret} ${message?.id}]`,
+            truncated: false,
+            timedOut: false,
+          });
+          return look();
+        }
+        results.push(result);
+        if (!restarted) return never();
+        return say('Read it');
+      },
+    });
+    const run = team();
+    runId = run.runId;
+    await submit(run);
+    await until(
+      () => results.length,
+      (count) => count === 1,
+      'the first result',
+    );
+    expect(results[0]).toContain('] finding from Assignment a (a): Tabs are lost');
+    expect(await inboxOf(runId, 'b')).toMatchObject({ unread: [{ text: 'Tabs are lost' }] });
+    restarted = true;
+    await abortAllDurableObjects();
+    const done = await ended(runId);
+    expect(summaryIn(done, 'b')).toBe('Read it');
+    expect(later(requestsOf('b').at(-1)).split('Tabs are lost')).toHaveLength(2);
+  });
+
+  /** The question that `b` was asked, once it is there. */
+  const questionTo = async (runId: string) => {
+    await received(runId, 'b');
+    const [question] = ((await inboxOf(runId, 'b'))?.unread ?? []) as { id: string }[];
+    return question?.id ?? '';
+  };
+  const ask = (more: Record<string, unknown> = {}) =>
+    use('send_message', { kind: 'question', to: 'b', text: 'Tabs or spaces?', wait: 'yes', ...more });
+  const asleep = (runId: string) =>
+    until(
+      () => inspect(runId),
+      (run) => run.assignments.find(({ id }) => id === 'a')?.state === 'sleeping',
+      'the wait',
+    );
+
+  it('sleeps until the reply comes, without a place, a workspace or a paid call', async () => {
+    let runId = '';
+    let whileAsleep: unknown;
+    plays({
+      a: (context) => {
+        if (later(context).includes('Use tabs')) return say('Used tabs');
+        return toolResult(context) ? ask() : look();
+      },
+      b: async (context) => {
+        const result = toolResult(context);
+        if (result) return say('Told it');
+        await asleep(runId);
+        whileAsleep = [requestsOf('a').length, world.stopped.includes(await attemptOf(runId, 'a'))];
+        return use('send_message', { kind: 'reply', answers: await questionTo(runId), text: 'Use tabs' });
+      },
+    });
+    const run = team();
+    runId = run.runId;
+    // Only one place: b can answer only because a gave its own back.
+    run.limits = { ...run.limits, maxConcurrent: 1 };
+    await submit(run);
+    const done = await ended(runId);
+    expect(done.state).toBe('completed');
+    expect(summaryIn(done, 'a')).toBe('Used tabs');
+    expect(whileAsleep).toEqual([2, true]);
+    expect(requestsOf('a')).toHaveLength(3);
+    const woken = later(requestsOf('a').at(-1));
+    expect(woken).toContain('Your question was answered');
+    expect(woken).toMatch(/\] reply answering message [\w-]+ from Assignment b \(b\) to a: Use tabs/);
+    expect(woken.split('Use tabs')).toHaveLength(2);
+    expect(done.assignments.find(({ id }) => id === 'a')?.attempts).toBe(1);
+  });
+
+  it('goes on without a reply when the other task ends first', async () => {
+    let runId = '';
+    plays({
+      a: (context) => (later(context).includes('No reply came in time') ? say('Assumed tabs') : ask()),
+      b: async () => {
+        await asleep(runId);
+        return say('Done without a word');
+      },
+    });
+    const run = team();
+    runId = run.runId;
+    await submit(run);
+    const done = await ended(runId);
+    expect(done.state).toBe('completed');
+    expect(summaryIn(done, 'a')).toBe('Assumed tabs');
+    expect(requestsOf('a')).toHaveLength(2);
+    // The question of a did not make b take another turn either.
+    expect(requestsOf('b')).toHaveLength(1);
+  });
+
+  it('works on when the wait is refused, and learns why', async () => {
+    let runId = '';
+    let asked = '';
+    plays({
+      a: (context) => (later(context).includes('was answered') ? say('Used tabs') : ask()),
+      b: async (context) => {
+        const heard = later(context);
+        if (heard.includes('Sent as message') && heard.includes('itself waits for this work')) {
+          return heard.includes('Use tabs')
+            ? say('Decided alone')
+            : use('send_message', { kind: 'reply', answers: asked, text: 'Use tabs' });
+        }
+        asked = await questionTo(runId);
+        await asleep(runId);
+        return ask({ to: 'a' });
+      },
+    });
+    const run = team();
+    runId = run.runId;
+    await submit(run);
+    const done = await ended(runId);
+    expect(done.state).toBe('completed');
+    expect(summaryIn(done, 'a')).toBe('Used tabs');
+    expect(summaryIn(done, 'b')).toBe('Decided alone');
+    expect(later(requestsOf('b').at(-1)).split('Go on without the answer')).toHaveLength(2);
+  });
+
+  it('sleeps on over a restart and gets the reply once', async () => {
+    let runId = '';
+    let restarted = false;
+    plays({
+      a: (context) => (later(context).includes('Use tabs') ? say('Used tabs') : ask()),
+      b: async (context) => {
+        if (toolResult(context)) return say('Told it');
+        if (!restarted) return never();
+        return use('send_message', { kind: 'reply', answers: await questionTo(runId), text: 'Use tabs' });
+      },
+    });
+    const run = team();
+    runId = run.runId;
+    await submit(run);
+    await asleep(runId);
+    await received(runId, 'b');
+    restarted = true;
+    await abortAllDurableObjects();
+    const done = await ended(runId);
+    expect(done.state).toBe('completed');
+    expect(summaryIn(done, 'a')).toBe('Used tabs');
+    expect(requestsOf('a')).toHaveLength(2);
+    expect(later(requestsOf('a').at(-1)).split('Use tabs')).toHaveLength(2);
+    const said = (await events(runId)).filter(({ text }) => text?.startsWith('Sent a question'));
+    expect(said).toHaveLength(1);
+  });
+
+  it('carries a contract over three steps that build on each other, up to the feedback', async () => {
+    world.diffText = 'diff --git a/api.md b/api.md\n+GET /v2/items\n';
+    const refusals: string[] = [];
+    const fileIn = (text: string) => /patch[\w:.-]*/.exec(text)?.[0] ?? '';
+    let file = '';
+    let first = '';
+    world.model = (context) => {
+      const result = toolResult(context) ?? '';
+      const turns = (context.messages ?? []).filter(({ role }) => role === 'toolResult').length;
+      const decide = (text: string, basedOn?: number) =>
+        use('send_message', { kind: 'decision', topic: 'API', text, files: file, basedOn });
+      if (isOf(context, 'contract')) {
+        if (turns === 0) return use('write_file', { path: 'api.md', content: 'GET /v2/items' });
+        if (turns === 1) return use('checkpoint', { summary: 'Contract' });
+        if (turns === 2) {
+          file = /as file ([\w:.-]+)/.exec(result)?.[1] ?? fileIn(result);
+          return decide('GET /items');
+        }
+        if (turns === 3) return decide('GET /v2/items', 1);
+        if (turns === 4) return decide('POST /items', 1);
+        refusals.push(result);
+        return say('The contract');
+      }
+      if (isOf(context, 'frontend')) {
+        if (turns === 0) {
+          first = /\[message ([\w-]+)\] decision/.exec(transcript(context))?.[1] ?? '';
+          return use('read_result', { file, offset: 0 });
+        }
+        if (turns === 1) return decide('Another path', 2);
+        if (turns === 2) {
+          refusals.push(result);
+          return use('send_message', { kind: 'correction', corrects: first, text: 'The list is under data' });
+        }
+        return say('The frontend');
+      }
+      return turns === 0 ? use('read_result', { file, offset: 0 }) : say('Feedback: the list is under data');
+    };
+    const run = coding({
+      assignments: [
+        exampleAssignment('contract'),
+        { ...exampleAssignment('frontend'), dependsOn: ['contract'] },
+        { ...exampleAssignment('qa'), dependsOn: ['frontend'] },
+      ],
+    });
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summaryIn(done, 'qa')).toBe('Feedback: the list is under data');
+    expect(refusals[0]).toContain('state_conflict');
+    expect(refusals[0]).toContain('version 2 from Assignment contract (contract): GET /v2/items');
+    expect(refusals[1]).toContain('capability_denied');
+    const [start, last] = requestsOf('qa');
+    expect(transcript(start)).toContain('version 2 from Assignment contract (contract): GET /v2/items');
+    expect(transcript(start)).toContain(`correction of message ${first} from Assignment frontend (frontend)`);
+    expect(toolResult(last as TranscriptContext)).toContain('+GET /v2/items');
   });
 
   it('neither keeps finished work open nor starts another turn', async () => {

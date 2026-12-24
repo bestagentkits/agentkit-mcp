@@ -32,6 +32,9 @@ export const CONTRACT_LIMITS = {
   messagesToEveryone: 5,
   /** From other agents. */
   messagesPerRecipient: 20,
+  questionsPerSender: 5,
+  /** How long a question can be answered. The end of the work it is for comes first. */
+  questionMinutes: 30,
 } as const;
 
 const id = z
@@ -102,7 +105,7 @@ export const RunInputSchema = z
   .strict();
 export type RunInput = z.infer<typeof RunInputSchema>;
 
-export const MESSAGE_KINDS = ['finding', 'correction', 'decision'] as const;
+export const MESSAGE_KINDS = ['finding', 'correction', 'decision', 'question', 'reply'] as const;
 
 /** What an agent writes to others. It does not say who wrote it: the run adds that. */
 export const MessageDraftSchema = z
@@ -110,7 +113,7 @@ export const MessageDraftSchema = z
     /** The same however often the message is sent. */
     id,
     kind: z.enum(MESSAGE_KINDS),
-    /** One linked assignment, or null for all of them. */
+    /** One linked assignment, or null for all of them. Null in a reply, which goes to whoever asked. */
     to: id.nullable(),
     text: z.string().trim().min(1).max(CONTRACT_LIMITS.messageChars),
     /** Files of the run that the sender may read. Whoever gets the message may then read them too. */
@@ -127,6 +130,10 @@ export const MessageDraftSchema = z
       .optional(),
     /** The version that a decision replaces. Absent in the first one on its topic. */
     basedOn: z.number().int().positive().optional(),
+    /** The question that a reply answers. */
+    answers: id.optional(),
+    /** How long a question can be answered, 10 minutes when left out. */
+    minutes: z.number().int().positive().max(CONTRACT_LIMITS.questionMinutes).optional(),
   })
   .strict()
   .superRefine((draft, ctx) => {
@@ -138,6 +145,13 @@ export const MessageDraftSchema = z
     if (isDecision !== (draft.topic !== undefined)) issue('topic', 'only a decision has a topic, and it needs one');
     if (isDecision && draft.to !== null) issue('to', 'a decision always goes to all linked tasks');
     if (!isDecision && draft.basedOn !== undefined) issue('basedOn', 'only a decision has a version');
+    const isQuestion = draft.kind === 'question';
+    if (isQuestion && draft.to === null) issue('to', 'a question goes to one task');
+    if (!isQuestion && draft.minutes !== undefined) issue('minutes', 'only a question has a time limit');
+    if ((draft.kind === 'reply') !== (draft.answers !== undefined)) {
+      issue('answers', 'only a reply names a question, and it has to');
+    }
+    if (draft.kind === 'reply' && draft.to !== null) issue('to', 'a reply always goes to the task that asked');
   });
 export type MessageDraft = z.infer<typeof MessageDraftSchema>;
 
@@ -552,6 +566,8 @@ export const RunCommandSchema = z.discriminatedUnion('kind', [
     .strict(),
   /** End one assignment for good. A pull request that it opened stays open. */
   z.object({ ...command, kind: z.literal('stop_assignment'), assignmentId: id }).strict(),
+  /** Let work that has not started begin before other such work, or after all of it. */
+  z.object({ ...command, kind: z.literal('move_assignment'), assignmentId: id, before: id.nullable() }).strict(),
   z.object({ ...command, kind: z.literal('raise_cap'), capMicros: micros, approvalId: id }).strict(),
   z.object({ ...command, kind: z.literal('renew_authority'), until: time }).strict(),
 ]);
