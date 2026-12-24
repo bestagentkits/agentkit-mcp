@@ -432,6 +432,33 @@ describe('a workflow run whose runtime stopped', () => {
     expect(await h.row(runId)).toMatchObject({ status: 'running', attempt_live: 1 });
   });
 
+  it('keeps what is known of its steps when its end could not be stored', async () => {
+    const lossy = losingDatabase();
+    const failing = async (request: Request) =>
+      request.method === 'POST' && (await request.clone().text()).includes('"name":"echo"')
+        ? new Response(null, { status: 500 })
+        : undefined;
+    const h = await setup(
+      [{ parallel: [write('one'), read('two')] }],
+      { callBackground: idlePlace() },
+      {
+        wrapDb: lossy.wrap,
+        intercept: failing,
+      },
+    );
+    const { callId, runId } = await h.run();
+    Object.assign(lossy.next, { sql: ENDING, early: true, times: 3 });
+    expect(await h.runJob(callId)).toEqual({ again: true });
+    await drive(h, callId);
+    const done = await h.result(callId);
+    expect(done).toMatchObject({ status: 'failed', failedStep: 'two', outcomeUnknown: false });
+    expect(done.errorCode).not.toBe('interrupted');
+    expect(Object.keys(done.outputs)).toEqual(['one']);
+    expect(statuses(done)).toEqual({ one: 'completed', two: 'failed' });
+    expect((await h.history(runId)).steps[0]).toMatchObject({ status: 'completed', outcomeUnknown: false });
+    expect(h.sent).toHaveLength(2);
+  });
+
   it('says that a write it could not record may have happened', async () => {
     const lossy = losingDatabase();
     const h = await setup([write('one'), write('two')], { callBackground: idlePlace() }, { wrapDb: lossy.wrap });
@@ -806,7 +833,12 @@ describe('a workflow run that waits for an approval', () => {
     expect(h.sent).toHaveLength(1);
   });
 
-  it.each([true, false])('asks for nothing any more once it failed (stored: %s)', async (stored) => {
+  it.each([
+    { stored: true, times: 1 },
+    { stored: false, times: 1 },
+    { stored: true, times: 3 },
+    { stored: false, times: 3 },
+  ])('asks for nothing any more once it failed (stored: $stored, times: $times)', async ({ stored, times }) => {
     const lossy = losingDatabase();
     const h = await setup(
       [write('gate'), read('free', { independent: true })],
@@ -821,14 +853,15 @@ describe('a workflow run that waits for an approval', () => {
       true,
     );
     const { callId, runId } = await h.run();
-    Object.assign(lossy.next, { sql: ENDING, early: !stored });
+    Object.assign(lossy.next, { sql: ENDING, early: !stored, times });
     await drive(h, callId);
     expect(lossy.next.sql).toBeNull();
     expect(await h.result(callId)).toMatchObject({ status: 'failed', failedStep: 'free' });
     expect((await h.row(runId))?.status).toBe('failed');
     const open = `SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending' AND expires_at > ${h.clock.at}`;
     expect(await countRows(h, open)).toBe(0);
-    expect(await auditRows(h, 'gateway.workflow.run')).toHaveLength(1);
+    // An end that was stored three times without an answer is not known to have been.
+    expect(await auditRows(h, 'gateway.workflow.run')).toHaveLength(stored && times > 1 ? 0 : 1);
   });
 
   it('can be resumed again when its job was taken back unconfirmed', async () => {

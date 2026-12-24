@@ -14,6 +14,7 @@ import { SUPPORTED_PROTOCOL_VERSIONS } from '../../src/protocol/eras.js';
 import type { SqlDatabase } from '../../src/store/sql.js';
 import { r2Fixture } from '../artifacts/artifact-fixtures.js';
 import { RESOURCE, rpc } from '../helpers.js';
+import { losingDatabase } from './background-harness.js';
 import {
   auditRows,
   countingDatabase,
@@ -648,6 +649,38 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     // The second step never reached the governed call path.
     const calls = (await auditRows(h, 'gateway.tool.invoke')).filter((row) => row.outcome === 'success');
     expect(calls).toHaveLength(3);
+  });
+
+  it('goes on with a background run once it can check the grant again', async () => {
+    const lossy = losingDatabase();
+    const sent: string[] = [];
+    const t = await emaHarness({
+      env: { GATEWAY_WORKFLOWS_ENABLED: 'true' },
+      options: { callBackground: 'in-process', callBackgroundWaitMs: 10_000 },
+      wrapDb: lossy.wrap,
+      duringToolCall: async (tool) => {
+        sent.push(tool);
+        if (sent.length === 1) Object.assign(lossy.next, { sql: /AS live\s+FROM ema_grants/, early: true, times: 2 });
+      },
+    });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const echo = (id: string) => ({ id, server: 'upstream', tool: 'echo', arguments: { text: id } });
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    const saved = await h.api('POST', '/workflows', manager, { name: 'reads', steps: [echo('first'), echo('second')] });
+    expect(saved.status).toBe(201);
+    const client = await h.mcp(await accessToken(t, idps.a, org, 'alice'));
+    const run = await client.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'reads' } });
+    expect(lossy.next.sql).toBeNull();
+    expect(payload(run).status).toBe('completed');
+    expect(sent).toHaveLength(2);
   });
 
   it('asks the database for no more than one step of a background run may', async () => {
