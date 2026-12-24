@@ -164,6 +164,22 @@ tests own the details; this record owns the reasons.
    deleted. A waiting agent's unused slices stay valid for its next start, so no other agent waits for that
    money. Time after the paid end is recorded as a cost above the reservation.
 
+   The runtime buys enough for a start before it opens a workspace, and more while a container runs. It
+   keeps no record of its own that could disagree: the sandbox knows what was paid, and a slice that was
+   reserved but never paid is found because the run refuses to sell it twice. When a run cannot pay for
+   more, the agent saves first and then waits, so no acknowledged work is lost when the money ends. A model
+   answer that is already paid for is awaited, because cutting it off would lose both the answer and its
+   cost. Before a workspace is destroyed, the sandbox is told of slices it never heard of. Otherwise it would
+   have no record, and nobody could say that they were not used.
+
+   What is already paid for may always be used to save finished work, whatever the reason for selling no more.
+   A container that still runs is then only attached to, so nothing starts unpaid, and a stopped one starts
+   only if the rest covers it. Work that goes on waits for money instead, because its setup could be cut off.
+   It does so too when its container runs but no longer responds. Finished work that waits for one more model
+   answer is saved before the paid time ends, and keeps waiting.
+   In the review time of a run ([ADR 0060](0060-closing-review-of-a-swarm-run.md)) an agent can buy time only
+   to save work it has ended, until the review starts at the latest and never from the review's money.
+
    The sandbox can say that a container may have run without being counted. Then the owner is charged only
    for slices that were counted in full. Every other slice becomes unknown instead of being given back,
    because nobody can say whether it was used. Charging it was rejected, as it would bill a guess, and so

@@ -333,7 +333,7 @@ function newDelivery(ref: AttemptRef, terms: PublishTerms, work: PublishWork, pa
   const gaps = [
     ...(terms.isUnreviewed ? ['Not reviewed when this draft opened.'] : []),
     ...terms.overlaps.map(overlapText),
-    ...(terms.isCostKnown ? [] : ['The cost of some model calls is not known yet.']),
+    ...(terms.isCostKnown ? [] : ['The cost is not final: some model calls or workspace time are not settled yet.']),
     ...work.gaps,
   ];
   return {

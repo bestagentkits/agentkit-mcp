@@ -8,6 +8,7 @@ type AgentSide =
   | 'activity'
   | 'beginCall'
   | 'settleCall'
+  | 'settleWorkspace'
   | 'heard'
   | 'sendMessage'
   | 'readMessages'
