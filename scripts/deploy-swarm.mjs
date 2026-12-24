@@ -147,7 +147,8 @@ export function readVersion(version) {
     services: named('service').map(({ name, service, entrypoint }) => ({ binding: name, service, entrypoint })),
     variables: variables.map(({ name }) => name),
     secrets: named('secret_text').map(({ name }) => name),
-    on: variables.filter(({ text }) => text === 'true').map(({ name }) => name),
+    // The spellings that the gateway reads as on.
+    on: variables.filter(({ text }) => /^\s*(true|1)\s*$/i.test(text)).map(({ name }) => name),
   };
 }
 
@@ -297,7 +298,15 @@ async function main(argv) {
   }
   console.log('\nDeployed. Only the gateway settings turn Swarm on or off.\n');
   // What is missing now, such as a secret, does not undo the deploy, so it is reported and not a failure.
-  check(env);
+  // The same holds when Cloudflare cannot be read.
+  try {
+    check(env);
+  } catch (error) {
+    console.error(mask(error instanceof Error ? error.message : String(error)));
+    console.error(
+      '\nThe Workers are deployed, but what is still missing could not be read. Run pnpm check:swarm:staging again later.',
+    );
+  }
   return true;
 }
 

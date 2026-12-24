@@ -5,8 +5,9 @@
 // - the selected environment must route exactly its own host, so a copy-paste mistake in
 //   wrangler.jsonc cannot publish one environment's build on the other's domain;
 // - production refuses to run while its D1 database_id is still the all-zero placeholder;
-// - with SWARM_ENABLED set, the service bindings of Swarm and the secret SWARM_RUNTIME_KEY must exist,
-//   because the gateway would otherwise refuse to start and stop answering altogether.
+// - SWARM_ENABLED and SWARM_GITHUB_ENABLED must be spelled and combined as lib/swarm-guard.mjs allows, and
+//   with Swarm on, its service bindings and the secret SWARM_RUNTIME_KEY must exist, because the gateway
+//   would otherwise refuse to start and stop answering altogether.
 //
 // Production steps: record the D1 Time Travel bookmark in the job log (the restore point for a
 // rollback), apply wrangler D1 migrations when a migrations directory exists (the gateway schema
@@ -101,8 +102,8 @@ if (bucket?.bucket_name !== target.bucket) {
 }
 const services = (envConfig.services ?? []).map((service) => service.binding);
 const swarm = swarmGuard(envConfig);
-if (swarm.unbound.length > 0) {
-  fail(`Refusing to deploy: env.${env} turns Swarm on without the service binding ${swarm.unbound.join(' and ')}.`);
+if (swarm.problems.length > 0) {
+  fail(`Refusing to deploy: in env.${env}, ${swarm.problems.join('; ')}.`);
 }
 const requiredSecrets = [...target.requiredSecrets, ...swarm.secrets];
 const otherIds = [

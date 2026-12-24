@@ -1,12 +1,23 @@
+const FLAGS = ['SWARM_ENABLED', 'SWARM_GITHUB_ENABLED'];
+
 /**
  * What the gateway needs to start with the Swarm settings of an environment in its wrangler.jsonc: the
- * service bindings that are not declared, and the secrets that must exist. Empty while Swarm is off.
+ * problems that must stop a deploy, and the secrets that must exist. Both are empty while Swarm is off.
+ *
+ * The gateway also reads other spellings, such as "1". Only "true" and "false" are accepted here, so that
+ * no spelling can be on for the gateway and off for this check.
  */
 export function swarmGuard({ vars = {}, services = [] }) {
-  if (vars.SWARM_ENABLED !== 'true') return { unbound: [], secrets: [] };
-  const needed = ['SWARM_RUNTIME', ...(vars.SWARM_GITHUB_ENABLED === 'true' ? ['SWARM_GITHUB'] : [])];
-  return {
-    unbound: needed.filter((name) => !services.some(({ binding }) => binding === name)),
-    secrets: ['SWARM_RUNTIME_KEY'],
-  };
+  const problems = FLAGS.filter((name) => ![undefined, 'true', 'false'].includes(vars[name])).map(
+    (name) => `${name} must be "true" or "false", or be left out`,
+  );
+  const [swarm, github] = FLAGS.map((name) => vars[name] === 'true');
+  if (github && !swarm) problems.push('SWARM_GITHUB_ENABLED needs SWARM_ENABLED: set both or remove both');
+  const needed = [...(swarm ? ['SWARM_RUNTIME'] : []), ...(swarm && github ? ['SWARM_GITHUB'] : [])];
+  for (const name of needed) {
+    if (!services.some(({ binding }) => binding === name)) {
+      problems.push(`Swarm is on without the service binding ${name}`);
+    }
+  }
+  return { problems, secrets: swarm ? ['SWARM_RUNTIME_KEY'] : [] };
 }

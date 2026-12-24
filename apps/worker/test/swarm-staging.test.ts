@@ -29,7 +29,7 @@ const { WORKERS, configProblems, mask, parseArgs, readVersion, readiness } = (aw
 };
 const { parseJsonc } = (await import(file('scripts/lib/jsonc.mjs'))) as { parseJsonc: (text: string) => Config };
 const { swarmGuard } = (await import(file('scripts/lib/swarm-guard.mjs'))) as {
-  swarmGuard: (target: Target) => { unbound: string[]; secrets: string[] };
+  swarmGuard: (target: Target) => { problems: string[]; secrets: string[] };
 };
 
 const shipped = (): Record<string, Config> =>
@@ -88,10 +88,28 @@ describe('the gateway deploy', () => {
     const on = { SWARM_ENABLED: 'true' };
     const both = { ...on, SWARM_GITHUB_ENABLED: 'true' };
     const { services = [] } = target(config(shipped(), 'apps/worker'), 'staging');
-    expect(swarmGuard({ vars: {} })).toEqual({ unbound: [], secrets: [] });
-    expect(swarmGuard({ vars: both, services })).toEqual({ unbound: [], secrets: ['SWARM_RUNTIME_KEY'] });
-    expect(swarmGuard({ vars: on }).unbound).toEqual(['SWARM_RUNTIME']);
-    expect(swarmGuard({ vars: both }).unbound).toEqual(['SWARM_RUNTIME', 'SWARM_GITHUB']);
+    const off = { SWARM_ENABLED: 'false', SWARM_GITHUB_ENABLED: 'false' };
+    for (const vars of [{}, off]) expect(swarmGuard({ vars })).toEqual({ problems: [], secrets: [] });
+    expect(swarmGuard({ vars: both, services })).toEqual({ problems: [], secrets: ['SWARM_RUNTIME_KEY'] });
+    const unbound = (name: string) => `Swarm is on without the service binding ${name}`;
+    expect(swarmGuard({ vars: on }).problems).toEqual([unbound('SWARM_RUNTIME')]);
+    expect(swarmGuard({ vars: both }).problems).toEqual([unbound('SWARM_RUNTIME'), unbound('SWARM_GITHUB')]);
+  });
+
+  it('is refused when only the first of the two settings was removed', () => {
+    for (const rest of [{}, { SWARM_ENABLED: 'false' }]) {
+      const { problems } = swarmGuard({ vars: { ...rest, SWARM_GITHUB_ENABLED: 'true' } });
+      expect(problems).toEqual(['SWARM_GITHUB_ENABLED needs SWARM_ENABLED: set both or remove both']);
+    }
+  });
+
+  it('is refused for a spelling that the gateway could read differently', () => {
+    for (const name of ['SWARM_ENABLED', 'SWARM_GITHUB_ENABLED']) {
+      for (const value of ['1', 'TRUE', ' true', 'yes', '']) {
+        const { problems } = swarmGuard({ vars: { [name]: value } });
+        expect(problems).toEqual([`${name} must be "true" or "false", or be left out`]);
+      }
+    }
   });
 });
 
@@ -149,6 +167,7 @@ describe('the readiness check', () => {
         bindings: [
           { type: 'plain_text', name: 'GITHUB_APP_ID', text: 'synthetic-value' },
           { type: 'plain_text', name: 'GITHUB_APP_CLIENT_ID', text: '' },
+          { type: 'plain_text', name: 'SWARM_ENABLED', text: 'TRUE' },
           { type: 'secret_text', name: 'GITHUB_APP_PRIVATE_KEY' },
           { type: 'service', name: 'GITHUB', service: 'one', entrypoint: 'Two' },
         ],
@@ -157,9 +176,9 @@ describe('the readiness check', () => {
     expect(state).toEqual({
       entrypoints: ['GitHubConnection'],
       services: [{ binding: 'GITHUB', service: 'one', entrypoint: 'Two' }],
-      variables: ['GITHUB_APP_ID'],
+      variables: ['GITHUB_APP_ID', 'SWARM_ENABLED'],
       secrets: ['GITHUB_APP_PRIVATE_KEY'],
-      on: [],
+      on: ['SWARM_ENABLED'],
     });
     expect(mask(`registry/${'0a'.repeat(16)}/image`)).toBe('registry/<id>/image');
   });
@@ -221,6 +240,15 @@ esac
     expect(deploys).toHaveLength(2);
     expect(output).toContain('Sandbox failed');
     expect(output).toContain('Deployed before it: GitHub Worker.');
+  });
+
+  it('stays a success when the check after it cannot read Cloudflare', () => {
+    const { status, output, deploys } = run([], { failing: 'deployments status' });
+    expect(status).toBe(0);
+    expect(deploys).toHaveLength(3);
+    expect(output).toContain('The Workers are deployed');
+    expect(output).toContain('pnpm check:swarm:staging');
+    expect(output).not.toContain('MISSING');
   });
 
   it('touches nothing without Docker, without a token, for another account, or as a dry run', () => {

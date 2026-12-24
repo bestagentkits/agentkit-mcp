@@ -45,18 +45,17 @@ pnpm check:swarm:staging    # only reads: what exists and what is missing before
   It never deletes secrets. Do not add these names to `vars`: a declared value wins. The gateway does not
   set `keep_vars`; its settings belong in `apps/worker/wrangler.jsonc`.
 
-The check names what is missing and where to set it. Two things it cannot see: `SWARM_RUNTIME_KEY` must have
-the same value in the gateway and the runtime, and `AGENTKIT_MCP_CONSOLE_CLIENT_ID` of the staging
-authorization server must equal the gateway's `CONSOLE_OAUTH_CLIENT_ID`, or nobody gets the scope
-`swarm:manage`.
+The check names what is missing and where to set it. It ends with a list of what it cannot see, to check by
+hand. One of these is easy to miss: `AGENTKIT_MCP_CONSOLE_CLIENT_ID` of the staging authorization server must
+equal the gateway's `CONSOLE_OAUTH_CLIENT_ID`, or nobody gets the scope `swarm:manage`.
 
 **Turn on.** Wait until the check reports nothing missing. Then merge a reviewed change that sets
 `"SWARM_ENABLED": "true"` in `env.staging.vars` of `apps/worker/wrangler.jsonc`, and
 `"SWARM_GITHUB_ENABLED": "true"` for coding runs. The deploy refuses it while a binding or
-`SWARM_RUNTIME_KEY` is missing. Sign in to the console again afterwards.
+`SWARM_RUNTIME_KEY` is missing, and refuses any other spelling. Sign in to the console again afterwards.
 
 **Turn off.** Cancel the running runs in the console first: turning Swarm off hides them, but the runtime
-works on until their deadline or cap. Then remove both settings and deploy the gateway. If the console
+works on until their deadline or cap. Then remove both settings, never only the first, and deploy the gateway. If the console
 does not answer, use "Stop everything" in the [runtime's README](../apps/swarm-runtime/README.md#operate-it),
 with `--env staging`.
 

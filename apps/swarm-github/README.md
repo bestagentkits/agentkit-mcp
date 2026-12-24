@@ -6,8 +6,8 @@ the GitHub App private key, so neither the gateway nor a container ever has a cr
 to a repository.
 
 > **Not tested against GitHub or on Cloudflare.** Everything below was proven with a fake of the GitHub
-> API that stores its objects with real Git, in Node and in `wrangler dev`. This Worker has never
-> handled a request on Cloudflare, and no GitHub App has been created for it. See [Not verified](#not-verified).
+> API that stores its objects with real Git, in Node and in `wrangler dev`. This Worker has not
+> handled a real GitHub request yet. See [Not verified](#not-verified).
 
 ## Use it from another Worker
 
