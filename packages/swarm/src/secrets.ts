@@ -1,4 +1,7 @@
-/** Credentials of well-known shape. A secret without such a shape is not found. */
+/**
+ * Credentials of well-known shape. A secret without such a shape is not found. `live-output.ts` also lists how
+ * each of these begins.
+ */
 const SECRETS = [
   // With the key itself, up to its end or to the end of the text.
   /-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----|$)/,
