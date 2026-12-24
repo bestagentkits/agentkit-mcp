@@ -25,6 +25,26 @@ const accountPage = (overrides = {}) =>
   agent({ clientId: ACCOUNT_PAGE, grantId: 'page', scopes: ['mcp:manage'], ...overrides });
 const unnamed = (key = 'key-1') => task(key, { capMicros: undefined });
 
+it('lets only the named person start runs where the operator says so', async () => {
+  const h = await createSwarmHarness(HANG);
+  const { runId } = (await begin(h.service)).run;
+  const only = (person?: string) => h.serviceOver(h.db, APPROVED_PRESET, undefined, undefined, undefined, person, true);
+  for (const closed of [only('somebody-else'), only()]) {
+    expect(await closed.preview(agent(), task('key-2'))).toMatchObject({
+      error: { code: 'principal_not_allowed', message: expect.stringContaining('Nothing was started') },
+    });
+    expect(code(await closed.start(agent(), unnamed('key-2'), 'mcp'))).toBe('principal_not_allowed');
+    // A run from before stays readable, also through the same start call, and can be stopped.
+    expect(await begin(closed)).toMatchObject({ run: { runId } });
+    expect(value(await closed.status(agent(), runId)).runId).toBe(runId);
+  }
+  const mine = only(agent().subject);
+  expect(value(await mine.preview(agent(), task('key-2'))).simulated).toBe(true);
+  // Past the gate: only the run that still works is in the way.
+  expect(code(await mine.start(agent(), unnamed('key-2'), 'mcp'))).toBe('run_limit');
+  expect(value(await only().control(agent(), runId, { action: 'cancel', requestId: 'stop-1' })).runId).toBe(runId);
+});
+
 type Harness = Awaited<ReturnType<typeof createSwarmHarness>>;
 const lower = async (h: Harness, limits: { perRunMicros?: number; perDayMicros?: number }) =>
   value(await h.service.lowerLimits(owner(), limits));

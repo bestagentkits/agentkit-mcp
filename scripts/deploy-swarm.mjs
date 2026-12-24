@@ -247,7 +247,7 @@ function check(env) {
     [
       '\nNot visible from here, so check by hand:',
       '- SWARM_RUNTIME_KEY has the same value in the gateway and the runtime.',
-      '- SWARM_OPENCODE_OWNER, if used, has the same value in the gateway and the runtime.',
+      '- SWARM_OPENCODE_OWNER has the same value in the gateway and the runtime. With SWARM_OWNER_ONLY, only that person can start runs.',
       '- The GitHub App is installed on the test repository.',
       '- AGENTKIT_MCP_CONSOLE_CLIENT_ID on the staging sign-in server equals CONSOLE_OAUTH_CLIENT_ID of the gateway.',
       `See ${DOCS}.`,

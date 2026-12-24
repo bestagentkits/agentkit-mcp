@@ -12,7 +12,15 @@ const SECRETS = {
   DATA_ENCRYPTION_KEYS: KEYRING,
   AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: 's'.repeat(40),
   API_VAULT_DEVICE_GRANT_KEY: 'A'.repeat(43),
+  SWARM_RUNTIME_KEY: 'k'.repeat(40),
+  SWARM_OPENCODE_OWNER: 'person-1',
 };
+/** The Workers that staging binds. No test here calls them. */
+const unused = () => Promise.reject(new Error('not called in this test'));
+const SERVICES = {
+  SWARM_RUNTIME: { fetch: unused },
+  SWARM_GITHUB: { authorizeUrl: unused, identify: unused, resolve: unused, confirm: unused },
+} as unknown as Pick<Env, 'SWARM_RUNTIME' | 'SWARM_GITHUB'>;
 const FLAGS = ['SUBSCRIPTIONS_ENABLED', 'SUBSCRIPTION_SCHEDULING_ENABLED', 'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED'];
 
 describe('subscription flags in wrangler.jsonc', () => {
@@ -41,6 +49,7 @@ describe('subscription flags in wrangler.jsonc', () => {
     const as = (vars: Vars): Env => ({
       ...(vars as unknown as Env),
       ...SECRETS,
+      ...SERVICES,
       DB: openNodeSqlite(),
     });
     const stagingRes = await worker.fetch(
@@ -58,7 +67,7 @@ describe('subscription flags in wrangler.jsonc', () => {
   });
 
   it('lists every gateway tool with its scopes in the staging capability document', async () => {
-    const env = { ...(staging as unknown as Env), ...SECRETS, DB: openNodeSqlite() };
+    const env = { ...(staging as unknown as Env), ...SECRETS, ...SERVICES, DB: openNodeSqlite() };
     const res = await worker.fetch(new Request(new URL('/api/v1/capabilities', staging.MCP_RESOURCE_URL)), env);
     const document = (await res.json()) as {
       modules: { id: string; status: string }[];

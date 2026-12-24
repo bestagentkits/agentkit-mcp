@@ -126,6 +126,24 @@ describe('Swarm over MCP and REST', () => {
     expect(await requested()).not.toBeNull();
   });
 
+  it('starts runs for the named person only, where the operator says so', async () => {
+    const s = await createSurface({ ...SWARM_ON, SWARM_OWNER_ONLY: 'true', SWARM_OPENCODE_OWNER: 'user-1' });
+    const other = await s.token('swarm:read swarm:run', 'user-2');
+    for (const [path, body] of [
+      ['/swarm/quotes', { goal: WORK.goal }],
+      ['/swarm/runs', WORK],
+    ] as const) {
+      const refused = await s.api('POST', path, other, body);
+      expect([refused.status, refused.json.error], path).toEqual([403, 'principal_not_allowed']);
+    }
+    const mcp = await s.mcp(other);
+    expect(payload(await mcp.callTool({ name: 'swarm_start', arguments: WORK })).error).toMatchObject({
+      code: 'principal_not_allowed',
+    });
+    expect(s.link.state.submitted).toEqual([]);
+    expect((await s.api('POST', '/swarm/runs', s.agent, WORK)).status).toBeLessThan(300);
+  });
+
   it('takes one run from the request to the result, across both interfaces and connections', async () => {
     const s = await createSurface();
     const first = await s.mcp(s.agent);
@@ -562,6 +580,9 @@ describe('Files over MCP and REST', () => {
     expect({ ...named }).not.toHaveProperty('swarmOpenCodeOwner');
     for (const none of ['', ' ']) expect(parse({ SWARM_OPENCODE_OWNER: none }).swarmOpenCodeOwner).toBeUndefined();
     expect(() => parse({ SWARM_OPENCODE_OWNER: 'person-1 person-2' })).toThrow(/^(?!.*person-).*SWARM_OPENCODE_OWNER/);
+    expect(named.swarmOwnerOnly).toBeUndefined();
+    expect(parse({ SWARM_OPENCODE_OWNER: 'person-1', SWARM_OWNER_ONLY: 'true' }).swarmOwnerOnly).toBe(true);
+    expect(() => parse({ SWARM_OWNER_ONLY: 'true' })).toThrow('SWARM_OWNER_ONLY needs SWARM_OPENCODE_OWNER');
     for (const [name, wrong] of [
       ['SWARM_LIMITS_CLIENT_ID', CONSOLE],
       ['SWARM_LIMITS_CLIENT_ID', 'two words'],

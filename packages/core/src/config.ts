@@ -323,6 +323,8 @@ export interface GatewayConfig {
    * runtime's setting of the same name says. Personal data, so non-enumerable.
    */
   swarmOpenCodeOwner?: string;
+  /** `SWARM_OWNER_ONLY`: only the person named in `SWARM_OPENCODE_OWNER` can ask for new runs. */
+  swarmOwnerOnly?: boolean;
   /** `SWARM_RUNTIME_KEY`: signs the requests to the Swarm runtime. Non-enumerable. */
   swarmRuntimeKey?: string;
   /** `SWARM_RUNTIME_URL`: the runtime's https URL, where no service binding reaches it. */
@@ -1494,6 +1496,12 @@ function applySwarm(config: GatewayConfig, env: Record<string, string | undefine
       throw new Error('SWARM_OPENCODE_OWNER must be one owner id: printable characters without spaces');
     }
     Object.defineProperty(config, 'swarmOpenCodeOwner', { value: openCodeOwner, enumerable: false });
+  }
+  if (parseBoolean(env, 'SWARM_OWNER_ONLY')) {
+    if (!openCodeOwner) {
+      throw new Error('SWARM_OWNER_ONLY needs SWARM_OPENCODE_OWNER, the one person who may start runs');
+    }
+    config.swarmOwnerOnly = true;
   }
   const limitsClientId = env.SWARM_LIMITS_CLIENT_ID?.trim();
   if (limitsClientId) {
