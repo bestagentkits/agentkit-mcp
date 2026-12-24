@@ -1,4 +1,11 @@
-import { createRuntimeHandler, type RunFiles, type SwarmRuntime, swarmError } from '@agentkit-mcp/swarm';
+import {
+  createRuntimeHandler,
+  NO_LIVE_OUTPUT,
+  type RunFiles,
+  type RunLive,
+  type SwarmRuntime,
+  swarmError,
+} from '@agentkit-mcp/swarm';
 import type { Env } from './env.js';
 
 export { SwarmAgent } from './agent-object.js';
@@ -6,7 +13,7 @@ export { SwarmRun } from './run-object.js';
 
 /** The run's object as the runtime port. */
 function runtimeOf(env: Env, runId: string): SwarmRuntime {
-  const run = env.SWARM_RUN.getByName(runId) as unknown as SwarmRuntime & RunFiles;
+  const run = env.SWARM_RUN.getByName(runId) as unknown as SwarmRuntime & RunFiles & RunLive;
   return {
     submit: (request) => run.submit(request),
     inspect: (access, id) => run.inspect(access, id),
@@ -17,7 +24,16 @@ function runtimeOf(env: Env, runId: string): SwarmRuntime {
       readFile: (access, id, artifactId) => run.readFile(access, id, artifactId),
       purge: (access, id) => run.purge(access, id),
     },
+    live: {
+      output: (access, id, assignmentId, cursor) => run.output(access, id, assignmentId, cursor).catch(ofOlderRun),
+    },
   };
+}
+
+/** A busy run keeps the code of the release before for hours, and that code may not have the method. */
+function ofOlderRun(error: unknown): typeof NO_LIVE_OUTPUT {
+  if (error instanceof Error && error.message.startsWith('The RPC receiver does not implement ')) return NO_LIVE_OUTPUT;
+  throw error;
 }
 
 export default {
