@@ -152,9 +152,11 @@ interface Attempted {
 /** Attempts in flight in this runtime, so a local cancellation aborts at once. */
 const running = new Map<string, AbortController>();
 
-/** Abort the attempts of these cancelled jobs that run in this runtime. */
-export function abortAttempts(jobIds: readonly string[]): void {
-  for (const id of jobIds) running.get(id)?.abort(new Abort('cancelled'));
+/** Abort the attempts of these cancelled jobs that run in this runtime; the ids it found here. */
+export function abortAttempts(jobIds: readonly string[]): Set<string> {
+  const here = new Set(jobIds.filter((id) => running.has(id)));
+  for (const id of here) running.get(id)?.abort(new Abort('cancelled'));
+  return here;
 }
 
 /** What a watcher learns: that the attempt ended, how far it is, or neither within its wait. */
@@ -437,9 +439,10 @@ export function createJobRunner(options: {
     execute,
     async cancel(jobId) {
       const job = await requestCancel(db, jobId, now());
-      abortAttempts([jobId]);
+      // An attempt of this runtime that only lost its lease still ends by itself and records how.
+      const here = abortAttempts([jobId]).has(jobId);
       // Cancelled at once although an attempt began: its runner is gone.
-      if (job?.status === 'cancelled' && job.attempts > 0) await recordInterrupted(job);
+      if (!here && job?.status === 'cancelled' && job.attempts > 0) await recordInterrupted(job);
       if (job && job.status === 'working') {
         await options.abortElsewhere?.(job).catch((error: unknown) => {
           console.error('running job not told of its cancellation', error instanceof Error ? error.name : 'unknown');

@@ -100,8 +100,9 @@ export async function startNodeServer(
   // catalog refresh): one run at start, then on an interval that never keeps the process alive.
   // Runs never overlap, and errors are logged by name only.
   let maintaining: Promise<void> | undefined;
+  let closing: Promise<void> | undefined;
   const maintain = () => {
-    if (!gateway.runScheduled || maintaining) return;
+    if (!gateway.runScheduled || maintaining || closing) return;
     maintaining = gateway
       .runScheduled()
       .then(
@@ -121,11 +122,11 @@ export async function startNodeServer(
     : undefined;
   maintenanceTimer?.unref();
   // Calls a crash interrupted are settled once their leases ran out, which the first run is too early for.
-  const recoveryTimer = setTimeout(maintain, startOptions.recoveryDelayMs ?? JOB_LEASE_MS + 5_000);
+  const recover = () => void Promise.resolve(maintaining).then(maintain);
+  const recoveryTimer = setTimeout(recover, startOptions.recoveryDelayMs ?? JOB_LEASE_MS + 5_000);
   recoveryTimer.unref();
   maintain();
 
-  let closing: Promise<void> | undefined;
   const close = () => {
     clearInterval(maintenanceTimer);
     clearTimeout(recoveryTimer);

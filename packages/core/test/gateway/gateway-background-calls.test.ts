@@ -169,7 +169,7 @@ async function setup(
       },
       { version: '0.0.0-test' },
     ),
-    db: h.db,
+    db: extra.wrapDb?.(h.db) ?? h.db,
     audit: sqlAuditSink(h.db),
     authenticate: async () => new Response(null, { status: 401 }),
   });
@@ -360,6 +360,24 @@ describe('coming back for a call', () => {
     expect(payload(await h.resultRaw(callId)).error.code).toBe('not_found');
   });
 
+  it.each(['the agent', 'the stop of every agent'])(
+    'records a call once when %s ends it after its runtime could not renew its lease',
+    async (by) => {
+      let started: () => void = () => undefined;
+      const upstream = new Promise<void>((resolve) => (started = resolve));
+      const h = await setup({}, {}, { onHangStarted: () => started() });
+      h.tools.current = [...h.tools.current, { name: 'hang', description: 'Hangs', inputSchema: OBJECT }];
+      await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+      const { callId } = await h.call('hang');
+      await upstream;
+      h.clock.at += 5 * MINUTE;
+      if (by === 'the agent') await h.resultRaw(callId, { cancel: true });
+      else await h.api('POST', '/permissions/stop', h.manager);
+      await Promise.all(h.work);
+      expect(await auditRows(h, 'gateway.tool.invoke')).toHaveLength(1);
+    },
+  );
+
   it('stops the call when asked, at the upstream too', async () => {
     let aborted = 0;
     let started: () => void = () => undefined;
@@ -392,7 +410,11 @@ describe('coming back for a call', () => {
 
 describe('a call whose runtime stopped', () => {
   /** A call claimed by a runtime that died: its lease ran out and nothing settled it. */
-  async function interrupted(tool: string, more: Record<string, unknown> = {}) {
+  async function interrupted(
+    tool: string,
+    more: Record<string, unknown> = {},
+    extra: Parameters<typeof setup>[2] = {},
+  ) {
     const starts: string[] = [];
     const starting: { current?: Promise<void> } = {};
     const place = {
@@ -402,7 +424,7 @@ describe('a call whose runtime stopped', () => {
         await starting.current;
       },
     };
-    const h = await setup({}, { callBackground: place, sleep: async () => undefined });
+    const h = await setup({}, { callBackground: place, sleep: async () => undefined }, extra);
     // The call's own id is sealed in its job, so the test picks it.
     const ids = vi.spyOn(crypto, 'randomUUID').mockReturnValue(INVOCATION);
     const { callId } = await h.call(tool, more);
@@ -493,6 +515,37 @@ describe('a call whose runtime stopped', () => {
       ]);
     },
   );
+
+  it('finds the interrupted write among interrupted reads when every agent is stopped', async () => {
+    const h = await interrupted('hop_meta');
+    await h.db
+      .prepare(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25)
+         INSERT INTO jobs (id, owner, client_id, required_scope, kind, target, params, request_digest, origin, status,
+           attempts, lease_id, lease_until, poll_interval_ms, created_at, updated_at, expires_at)
+         SELECT '0-' || i, owner, client_id, required_scope, kind, target, '{"read":true}', request_digest, origin,
+           'working', 1, 'other', lease_until, poll_interval_ms, created_at, updated_at, expires_at FROM jobs, n`,
+      )
+      .run();
+    // The write comes after them all.
+    await h.db.prepare('UPDATE jobs SET rowid = 1000 WHERE id = ?').bind(h.callId).run();
+    h.clock.at += MINUTE;
+    await h.api('POST', '/permissions/stop', h.manager);
+    expect(await auditRows(h, 'gateway.tool.invoke')).toMatchObject([{ detail: { tool: 'hop_meta' } }]);
+  });
+
+  it('settles a cancelled write in the next run when this one could not', async () => {
+    const lossy = losingDatabase();
+    const h = await interrupted('hop_meta', {}, { wrapDb: lossy.wrap });
+    await h.db.prepare('UPDATE jobs SET cancel_requested_at = ?').bind(h.clock.at).run();
+    h.clock.at += MINUTE;
+    lossy.next.sql = /lease_id = \?, lease_until = \?, attempts = attempts \+ 1/;
+    await h.restart();
+    expect(lossy.next.sql).toBeNull();
+    expect(await auditRows(h, 'gateway.tool.invoke')).toEqual([]);
+    await h.restart();
+    expect(await auditRows(h, 'gateway.tool.invoke')).toMatchObject([{ detail: { outcomeUnknown: true } }]);
+  });
 
   it('ends a write whose runtime stopped while it was being cancelled', async () => {
     const h = await interrupted('hop_meta');

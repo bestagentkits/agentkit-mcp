@@ -80,7 +80,9 @@ export function inProcessBackground(
   return {
     start: async (jobId) => runDetached(() => runner().execute(jobId), keep),
     watch: watchAttempt,
-    cancel: async (jobId) => abortAttempts([jobId]),
+    cancel: async (jobId) => {
+      abortAttempts([jobId]);
+    },
   };
 }
 
@@ -574,7 +576,12 @@ const RESUME_BATCH = 20;
  */
 export async function resumeAbandonedCalls(ctx: GatewayContext): Promise<void> {
   for (const { id, cancelled } of await abandonedCalls(ctx.db, ctx.now(), RESUME_BATCH)) {
-    if (cancelled) await gatewayJobRunner(ctx).execute(id);
-    else resumeCall(ctx, id);
+    if (!cancelled) resumeCall(ctx, id);
+    else {
+      // One that fails is tried again by the next run.
+      await gatewayJobRunner(ctx)
+        .execute(id)
+        .catch((error: unknown) => logFailure('gateway.tool', 'cancelled_call_not_settled', error));
+    }
   }
 }

@@ -26,6 +26,8 @@ export const TOOL_CALL_JOB = 'tool_call';
 export const APPROVED_CALL_JOB = 'approved_call';
 /** A call not started, or not resumed, by then is not sent any more: its caller has moved on. */
 export const CALL_START_WINDOW_MS = 15 * 60_000;
+/** How long maintenance leaves a tool call whose runtime stopped to the runner that settles it. */
+const INTERRUPTED_CALL_GRACE_MS = 60 * 60_000;
 const CALL_KINDS = `('${TOOL_CALL_JOB}', '${APPROVED_CALL_JOB}')`;
 
 /** Whether the job is a tool call running in the background. */
@@ -448,7 +450,7 @@ export function cancelOwnerJobsStatement(db: SqlDatabase, scope: OwnerScope, now
       `UPDATE jobs SET ${CANCEL_SET}
        WHERE status IN ${ACTIVE} AND expires_at > ?1 AND cancel_requested_at IS NULL
          AND kind <> 'swarm_run' AND ${scope.sql}
-       RETURNING id, owner, kind, status, attempts`,
+       RETURNING id, owner, kind, status, attempts, json_extract(params, '$.read') AS read`,
     )
     .bind(now, ...scope.params);
 }
@@ -638,9 +640,11 @@ export async function maintainJobs(
            status_message = 'Cancelled; the interrupted attempt may have applied part of its work',
            lease_id = NULL, lease_until = NULL, updated_at = ?1
          WHERE id IN (SELECT id FROM jobs WHERE status IN ${ACTIVE} AND cancel_requested_at IS NOT NULL
-           AND (lease_until IS NULL OR lease_until <= ?1) LIMIT ?2)`,
+           AND (lease_until IS NULL OR lease_until <= ?1 - CASE kind WHEN '${TOOL_CALL_JOB}' THEN ?3 ELSE 0 END)
+           LIMIT ?2)`,
       )
-      .bind(now, options.limit),
+      // An interrupted tool call is left a while to those who also record what became of it.
+      .bind(now, options.limit, INTERRUPTED_CALL_GRACE_MS),
     db
       .prepare('DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE expires_at <= ? LIMIT ?)')
       .bind(now - options.purgeGraceMs, options.purgeLimit ?? options.limit),
