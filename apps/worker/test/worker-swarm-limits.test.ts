@@ -8,11 +8,11 @@ import { production, staging, wrangler } from './wrangler-config.js';
 
 describe('the Swarm limits of the hosted gateway', () => {
   it.each([
-    ['staging', staging],
-    ['production', production],
-  ])('are set for %s: 20 USD for each person and 100 USD for everyone a day', (_, vars) => {
+    ['staging', staging, 25],
+    ['production', production, 100],
+  ])('are set for %s: 20 USD for each person and, for everyone, $2 USD a day', (_, vars, everyone) => {
     // Without the module the settings are read all the same, so turning it on later finds them.
-    expect(vars).toMatchObject({ SWARM_MAX_USD_PER_OWNER_DAY: '20', SWARM_MAX_USD_PER_DAY: '100' });
+    expect(vars).toMatchObject({ SWARM_MAX_USD_PER_OWNER_DAY: '20', SWARM_MAX_USD_PER_DAY: String(everyone) });
     const config = parseConfig(
       {
         MCP_RESOURCE_URL: vars.MCP_RESOURCE_URL,
@@ -30,7 +30,7 @@ describe('the Swarm limits of the hosted gateway', () => {
       },
       { version: '1' },
     );
-    expect(config.swarmOperatorLimits).toEqual({ perOwnerDayMicros: 20_000_000, perDayMicros: 100_000_000 });
+    expect(config.swarmOperatorLimits).toEqual({ perOwnerDayMicros: 20_000_000, perDayMicros: everyone * 1_000_000 });
     // The authorization server's client for its account pages, which its token endpoint never serves.
     expect(config.swarmLimitsClientId).toBe('agentkit-mcp-approvals');
   });
