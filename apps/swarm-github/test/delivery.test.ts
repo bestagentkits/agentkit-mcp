@@ -435,6 +435,29 @@ describe('repeating a delivery', () => {
     const without = { ...wanted, assignmentId: 'issue-2', target: { ...wanted.target, issue: null } };
     expect(await delivery().deliver(without)).toMatchObject({ created: true });
     expect(github.pulls.map(({ title }) => title)).toEqual(['Fix it team, about #1', 'Add both numbers']);
+    // A squash merge of one commit takes the name of the commit, not that of the pull request.
+    expect(github.show('-s', '--format=%s', BRANCH)).toBe('Fix it team, about #1');
+  });
+
+  it('never switches the checks off through the name of an issue', async () => {
+    const { github, delivery, request } = start();
+    github.issues.set(12, { title: 'Total is wrong [skip ci]', body: null, state: 'open' });
+    expect(await delivery().deliver(deliverable(request(FIX)))).toMatchObject({ created: true });
+    expect(github.pulls[0]?.title).toBe('Total is wrong [skip ci]');
+    expect(github.show('-s', '--format=%s', BRANCH)).toBe('Total is wrong (skip ci)');
+  });
+
+  it('finds its own branch after the issue was renamed', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    await delivery().deliver(wanted);
+    const head = github.show('-s', '--format=%H', BRANCH);
+    github.pulls = [];
+    github.issues.set(12, { title: 'Another name', body: null, state: 'open' });
+    expect(await delivery().reconcile(identity(wanted))).toMatchObject({ ok: true, state: 'branch' });
+    expect(await delivery().deliver(wanted)).toMatchObject({ created: true });
+    expect(github.pulls).toMatchObject([{ title: 'Another name' }]);
+    expect(github.show('-s', '--format=%H', BRANCH)).toBe(head);
   });
 
   it('leaves the branch alone when it holds something else', async () => {
