@@ -32,11 +32,15 @@ export type Stack = Awaited<ReturnType<typeof startStack>>;
 /**
  * Runs both Workers in `wrangler dev` with real containers on the local Docker daemon. `caller` configures
  * another Worker in place of the test caller; the sandbox Worker then runs as shipped, without snapshots
- * and with repository credentials only from the `github` Worker.
+ * and with repository credentials only from the `github` Worker. `repository` is served without one.
  */
-export async function startStack(caller?: { main: string; [setting: string]: unknown }, github?: GitHubSide) {
+export async function startStack(
+  caller?: { main: string; [setting: string]: unknown },
+  github?: GitHubSide,
+  repository?: HostedRepository,
+) {
   const token = `ghs_${randomBytes(18).toString('hex')}`;
-  const upstream: Upstream = await startUpstream(token, github?.repository);
+  const upstream: Upstream = await startUpstream(token, repository ?? github?.repository);
   const directory = mkdtempSync(join(tmpdir(), 'swarm-stack-'));
   const before = new Set(allImages());
   // Part of every container name, so this stack never counts or removes the containers of another one.
