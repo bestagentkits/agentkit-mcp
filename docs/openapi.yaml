@@ -29679,7 +29679,7 @@ components:
               - assignmentIds
             additionalProperties: false
         message:
-          description: "What stopping one issue did and left"
+          description: "What stopping one issue did and left, or the new order after moving one"
           type: string
         lastSeq:
           type: integer
@@ -49004,7 +49004,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Model cost limit, 1000000 = 1 USD, if the person names one. Left out: what their limits leave, or no limit."
+          description: "Model cost limit, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -49156,7 +49156,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Model cost limit, 1000000 = 1 USD, if the person names one. Left out: what their limits leave, or no limit."
+          description: "Model cost limit, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000

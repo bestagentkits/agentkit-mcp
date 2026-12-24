@@ -26,13 +26,13 @@ Links do not open? Read them with `skills_read`, for example `skill://swarm/refe
 1. Call `swarm_status` without `runId`. It lists your latest runs, newest first, as last known. Pick by `goal` and `createdAt`, in the person's time zone. Report each that fits.
 2. For a run that is not `finished`, call `swarm_status` with its `runId`. Say what [the state means](references/monitoring.md#states).
 3. For a `finished` run, call `swarm_result` and hand over: what came out, what is missing, the cost and what the person should decide.
-4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out very old runs, requests waiting for approval, and those where nobody repeated the call within 30 minutes: these never started. Say that this may be why, ask what they meant, and offer to start it again.
+4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out very old runs, requests waiting for approval, and those where nobody repeated the call within 30 minutes: these never started. Say that this may be why, ask what they meant, and offer to start it again, but do not start it yourself.
 5. A run whose `content` is `deleting` or `deleted` has no goal in the list. Call `swarm_result` before you say that it is gone: `access_revoked` means only that this app may not open it, and the person may still have it in the console.
 
 ## Start
 
 1. **Look first.** Call `swarm_status` without `runId`. If a run already does this work, follow it or hand over its result, unless the person asked for a fresh one.
-2. **Write the goal.** Use the person's own outcome. Presets: `profile` `research`, `capMicros` left out. Ask only what you cannot find out. For code, see [planning.md](references/planning.md#coding); for several issues or tasks, [this](references/several-issues.md). Tasks that depend on each other can share findings and ask each other questions. Waiting for an answer costs nothing and ends by itself. Independent tasks work without this. To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
+2. **Write the goal.** Use the person's own outcome. Presets: `profile` `research`, `capMicros` left out. Ask only what you cannot find out. For code, see [planning.md](references/planning.md#coding); for several issues or tasks, [this](references/several-issues.md). Tasks that depend on each other can share findings and ask each other questions. Waiting for an answer costs nothing and ends by itself. To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
 3. **Preview.** Call `swarm_preview`. If `blockedBy` is not null, stop and [say why](references/planning.md#preview). Tell the person `plan`, if there is one.
 4. **Say what matters first.** For a private run, say before you start it [what gets deleted and how soon](references/files.md#private-runs), and wait for a yes. Otherwise just start.
 5. **Start.** Call `swarm_start` once with a new `idempotencyKey`. Keep the key and the exact arguments. On `started`, tell them `message`.

@@ -24,8 +24,9 @@ import { Ago, ConfirmButton, OutputView } from './swarm-parts.js';
 
 /** Ends one issue or task for good. */
 export type StopTask = (what: string, number: number) => void;
-/** Moves one that has not started before another such one, or to the end. True once it is done. */
-export type MoveTask = (task: Task, before: Task | null) => Promise<boolean>;
+/** Moves one that has not started before another such one, or to the end. Answers the number of the
+ * last event of the run after it, or null when it did not go through. */
+export type MoveTask = (task: Task, before: Task | null) => Promise<number | null>;
 
 const anchorOf = (task: Pick<Task, 'id'>) => `task-${task.id}`;
 
@@ -85,7 +86,8 @@ function TaskCard({
   const own = events.filter(({ assignmentId }) => assignmentId === task.id);
   const activity = lastActivity(own, task.id);
   const savedAt = task.state === 'succeeded' ? null : lastCheckpointAt(own);
-  const output = own.flatMap(({ text }) => (text === null ? [] : [text])).join('\n');
+  // Moving work leaves a line in the run too, but work that never started has no output.
+  const output = task.attempts === 0 ? '' : own.flatMap(({ text }) => (text === null ? [] : [text])).join('\n');
   return (
     // A link from another task moves the focus here.
     <li class="swarm-card" id={anchorOf(task)} tabIndex={-1}>
@@ -184,20 +186,20 @@ export function Tasks({
   onStop: StopTask | null;
   onMove: MoveTask | null;
 }) {
-  const moved = useRef<string | null>(null);
-  const order = tasks.map(({ id }) => id).join(' ');
-  // Moving a card takes the focus from its button, so the card gets it in its new place.
+  const moved = useRef<{ id: string; lastSeq: number } | null>(null);
+  // Moving a card takes the focus from its button, so the card gets it once the page shows the run as it
+  // is after the move. That also ends the wait when the card was in that place already.
   useEffect(() => {
-    if (moved.current) document.getElementById(anchorOf({ id: moved.current }))?.focus();
+    if (!moved.current || run.lastSeq < moved.current.lastSeq) return;
+    document.getElementById(anchorOf(moved.current))?.focus();
     moved.current = null;
-  }, [order]);
+  }, [run]);
   const move: MoveTask | null =
     onMove &&
     (async (task, before) => {
-      moved.current = task.id;
-      const done = await onMove(task, before);
-      if (!done) moved.current = null;
-      return done;
+      const lastSeq = await onMove(task, before);
+      moved.current = lastSeq === null ? null : { id: task.id, lastSeq };
+      return lastSeq;
     });
   return (
     <>

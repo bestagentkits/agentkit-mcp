@@ -216,7 +216,7 @@ const SwarmRun = z.object({
   reviewStartsAt: time().optional().describe('From then on only the closing review works'),
   reviewReserveMicros: count().optional().describe('Money only the closing review may use'),
   overlaps: RunSnapshotSchema.shape.overlaps.describe('Files that the finished work of several assignments changes'),
-  message: z.string().optional().describe('What stopping one issue did and left'),
+  message: z.string().optional().describe('What stopping one issue did and left, or the new order after moving one'),
   lastSeq: count(),
   jobId: z.string().nullable(),
   createdAt: time(),

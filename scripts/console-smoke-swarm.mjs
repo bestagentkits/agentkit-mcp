@@ -1023,10 +1023,28 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await placeOf('40,42,41,43');
     await page.getByText('Issue #42 now comes before issue #41. Nothing was started by this.').waitFor();
     check(await focused('#42 '), 'a moved issue keeps the keyboard focus in its new place');
+    check(
+      (await cardOf(42).getByText('Output', { exact: true }).count()) === 0,
+      'a moved issue that never started shows no output',
+    );
     await shoot('swarm-order-moved');
     await pressedName('Move to the end issue #42');
     await placeOf('40,41,43,42');
     await page.getByText('Issue #42 is now last. Nothing was started by this.').waitFor();
+    // The run answers a move to where the work already is without a change. Someone else's later move is not this one's.
+    await focused('#42 ');
+    const commands = `**/api/v1/swarm/runs/${ordered}/commands`;
+    await page.route(commands, async (route) => route.fulfill({ json: await api(`/runs/${ordered}`) }));
+    await pressedName('Move up issue #42');
+    check(await focused('#42 '), 'a move that changes nothing gives the focus back too');
+    await page.unroute(commands);
+    await page.evaluate(() => document.activeElement?.blur());
+    await api(`/runs/${ordered}/commands`, { action: 'move_issue', issue: 42, before: 43 });
+    await placeOf('40,41,42,43');
+    check(
+      await page.evaluate(() => document.activeElement === document.body),
+      'a move made elsewhere does not take the focus',
+    );
     const { assignments } = await api(`/runs/${ordered}`);
     check(
       assignments.filter(({ state }) => state === 'running').length === 1,

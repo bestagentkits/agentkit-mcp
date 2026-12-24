@@ -57,7 +57,7 @@ const work = {
     .optional()
     // Not a default: a repeated call must be able to tell "left out" from an amount.
     .describe(
-      'Model cost limit, 1000000 = 1 USD, if the person names one. Left out: what their limits leave, or no limit.',
+      'Model cost limit, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit.',
     ),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
