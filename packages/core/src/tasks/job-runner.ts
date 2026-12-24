@@ -116,8 +116,8 @@ export interface JobKind {
   run(job: Job, signal: AbortSignal, context: JobAttemptContext): Promise<Record<string, unknown>>;
   /** Records what is known of an attempt that was interrupted and is not repeated. Best effort. */
   interrupted?(job: Job): Promise<void>;
-  /** Ends what the job stands for when it was cancelled while no attempt ran. Best effort. */
-  cancelled?(job: Job): Promise<void>;
+  /** Ends what the job stands for once it failed or was cancelled, if that did not end itself. Best effort. */
+  left?(job: Job): Promise<void>;
 }
 
 export interface JobRunner {
@@ -303,19 +303,24 @@ export function createJobRunner(options: {
 
   async function recordCancelled(job: Job): Promise<void> {
     if (job.attempts > 0) await recordInterrupted(job);
+    await endLeft(job);
+  }
+
+  async function endLeft(job: Job): Promise<void> {
     await kinds
       .get(job.kind)
-      ?.cancelled?.(job)
+      ?.left?.(job)
       .catch((error: unknown) => {
-        console.error('cancelled job not recorded', error instanceof Error ? error.name : 'unknown');
+        console.error('what a job left was not ended', error instanceof Error ? error.name : 'unknown');
       });
   }
 
   async function attempt(job: Job, leaseId: string, bounded: boolean): Promise<Attempted> {
-    const done = async (settlement: JobSettlement): Promise<Attempted> => ({
-      job: await settle(job, leaseId, settlement),
-      deferred: false,
-    });
+    const done = async (settlement: JobSettlement): Promise<Attempted> => {
+      const settled = await settle(job, leaseId, settlement);
+      if (settled && settlement.status !== 'completed') await endLeft(settled);
+      return { job: settled, deferred: false };
+    };
     const kind = kinds.get(job.kind);
     if (!kind) {
       return done({
@@ -400,6 +405,9 @@ export function createJobRunner(options: {
             : 'Cancelled while running; part of its work may have been applied',
         });
       }
+      if (error instanceof JobPaused && !(reason instanceof Abort && reason.reason === 'lost')) {
+        return { job: await releaseJob(db, job.id, leaseId, 'Running', now()), deferred: true, paused: true };
+      }
       if (reason instanceof Abort && reason.reason === 'timeout') {
         return done({
           status: 'failed',
@@ -414,9 +422,6 @@ export function createJobRunner(options: {
       }
       // Another runner took the job over and settles it.
       if (reason instanceof Abort && reason.reason === 'lost') return { job: undefined, deferred: false };
-      if (error instanceof JobPaused) {
-        return { job: await releaseJob(db, job.id, leaseId, 'Running', now()), deferred: true, paused: true };
-      }
       if (error instanceof JobDeferred && bounded) {
         const released = await releaseJob(
           db,

@@ -9,7 +9,7 @@ import { type BatchExtension, batchChanges } from '../../store/sql.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { approvalPageUrl } from './approval-continuation.js';
-import { runInTheBackground } from './background-runs.js';
+import { comeBackToRun, runInTheBackground, runKey, runOfKey } from './background-runs.js';
 import { inheritChain, openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
@@ -47,7 +47,9 @@ import {
   getWorkflow,
   getWorkflowByName,
   type RunEnding,
+  type RunHolder,
   type RunStep,
+  type RunToCarryOn,
   recordStepStatement,
   releaseRun,
   type StepStatus,
@@ -107,8 +109,8 @@ interface RunState {
 
 /** The background attempt that carries a run on; a run without one ends with its request. */
 export interface RunAttempt {
-  /** Counts up with every attempt, and only the latest one can store anything about the run. */
-  attempt: number;
+  /** What it holds the run as: only the latest attempt of the run's latest job can store anything about it. */
+  holder: { jobId: string; attempt: number };
   /** Every call of this attempt has to end by then. */
   until: number;
   /** Whether it has room for this many calls, the longest of them `ms`; without it the next attempt goes on. */
@@ -200,7 +202,10 @@ function errorEnvelope(result: CallToolResult): { code?: unknown; outcome?: unkn
   }
 }
 
-const sleep = (ms: number, signal: AbortSignal) =>
+/** Before a background attempt that could not begin (a failed query, say) leaves the run to the next one. */
+export const NOT_BEGUN_WAIT_MS = 1_000;
+
+export const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve) => {
     if (signal.aborted) return resolve();
     const timer = setTimeout(done, ms);
@@ -508,6 +513,7 @@ async function execute(
   start: number,
   reports: Map<string, StepReport>,
   deadline: Deadline,
+  holder: RunHolder,
   background?: RunAttempt,
 ): Promise<Outcome | null> {
   const owner = principal.subject;
@@ -537,7 +543,7 @@ async function execute(
       const calls = pending.reduce((sum, { step }) => sum + 1 + (step.retries ?? 0), 0);
       if (!background.takes(calls, Math.min(longest, deadline.at - Date.now()))) {
         if (!checkpointed) return failed('resume_state_too_large', pending[0]?.step.id ?? null);
-        await releaseRun(ctx.db, owner, runId, background.attempt);
+        await releaseRun(ctx.db, owner, runId, holder);
         return null;
       }
     }
@@ -591,21 +597,12 @@ async function execute(
       if (background) state.held = index;
     }
     const rows = results.flatMap((result) =>
-      result.row ? [recordStepStatement(ctx.db, owner, runId, result.row)] : [],
+      result.row ? [recordStepStatement(ctx.db, owner, runId, holder, result.row)] : [],
     );
     if (background && stopped < 0) {
       const sealed = await sealState(ctx, owner, runId, workflow, state, { all: true });
       checkpointed = sealed !== null;
-      rows.push(
-        checkpointStatement(
-          ctx.db,
-          owner,
-          runId,
-          background.attempt,
-          { nextEntry: index + 1, state: sealed },
-          ctx.now(),
-        ),
-      );
+      rows.push(checkpointStatement(ctx.db, owner, runId, holder, { nextEntry: index + 1, state: sealed }, ctx.now()));
       const written = await ctx.db.batch(rows);
       if (batchChanges(written.at(-1)) === 0) throw new RunTaken();
     } else if (rows.length > 0) await ctx.db.batch(rows);
@@ -784,6 +781,7 @@ async function runNotice(
   run: { id: string; workflowId: string },
   ending: Pick<RunEnding, 'status' | 'errorCode'>,
   from: 'running' | 'blocked',
+  holder: RunHolder,
 ): Promise<BatchExtension | undefined> {
   if (!ctx.outbox) return undefined;
   const about = { owner, at: ctx.now(), kind: 'workflow' as const, runId: run.id, workflowId: run.workflowId };
@@ -795,8 +793,8 @@ async function runNotice(
         ? { ...about, type: 'run.stuck', reason: 'approval' }
         : { ...about, type: 'run.finished', status, errorCode },
       {
-        sql: 'EXISTS (SELECT 1 FROM gateway_workflow_runs WHERE owner = ? AND id = ? AND status = ?)',
-        values: [owner, run.id, from],
+        sql: 'EXISTS (SELECT 1 FROM gateway_workflow_runs WHERE owner = ? AND id = ? AND status = ? AND job_id IS ? AND attempt IS ?)',
+        values: [owner, run.id, from, holder.jobId, holder.attempt],
       },
     ),
   );
@@ -808,16 +806,16 @@ async function endRun(
   owner: string,
   run: { id: string; workflowId: string },
   ending: RunEnding,
-  attempt: number | null = null,
+  holder: RunHolder,
 ): Promise<boolean> {
   return finishRun(
     ctx.db,
     owner,
     run.id,
     ending,
-    attempt,
+    holder,
     ctx.now(),
-    await runNotice(ctx, owner, run, ending, 'running'),
+    await runNotice(ctx, owner, run, ending, 'running', holder),
   );
 }
 
@@ -829,13 +827,13 @@ async function conclude(
   workflow: StoredWorkflow,
   outcome: Outcome,
   resumed: boolean,
-  attempt: number | null = null,
+  holder: RunHolder,
 ): Promise<CallToolResult> {
   const owner = principal.subject;
   const { ending, reports, state } = outcome;
-  const ended = await endRun(ctx, owner, { id: runId, workflowId: workflow.id }, ending, attempt);
+  const ended = await endRun(ctx, owner, { id: runId, workflowId: workflow.id }, ending, holder);
   // Whoever holds the run now tells how it ends.
-  if (!ended && attempt !== null) throw new RunTaken();
+  if (!ended && holder.attempt !== null) throw new RunTaken();
   // A failed run continues no blocked step, so their requests go: approving one later must send nothing.
   const waiting = ending.status === 'failed' ? Object.entries(state.blocked) : [];
   const abandonedIds = waiting.map(([, id]) => id);
@@ -940,6 +938,11 @@ export async function runWorkflow(
       'List workflows with mcp_list_workflows.',
     );
   }
+  const key =
+    input.idempotencyKey === undefined ? undefined : await runKey(workflow, input.idempotencyKey, input.inputs);
+  // Before any check: they are about a run that is still to start, and this one may have.
+  const earlier = key && (await runOfKey(ctx, principal, request, key));
+  if (earlier) return earlier;
   const stopped = await refuseStopped(ctx, principal, { action: 'gateway.workflow.run', target: workflow.id });
   if (stopped) return stopped;
   const check = validateArguments(workflow.definition.inputs, input.inputs);
@@ -979,25 +982,26 @@ export async function runWorkflow(
   };
   const state: RunState = { inputs: input.inputs, outputs: {}, statuses: {}, blocked: {} };
   const sealed = ctx.callBackground ? await sealState(ctx, owner, runId, workflow, state) : null;
-  let stored = false;
-  if (sealed === null && input.idempotencyKey !== undefined) return NO_KEY();
+  let storedBy: string | null = null;
+  if (sealed === null && key) return NO_KEY();
   if (sealed !== null) {
     const handed = await runInTheBackground(ctx, principal, request, {
       runId,
       workflow,
       resumed: false,
-      ...(input.idempotencyKey === undefined ? {} : { key: { name: input.idempotencyKey, inputs: input.inputs } }),
-      async store() {
+      key,
+      async store(jobId) {
         const deadlineAt = ctx.now() + timeWithin(BACKGROUND_TIMES.run, workflow.definition.deadlineMs);
-        await startRun(ctx.db, owner, { ...run, background: { state: sealed, deadlineAt } }, ctx.now());
+        await startRun(ctx.db, owner, { ...run, background: { jobId, state: sealed, deadlineAt } }, ctx.now());
         return null;
       },
     });
     if ('answer' in handed) return handed.answer;
-    if (input.idempotencyKey !== undefined) return NO_KEY();
-    stored = handed.stored;
+    if (key) return NO_KEY();
+    storedBy = handed.storedBy;
   }
-  if (!stored) await startRun(ctx.db, owner, run, ctx.now());
+  if (storedBy === null) await startRun(ctx.db, owner, run, ctx.now());
+  const holder = { jobId: storedBy, attempt: null };
   const deadline = startDeadline(timeWithin(REQUEST_TIMES.run, workflow.definition.deadlineMs));
   // Every step call of the run shares one trace id and nests under the run's span (ADR 0046).
   const chain = openChain(request, 'workflow_run', runId);
@@ -1013,13 +1017,14 @@ export async function runWorkflow(
       0,
       new Map(),
       deadline,
+      holder,
     )) as Outcome;
     chain.end(outcome.ending.status === 'failed' ? 'error' : 'ok', outcome.ending.status);
-    return await conclude(ctx, principal, runId, workflow, outcome, false);
+    return await conclude(ctx, principal, runId, workflow, outcome, false, holder);
   } catch (error) {
     chain.end('error', 'error');
     // The run cannot stay `running`: record it failed (best effort), then let the guard answer.
-    await abandonRun(ctx, principal, { id: runId, workflowId: workflow.id }, state, false);
+    await abandonRun(ctx, principal, { id: runId, workflowId: workflow.id }, state, false, holder);
     throw error;
   } finally {
     deadline.dispose();
@@ -1041,10 +1046,10 @@ async function abandonRun(
   run: { id: string; workflowId: string },
   state: RunState,
   resumed: boolean,
-  attempt: number | null = null,
+  holder: RunHolder,
 ): Promise<void> {
   const ending = failure('internal_error');
-  await endRun(ctx, principal.subject, run, ending, attempt).catch(() => undefined);
+  await endRun(ctx, principal.subject, run, ending, holder).catch(() => undefined);
   await ctx.audit
     .record(principal, {
       action: 'gateway.workflow.run',
@@ -1087,6 +1092,13 @@ export async function resumeWorkflow(
   if (!run || run.clientId !== principal.clientId) {
     return toolError('run_not_found', 'No such workflow run for this client', 'Start the workflow again.');
   }
+  // Resumed before, by a request whose answer may have got lost: the run's job has what there is.
+  const answered = async () =>
+    run.jobId === null ? null : comeBackToRun(ctx, principal, request, { id: run.id, jobId: run.jobId });
+  if (run.status !== 'blocked') {
+    const answer = await answered();
+    if (answer) return answer;
+  }
   // Before the run is claimed, so it can still be resumed once the owner lets agents work again.
   const stopped = await refuseStopped(ctx, principal, {
     action: 'gateway.workflow.run',
@@ -1098,7 +1110,7 @@ export async function resumeWorkflow(
     return toolError('run_not_blocked', `The run is ${run.status}, not waiting on an approval`);
   }
   const refuse = async (code: string, message: string) => {
-    const ended = await runNotice(ctx, owner, run, { status: 'failed', errorCode: code }, 'blocked');
+    const ended = await runNotice(ctx, owner, run, { status: 'failed', errorCode: code }, 'blocked', run);
     await abandonBlockedRun(ctx.db, owner, run.id, code, now, ended);
     const left = run.resumeState === null ? null : await openState(ctx, owner, run.id, run.resumeState);
     await withdrawRequests(ctx, principal, run.id, Object.values(left?.blocked ?? {}));
@@ -1120,24 +1132,27 @@ export async function resumeWorkflow(
   const state = run.resumeState === null ? null : await openState(ctx, owner, run.id, run.resumeState);
   if (!state) return refuse('resume_state_invalid', 'The stored state of the run cannot be read');
   if (!Object.values(state.blocked).includes(input.approvalId)) {
-    return toolError(
+    const mismatch = toolError(
       'approval_mismatch',
       'This run is not waiting on that approval',
       'Pass the approvalId the blocked run returned.',
     );
+    // It may wait on a later one by now, which its job names.
+    return (await ctx.approvals.get(owner, input.approvalId)) ? ((await answered()) ?? mismatch) : mismatch;
   }
   const GONE = () => toolError('run_not_blocked', 'The run is no longer waiting on an approval');
   const handed = await runInTheBackground(ctx, principal, request, {
     runId: run.id,
     workflow,
     resumed: true,
-    async store() {
+    async store(jobId) {
       const deadlineAt = ctx.now() + timeWithin(BACKGROUND_TIMES.run, workflow.definition.deadlineMs);
-      return (await claimBlockedRun(ctx.db, owner, run.id, now, deadlineAt)) ? null : GONE();
+      return (await claimBlockedRun(ctx.db, owner, run.id, now, { jobId, deadlineAt })) ? null : GONE();
     },
   });
   if ('answer' in handed) return handed.answer;
-  if (!handed.stored && !(await claimBlockedRun(ctx.db, owner, run.id, now))) return GONE();
+  if (handed.storedBy === null && !(await claimBlockedRun(ctx.db, owner, run.id, now))) return GONE();
+  const holder = { jobId: handed.storedBy, attempt: null };
   const reports = new Map<string, StepReport>();
   const deadline = startDeadline(timeWithin(REQUEST_TIMES.run, workflow.definition.deadlineMs));
   const chain = openChain(request, 'workflow_run', run.id, { 'gateway.workflow.resumed': true });
@@ -1152,12 +1167,13 @@ export async function resumeWorkflow(
       run.blockedEntry,
       reports,
       deadline,
+      holder,
     )) as Outcome;
     chain.end(outcome.ending.status === 'failed' ? 'error' : 'ok', outcome.ending.status);
-    return await conclude(ctx, principal, run.id, workflow, outcome, true);
+    return await conclude(ctx, principal, run.id, workflow, outcome, true, holder);
   } catch (error) {
     chain.end('error', 'error');
-    await abandonRun(ctx, principal, run, state, true);
+    await abandonRun(ctx, principal, run, state, true, holder);
     throw error;
   } finally {
     deadline.dispose();
@@ -1178,47 +1194,24 @@ export async function continueWorkflow(
   background: RunAttempt & { runId: string; resumed: boolean },
 ): Promise<CallToolResult | null> {
   const owner = principal.subject;
-  const { runId, attempt, resumed } = background;
-  const run = await getRunToCarryOn(ctx.db, owner, runId);
-  // Its definition was deleted, and its runs went with it.
-  if (!run) return toolError('workflow_changed', 'The workflow was deleted while it ran', 'Later steps did not run.');
-  if (run.status === 'running' && !(await claimRun(ctx.db, owner, runId, run.attempt, attempt, ctx.now())))
-    throw new RunTaken();
-  const reports = new Map<string, StepReport>();
-  const opened = run.resumeState === null ? null : await openState(ctx, owner, runId, run.resumeState);
-  const state: RunState = opened ?? { inputs: {}, outputs: {}, statuses: {}, blocked: {} };
-  const workflow = await getWorkflow(ctx.db, owner, run.workflowId);
-  const end = (at: StoredWorkflow, ending: RunEnding) =>
-    conclude(ctx, principal, runId, at, { ending, reports, state }, resumed, attempt);
-  if (!workflow)
-    return toolError('workflow_changed', 'The workflow was deleted while it ran', 'Later steps did not run.');
-  for (const step of (await getRun(ctx.db, owner, runId))?.steps ?? []) {
-    reports.set(step.stepId, reportOf(step));
-    // An ended run keeps no state, only these records.
-    if (run.status !== 'running') state.statuses[step.stepId] ??= step.status;
+  const { runId, holder, resumed } = background;
+  let run: RunToCarryOn | null = null;
+  let ready: Prepared | CallToolResult;
+  try {
+    run = await getRunToCarryOn(ctx.db, owner, runId);
+    ready = await takeRun(ctx, principal, run, background);
+  } catch (error) {
+    if (error instanceof RunTaken) throw error;
+    // This attempt sent nothing, so the next one starts where it would have. When an earlier one died
+    // holding the run it stays held: the next has to find out again what that one may have sent.
+    logFailure('gateway.workflow', 'run_not_taken_up', error);
+    if (run && !run.live) await releaseRun(ctx.db, owner, runId, holder);
+    await sleep(NOT_BEGUN_WAIT_MS, request.mcpReq.signal);
+    return null;
   }
-  if (run.status !== 'running') {
-    // An earlier attempt ended it, and stopped before it could store the answer.
-    const ending = { ...run, status: run.status };
-    return runAnswer(ctx, runId, workflow, { ending, reports, state }, { abandoned: [], withdrawn: [] });
-  }
-  if (workflow.revision !== run.workflowRevision) return end(workflow, failure('workflow_changed'));
-  const start = run.nextEntry ?? 0;
-  if (opened === null) return end(workflow, failure('interrupted', null, true));
-  if (run.attempt !== null) {
-    const unsure = await unsureSteps(ctx, owner, workflow, state, start);
-    if (unsure.length > 0) {
-      const rows = unsure.map(({ step, at }) => interruptedRow(step, at, ctx.now()));
-      await ctx.db.batch(rows.map((row) => recordStepStatement(ctx.db, owner, runId, row)));
-      for (const row of rows) {
-        state.statuses[row.stepId] = row.status;
-        delete state.blocked[row.stepId];
-        reports.set(row.stepId, reportOf(row));
-      }
-      return end(workflow, failure('interrupted', rows[0]?.stepId ?? null, true));
-    }
-  }
-  const deadline = startDeadline(Math.max(0, (run.deadlineAt ?? 0) - ctx.now()));
+  if ('content' in ready) return ready;
+  const { workflow, state, reports, start, deadlineAt } = ready;
+  const deadline = startDeadline(Math.max(0, deadlineAt - ctx.now()));
   const chain = openChain(request, 'workflow_run', runId, { 'gateway.workflow.resumed': resumed });
   try {
     const outcome = await execute(
@@ -1231,19 +1224,77 @@ export async function continueWorkflow(
       start,
       reports,
       deadline,
+      holder,
       background,
     );
     chain.end(outcome?.ending.status === 'failed' ? 'error' : 'ok', outcome?.ending.status ?? 'paused');
-    return outcome && (await conclude(ctx, principal, runId, workflow, outcome, resumed, attempt));
+    return outcome && (await conclude(ctx, principal, runId, workflow, outcome, resumed, holder));
   } catch (error) {
     chain.end('error', 'error');
     if (!(error instanceof RunTaken)) {
-      await abandonRun(ctx, principal, { id: runId, workflowId: workflow.id }, state, resumed, attempt);
+      await abandonRun(ctx, principal, { id: runId, workflowId: workflow.id }, state, resumed, holder);
     }
     throw error;
   } finally {
     deadline.dispose();
   }
+}
+
+/** A run ready to go on from entry `start`. */
+interface Prepared {
+  workflow: StoredWorkflow;
+  state: RunState;
+  reports: Map<string, StepReport>;
+  start: number;
+  deadlineAt: number;
+}
+
+/** Take the run for this attempt, or give the answer when it ended before or cannot go on. */
+async function takeRun(
+  ctx: GatewayContext,
+  principal: Principal,
+  run: RunToCarryOn | null,
+  { runId, holder, resumed }: RunAttempt & { runId: string; resumed: boolean },
+): Promise<Prepared | CallToolResult> {
+  const owner = principal.subject;
+  const DELETED = () =>
+    toolError('workflow_changed', 'The workflow was deleted while it ran', 'Later steps did not run.');
+  // Its definition was deleted, and its runs went with it.
+  if (!run) return DELETED();
+  if (run.jobId !== holder.jobId) {
+    return toolError('run_resumed', 'The run was resumed meanwhile', 'Resume it again to get its latest answer.');
+  }
+  if (run.status === 'running' && !(await claimRun(ctx.db, owner, run, holder, ctx.now()))) throw new RunTaken();
+  const opened = run.resumeState === null ? null : await openState(ctx, owner, runId, run.resumeState);
+  const state: RunState = opened ?? { inputs: {}, outputs: {}, statuses: {}, blocked: {} };
+  const reports = new Map<string, StepReport>();
+  const workflow = await getWorkflow(ctx.db, owner, run.workflowId);
+  if (!workflow) return DELETED();
+  for (const step of (await getRun(ctx.db, owner, runId))?.steps ?? []) {
+    reports.set(step.stepId, reportOf(step));
+    // An ended run keeps no state, only these records.
+    if (run.status !== 'running') state.statuses[step.stepId] ??= step.status;
+  }
+  if (run.status !== 'running') {
+    // An earlier attempt ended it, and stopped before it could store the answer.
+    const ending = { ...run, status: run.status };
+    return runAnswer(ctx, runId, workflow, { ending, reports, state }, { abandoned: [], withdrawn: [] });
+  }
+  const end = (ending: RunEnding) =>
+    conclude(ctx, principal, runId, workflow, { ending, reports, state }, resumed, holder);
+  if (workflow.revision !== run.workflowRevision) return end(failure('workflow_changed'));
+  if (opened === null) return end(failure('interrupted', null, true));
+  const start = run.nextEntry ?? 0;
+  const unsure = run.live ? await unsureSteps(ctx, owner, workflow, state, start) : [];
+  if (unsure.length === 0) return { workflow, state, reports, start, deadlineAt: run.deadlineAt ?? 0 };
+  const rows = unsure.map(({ step, at }) => interruptedRow(step, at, ctx.now()));
+  await ctx.db.batch(rows.map((row) => recordStepStatement(ctx.db, owner, runId, holder, row)));
+  for (const row of rows) {
+    state.statuses[row.stepId] = row.status;
+    delete state.blocked[row.stepId];
+    reports.set(row.stepId, reportOf(row));
+  }
+  return end(failure('interrupted', rows[0]?.stepId ?? null, true));
 }
 
 /** The steps of the interrupted entry that may have changed something, and have no recorded end. */
@@ -1292,19 +1343,22 @@ const reportOf = (step: RunStep): StepReport => ({
   durationMs: step.durationMs,
 });
 
-/** End a background run that no attempt will: it was cancelled between two attempts, or cannot be read. */
-export async function endCancelledRun(
+/**
+ * End a run whose job ended without it: cancelled between two attempts, say, or failed. Nothing happens when
+ * the run ended itself, or was resumed as another job.
+ */
+export async function endLeftRun(
   ctx: GatewayContext,
   principal: Principal,
-  runId: string,
+  { runId, jobId }: { runId: string; jobId: string },
   errorCode: string,
 ): Promise<void> {
   const owner = principal.subject;
   const run = await getRunToCarryOn(ctx.db, owner, runId);
-  if (run?.status !== 'running') return;
+  if (run?.status !== 'running' || run.jobId !== jobId) return;
   // An attempt that died holding the run may have sent something nobody recorded.
-  const ending = failure(errorCode, null, run.attempt !== null);
-  if (!(await endRun(ctx, owner, run, ending, run.attempt))) return;
+  const ending = failure(errorCode, null, run.live);
+  if (!(await endRun(ctx, owner, run, ending, run))) return;
   const state = run.resumeState === null ? null : await openState(ctx, owner, runId, run.resumeState);
   await withdrawRequests(ctx, principal, runId, Object.values(state?.blocked ?? {}));
   await ctx.audit.record(principal, {

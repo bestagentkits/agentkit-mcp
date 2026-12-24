@@ -105,7 +105,7 @@ describe('the object of a background call', () => {
 
   it('sets no second alarm for a call that is started again while it runs', async () => {
     const { state, alarms } = objectState();
-    let finish: () => void = () => undefined;
+    let finish: (value?: unknown) => void = () => undefined;
     const object = recordingObject(state, [], () => new Promise((resolve) => (finish = resolve)));
     const background = durableBackground(bindingOf(object));
     await background.start('job-1');

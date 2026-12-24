@@ -4,7 +4,8 @@ import { MAX_BACKGROUND_CALLS } from '../../src/modules/gateway/limits.js';
 import { WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { MAX_RESUME_STATE_BYTES } from '../../src/modules/gateway/workflow-limits.js';
 import { purgeWorkflowRuns } from '../../src/modules/gateway/workflow-store.js';
-import { AGENT, idlePlace, MINUTE, setup as setupCalls } from './background-harness.js';
+import type { SqlDatabase, SqlStatement } from '../../src/store/sql.js';
+import { AGENT, idlePlace, losingDatabase, MANAGE, MINUTE, setup as setupCalls } from './background-harness.js';
 import { auditRows, countingDatabase, countRows, onlyAgentSends, type Payload, payload } from './gateway-harness.js';
 
 type Options = Parameters<typeof setupCalls>;
@@ -38,9 +39,9 @@ async function setup(steps: unknown[], options: Options[1] = {}, extra: Options[
   const history = async (runId: string) => (await h.api('GET', `/workflows/${id}/runs/${runId}`, h.manager)).json;
   const row = (runId: string) =>
     h.db
-      .prepare('SELECT status, error_code, resume_state, attempt FROM gateway_workflow_runs WHERE id = ?')
+      .prepare('SELECT status, error_code, resume_state, attempt_live FROM gateway_workflow_runs WHERE id = ?')
       .bind(runId)
-      .first<{ status: string; error_code: string | null; resume_state: string | null; attempt: number | null }>();
+      .first<{ status: string; error_code: string | null; resume_state: string | null; attempt_live: number }>();
   return { ...h, workflowId: id, revision, runRaw, run, resume, result, history, row };
 }
 
@@ -77,6 +78,12 @@ describe('a workflow run that takes long', () => {
     h.hold();
     const running = await h.run();
     expect(running).toMatchObject({ status: 'running', workflow: 'job' });
+    const { json } = await h.api(
+      'GET',
+      `/jobs/${running.callId}`,
+      await h.token(`${AGENT} ${MANAGE}`, 'user-1', 'agent'),
+    );
+    expect(json.job).toMatchObject({ kind: 'workflow_run', status: 'working', connectionId: null });
     expect(running.message).toContain('Do not start it again');
     expect((await h.history(running.runId)).run.status).toBe('running');
     h.clock.at += 25 * MINUTE;
@@ -89,7 +96,7 @@ describe('a workflow run that takes long', () => {
       status: 'completed',
       error_code: null,
       resume_state: null,
-      attempt: null,
+      attempt_live: 0,
     });
   });
 
@@ -142,9 +149,10 @@ describe('a workflow run that takes long', () => {
       const before = { queries: queries(), steps: h.sent.length };
       ({ again } = await h.runJob(callId));
       spent.push({ queries: queries() - before.queries, steps: h.sent.length - before.steps });
-      expect((await h.row(runId))?.attempt).toBeNull();
+      expect((await h.row(runId))?.attempt_live).toBe(0);
     }
-    expect(spent.length).toBeGreaterThan(2);
+    // Whatever a step may cost at most, a plain one costs half of it.
+    expect(spent).toHaveLength(7);
     for (const { queries: made, steps: did } of spent) {
       expect(did).toBeGreaterThan(0);
       expect(made).toBeLessThanOrEqual(WORKERS_FREE_RUN_BUDGET.queries);
@@ -214,11 +222,12 @@ describe('a workflow run whose runtime stopped', () => {
     // One write, the read twice, the other write.
     expect(h.sent).toHaveLength(4);
     const before = await h.history(runId);
+    expect(before.steps.map((step: Payload) => step.stepId)).toEqual(['one', 'two', 'three']);
     // The first attempt was only slow: what it stores now changes nothing, and it goes no further.
     h.gate.open();
     await dead;
     expect(h.sent).toHaveLength(4);
-    expect((await h.history(runId)).run).toEqual(before.run);
+    expect(await h.history(runId)).toEqual(before);
     expect(await h.result(callId)).toEqual(done);
   });
 
@@ -237,10 +246,13 @@ describe('a workflow run whose runtime stopped', () => {
     });
     expect(Object.keys(stopped.outputs)).toEqual(['one']);
     expect(statuses(stopped)).toEqual({ one: 'completed', two: 'failed' });
+    const before = await h.history(runId);
     h.gate.open();
     await dead;
     expect(h.sent).toHaveLength(2);
-    expect((await h.history(runId)).run).toMatchObject({ status: 'failed', errorCode: 'interrupted' });
+    expect(await h.history(runId)).toEqual(before);
+    expect(before.run).toMatchObject({ status: 'failed', errorCode: 'interrupted' });
+    expect(before.steps[1]).toMatchObject({ status: 'failed', outcomeUnknown: true });
   });
 
   it('goes on when a condition had left the write out', async () => {
@@ -284,6 +296,45 @@ describe('a workflow run whose runtime stopped', () => {
       omittedOutputs: ['one', 'two'],
     });
     expect(h.sent).toHaveLength(2);
+  });
+
+  it('loses nothing to a failed query before its first step', async () => {
+    const lossy = losingDatabase();
+    const h = await setup([write('one'), write('two')], { callBackground: idlePlace() }, { wrapDb: lossy.wrap });
+    const { callId } = await h.run();
+    for (const sql of [/resume_state, next_entry/, /SET attempt = \?/, /FROM gateway_workflow_run_steps/]) {
+      lossy.next.sql = sql;
+      expect(await h.runJob(callId)).toEqual({ again: true });
+      expect(lossy.next.sql).toBeNull();
+      expect(h.sent).toHaveLength(0);
+    }
+    await drive(h, callId);
+    expect(await h.result(callId)).toMatchObject({ status: 'completed' });
+    expect(h.sent).toHaveLength(2);
+  });
+
+  it('still knows about an interrupted write after a failed query', async () => {
+    const lossy = losingDatabase();
+    const h = await setup([write('one')], { callBackground: idlePlace() }, { wrapDb: lossy.wrap });
+    h.gate.at = 1;
+    const { callId } = await h.run();
+    await runUntilHeld(h, callId);
+    lossy.next.sql = /FROM gateway_workflow_run_steps/;
+    expect(await h.runJob(callId, { takeover: true })).toEqual({ again: true });
+    await drive(h, callId);
+    expect(await h.result(callId)).toMatchObject({ errorCode: 'interrupted', outcomeUnknown: true });
+    expect(h.sent).toHaveLength(1);
+    h.gate.open();
+  });
+
+  it('ends when it was interrupted again and again', async () => {
+    const h = await setup([read('one')], { callBackground: idlePlace() });
+    const { callId, runId } = await h.run();
+    await h.db.prepare('UPDATE jobs SET attempts = 40 WHERE id = ?').bind(callId).run();
+    await h.runJob(callId);
+    expect((await h.result(callId)).error.code).toBe('outcome_unknown');
+    expect(await h.row(runId)).toMatchObject({ status: 'failed', error_code: 'internal_error', resume_state: null });
+    expect(h.sent).toHaveLength(0);
   });
 
   it('stops when its workflow changed meanwhile', async () => {
@@ -345,6 +396,43 @@ describe('stopping a workflow run in the background', () => {
     expect(audited[0]?.detail).toMatchObject({ status: 'failed', code: 'cancelled' });
   });
 
+  it('ends it when the cancellation comes while it pauses', async () => {
+    let cancel: (() => Promise<unknown>) | undefined;
+    const wrapDb = (db: SqlDatabase): SqlDatabase => ({
+      ...db,
+      prepare: (sql) => {
+        const statement = db.prepare(sql);
+        if (!/SET attempt_live = 0 WHERE/.test(sql) || !cancel) return statement;
+        const before = cancel;
+        const bound = (inner: SqlStatement): SqlStatement => ({
+          ...inner,
+          bind: (...values) => bound(inner.bind(...values)),
+          run: async () => {
+            await before();
+            return inner.run();
+          },
+        });
+        return bound(statement);
+      },
+    });
+    const h = await setup([read('one'), read('two')], { callBackground: idlePlace() }, { wrapDb });
+    const { callId, runId } = await h.run();
+    cancel = () => h.result(callId, { cancel: true });
+    expect(await h.runJob(callId)).toEqual({ again: false });
+    expect((await h.result(callId)).error.code).toBe('cancelled');
+    expect(await h.row(runId)).toMatchObject({ status: 'failed', error_code: 'cancelled', resume_state: null });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('ends more waiting runs than it records one by one', async () => {
+    const h = await setup([write('gate')], { callBackground: idlePlace() }, {}, true);
+    for (let made = 0; made < 7; made++) await h.run();
+    expect((await h.api('POST', '/permissions/stop', h.manager, {})).status).toBe(200);
+    expect(await countRows(h, "SELECT COUNT(*) AS n FROM gateway_workflow_runs WHERE error_code = 'cancelled'")).toBe(
+      7,
+    );
+  });
+
   it('starts none while the owner stopped every agent', async () => {
     const h = await setup([read('one')]);
     expect((await h.api('POST', '/permissions/stop', h.manager, {})).status).toBe(200);
@@ -365,6 +453,19 @@ describe('the idempotencyKey of a workflow run', () => {
     expect(h.sent).toHaveLength(1);
     expect(await countRows(h, 'SELECT COUNT(*) AS n FROM gateway_workflow_runs')).toBe(1);
     expect((await h.run({ idempotencyKey: 'other', inputs: { a: 1 } })).runId).not.toBe(first.runId);
+  });
+
+  it('finds the run also when a new one could not start', async () => {
+    const h = await setup([write('one')]);
+    const first = await h.run({ idempotencyKey: 'k' });
+    await Promise.all(h.work);
+    const off = await h.api('PATCH', `/connections/${h.connectionId}`, h.manager, { enabled: false });
+    expect(off.status).toBe(200);
+    expect(await h.run({ idempotencyKey: 'k' })).toMatchObject({ runId: first.runId, status: 'completed' });
+    expect((await h.run({ idempotencyKey: 'other' })).status).not.toBe('completed');
+    await h.api('POST', '/permissions/stop', h.manager, {});
+    expect(await h.run({ idempotencyKey: 'k' })).toMatchObject({ runId: first.runId, status: 'completed' });
+    expect(h.sent).toHaveLength(1);
   });
 
   it('can be used again when nothing ran', async () => {
@@ -404,7 +505,8 @@ describe('a workflow run that waits for an approval', () => {
     const resumed = await h.resume(blocked.runId, blocked.approvalId);
     expect(resumed).toMatchObject({ status: 'running', runId: running.runId });
     expect(resumed.callId).not.toBe(running.callId);
-    expect((await h.resume(blocked.runId, blocked.approvalId)).error.code).toBe('run_not_blocked');
+    // A client whose request got lost asks again, and gets the same run.
+    expect(await h.resume(blocked.runId, blocked.approvalId)).toMatchObject({ callId: resumed.callId });
     await h.release();
     const done = await h.result(resumed.callId);
     expect(done).toMatchObject({ status: 'completed', omittedOutputs: ['one'] });
@@ -430,6 +532,46 @@ describe('a workflow run that waits for an approval', () => {
     const done = await h.result(resumed.callId);
     expect(done.status).toBe('completed');
     expect(h.sent).toHaveLength(7);
+  });
+
+  it('is not driven any more by an attempt from before the approval', async () => {
+    const h = await setup(
+      [read('one'), write('two'), write('three', { independent: true, arguments: { text: 'free' } })],
+      { callBackground: idlePlace() },
+      {},
+      true,
+    );
+    const rule = { level: 'tool', target: `${h.connectionId}/progress`, action: 'invoke', effect: 'allow' };
+    expect((await h.api('POST', '/policies', h.manager, rule)).status).toBe(201);
+    h.gate.at = 1;
+    const { callId, runId } = await h.run({ idempotencyKey: 'k' });
+    const { dead } = await runUntilHeld(h, callId);
+    await h.runJob(callId, { takeover: true });
+    await drive(h, callId);
+    const blocked = await h.result(callId);
+    expect(blocked).toMatchObject({ status: 'blocked', blockedStep: 'two' });
+    await onlyAgentSends(h);
+    await h.api('POST', `/approvals/${blocked.approvalId}/decision`, h.manager, { decision: 'approved' });
+    const resumed = await h.resume(runId, blocked.approvalId);
+    const release = h.gate.open;
+    h.hold();
+    const sent = h.sent.length;
+    const going = h.runJob(resumed.callId);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(sent + 1));
+    const during = await h.db.prepare('SELECT * FROM gateway_workflow_runs WHERE id = ?').bind(runId).first();
+    // Both first attempts of their jobs: only the job tells them apart.
+    release();
+    await dead;
+    expect(await h.db.prepare('SELECT * FROM gateway_workflow_runs WHERE id = ?').bind(runId).first()).toEqual(during);
+    expect(h.sent).toHaveLength(sent + 1);
+    expect(await h.runJob(callId, { takeover: true })).toEqual({ again: false });
+    h.gate.open();
+    await going;
+    // The key leads to the run as it is now.
+    const after = await h.run({ idempotencyKey: 'k' });
+    expect(after.callId ?? resumed.callId).toBe(resumed.callId);
+    await drive(h, resumed.callId).catch(() => undefined);
+    expect((await h.run({ idempotencyKey: 'k' })).runId).toBe(runId);
   });
 
   it('withdraws what it asked for when it is cancelled between two attempts', async () => {

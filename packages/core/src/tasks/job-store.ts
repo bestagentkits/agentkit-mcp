@@ -468,7 +468,8 @@ export function cancelOwnerJobsStatement(db: SqlDatabase, scope: OwnerScope, now
       `UPDATE jobs SET ${CANCEL_SET}
        WHERE status IN ${ACTIVE} AND expires_at > ?1 AND cancel_requested_at IS NULL
          AND kind <> 'swarm_run' AND ${scope.sql}
-       RETURNING id, owner, kind, status, attempts, json_extract(params, '$.read') AS read`,
+       RETURNING id, owner, kind, status, attempts, json_extract(params, '$.read') AS read,
+         json_extract(params, '$.runId') AS run`,
     )
     .bind(now, ...scope.params);
 }

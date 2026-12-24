@@ -365,7 +365,7 @@ export async function startRun(
     workflowRevision: number;
     clientId: string;
     /** Only for a run in the background: its sealed first checkpoint, and when it ends at the latest. */
-    background?: { state: string; deadlineAt: number };
+    background?: { jobId: string; state: string; deadlineAt: number };
   },
   now: number,
 ): Promise<void> {
@@ -383,8 +383,8 @@ export async function startRun(
     db
       .prepare(
         `INSERT INTO gateway_workflow_runs (owner, id, workflow_id, workflow_revision, client_id, status, started_at,
-           claimed_at, resume_state, next_entry, deadline_at)
-         VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)`,
+           claimed_at, job_id, resume_state, next_entry, deadline_at)
+         VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         owner,
@@ -394,6 +394,7 @@ export async function startRun(
         run.clientId,
         now,
         now,
+        run.background?.jobId ?? null,
         run.background?.state ?? null,
         run.background ? 0 : null,
         run.background?.deadlineAt ?? null,
@@ -402,16 +403,34 @@ export async function startRun(
 }
 
 /**
- * Record (or, for a resumed step, replace) one step's redacted outcome; nothing when the run is gone
- * (its workflow was deleted while it ran), so no step row outlives its run.
+ * Who carries a run: an attempt of its job, or (nulls) the request it came in. A job counts its attempts up
+ * and a run resumed after an approval gets a new job, so no two holders of a run are ever the same.
  */
-export function recordStepStatement(db: SqlDatabase, owner: string, runId: string, step: RunStep): SqlStatement {
+export interface RunHolder {
+  jobId: string | null;
+  attempt: number | null;
+}
+
+/** The run still goes on, and the holder has it; bind `jobId` and `attempt`. */
+const HELD = `status = 'running' AND job_id IS ? AND attempt IS ?`;
+
+/**
+ * Record (or, for a resumed step, replace) one step's redacted outcome; nothing when somebody else holds the
+ * run by now, or it is gone (its workflow was deleted while it ran), so no step row outlives its run.
+ */
+export function recordStepStatement(
+  db: SqlDatabase,
+  owner: string,
+  runId: string,
+  holder: RunHolder,
+  step: RunStep,
+): SqlStatement {
   return db
     .prepare(
       `INSERT INTO gateway_workflow_run_steps (owner, run_id, step_id, position, server, tool, status, error_code,
          outcome_unknown, attempts, duration_ms, fingerprint, args_digest, invocation_id, approval_id, finished_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE EXISTS (SELECT 1 FROM gateway_workflow_runs WHERE owner = ? AND id = ?)
+       WHERE EXISTS (SELECT 1 FROM gateway_workflow_runs WHERE owner = ? AND id = ? AND ${HELD})
        ON CONFLICT (owner, run_id, step_id) DO UPDATE SET status = excluded.status, error_code = excluded.error_code,
          outcome_unknown = excluded.outcome_unknown, attempts = excluded.attempts, duration_ms = excluded.duration_ms,
          fingerprint = excluded.fingerprint, args_digest = excluded.args_digest, invocation_id = excluded.invocation_id,
@@ -436,6 +455,8 @@ export function recordStepStatement(db: SqlDatabase, owner: string, runId: strin
       step.finishedAt,
       owner,
       runId,
+      holder.jobId,
+      holder.attempt,
     );
 }
 
@@ -452,14 +473,14 @@ export interface RunEnding {
 
 /**
  * Record how a running run ended, with the event that reports it. Only a `running` row changes, and only
- * for the attempt that holds it (null: the request that carries it); false when it did not.
+ * for the holder; false when it did not. The run keeps its job, which has the answer.
  */
 export async function finishRun(
   db: SqlDatabase,
   owner: string,
   runId: string,
   ending: RunEnding,
-  attempt: number | null,
+  holder: RunHolder,
   now: number,
   event?: BatchExtension,
 ): Promise<boolean> {
@@ -467,8 +488,8 @@ export async function finishRun(
     .prepare(
       `UPDATE gateway_workflow_runs SET status = ?, error_code = ?, failed_step = ?, outcome_unknown = ?,
          blocked_entry = ?, resume_state = ?, resume_expires_at = ?, finished_at = ?, next_entry = NULL,
-         attempt = NULL, deadline_at = NULL
-       WHERE owner = ? AND id = ? AND status = 'running' AND attempt IS ?`,
+         attempt_live = 0, deadline_at = NULL
+       WHERE owner = ? AND id = ? AND ${HELD}`,
     )
     .bind(
       ending.status,
@@ -481,7 +502,8 @@ export async function finishRun(
       ending.status === 'blocked' ? null : now,
       owner,
       runId,
-      attempt,
+      holder.jobId,
+      holder.attempt,
     );
   // The event reads the state the update starts from, so it goes first.
   const results = await db.batch([...(event?.statements ?? []), update]);
@@ -490,26 +512,28 @@ export async function finishRun(
 }
 
 /** A run with its sealed state, as whoever carries it on reads it. */
-export interface RunToCarryOn extends WorkflowRun {
+export interface RunToCarryOn extends WorkflowRun, RunHolder {
   resumeState: string | null;
   /** The entry a background run goes on from. */
   nextEntry: number | null;
-  /** The background attempt that holds it; null between two attempts. */
-  attempt: number | null;
+  /** Whether its last attempt holds it still, or died with it; false between two attempts. */
+  live: boolean;
   deadlineAt: number | null;
 }
 
 export async function getRunToCarryOn(db: SqlDatabase, owner: string, runId: string): Promise<RunToCarryOn | null> {
   const row = await db
     .prepare(
-      `SELECT ${RUN_COLUMNS}, resume_state, next_entry, attempt, deadline_at FROM gateway_workflow_runs WHERE owner = ? AND id = ?`,
+      `SELECT ${RUN_COLUMNS}, resume_state, next_entry, job_id, attempt, attempt_live, deadline_at FROM gateway_workflow_runs WHERE owner = ? AND id = ?`,
     )
     .bind(owner, runId)
     .first<
       RunRow & {
         resume_state: string | null;
         next_entry: number | null;
+        job_id: string | null;
         attempt: number | null;
+        attempt_live: number | null;
         deadline_at: number | null;
       }
     >();
@@ -518,65 +542,93 @@ export async function getRunToCarryOn(db: SqlDatabase, owner: string, runId: str
     ...runOf(row),
     resumeState: row.resume_state,
     nextEntry: row.next_entry,
+    jobId: row.job_id,
     attempt: row.attempt,
+    live: row.attempt_live === 1,
     deadlineAt: row.deadline_at,
   };
 }
 
-/** Take a background run for `attempt`; false when it ended, or another attempt took it since it was read. */
+/**
+ * Take a background run for an attempt of its job; false when it ended or was resumed as another job, or a
+ * later attempt had it. `run` is the run as it was just read.
+ */
 export async function claimRun(
   db: SqlDatabase,
   owner: string,
-  runId: string,
-  held: number | null,
-  attempt: number,
+  run: Pick<RunToCarryOn, 'id' | 'attempt'>,
+  holder: { jobId: string; attempt: number },
   now: number,
 ): Promise<boolean> {
+  if (run.attempt !== null && run.attempt >= holder.attempt) return false;
   const result = await db
     .prepare(
-      `UPDATE gateway_workflow_runs SET attempt = ?, claimed_at = ?
-       WHERE owner = ? AND id = ? AND status = 'running' AND attempt IS ?`,
+      `UPDATE gateway_workflow_runs SET attempt = ?, attempt_live = 1, claimed_at = ?
+       WHERE owner = ? AND id = ? AND ${HELD}`,
     )
-    .bind(attempt, now, owner, runId, held)
+    .bind(holder.attempt, now, owner, run.id, holder.jobId, run.attempt)
     .run();
   return batchChanges(result) > 0;
 }
 
 /**
- * Store that a background run goes on from `nextEntry`; it changes nothing when another attempt holds the
+ * Store that a background run goes on from `nextEntry`; it changes nothing when somebody else holds the
  * run. Without a `state` (it is too large) the run cannot go on in another attempt.
  */
 export function checkpointStatement(
   db: SqlDatabase,
   owner: string,
   runId: string,
-  attempt: number,
+  holder: RunHolder,
   checkpoint: { nextEntry: number; state: string | null },
   now: number,
 ): SqlStatement {
   return db
     .prepare(
       `UPDATE gateway_workflow_runs SET next_entry = ?, resume_state = ?, claimed_at = ?
-       WHERE owner = ? AND id = ? AND status = 'running' AND attempt = ?`,
+       WHERE owner = ? AND id = ? AND ${HELD}`,
     )
-    .bind(checkpoint.nextEntry, checkpoint.state, now, owner, runId, attempt);
+    .bind(checkpoint.nextEntry, checkpoint.state, now, owner, runId, holder.jobId, holder.attempt);
 }
 
 /** Leave a background run to its next attempt, between two entries. */
-export async function releaseRun(db: SqlDatabase, owner: string, runId: string, attempt: number): Promise<void> {
+export async function releaseRun(db: SqlDatabase, owner: string, runId: string, holder: RunHolder): Promise<void> {
   await db
-    .prepare(
-      `UPDATE gateway_workflow_runs SET attempt = NULL WHERE owner = ? AND id = ? AND status = 'running' AND attempt = ?`,
-    )
-    .bind(owner, runId, attempt)
+    .prepare(`UPDATE gateway_workflow_runs SET attempt_live = 0 WHERE owner = ? AND id = ? AND ${HELD}`)
+    .bind(owner, runId, holder.jobId, holder.attempt)
     .run();
+}
+
+/**
+ * End cancelled background runs at once, with what they still asked for: for more of them than can be
+ * ended one by one.
+ */
+export function endRunsStatements(db: SqlDatabase, runs: { owner: string; id: string }[], now: number): SqlStatement[] {
+  const some = runs.slice(0, 40);
+  if (some.length === 0) return [];
+  const either = (sql: string) => some.map(() => sql).join(' OR ');
+  return [
+    db
+      .prepare(
+        `UPDATE gateway_workflow_runs SET status = 'failed', error_code = 'cancelled', resume_state = NULL,
+           next_entry = NULL, outcome_unknown = COALESCE(attempt_live, 0), attempt_live = 0, finished_at = ?
+         WHERE status = 'running' AND (${either('(owner = ? AND id = ?)')})`,
+      )
+      .bind(now, ...some.flatMap(({ owner, id }) => [owner, id])),
+    db
+      .prepare(
+        `UPDATE approvals SET expires_at = ?, args_sealed = NULL, call_sealed = NULL
+         WHERE status = 'pending' AND (${either('(owner = ? AND substr(call_scope, 1, 37) = ?)')})`,
+      )
+      .bind(now, ...some.flatMap(({ owner, id }) => [owner, `${id}/`])),
+  ];
 }
 
 /**
  * Claim a blocked run for a resume: it becomes `running`, claimed now, and its resume state is
  * cleared in the same statement, so two concurrent resumes cannot both continue it. The new claim
  * time keeps the scheduled purge from taking the resumed run for an abandoned one, however long the
- * approval took. For the background (`deadlineAt`) the state stays, as the run's first checkpoint. False
+ * approval took. For the `background` the state stays, as the run's first checkpoint. False
  * when the run was not blocked (or its resume window ended) any more.
  */
 export async function claimBlockedRun(
@@ -584,16 +636,17 @@ export async function claimBlockedRun(
   owner: string,
   runId: string,
   now: number,
-  deadlineAt: number | null = null,
+  background: { jobId: string; deadlineAt: number } | null = null,
 ): Promise<boolean> {
   const result = await db
     .prepare(
       `UPDATE gateway_workflow_runs SET status = 'running', resume_expires_at = NULL, claimed_at = ?1,
          resume_state = CASE WHEN ?2 IS NULL THEN NULL ELSE resume_state END,
-         next_entry = CASE WHEN ?2 IS NULL THEN NULL ELSE blocked_entry END, deadline_at = ?2, attempt = NULL
+         next_entry = CASE WHEN ?2 IS NULL THEN NULL ELSE blocked_entry END, deadline_at = ?2, job_id = ?5,
+         attempt = NULL, attempt_live = 0
        WHERE owner = ?3 AND id = ?4 AND status = 'blocked' AND resume_expires_at > ?1`,
     )
-    .bind(now, deadlineAt, owner, runId)
+    .bind(now, background?.deadlineAt ?? null, owner, runId, background?.jobId ?? null)
     .run();
   return batchChanges(result) > 0;
 }

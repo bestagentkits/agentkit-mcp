@@ -19,6 +19,7 @@ import { toolError } from '../../tools/tool-results.js';
 import { gatewayJobRunner } from './catalog-refresh-jobs.js';
 import type { GatewayContext } from './context.js';
 import { MAX_BACKGROUND_CALLS } from './limits.js';
+import { endRunsStatements } from './workflow-store.js';
 
 /**
  * Stopping every agent of a person, and letting them work again (ADR 0061). Any client acting for the
@@ -27,7 +28,7 @@ import { MAX_BACKGROUND_CALLS } from './limits.js';
 
 export const STOP_ACTION = 'gateway.agents.stop';
 export const RESUME_ACTION = 'gateway.agents.resume';
-/** Calls with an unknown outcome one stop records; each costs three queries. */
+/** Calls with an unknown outcome, and runs left between two attempts, that one stop records one by one. */
 const MAX_RECORDED = 5;
 
 interface StoppedJob {
@@ -38,6 +39,8 @@ interface StoppedJob {
   attempts: number;
   /** 1 for a tool call that only reads, 0 for any other one. */
   read: number | null;
+  /** The workflow run a job carries. */
+  run: string | null;
 }
 
 /** Whether the principal may stop the person's agents: the person, or a client acting for them. */
@@ -89,6 +92,10 @@ export async function stopAgents(ctx: GatewayContext, principal: Principal): Pro
   );
   if (dead.length > MAX_RECORDED) {
     logFailure('gateway.stop', 'interrupted_calls_not_recorded', new Error(`${dead.length - MAX_RECORDED} left out`));
+    const left = dead
+      .slice(MAX_RECORDED)
+      .flatMap(({ owner: of, run }) => (run === null ? [] : [{ owner: of, id: run }]));
+    if (left.length > 0) await ctx.db.batch(endRunsStatements(ctx.db, left, now));
   }
   await Promise.allSettled(
     dead.slice(0, MAX_RECORDED).map(async ({ id, owner: of }) => {

@@ -23,11 +23,12 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
    stands, in the same transaction as the records of the steps: the next entry, and sealed, the inputs, the
    outputs and the approvals it waits for. An attempt gives the run back when the next entry might not fit in
    what its runtime has left, which is 13 minutes, and on Workers the database queries of the plan. The next
-   attempt goes on from there at once.
+   attempt goes on from there at once, after a second when it could not begin.
 3. **More time.** A step has 5 minutes and may ask for 10; a run has 30 minutes and may ask for 60. In a
    request (see 7) the earlier limits hold, whatever the workflow asks for.
-4. **Nothing that changes something is sent twice.** One attempt at a time holds a run: its number goes into
-   every checkpoint and into the ending, so an attempt that lost the run can store nothing, and stops. When
+4. **Nothing that changes something is sent twice.** One attempt at a time holds a run. The holder is the run's
+   latest job with the number of its attempt, which only goes up, and every record of a step, every
+   checkpoint and the ending name it, so an attempt that lost the run can store nothing, and stops. When
    a runtime stops in the middle of an entry, the next attempt repeats it only if every step of it that has
    not ended reads, or was never sent because its approval is unused. Otherwise the run ends as
    `interrupted` with `outcomeUnknown`, naming the step to check.
@@ -37,11 +38,14 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
    passes the policy, the approval, the owner's stop and the connection's state as they are at that moment.
 6. **A repeat finds the run.** With an `idempotencyKey`, the same workflow, revision and inputs give the
    same run for 24 hours, running or ended; other inputs are refused. A key that could protect nothing is
-   refused before anything runs.
+   refused before anything runs. The key is looked up before any check of a new run, so a repeat finds its
+   run also when a new one could not start. The run's latest job has its answer: a resume whose reply got
+   lost can be repeated, and gives the same answer.
 7. **When there is no background** (turned off, 20 calls and runs of the owner in it already, or inputs too
    large to store) the run stays in its request, as before.
 8. **Stopping.** `mcp_get_call_result` with `cancel`, and the owner's stop, end a run also between two
-   attempts: it is recorded, reported to webhooks, and its open approval requests are withdrawn.
+   attempts: it is recorded, reported to webhooks, and its open approval requests are withdrawn. A run
+   whose job fails for good ends the same way, as `internal_error`.
 
 ## Rejected alternatives
 
@@ -55,6 +59,8 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
 - The stored state holds up to 512 KiB. Outputs no later step reads are left out first and named in
   `omittedOutputs`. When what later steps need is too large, the run goes on as long as its attempt lasts,
   and then ends with `resume_state_too_large`.
+- On Workers Free every step gets an attempt of its own: a step of an organization's client may take half of
+  an invocation's database queries.
 - A step that needs more than 10 minutes does not fit. Neither does a group that needs more database
   queries than an invocation of the plan has; a group is never split.
 - A revoked token of a person does not end their run: the gateway holds no state to ask. The run ends with
@@ -65,6 +71,6 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
 
 ## Consequences
 
-- Migration `0075_background_runs` adds three columns to `gateway_workflow_runs`. An older build ignores
+- Migration `0075_background_runs` adds five columns to `gateway_workflow_runs`. An older build ignores
   them; a run in progress then is ended by its scheduled purge.
 - `mcp_get_call_result` is listed for an organization's client too when workflows are on.
