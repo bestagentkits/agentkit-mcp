@@ -906,7 +906,7 @@ export const JobView = z.object({
   kind: z
     .string()
     .describe(
-      'What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact; `tool_call` and `approved_call` are tool calls that go on in the background, whose answers only their client gets; `workflow_run` is a workflow run that does',
+      'What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact; `tool_call` and `approved_call` are tool calls that go on in the background, whose answers only their client gets; `workflow_run` and `code_run` are workflow runs, and code or functions, that do',
     ),
   connectionId: z
     .string()

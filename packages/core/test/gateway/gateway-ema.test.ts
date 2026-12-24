@@ -651,6 +651,41 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     expect(calls).toHaveLength(3);
   });
 
+  it("does not find a run of the person's own sign-in by its key, nor the other way round", async () => {
+    const t = await emaHarness({
+      env: { GATEWAY_WORKFLOWS_ENABLED: 'true' },
+      options: { callBackground: 'in-process', callBackgroundWaitMs: 10_000 },
+    });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const steps = [{ id: 'one', server: 'upstream', tool: 'echo', arguments: { text: 'one' } }];
+    const manager = await h.token(MANAGE, 'user-1', 'console');
+    expect((await h.api('POST', '/workflows', manager, { name: 'reads', steps })).status).toBe(201);
+    const own = async (grant_id: string) => h.mcp(await h.token(AGENT, 'user-1', 'acme-agent', { grant_id }));
+    const organization = async () => h.mcp(await accessToken(t, idps.a, org, 'alice'));
+    const run = async (client: Awaited<ReturnType<typeof own>>, idempotencyKey: string) => {
+      const args = { workflow: 'reads', idempotencyKey };
+      const answer = payload(await client.callTool({ name: 'mcp_run_workflow', arguments: args }));
+      expect(answer.status).toBe('completed');
+      return answer.runId as string;
+    };
+    const mine = await run(await own('g1'), 'k');
+    const theirs = await run(await organization(), 'k');
+    expect(theirs).not.toBe(mine);
+    // Each finds its own again after a new sign-in.
+    expect(await run(await own('g2'), 'k')).toBe(mine);
+    expect(await run(await organization(), 'k')).toBe(theirs);
+    const first = await run(await organization(), 'other');
+    expect(await run(await own('g1'), 'other')).not.toBe(first);
+  });
+
   it('goes on with a background run once it can check the grant again', async () => {
     const lossy = losingDatabase();
     const sent: string[] = [];

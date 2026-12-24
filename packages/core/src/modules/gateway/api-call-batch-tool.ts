@@ -7,7 +7,7 @@ import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
-import { CALL_WAIT_MS } from './limits.js';
+import { BATCH_ITEM_QUERIES, CALL_WAIT_MS } from './limits.js';
 import { guarded, ServerRef, ToolRef } from './meta-shared.js';
 import { stepRequest } from './workflow-runner.js';
 
@@ -31,13 +31,7 @@ import { stepRequest } from './workflow-runner.js';
 /** Most calls in one batch, whatever the deployment's budget. */
 export const MAX_BATCH_CALLS = 10;
 
-/**
- * Worst-case D1 queries (a batch counted as one, as Workers counts them) of one batch item, measured
- * on the REST path and pinned in `gateway-api-vault-batch.test.ts`: a read costs 14, an item a
- * person must approve 15 (the hold), and an item sent with its `approvalId` up to 19 (the approved
- * write rechecks the approval and the operation before it sends).
- */
-export const BATCH_ITEM_QUERIES = 15;
+export { BATCH_ITEM_QUERIES };
 export const BATCH_APPROVED_ITEM_QUERIES = 19;
 /** Most D1 queries one item adds while it waits for room in the rate limit: a few more tries, 3 at most each. */
 export const BATCH_WAIT_QUERIES = 12;

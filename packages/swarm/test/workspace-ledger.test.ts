@@ -66,8 +66,8 @@ const meter = (minutes: number, rest: Partial<WorkspaceMeter> = {}): WorkspaceMe
   ...rest,
 });
 const final = (minutes: number, rest: Partial<WorkspaceMeter> = {}) => meter(minutes, { final: true, ...rest });
-const buy = (t: ReturnType<typeof setup>, ref: AttemptRef, n: number, worstMicros = SLICE) =>
-  t.runtime.beginCall(ref, { callId: workspaceSliceId(ref.attemptId, n), kind: 'compute', worstMicros });
+const buy = (t: ReturnType<typeof setup>, ref: AttemptRef, n: number, worstMicros = SLICE, ended = false) =>
+  t.runtime.beginCall(ref, { callId: workspaceSliceId(ref.attemptId, n), kind: 'compute', worstMicros, ended });
 const model = (callId: string, worstMicros: number) => ({ callId, kind: 'model' as const, worstMicros });
 /** State and cost of each slice, in the order they were bought. */
 const slices = (t: ReturnType<typeof setup>) =>
@@ -160,6 +160,25 @@ describe('buying workspace time', () => {
     t.runtime.finish(t.ref(), { status: 'succeeded', summary: 'Done' });
     await t.settle();
     expect(t.executor.dispatched[1]?.assignment.id).toBe('issue-1');
+  });
+
+  it('sells time in the review time only to save work that has ended, until the review starts at the latest', async () => {
+    const closing = { assignmentId: 'issue-1', reserveMicros: SLICE, reserveMs: 45 * MINUTE };
+    const t = await metered(3 * SLICE, 2, { closing, authorityUntil: START + 120 * MINUTE });
+    const reviewStarts = (await t.run()).deadlineAt - closing.reserveMs;
+    const workUntil = (at: number) => {
+      while (t.clock.now < at) {
+        t.runtime.heartbeat(t.ref());
+        t.clock.now = Math.min(t.clock.now + LIMITS.attemptLeaseMs / 2, at);
+      }
+    };
+    workUntil(reviewStarts);
+    expect(code(buy(t, t.ref(), 1))).toBe('deadline_exceeded');
+    expect(code(t.runtime.beginCall(t.ref(), { ...model('m', 1), ended: true }))).toBe('deadline_exceeded');
+    expect([1, 2, 3].map((n) => code(buy(t, t.ref(), n, SLICE, true)))).toEqual(['ok', 'ok', 'budget_exhausted']);
+    workUntil(reviewStarts + 10 * MINUTE);
+    expect(code(buy(t, t.ref(), 3, SLICE, true))).toBe('deadline_exceeded');
+    expect(slices(t)).toEqual(['held', 'held']);
   });
 
   it('does not use up the money that an agent was woken for', async () => {

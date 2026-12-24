@@ -18,16 +18,21 @@ import {
   type SwarmError,
   type SwarmEvent,
   type SyncSql,
+  WORKSPACE_PRICE_VERSION,
 } from '@agentkit-mcp/swarm';
 import type { SwarmAgent } from './agent-object.js';
 import { ContentStore, describeArtifact, sha256, TooLarge } from './artifacts.js';
-import { destroyWorkspace, type Env } from './env.js';
+import { destroyWorkspace, type Env, fundWorkspace } from './env.js';
 import { InputStore } from './inputs.js';
 import { resolveModel } from './models.js';
 import { PUBLISH_WAIT_MS, Publisher } from './publisher.js';
 
 const EXPIRES_KEY = 'expiresAt';
 const RUN_KEY = 'run';
+/** With the attempt id: an attempt that bought workspace time which is not settled for good. */
+const TIME_KEY = 'workspaceTime:';
+/** Both charge the same for models. Only the newer one counts the time of the workspaces. */
+const PRICE_VERSIONS = [DEEPSEEK_PRICE_VERSION, WORKSPACE_PRICE_VERSION];
 const DELIVERY_TIMEOUT_MS = 60_000;
 /** Attempts renew their lease every 10 seconds, so a shorter lease would lose healthy ones. */
 const MIN_LEASE_MS = 30_000;
@@ -57,7 +62,10 @@ export class SwarmRun extends DurableObject<Env> {
       executor: agentExecutor(
         env,
         () => this.facts()?.profile === 'coding',
-        (ref) => this.publisher.lookAfter(ref),
+        async (ref) => {
+          await this.publisher.lookAfter(ref);
+          await this.settleTime(ref);
+        },
       ),
       // Written in the same turn as the change itself, so neither is stored without the other.
       onWork: () => void this.wake(),
@@ -207,6 +215,26 @@ export class SwarmRun extends DurableObject<Env> {
     return hadFiles;
   }
 
+  /**
+   * Settle what the destroyed workspace of this attempt used. Throws until that worked, so that the removal
+   * of the attempt is repeated: nothing else gives back the time that was bought and not used.
+   */
+  private async settleTime(ref: AttemptRef): Promise<void> {
+    const { kv } = this.ctx.storage;
+    const key = TIME_KEY + ref.attemptId;
+    if (!kv.get(key)) return;
+    try {
+      const meter = await inTime(fundWorkspace(this.env, ref.attemptId, 0));
+      if (!meter.final) throw new Error('The workspace is not gone yet');
+      const settled = this.settleWorkspace(ref, meter);
+      if (!settled.ok) throw new Error(settled.error.message);
+    } catch (error) {
+      console.error('swarm run: the time of a workspace could not be settled, which will be repeated');
+      throw error;
+    }
+    kv.delete(key);
+  }
+
   /** Delete files whose run never came. When those that still wait have to go, or null. */
   private endUnusedInputs(): number | null {
     const expiresAt = this.inputs.expiry();
@@ -219,8 +247,9 @@ export class SwarmRun extends DurableObject<Env> {
   private refusal(request: RunRequest): SwarmError | null {
     const model = resolveModel(request.model, this.env);
     if (!model.ok) return model.error;
-    if (request.budget.priceVersion !== DEEPSEEK_PRICE_VERSION) {
-      return refuse('invalid_request', `budget.priceVersion: this runtime charges by ${DEEPSEEK_PRICE_VERSION}`).error;
+    if (!PRICE_VERSIONS.includes(request.budget.priceVersion)) {
+      const message = `budget.priceVersion: this runtime charges by ${PRICE_VERSIONS.join(' or ')}`;
+      return refuse('invalid_request', message).error;
     }
     if (request.privacy === 'private') {
       return refuse('invalid_request', 'privacy: no model of this runtime is approved for private runs').error;
@@ -257,7 +286,14 @@ export class SwarmRun extends DurableObject<Env> {
     return this.coordinator.activity(...args);
   }
   beginCall(...args: Parameters<SwarmCoordinator['beginCall']>) {
-    return this.coordinator.beginCall(...args);
+    const granted = this.coordinator.beginCall(...args);
+    const [{ attemptId }, { kind }] = args;
+    // In the same turn as the reservation, and kept when the content of the run is deleted.
+    if (granted.ok && kind === 'compute') this.ctx.storage.kv.put(TIME_KEY + attemptId, true);
+    return granted;
+  }
+  settleWorkspace(...args: Parameters<SwarmCoordinator['settleWorkspace']>) {
+    return this.coordinator.settleWorkspace(...args);
   }
   settleCall(...args: Parameters<SwarmCoordinator['settleCall']>) {
     return this.coordinator.settleCall(...args);

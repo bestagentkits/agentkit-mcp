@@ -71,6 +71,7 @@ export class FakeContainer {
   /** How many objects ended themselves. */
   aborts = 0;
   private child: ChildProcess | undefined;
+  private childEnd: Promise<unknown> = Promise.resolve();
   private readonly survivors: ChildProcess[] = [];
 
   start(options: { image?: string; containerSnapshot?: { id: string }; enableInternet: boolean }): void {
@@ -108,6 +109,11 @@ export class FakeContainer {
     this.running = false;
     this.child?.kill('SIGKILL');
     if (this.directory) rmSync(this.directory, { recursive: true, force: true });
+  }
+
+  /** Once the process of the last command has really ended, which takes a busy machine a while. */
+  async commandEnded(): Promise<void> {
+    await this.childEnd;
   }
 
   /** From now on the running command survives its cancellation and the end of the container. */
@@ -154,6 +160,7 @@ export class FakeContainer {
       child.once('error', reject);
       child.once('close', (code) => resolve(code ?? 137));
     });
+    if (wrapped) this.childEnd = exitCode.catch(() => {});
     return { stdout: Readable.toWeb(child.stdout as Readable) as unknown as ReadableStream<Uint8Array>, exitCode };
   }
 

@@ -1,5 +1,11 @@
 import type { GitHubDeliveryRpc } from '@agentkit-mcp/swarm-github/client';
-import { createSandboxProvider, type SandboxServiceRpc } from '@agentkit-mcp/swarm-sandbox/client';
+import {
+  createSandboxProvider,
+  SandboxError,
+  type SandboxServiceRpc,
+  type WorkspaceMeter,
+  type WorkspaceTimeRpc,
+} from '@agentkit-mcp/swarm-sandbox/client';
 
 export interface Env {
   SWARM_RUN: DurableObjectNamespace;
@@ -11,7 +17,7 @@ export interface Env {
   /** `true` only on a runtime whose operator is the OpenCode Go subscriber. */
   SELF_HOST_OPENCODE_GO?: string;
   /** The `SandboxService` entrypoint of the sandbox Worker. Without it there are no coding runs. */
-  SANDBOX?: SandboxServiceRpc;
+  SANDBOX?: SandboxServiceRpc & Partial<WorkspaceTimeRpc>;
   /** The `GitHubDelivery` entrypoint of the GitHub Worker. Without it no run may open a pull request. */
   GITHUB?: GitHubDeliveryRpc;
 }
@@ -19,4 +25,10 @@ export interface Env {
 /** Remove a workspace for good. Throws when that failed, so that the caller asks again. */
 export async function destroyWorkspace({ SANDBOX: service }: Env, key: string): Promise<void> {
   if (service) await createSandboxProvider({ service, loadPatch: async () => null }).destroy(key);
+}
+
+/** Pays for workspace time up to `paidMs` in total; 0 only reads. Throws when the sandbox cannot do that. */
+export async function fundWorkspace({ SANDBOX: service }: Env, key: string, paidMs: number): Promise<WorkspaceMeter> {
+  if (!service) throw new SandboxError('sandbox_unavailable', 'This runtime has no sandbox');
+  return createSandboxProvider({ service, loadPatch: async () => null }).fund(key, paidMs);
 }

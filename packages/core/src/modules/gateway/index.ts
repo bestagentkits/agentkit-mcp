@@ -40,6 +40,7 @@ import {
   registerCallResultTool,
   resumeAbandonedCalls,
 } from './background-calls.js';
+import { mayDetachCode } from './background-code.js';
 import { mayDetachRun } from './background-runs.js';
 import {
   gatewayJobRunner,
@@ -935,6 +936,10 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
   /** Whether this caller's long calls can go on without it, so its tools say so. */
   const backgroundOn = (config: GatewayConfig) => config.backgroundCallsEnabled && options.callBackground !== undefined;
   const backgroundCalls = (config: GatewayConfig, principal: Principal) => backgroundOn(config) && mayDetach(principal);
+  const codeInBackground = (config: GatewayConfig, principal: Principal | undefined) =>
+    principal !== undefined &&
+    backgroundOn(config) &&
+    mayDetachCode(config, principal, options.callBackground === 'in-process');
   /**
    * The gateway context for one caller; loading it records a service principal as seen, and narrows
    * an enterprise principal to what its organization's policy approves and a service principal to the
@@ -1092,10 +1097,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerCodeModeTools(server, principal, context, {
           budget: runBudgetFor(services.config.scheduledRunBudget),
           maxResultBytes: services.config.upstreamMaxResultBytes,
+          background: codeInBackground(services.config, principal),
         });
       }
       // Reusable functions (ADR 0043): each tool only for a caller holding its scope, only with the flag on.
-      if (services.config.gatewayFunctionsEnabled) registerFunctionTools(server, principal, context);
+      if (services.config.gatewayFunctionsEnabled) {
+        registerFunctionTools(server, principal, context, codeInBackground(services.config, principal));
+      }
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
       // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
       if (artifactsServed(services) && principal?.kind !== 'enterprise') {

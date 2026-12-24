@@ -74,7 +74,7 @@ A pause also stops an open request, which is sent again after the resume. That d
 the three. The progress names each possible double cost, and the final cost includes them as unknown. Prices are in
 [`src/models.ts`](src/models.ts). A price change needs a new `DEEPSEEK_PRICE_VERSION` in
 [`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Deploy
-both together: the runtime refuses a run with any other version.
+the runtime first: it refuses a run with a version it does not know.
 
 A provider that refuses with 429 or 402 is taken to charge nothing, so the amount and the turn return.
 DeepSeek's documentation gives both as refusals but does not say in words that they are free, and it
@@ -82,10 +82,26 @@ does not say whether a refusal names a time to try again.
 
 A run can keep money and time for a closing review
 ([ADR 0060](../../docs/adr/0060-closing-review-of-a-swarm-run.md)). Other agents cannot use that money. When
-the review time begins, they get no new model request. When the owner stops the review, both go back to the
+the review time begins, they get no new model request, but may still pay for the time to save finished work. When the owner stops the review, both go back to the
 other agents.
 
-The time a sandbox runs is not counted against a run's budget.
+Whether the time a sandbox runs counts against the budget depends on the price version of the run. Under
+`DEEPSEEK_PRICE_VERSION` it does not. Under `WORKSPACE_PRICE_VERSION`, which the gateway does not submit yet,
+an agent buys slices of 5 minutes before its container starts and while it runs. Both versions charge the same
+for models. The purchase is in [`src/workspace-time.ts`](src/workspace-time.ts), its thresholds are in
+[`src/agent-object.ts`](src/agent-object.ts), and the
+[execution contract](../../docs/adr/0049-swarm-execution-contracts.md) says why.
+
+- Each slice is reserved in the run first and then given to the sandbox. A stopped container costs nothing,
+  so nothing is bought while an agent waits.
+- When the run has no money for more time, the agent saves its work, stops its container and waits for the
+  budget. A higher cap lets it go on from there. Finished work is saved with the time that is already paid, if
+  that is enough.
+- After a workspace is deleted, the run settles what the sandbox counted and repeats that until it works,
+  also when the run has ended or its content was deleted. If the log keeps saying that the time of a
+  workspace could not be settled, the sandbox Worker is out of reach or has no count of it.
+- A sandbox Worker that cannot count time is never used for such a run, so its agents get no workspace.
+  Deploy the sandbox first, then this runtime, then the gateway that submits the new version.
 
 ## Files
 

@@ -4,13 +4,14 @@ import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { FUNCTION_LIMITS, FunctionCreateBody, FunctionVersionBody } from '../../functions/model.js';
-import { createFunctionStore, type VersionPin } from '../../functions/store.js';
+import { createFunctionStore } from '../../functions/store.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { dispatchManagement, managementResult } from './api-vault-manage-tools.js';
-import { openChain } from './call-chain.js';
+import { type CodeWork, codeInBackground, codeKey, codeOfKey, NO_ROOM_IN_BACKGROUND } from './background-code.js';
+import { IdempotencyKey } from './catalog-refresh-jobs.js';
 import type { GatewayContext } from './context.js';
-import { CONTINUATION_TTL_MS, MAX_CONTINUATION_CHARS } from './function-continuation.js';
-import { type CallReport, functionRuntimeOf, runFunction } from './function-runner.js';
+import { callFunction, type FunctionCall, functionToCall, notFound, noVersion, pinOf } from './function-call.js';
+import { MAX_CONTINUATION_CHARS } from './function-continuation.js';
 import { DryStubBody } from './function-schemas.js';
 import {
   functionsNeedNoReview,
@@ -20,6 +21,7 @@ import {
   versionView,
   withdrawOnly,
 } from './function-service.js';
+import { MAX_REQUEST_FUNCTION_MS } from './limits.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { refuseStopped } from './owner-stop.js';
 import { auditRateLimited, consumeToolCall, rateLimitMessage, releaseToolCall } from './rate-limit.js';
@@ -39,8 +41,6 @@ import { auditRateLimited, consumeToolCall, rateLimitMessage, releaseToolCall } 
  *   save, restore, rollback, delete, test), behind the management gate, so a token that can also
  *   invoke is refused every change exactly as over HTTP. No MCP tool approves a version.
  */
-
-const CONTINUATION_TTL_MINUTES = CONTINUATION_TTL_MS / 60_000;
 
 const Pin = {
   version: z.number().int().min(1).optional().describe('Run exactly this approved version'),
@@ -66,6 +66,12 @@ const CallInput = z
       ),
   })
   .strict();
+
+const KeyedCallInput = CallInput.extend({
+  idempotencyKey: IdempotencyKey.optional().describe(
+    'Names the call for 24 hours, so a repeat of it never runs it twice',
+  ),
+});
 
 const DescribeInput = z.object({ name: z.string().min(1).max(64), ...Pin }).strict();
 
@@ -126,46 +132,12 @@ const ManageInput = z
 
 const MANAGE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
-/** The version a call or a description picks: exact, latest of a major, or the latest approved. */
-function pinOf(input: { version?: number | undefined; major?: number | undefined }): VersionPin {
-  if (input.version !== undefined) return { version: input.version };
-  if (input.major !== undefined) return { major: input.major };
-  return {};
-}
-
-const notFound = () =>
-  toolError('function_not_found', 'No function with that name', 'List your functions with mcp_list_functions.', {
-    retryable: false,
-  });
-
-const noVersion = (pinned: boolean) =>
-  toolError(
-    'version_not_found',
-    pinned ? 'No approved version matches that pin' : 'The function has no approved version yet',
-    pinned
-      ? 'Describe the function with mcp_describe_function and pin an approved version or major.'
-      : 'A person approves the waiting version, or in Automatic mode save one that runs at once with mcp_propose_function.',
-    { retryable: false },
-  );
-
-/** A failed call's tool error: the envelope, with the function, version and nested calls in `details`. */
-function failure(
-  code: string,
-  message: string,
-  remediation: string | undefined,
-  details: Record<string, unknown>,
-): CallToolResult {
-  const body = {
-    // Only a busy sandbox is worth repeating as is: nothing ran.
-    error: { code, message, retryable: code === 'runtime_busy', ...(remediation ? { remediation } : {}), details },
-  };
-  return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true };
-}
-
 export function registerFunctionTools(
   server: McpServer,
   principal: Principal | undefined,
   load: () => Promise<GatewayContext>,
+  /** Whether a long call goes on without its request (ADR 0067). */
+  background: boolean,
 ): void {
   if (!principal) return;
   const owner = principal.subject;
@@ -231,11 +203,15 @@ export function registerFunctionTools(
         description:
           'Run one of your functions: {name, input}, optionally pinned with version or major (by default the latest approved version). ' +
           'Its output matches the function output schema. Each tool call it makes is a governed call with the same policy, approvals and audit as calling the tool yourself. ' +
-          'If status is "approval_required", ask a human to approve each approvalUrl, then call again with the same input, approvals: [ids] and its continuation; the calls that completed before the hold are then not sent again.',
-        inputSchema: CallInput,
+          'If status is "approval_required", ask a human to approve each approvalUrl, then call again with the same input, approvals: [ids] and its continuation; the calls that completed before the hold are then not sent again.' +
+          (background
+            ? ' If status is "running", the call goes on without you: get its result with mcp_get_call_result.'
+            : ''),
+        // Only a run in the background can keep what a key promises.
+        inputSchema: background ? KeyedCallInput : (CallInput as unknown as typeof KeyedCallInput),
         annotations: { readOnlyHint: false, openWorldHint: true },
       },
-      (input, request) => guarded(async () => callFunction(await load(), principal, request, input)),
+      (input, request) => guarded(async () => startFunction(await load(), principal, request, input, background)),
     );
 
     server.registerTool(
@@ -288,120 +264,44 @@ export function registerFunctionTools(
   }
 }
 
-async function callFunction(
+async function startFunction(
   ctx: GatewayContext,
   principal: Principal,
   request: ServerContext,
-  input: z.infer<typeof CallInput>,
+  { idempotencyKey, ...input }: z.infer<typeof KeyedCallInput>,
+  background: boolean,
 ): Promise<CallToolResult> {
   const callId = crypto.randomUUID();
+  const asked: FunctionCall = input;
+  const key =
+    idempotencyKey === undefined
+      ? undefined
+      : await codeKey(idempotencyKey, { tool: 'mcp_call_function', input: asked });
+  const known = key && (await codeOfKey(ctx, principal, request, key));
+  if (known) return known;
   // The call itself counts against the per-owner call limit, like a tool call; each nested call too.
   const limited = await consumeToolCall(ctx, principal, { signal: request.mcpReq.signal, invocationId: callId });
   if (limited) return limited;
   const stopped = await refuseStopped(ctx, principal, { action: 'gateway.function.call', detail: { callId } });
   if (stopped) return stopped;
-  const owner = principal.subject;
-  const pinned = input.version !== undefined || input.major !== undefined;
-  const found = await createFunctionStore(ctx.db, ctx.now).callable(owner, input.name, pinOf(input));
-  const audit = async (
-    outcome: 'success' | 'denied' | 'error' | 'approval_required',
-    detail: Record<string, string | number | boolean | null>,
-  ) =>
-    ctx.audit.record(principal, {
-      action: 'gateway.function.call',
-      outcome,
-      ...(found ? { target: found.fn.id } : {}),
-      detail: { callId, ...detail },
-    });
-  if (!found) {
-    await audit('denied', { reason: 'function_not_found' });
-    return notFound();
+  const target = await functionToCall(ctx, principal, callId, asked);
+  if (!target.ok) return target.refusal;
+  const { version } = target.found;
+  if (background && (key || version.timeoutMs > FUNCTION_LIMITS.defaultTimeoutMs)) {
+    // The version found now is the one that runs, whatever is saved meanwhile.
+    const work: CodeWork = {
+      tool: 'mcp_call_function',
+      input: { ...asked, version: version.version, major: undefined },
+    };
+    const answer = await codeInBackground(ctx, principal, request, { id: callId, work, key });
+    if (answer) return answer;
+    if (key || version.timeoutMs > MAX_REQUEST_FUNCTION_MS) {
+      // In its request it would be cut off half way, or run twice.
+      await releaseToolCall(ctx, principal);
+      return NO_ROOM_IN_BACKGROUND();
+    }
   }
-  const { fn, version } = found;
-  if (!version) {
-    await audit('denied', { reason: 'version_not_found', name: fn.name });
-    return noVersion(pinned);
-  }
-  const started = Date.now();
-  // Every nested call shares one trace id and nests under the function call's span (ADR 0046).
-  const chain = openChain(request, 'function_call', callId);
-  let outcome: Awaited<ReturnType<typeof runFunction>>;
-  try {
-    outcome = await runFunction(
-      ctx,
-      principal,
-      chain.request,
-      { functionId: fn.id, version: version.version, definition: version },
-      input.input,
-      {
-        callId,
-        ...(input.approvals ? { approvals: input.approvals } : {}),
-        ...(input.continuation === undefined ? {} : { continuation: input.continuation }),
-      },
-    );
-  } catch (error) {
-    chain.end('error', 'error');
-    throw error;
-  }
-  chain.end(outcome.status === 'failed' ? 'error' : 'ok', outcome.status);
-  if (outcome.status === 'failed' && outcome.code === 'runtime_busy') {
-    // Nothing ran: the charge is given back, and the refusal is recorded as one.
-    await releaseToolCall(ctx, principal);
-    await audit('denied', { reason: 'runtime_busy', name: fn.name, version: version.version });
-    return failure(outcome.code, outcome.message, outcome.remediation, {
-      function: fn.name,
-      version: version.version,
-      major: version.major,
-      calls: [],
-    });
-  }
-  const facts = {
-    name: fn.name,
-    version: version.version,
-    major: version.major,
-    digest: version.digest,
-    runtime: functionRuntimeOf(ctx).id,
-    calls: outcome.calls.length,
-    invocations: outcome.calls
-      .map((call: CallReport) => call.invocationId)
-      .filter((id): id is string => id !== undefined)
-      .join(','),
-    durationMs: Date.now() - started,
-    traceId: chain.chain.traceId,
-  };
-  const pin = { function: fn.name, version: version.version, major: version.major };
-  if (outcome.status === 'completed') {
-    await audit('success', facts);
-    return jsonResult({ status: 'completed', ...pin, output: outcome.output, calls: outcome.calls });
-  }
-  if (outcome.status === 'approval_required') {
-    await audit('approval_required', {
-      ...facts,
-      approvals: outcome.approvals.map((held) => held.approvalId).join(','),
-    });
-    const resend =
-      outcome.continuation === undefined
-        ? ''
-        : outcome.continuationComplete === false
-          ? ' Some completed calls were too large to keep in the continuation; those and later ones are sent again, so check that repeating them is safe.'
-          : '';
-    return jsonResult({
-      status: 'approval_required',
-      ...pin,
-      approvals: outcome.approvals,
-      calls: outcome.calls,
-      ...(outcome.continuation === undefined ? {} : { continuation: outcome.continuation }),
-      message:
-        'A human must approve each held call at its approvalUrl; then call this function again with the same input, approvals: [approvalId, ...] and this continuation. ' +
-        (outcome.approvals.some((held) => held.running)
-          ? 'One marked running is approved already: call again in a few seconds for its answer. '
-          : '') +
-        `The calls that completed before the hold are answered from the continuation instead of being sent again, for ${CONTINUATION_TTL_MINUTES} minutes.${resend}`,
-    });
-  }
-  const denied = ['invalid_arguments', 'token_expired', 'grant_revoked', 'function_revoked'].includes(outcome.code);
-  await audit(denied ? 'denied' : 'error', { ...facts, code: outcome.code });
-  return failure(outcome.code, outcome.message, outcome.remediation, { ...pin, calls: outcome.calls });
+  return callFunction(ctx, principal, request, { callId, input: asked, found: target.found });
 }
 
 /** A change by an agent is charged to the owner's management limit, like one over REST. */

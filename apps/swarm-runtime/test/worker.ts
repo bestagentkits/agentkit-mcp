@@ -6,8 +6,9 @@ import type {
   Result,
   SandboxCommand,
   SandboxCommandResult,
+  WorkspaceMeter,
 } from '@agentkit-mcp/swarm';
-import { refuse, swarmError } from '@agentkit-mcp/swarm';
+import { refuse, swarmError, WORKSPACE_SLICE_MS } from '@agentkit-mcp/swarm';
 import type {
   DeliverRequest,
   DeliveryFailure,
@@ -15,7 +16,12 @@ import type {
   GitHubDeliveryRpc,
   ReconcileRequest,
 } from '@agentkit-mcp/swarm-github/client';
-import { SandboxError, type SandboxServiceRpc } from '@agentkit-mcp/swarm-sandbox/client';
+import {
+  type WorkspaceMeter as Counted,
+  SandboxError,
+  type SandboxServiceRpc,
+  type WorkspaceTimeRpc,
+} from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { fauxProvider } from '@earendil-works/pi-ai';
 import { SwarmAgent } from '../src/agent-object.js';
@@ -104,6 +110,20 @@ export interface World {
   settlementsFail: boolean;
   /** Run before the run takes the end of an attempt. */
   onFinish: () => Promise<void>;
+  time: {
+    /** False for a sandbox from before workspace time was sold. */
+    isSold: boolean;
+    /** What was paid and used, which outlives the workspace. A test moves `usedMs` in place of the clock. */
+    meters: Map<string, Pick<Counted, 'paidMs' | 'usedMs' | 'final' | 'complete'>>;
+    /** What happened, in order: `ask 1 ok`, `pay 1`, `open`, `stop`, `model`. */
+    log: string[];
+    /** Run before the sandbox takes a payment, and once the run granted a slice. One that throws loses the answer. */
+    onPay: () => Promise<void>;
+    onGranted: () => void;
+    /** Run before the run settles workspace time. */
+    onSettle: (meter: WorkspaceMeter) => void;
+    meterEveryMs: number;
+  };
 }
 
 /** A refusal of the GitHub Worker. */
@@ -190,6 +210,15 @@ export function freshWorld(): World {
     publishWaitMs: 50,
     settlementsFail: false,
     onFinish: async () => {},
+    time: {
+      isSold: true,
+      meters: new Map(),
+      log: [],
+      onPay: async () => {},
+      onGranted: () => {},
+      onSettle: () => {},
+      meterEveryMs: 20,
+    },
   };
 }
 
@@ -218,6 +247,18 @@ export class TestRun extends SwarmRun {
   override settleCall(...args: Parameters<SwarmRun['settleCall']>): ReturnType<SwarmRun['settleCall']> {
     if (world.settlementsFail) throw new Error('The run is out of reach');
     return super.settleCall(...args);
+  }
+  override beginCall(...args: Parameters<SwarmRun['beginCall']>): ReturnType<SwarmRun['beginCall']> {
+    const answer = super.beginCall(...args);
+    const { kind, callId } = args[1];
+    if (kind !== 'compute') return answer;
+    world.time.log.push(`ask ${callId.split(':').at(-1)} ${answer.ok ? 'ok' : answer.error.code}`);
+    if (answer.ok) world.time.onGranted();
+    return answer;
+  }
+  override settleWorkspace(...args: Parameters<SwarmRun['settleWorkspace']>): ReturnType<SwarmRun['settleWorkspace']> {
+    world.time.onSettle(args[1]);
+    return super.settleWorkspace(...args);
   }
   override finish(...args: Parameters<SwarmRun['finish']>): ReturnType<SwarmRun['finish']> {
     return world.onFinish().then(() => super.finish(...args)) as unknown as ReturnType<SwarmRun['finish']>;
@@ -272,6 +313,7 @@ export class TestAgent extends SwarmAgent {
     faux.setResponses(
       Array.from({ length: 100 }, () => (context: TranscriptContext) => {
         world.requests.push(context);
+        world.time.log.push('model');
         if (!world.model) throw new Error('No scripted model');
         return world.model(context);
       }),
@@ -293,20 +335,46 @@ export class TestAgent extends SwarmAgent {
   protected override modelTimeoutMs(): number {
     return world.modelTimeoutMs;
   }
+  protected override meterEveryMs(): number {
+    return world.time.meterEveryMs;
+  }
 }
 
 /** The sandbox Worker with files in memory. A hook that throws breaks the connection, but a `SandboxError` is an answer. */
-export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc {
+export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc, WorkspaceTimeRpc {
   private files(key: string): Map<string, string> {
     const files = world.workspaces.get(key);
     if (!files) throw new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
     return files;
+  }
+  fund(key: string, paidMs: number) {
+    return answer(async () => {
+      const { isSold, meters, log, onPay } = world.time;
+      // As the runtime answers for a method that is not there.
+      if (!isSold) throw new TypeError('The RPC receiver does not implement the method "fund".');
+      const known = meters.get(key);
+      if (paidMs > 0) await onPay();
+      if (paidMs > (known?.paidMs ?? 0)) {
+        if (known?.final) throw new SandboxError('state_conflict', 'The workspace is gone');
+        meters.set(key, { usedMs: 0, final: false, complete: true, ...known, paidMs });
+        log.push(`pay ${paidMs / WORKSPACE_SLICE_MS}`);
+      }
+      const meter = meters.get(key);
+      if (!meter) throw new SandboxError('not_found', 'No time was counted for this workspace');
+      const startedAt = world.workspaces.has(key) ? 1 : null;
+      return { meter: { ...meter, platformMs: 0, startedAt, seenAt: null } };
+    });
   }
   open(key: string, { installationId, checkpoint, patch, attachOnly }: Parameters<SandboxServiceRpc['open']>[1]) {
     return answer(async () => {
       await world.onOpen();
       if (attachOnly) this.files(key);
       const isAttached = world.workspaces.has(key);
+      const time = world.time.meters.get(key);
+      if (time?.paidMs && !isAttached && time.paidMs - time.usedMs <= 4 * 60_000) {
+        throw new SandboxError('budget_exhausted', 'Not enough paid time is left to start');
+      }
+      if (!isAttached) world.time.log.push('open');
       const text = patch && new TextDecoder().decode(patch);
       world.opened.push({ key, installationId, checkpoint, patch: text });
       const parked = isAttached ? undefined : world.parked.get(key);
@@ -365,6 +433,7 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc {
       if (files) world.parked.set(key, new Map(files));
       world.workspaces.delete(key);
       world.stopped.push(key);
+      world.time.log.push('stop');
       return {};
     });
   }
@@ -374,6 +443,8 @@ export class FakeSandbox extends WorkerEntrypoint implements SandboxServiceRpc {
       world.parked.delete(key);
       await world.onDestroy();
       world.destroyed.push(key);
+      const { meters } = world.time;
+      meters.set(key, { paidMs: 0, usedMs: 0, complete: false, ...meters.get(key), final: true });
       return {};
     });
   }

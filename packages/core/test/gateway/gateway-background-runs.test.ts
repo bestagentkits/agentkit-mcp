@@ -617,6 +617,34 @@ describe('the idempotencyKey of a workflow run', () => {
     expect((await h.run({ idempotencyKey: 'other', inputs: { a: 1 } })).runId).not.toBe(first.runId);
   });
 
+  it('finds the run after its client signed in again', async () => {
+    const h = await setup([write('one')]);
+    const signIn = async (grant_id: string) => h.mcp(await h.token(AGENT, 'user-1', 'agent', { grant_id }));
+    const [before, after] = [await signIn('one'), await signIn('two')];
+    h.hold();
+    await h.run({ idempotencyKey: 'k' }, before);
+    const waiting = await h.run({ idempotencyKey: 'k' }, after);
+    expect(waiting).toMatchObject({ status: 'running', workflow: 'job' });
+    expect(waiting.callId).toBeUndefined();
+    await h.release();
+    expect(await h.run({ idempotencyKey: 'k' }, after)).toMatchObject({ status: 'completed' });
+    await Promise.all([before, after].map((client) => h.run({ idempotencyKey: 'both' }, client)));
+    await h.release();
+    expect(h.sent).toHaveLength(2);
+    expect(await runs(h)).toBe(2);
+  });
+
+  it('starts anew after a run that was cancelled before it started', async () => {
+    const h = await setup([write('one')], { callBackground: idlePlace() });
+    const { callId } = await h.run({ idempotencyKey: 'k' });
+    expect((await h.result(callId, { cancel: true })).error.code).toBe('cancelled');
+    const again = await h.run({ idempotencyKey: 'k' });
+    expect(again.callId).not.toBe(callId);
+    await drive(h, again.callId);
+    expect(await h.run({ idempotencyKey: 'k' })).toMatchObject({ status: 'completed' });
+    expect(h.sent).toHaveLength(1);
+  });
+
   it('finds the run also when a new one could not start', async () => {
     const h = await setup([write('one')]);
     const first = await h.run({ idempotencyKey: 'k' });

@@ -17,12 +17,14 @@ import {
   APPROVED_CALL_JOB,
   abandonedCalls,
   CALL_START_WINDOW_MS,
+  CODE_RUN_JOB,
   createJob,
   findJobForPrincipal,
   findRunningCall,
   hasCallResult,
   isTerminal,
   type Job,
+  type NewJob,
   newJobId,
   TOOL_CALL_JOB,
   WORKFLOW_RUN_JOB,
@@ -34,6 +36,7 @@ import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import { DECISION_WAIT_MS, runApprovedCall } from './approved-call.js';
 import { loseKey } from './call-keys.js';
 import { gatewayJobRunner, jobPrincipal, pollJob } from './catalog-refresh-jobs.js';
+import { stoppedCode } from './code-run-record.js';
 import type { CallBackground, GatewayContext } from './context.js';
 import { detachedRequest } from './detached-request.js';
 import { isTooLargeToKeep, lostResult, openKeptResult, sealKeptResult } from './held-call.js';
@@ -149,8 +152,7 @@ export async function callInBackground(
   request: ServerContext,
   call: BackgroundCall,
 ): Promise<CallAnswer | null> {
-  const background = ctx.callBackground;
-  if (!background) return null;
+  if (!ctx.callBackground) return null;
   const { background: asked, ...made } = input;
   const sealed: SealedCall = {
     v: 1,
@@ -167,6 +169,43 @@ export async function callInBackground(
     });
     if (running) return running;
   }
+  const answer = await detach(ctx, principal, request, {
+    kind: TOOL_CALL_JOB,
+    target: call.connectionId,
+    params: {
+      read: call.read,
+      tool: input.tool,
+      ...(call.key === undefined ? {} : { key: call.key }),
+      call: JSON.stringify(
+        await ctx.vault.sealData(sealed, { owner: principal.subject, connectionId: BINDING }, PURPOSE),
+      ),
+    },
+    invocationId: call.invocationId,
+    waitMs: asked ? ASKED_WAIT_MS : CALL_WAIT_MS,
+  });
+  return answer === 'key_taken' ? null : answer;
+}
+
+/** Work that goes to the background as one job, in one attempt. */
+export interface DetachedWork extends Pick<NewJob, 'kind' | 'target' | 'params' | 'idempotencyKey'> {
+  /** Names the call or run in the log. */
+  invocationId: string;
+  waitMs: number;
+}
+
+/**
+ * Store the work, start it and wait a little for it. Null when it was not taken and certainly will not
+ * run; `key_taken` when another job has its idempotency key.
+ */
+export async function detach(
+  ctx: GatewayContext,
+  principal: Principal,
+  request: ServerContext,
+  work: DetachedWork,
+): Promise<CallAnswer | 'key_taken' | null> {
+  const background = ctx.callBackground;
+  if (!background) return null;
+  const { kind, target, params, idempotencyKey, invocationId, waitMs } = work;
   const id = newJobId();
   let job: Job;
   try {
@@ -176,16 +215,10 @@ export async function callInBackground(
         id,
         principal: jobPrincipal(principal),
         requiredScope: SCOPES.mcpInvoke,
-        kind: TOOL_CALL_JOB,
-        target: call.connectionId,
-        params: {
-          read: call.read,
-          tool: input.tool,
-          ...(call.key === undefined ? {} : { key: call.key }),
-          call: JSON.stringify(
-            await ctx.vault.sealData(sealed, { owner: principal.subject, connectionId: BINDING }, PURPOSE),
-          ),
-        },
+        kind,
+        target,
+        params,
+        idempotencyKey,
         origin: 'mcp',
         ttlMs: CALL_TTL_MS,
         pollIntervalMs: POLL_INTERVAL_MS,
@@ -194,10 +227,10 @@ export async function callInBackground(
       },
       ctx.now(),
     );
-    if (!created.ok) return null;
+    if (!created.ok) return created.reason === 'idempotency_conflict' ? 'key_taken' : null;
     job = created.job;
   } catch (error) {
-    logFailure('gateway.tool', 'background_call_not_stored', error, { invocationId: call.invocationId });
+    logFailure('gateway.tool', 'background_call_not_stored', error, { invocationId });
     // It may be stored all the same. Nobody was handed its id, and only that starts a call, so the
     // request may make it; taking it back frees its place.
     await withdrawJob(ctx.db, id, ctx.now()).catch(() => undefined);
@@ -206,16 +239,16 @@ export async function callInBackground(
   try {
     await background.start(job.id);
   } catch (error) {
-    logFailure('gateway.tool', 'background_call_not_started', error, { invocationId: call.invocationId });
+    logFailure('gateway.tool', 'background_call_not_started', error, { invocationId });
     try {
       // A job nobody claimed is taken back and can never start; one that did start goes on.
       if (await withdrawJob(ctx.db, id, ctx.now())) return null;
     } catch (unread) {
-      logFailure('gateway.tool', 'background_call_not_withdrawn', unread, { invocationId: call.invocationId });
+      logFailure('gateway.tool', 'background_call_not_withdrawn', unread, { invocationId });
       return answerOf(ctx, job, request);
     }
   }
-  return awaitCall(ctx, principal, job, request, asked ? ASKED_WAIT_MS : CALL_WAIT_MS);
+  return awaitCall(ctx, principal, job, request, waitMs);
 }
 
 /** The answer of the call still running under this idempotency key, or null when none is. */
@@ -258,6 +291,8 @@ export async function comeBack(
   const polled = await pollJob(gatewayJobRunner(ctx), job, ctx.now(), JOB_START_GRACE_MS, () =>
     resumeCall(ctx, job.id),
   );
+  // Found by its key: the callId works only for the sign-in that started the run.
+  if (!isTerminal(polled.status) && polled.grantId !== jobPrincipal(principal).grantId) return own(RUNS_ELSEWHERE(job));
   return isTerminal(polled.status) ? answerOf(ctx, polled) : awaitCall(ctx, principal, polled, request, CALL_WAIT_MS);
 }
 
@@ -308,6 +343,23 @@ export async function awaitCall(
   }
 }
 
+/** What the caller knows the running job by. */
+function namesOf({ kind, params }: Job): Record<string, unknown> {
+  if (kind === WORKFLOW_RUN_JOB) return { workflow: params.workflow, runId: params.runId };
+  if (kind !== CODE_RUN_JOB || params.function === undefined) return { tool: params.tool };
+  return { tool: params.tool, function: params.function };
+}
+
+const RUNS_ELSEWHERE = (job: Job) =>
+  jsonResult({
+    status: 'running',
+    ...namesOf(job),
+    startedAt: new Date(job.createdAt).toISOString(),
+    retryAfterSeconds: POLL_INTERVAL_MS / 1000,
+    message:
+      'The run was started before you signed in again, and goes on. Get its result by repeating this same request with the same idempotencyKey; that does not start it again.',
+  });
+
 const NO_SUCH_CALL = () =>
   toolError(
     'not_found',
@@ -321,6 +373,9 @@ async function answerOf(ctx: GatewayContext, job: Job, request?: ServerContext):
     const kept = await openCallResult(ctx, job);
     return kept ?? own(lostResult());
   }
+  // Code left nothing but the records of its calls.
+  if (job.kind === CODE_RUN_JOB && isTerminal(job.status)) return own(await stoppedCode(ctx, job));
+  const code = job.kind === CODE_RUN_JOB;
   const run = job.kind === WORKFLOW_RUN_JOB;
   if (run && (job.status === 'failed' || job.status === 'cancelled'))
     return own((await furtherRun(ctx, job)) ?? lostRun(job));
@@ -355,12 +410,12 @@ async function answerOf(ctx: GatewayContext, job: Job, request?: ServerContext):
     jsonResult({
       status: 'running',
       callId: job.id,
-      ...(run ? { workflow: job.params.workflow, runId: job.params.runId } : { tool: job.params.tool }),
+      ...namesOf(job),
       startedAt: new Date(job.createdAt).toISOString(),
       state: job.statusMessage,
       retryAfterSeconds: POLL_INTERVAL_MS / 1000,
       message:
-        `The ${run ? 'run' : 'call'} goes on without you. Do not ${run ? 'start' : 'make'} it again: get its result with mcp_get_call_result and this ` +
+        `The ${run || code ? 'run' : 'call'} goes on without you. Do not ${run || code ? 'start' : 'make'} it again: get its result with mcp_get_call_result and this ` +
         'callId, now or within 24 hours, even after a disconnect.',
     }),
   );
@@ -389,7 +444,7 @@ async function openCall(ctx: GatewayContext, job: Job): Promise<{ call: SealedCa
 }
 
 /** Who the records of a job are about, when the call itself cannot be read. */
-const requesterOf = (job: Job): Principal => ({
+export const requesterOf = (job: Job): Principal => ({
   subject: job.owner,
   clientId: job.clientId,
   scopes: [],
@@ -587,7 +642,10 @@ export function registerCallResultTool(
           await ctx.audit.record(principal, {
             action: 'gateway.job.cancel',
             outcome: 'success',
-            target: job.kind === WORKFLOW_RUN_JOB ? String(job.target) : `${job.target}/${job.params.tool}`,
+            target:
+              job.kind === TOOL_CALL_JOB
+                ? `${job.target}/${job.params.tool}`
+                : String(job.target ?? job.params.codeRun),
           });
           if (left && isTerminal(left.status)) return (await answerOf(ctx, left)).result;
           return (await awaitCall(ctx, principal, left ?? job, request, CANCEL_WAIT_MS)).result;

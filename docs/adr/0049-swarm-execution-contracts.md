@@ -164,6 +164,22 @@ tests own the details; this record owns the reasons.
    deleted. A waiting agent's unused slices stay valid for its next start, so no other agent waits for that
    money. Time after the paid end is recorded as a cost above the reservation.
 
+   The runtime buys enough for a start before it opens a workspace, and more while a container runs. It
+   keeps no record of its own that could disagree: the sandbox knows what was paid, and a slice that was
+   reserved but never paid is found because the run refuses to sell it twice. When a run cannot pay for
+   more, the agent saves first and then waits, so no acknowledged work is lost when the money ends. A model
+   answer that is already paid for is awaited, because cutting it off would lose both the answer and its
+   cost. Before a workspace is destroyed, the sandbox is told of slices it never heard of. Otherwise it would
+   have no record, and nobody could say that they were not used.
+
+   What is already paid for may always be used to save finished work, whatever the reason for selling no more.
+   A container that still runs is then only attached to, so nothing starts unpaid, and a stopped one starts
+   only if the rest covers it. Work that goes on waits for money instead, because its setup could be cut off.
+   It does so too when its container runs but no longer responds. Finished work that waits for one more model
+   answer is saved before the paid time ends, and keeps waiting.
+   In the review time of a run ([ADR 0060](0060-closing-review-of-a-swarm-run.md)) an agent can buy time only
+   to save work it has ended, until the review starts at the latest and never from the review's money.
+
    The sandbox can say that a container may have run without being counted. Then the owner is charged only
    for slices that were counted in full. Every other slice becomes unknown instead of being given back,
    because nobody can say whether it was used. Charging it was rejected, as it would bill a guess, and so
@@ -173,6 +189,26 @@ tests own the details; this record owns the reasons.
 
    A run can therefore end with an amount still reserved. Before the gateway submits runs under such a
    price list, its `spendSettled` has to wait for reserved amounts too, not only for unknown ones.
+
+   **A price is simulated, never charged.** [`tariff.ts`](../../packages/swarm/src/tariff.ts) shows what a
+   run would earn under a versioned tariff. It only reads the ledger, so it cannot reserve, settle or stop
+   anything. The factor of three times the useful cost is a hypothesis to test, not a decided price. Only
+   settled cost earns: held and unknown amounts count as cost, never as revenue. The platform bears
+   workspace time that failed on its side and what a run cost above its limit. Failed time is taken off
+   first, because it can be the very cost that crossed the limit and must not count twice. Both still count
+   toward the limit, which is about direct cost and has one meaning. Work that a replaced agent repeats is
+   not called a failure, because the ledger cannot prove which part was repeated.
+
+   The ledger does not say in which slice time failed. It is taken from settled cost first, so that no
+   price includes time that may have failed. While a slice is held or unknown, the price can be too low.
+   Taking it from the open slices first was rejected, as it could price failed time as useful.
+
+   Network, storage, Workers and Durable Objects are not measured and are reported as that. A 0 would look
+   like a fact. The margin is an estimate, not a limit: the missing parts would lower it, while workspace
+   time is priced at full CPU, so its real cost can be lower than shown. Payment fees, operations and
+   support have no default either: without all three there is no fully loaded margin. A tariff reads only
+   ledgers of its own price list, since it cannot tell how amounts of another one were made. Wallets,
+   payments, refunds and settlement with money stay in private infrastructure.
 10. **Progress is a numbered log.** Each change appends an event with the next sequence number, and a
     reader continues from the last number it saw. References to results are ids, sizes and hashes;
     content stays in the artifact store. Notices for 50, 80 and 95 percent of the budget appear once.

@@ -193,6 +193,8 @@ export interface InvokeVia {
   detachable?: true;
   /** The call runs in the background, with the time a long call needs. */
   detached?: true;
+  /** Stream resumes left to the whole run this call is part of. */
+  sharedResumes?: { left: number };
 }
 
 /** The reason a new or changed tool waits for approval, the only one a caller is told. */
@@ -1280,7 +1282,7 @@ async function governedInvoke(
   const budget = requestBudget(CALL_MAX_REQUESTS, {
     maxRedirects: CALL_MAX_REDIRECTS,
     reseal: true,
-    ...(via.detached ? { maxResumes: BACKGROUND_CALL_MAX_RESUMES } : {}),
+    ...(via.detached ? { maxResumes: BACKGROUND_CALL_MAX_RESUMES, sharedResumes: via.sharedResumes } : {}),
     onAnswer: (init) => {
       if (isToolCallRequest(init?.body)) callAnswered = true;
     },
