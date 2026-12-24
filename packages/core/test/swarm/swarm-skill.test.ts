@@ -348,11 +348,14 @@ ${entries.join('')}};
     const nothingFound = section('references/messages.md', 'Nothing found / Không thấy việc nào');
     expect(nothingFound).toContain(`within ${comeBack} minutes`);
     expect(nothingFound).toContain(`trong ${comeBack} phút`);
+    const smallest = `at least ${SWARM_LIMITS.smallestTokenLimit.toLocaleString('en-US')}`;
+    expect(section('references/budget.md', 'Tokens and tool calls')).toContain(smallest);
     // Every other number: the four above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch. UTF-8 is a name.
     const allowed = ['0', '15', '2', '8', '30', '1000000', '1', '50', '80', '95', '1970'];
     for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
       const prose = withoutBlocks(text)
         .replaceAll('UTF-8', '')
+        .replaceAll(smallest, '')
         .replace(/^\d+\. /gm, '')
         .replace(/^\|.*\|$/gm, '');
       const others = (prose.match(/\d+/g) ?? []).filter((number) => !allowed.includes(number));

@@ -56,13 +56,24 @@ const NOTHING_SPENT = { actualMicros: 0, unknownMicros: 0 };
 /** Which refusals mean that the runtime holds no such run (any more). */
 const isGone = (error: SwarmError) => error.code === 'not_found' || error.code === 'expired';
 
-/** Said to a person when the runtime is older than this gateway and does not know its price list. */
+/** How a runtime that is older than this gateway refuses a request, and what a person reads instead. */
+const OUTDATED_RUNTIME = [
+  {
+    refusal: 'budget.priceVersion',
+    message:
+      'Nothing ran and nothing was spent: the service that runs the agents does not know the current prices yet. The operator of this gateway has to update that service first; then ask again with a new idempotencyKey',
+  },
+  {
+    refusal: 'limits: Unrecognized key',
+    message:
+      'Nothing ran and nothing was spent: the service that runs the agents cannot limit tokens or tool calls yet. The operator has to update that service first; or ask again without that limit, with a new idempotencyKey',
+  },
+];
+
 function refusedSubmission(error: SwarmError): SwarmError {
-  if (error.code !== 'invalid_request' || !error.message.startsWith('budget.priceVersion')) return error;
-  return swarmError(
-    error.code,
-    'Nothing ran and nothing was spent: the service that runs the agents does not know the current prices yet. The operator of this gateway has to update that service first; then ask again with a new idempotencyKey',
-  );
+  if (error.code !== 'invalid_request') return error;
+  const outdated = OUTDATED_RUNTIME.find(({ refusal }) => error.message.startsWith(refusal));
+  return outdated ? swarmError(error.code, outdated.message) : error;
 }
 
 /**

@@ -5,6 +5,7 @@ import type { InputEvent } from '../components.js';
 import { formatTime, relativeTime } from '../format.js';
 import {
   boundText,
+  countAmounts,
   diffLineKind,
   formatCap,
   formatMoney,
@@ -115,7 +116,7 @@ export function Plan({ lines }: { lines: readonly string[] }) {
 }
 
 /** Spent, reserved and left of the limit. What is unknown is said, never counted as free. */
-export function Budget({ spend, profile }: Pick<SwarmRunView, 'spend' | 'profile'>) {
+export function Budget({ spend, profile, counts }: Pick<SwarmRunView, 'spend' | 'profile' | 'counts'>) {
   const { capMicros, unknownMicros, remainingMicros, workspaceMicros } = spend;
   const split = spendSplit(spend);
   return (
@@ -132,7 +133,7 @@ export function Budget({ spend, profile }: Pick<SwarmRunView, 'spend' | 'profile
         </meter>
       )}
       <dl class="swarm-amounts">
-        {spendAmounts(spend).map(([name, amount]) => (
+        {[...spendAmounts(spend), ...(counts ? countAmounts(counts) : [])].map(([name, amount]) => (
           <div key={name}>
             <dt class="swarm-amount-name">{name}</dt>
             <dd class="swarm-amount">{amount}</dd>

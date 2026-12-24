@@ -74,8 +74,10 @@ describe('the model catalog', () => {
     expect(settledCost(entry, usage, at(2), at(2))).toBe(300_000 + 6_000 + 1_200_000);
     // A call that crosses into peak hours is counted at the higher price.
     expect(settledCost(entry, usage, at(5), at(6))).toBe(1_506_000);
-    expect(worstCase(entry, 'x'.repeat(10_000))).toBeGreaterThanOrEqual(10_000 * 0.3 + 32_768 * 1.2);
-    expect(worstCase(entry, 'x'.repeat(5_000_000))).toBe(300_000 + Math.ceil(32_768 * 1.2));
+    expect(worstCase(entry, 'x'.repeat(10_000)).micros).toBeGreaterThanOrEqual(10_000 * 0.3 + 32_768 * 1.2);
+    expect(worstCase(entry, 'x'.repeat(5_000_000)).micros).toBe(300_000 + Math.ceil(32_768 * 1.2));
+    // Input is capped at the context window, output at the limit the request is sent with.
+    expect(worstCase(entry, 'x'.repeat(5_000_000)).tokens).toBe(entry.model.contextWindow + 32_768);
   });
 
   it('knows the peak hours', () => {

@@ -7,6 +7,7 @@ type AgentSide =
   | 'authorize'
   | 'activity'
   | 'beginCall'
+  | 'countToolCall'
   | 'settleCall'
   | 'settleWorkspace'
   | 'heard'

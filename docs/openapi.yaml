@@ -29050,6 +29050,14 @@ components:
             maxDurationMs:
               type: integer
               minimum: 0
+            maxTokens:
+              description: "Model tokens of the whole run; absent without such a limit"
+              type: integer
+              minimum: 0
+            maxToolCalls:
+              description: "Tool calls of the whole run; absent without such a limit"
+              type: integer
+              minimum: 0
           required:
             - goal
             - instructions
@@ -29370,6 +29378,14 @@ components:
             maxDurationMs:
               type: integer
               minimum: 0
+            maxTokens:
+              description: "Model tokens of the whole run; absent without such a limit"
+              type: integer
+              minimum: 0
+            maxToolCalls:
+              description: "Tool calls of the whole run; absent without such a limit"
+              type: integer
+              minimum: 0
           required:
             - goal
             - instructions
@@ -29547,6 +29563,8 @@ components:
                     - cancelled
                     - budget_exhausted
                     - limit_reached
+                    - token_limit_reached
+                    - tool_call_limit_reached
                     - deadline_exceeded
                     - dependency_failed
                     - approval_denied
@@ -29578,6 +29596,37 @@ components:
         stale:
           type: boolean
           description: "The runtime did not answer: this is the last known state"
+        counts:
+          description: "Each token or tool call limit of the run and how much is used"
+          type: object
+          properties:
+            tokens:
+              type: object
+              properties:
+                max:
+                  type: integer
+                  exclusiveMinimum: 0
+                used:
+                  type: integer
+                  minimum: 0
+              required:
+                - max
+                - used
+              additionalProperties: false
+            toolCalls:
+              type: object
+              properties:
+                max:
+                  type: integer
+                  exclusiveMinimum: 0
+                used:
+                  type: integer
+                  minimum: 0
+              required:
+                - max
+                - used
+              additionalProperties: false
+          additionalProperties: false
         cancelRequested:
           type: boolean
         pausedByOwner:
@@ -29703,6 +29752,8 @@ components:
                           - cancelled
                           - budget_exhausted
                           - limit_reached
+                          - token_limit_reached
+                          - tool_call_limit_reached
                           - deadline_exceeded
                           - dependency_failed
                           - approval_denied
@@ -30213,6 +30264,8 @@ components:
                     - cancelled
                     - budget_exhausted
                     - limit_reached
+                    - token_limit_reached
+                    - tool_call_limit_reached
                     - deadline_exceeded
                     - dependency_failed
                     - approval_denied
@@ -30394,6 +30447,8 @@ components:
                           - cancelled
                           - budget_exhausted
                           - limit_reached
+                          - token_limit_reached
+                          - tool_call_limit_reached
                           - deadline_exceeded
                           - dependency_failed
                           - approval_denied
@@ -31280,12 +31335,14 @@ components:
         - subscriptions_disabled
         - temporarily_unavailable
         - timeout
+        - token_limit_reached
         - token_request_failed
         - too_large
         - too_many_approvals
         - too_many_intents
         - too_many_pairings
         - too_many_pending
+        - tool_call_limit_reached
         - tool_error
         - transfer_failed
         - transfer_host_not_allowed
@@ -49249,6 +49306,16 @@ components:
           type: integer
           minimum: 1
           maximum: 1000000000000
+        maxTokens:
+          description: "If asked."
+          type: integer
+          minimum: 50000
+          maximum: 1000000000
+        maxToolCalls:
+          description: "If asked."
+          type: integer
+          minimum: 1
+          maximum: 100000
       required:
         - goal
       additionalProperties: false
@@ -49401,6 +49468,16 @@ components:
           type: integer
           minimum: 1
           maximum: 1000000000000
+        maxTokens:
+          description: "If asked."
+          type: integer
+          minimum: 50000
+          maximum: 1000000000
+        maxToolCalls:
+          description: "If asked."
+          type: integer
+          minimum: 1
+          maximum: 100000
       required:
         - idempotencyKey
         - goal

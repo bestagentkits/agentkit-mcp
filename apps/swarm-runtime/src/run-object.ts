@@ -331,6 +331,10 @@ export class SwarmRun extends DurableObject<Env> {
   settleWorkspace(...args: Parameters<SwarmCoordinator['settleWorkspace']>) {
     return this.coordinator.settleWorkspace(...args);
   }
+  countToolCall(...args: Parameters<SwarmCoordinator['countToolCall']>) {
+    return this.coordinator.countToolCall(...args);
+  }
+
   settleCall(...args: Parameters<SwarmCoordinator['settleCall']>) {
     return this.coordinator.settleCall(...args);
   }

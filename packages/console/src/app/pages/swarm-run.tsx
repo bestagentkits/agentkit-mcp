@@ -503,7 +503,7 @@ function RunDetail({ id }: { id: string }) {
           </Panel>
         )}
         <Panel title="Budget" id="swarm-budget">
-          <Budget spend={spendNow(run, result.last?.data)} profile={run.profile} />
+          <Budget spend={spendNow(run, result.last?.data)} profile={run.profile} counts={run.counts} />
           {run.reviewReserveMicros && !ending ? (
             <p class="meta">{formatMoney(run.reviewReserveMicros)} of the limit is kept for the closing review.</p>
           ) : null}

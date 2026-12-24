@@ -1,12 +1,12 @@
-import { type Micros, type SwarmError, swarmError } from '@agentkit-mcp/swarm';
+import { type SwarmError, swarmError } from '@agentkit-mcp/swarm';
 import type { AssistantMessage, AssistantMessageEvent, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import type { CallOutcome } from './ledger.js';
-import { type CatalogModel, settledCost, toUsage, worstCase } from './models.js';
+import { type CatalogModel, settledCost, toUsage, type WorstCase, worstCase } from './models.js';
 
 export interface Meter {
   /** The id of a granted reservation, or null when the attempt must stop. `stop` ends what it waits for. */
-  begin(worstMicros: Micros, stop?: AbortSignal): Promise<string | null>;
+  begin(worst: WorstCase, stop?: AbortSignal): Promise<string | null>;
   settle(callId: string, outcome: CallOutcome): Promise<void>;
   /** The model gave this answer to a request that showed it `context`. Called before anyone sees it. */
   answered(context: TranscriptContext, answer: AssistantMessage): Promise<void>;

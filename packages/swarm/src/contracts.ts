@@ -13,6 +13,9 @@ export const CONTRACT_LIMITS = {
   assignments: 50,
   concurrentAttempts: 10,
   attemptsPerAssignment: 5,
+  /** The largest token and tool call limits a run can carry. */
+  runTokens: 1_000_000_000,
+  runToolCalls: 100_000,
   goalChars: 8_000,
   instructionChars: 16_000,
   summaryChars: 4_000,
@@ -244,6 +247,13 @@ export const RunLimitsSchema = z
      */
     maxAttempts: z.number().int().min(1).max(CONTRACT_LIMITS.attemptsPerAssignment),
     maxTurns: z.number().int().min(1).max(1_000),
+    /**
+     * Input and output tokens of all model calls of the run together. A call reserves the most it can use
+     * before it is sent. Absent: no limit of its own.
+     */
+    maxTokens: z.number().int().min(1).max(CONTRACT_LIMITS.runTokens).optional(),
+    /** Tool calls of all agents of the run together, `finish` not counted. Absent: no limit of its own. */
+    maxToolCalls: z.number().int().min(1).max(CONTRACT_LIMITS.runToolCalls).optional(),
     /** How long an attempt may stay silent before it counts as lost. */
     attemptLeaseMs: z.number().int().min(1_000).max(3_600_000),
     /** How long a stopped attempt may take to acknowledge before it is terminated. */
@@ -439,6 +449,11 @@ export const EffectKindSchema = z.string().min(1).max(128);
 /** `unknown`: it may have happened. Look at the target to find out. */
 export const EFFECT_STATES = ['applied', 'unknown'] as const;
 
+const CountSchema = z.object({ max: z.number().int().positive(), used: z.number().int().nonnegative() }).strict();
+/** How much of the counted limits of a run is used; `used` includes what calls in flight have reserved. */
+export const CountsSchema = z.object({ tokens: CountSchema.optional(), toolCalls: CountSchema.optional() }).strict();
+export type Counts = z.infer<typeof CountsSchema>;
+
 export const AssignmentViewSchema = z
   .object({
     id,
@@ -526,6 +541,8 @@ export const RunSnapshotSchema = z
     reason: SwarmErrorSchema.nullable(),
     spend: SpendSchema,
     assignments: z.array(AssignmentViewSchema),
+    /** Only for a run with such a limit, because a gateway that does not know the field refuses the answer. */
+    counts: CountsSchema.optional(),
     // Only for a run with a closing review, like the last fields of an assignment.
     /**
      * From then on only the review may work; other work may only save, end and publish. Absent, like the

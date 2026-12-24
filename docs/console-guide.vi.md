@@ -201,6 +201,9 @@ không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn v�
    run còn đang chạy. Muốn tăng hoặc bỏ giới hạn, bấm nút để mở trang tài khoản. Giới hạn tính chi phí của
    mô hình AI và, với việc lập trình, thời gian chạy môi trường làm việc của agent. Nền tảng chịu phần thời
    gian mất do lỗi của nền tảng, nhưng phần đó vẫn tính vào giới hạn.
+   Khi bạn yêu cầu agent giới hạn số token của model hoặc số lần gọi công cụ, yêu cầu phê duyệt và run cũng
+   hiện giới hạn đó cùng lượng đã dùng. Các agent trong run dùng chung. Khi dùng hết, công việc kết thúc và
+   phần đã lưu được giữ lại; muốn làm tiếp, hãy yêu cầu một run mới với giới hạn cao hơn.
 3. Agent chỉ hỏi bạn trước khi run sẽ vượt giới hạn bạn đặt, hoặc khi hạn mức trong ngày còn lại ít. Yêu cầu
    hiện ở **Waiting for your approval** kèm repository, issue, giới hạn chi phí, giới hạn thời gian và mức
    riêng tư. Chọn **Approve** hoặc **Decline**, rồi bảo agent tiếp tục. Bạn chỉ duyệt đúng những điều khoản

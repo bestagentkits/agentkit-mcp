@@ -40,6 +40,23 @@ export const spendAmounts = ({ capMicros, actualMicros, heldMicros, remainingMic
   ['Limit', capMicros === null ? 'No limit' : formatCap(capMicros)],
 ];
 
+/** The token and tool call limits a person approves, by name. Only those that were set. */
+export const countLimits = ({ maxTokens, maxToolCalls }: { maxTokens?: number; maxToolCalls?: number }) => [
+  ...(maxTokens === undefined
+    ? []
+    : [['Token limit', `${maxTokens.toLocaleString('en-US')} tokens`] as [string, string]]),
+  ...(maxToolCalls === undefined
+    ? []
+    : [['Tool call limit', `${maxToolCalls.toLocaleString('en-US')} tool calls`] as [string, string]]),
+];
+
+/** How much of each of those limits a run has used. Calls in flight count what they may use. */
+export const countAmounts = ({ tokens, toolCalls }: NonNullable<SwarmRunView['counts']>): [string, string][] => {
+  const used = (name: string, count: { max: number; used: number } | undefined): [string, string][] =>
+    count ? [[name, `${count.used.toLocaleString('en-US')} of ${count.max.toLocaleString('en-US')}`]] : [];
+  return [...used('Tokens', tokens), ...used('Tool calls', toolCalls)];
+};
+
 /** Why the cost of a finished run is not final. Without a limit nothing bounds what was never reported. */
 export function unsettledNote({ capMicros, heldMicros, unknownMicros }: Spend): string {
   if (capMicros === null) return 'The final cost is not known.';
@@ -218,6 +235,10 @@ const REASONS: Record<string, string> = {
   authority_lapsed: 'The permission it ran with lapsed before it was renewed.',
   budget_exhausted: 'It reached its spending limit.',
   limit_reached: 'It reached one of its limits.',
+  token_limit_reached:
+    'It used up its token limit. What was saved is kept. To go on, ask for a new run with a higher limit.',
+  tool_call_limit_reached:
+    'It used up its tool call limit. What was saved is kept. To go on, ask for a new run with a higher limit.',
   deadline_exceeded: 'It ran out of time.',
   dependency_failed: 'Work it depended on did not finish.',
   approval_denied: 'You declined something it asked for.',

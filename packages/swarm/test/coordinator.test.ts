@@ -1390,11 +1390,15 @@ describe('deleting a run', () => {
   it('empties every table but the run id and the ledger', async () => {
     const sql = openNodeSyncSql();
     const t = setup([HANG], sql);
-    await t.start({ assignments: [exampleAssignment('issue-1'), exampleAssignment('next', ['issue-1'])] });
+    await t.start({
+      assignments: [exampleAssignment('issue-1'), exampleAssignment('next', ['issue-1'])],
+      limits: { ...LIMITS, maxTokens: 1_000, maxToolCalls: 1 },
+    });
     const ref = t.ref();
     await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
+    t.runtime.countToolCall(ref, 'x');
     expect(code(t.runtime.sendMessage(ref, { id: 'm', kind: 'question', to: 'next', text: 'Tabs?' }))).toBe('ok');
-    t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1 });
+    t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1, worstTokens: 1 });
     t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });
     t.runtime.saveArtifact(ref, artifact, ['src/a.ts']);
     t.runtime.markDelivering(ref);
@@ -2753,5 +2757,137 @@ describe('reading a patch', () => {
       '',
     ].join('\n');
     expect(changedPaths(new TextEncoder().encode(patch))).toEqual(['src/a.ts', 'with b/space.ts', 'tài liệu "x"\t.md']);
+  });
+});
+
+describe('token and tool call limits of a run', () => {
+  const call = (callId: string, worstTokens: number) =>
+    ({ callId, kind: 'model' as const, worstMicros: 10, worstTokens }) as const;
+  const usage = (inputUnits: number, cachedInputUnits: number, outputUnits: number) => ({
+    status: 'settled' as const,
+    actualMicros: 1,
+    usage: { inputUnits, cachedInputUnits, outputUnits, resolvedModel: null },
+  });
+  const two = (limits: Partial<RunRequest['limits']>): Partial<RunRequest> => ({
+    assignments: [exampleAssignment('a'), exampleAssignment('b')],
+    limits: { ...LIMITS, maxConcurrent: 2, ...limits },
+  });
+  const of = (t: ReturnType<typeof setup>, id: string): AttemptRef => {
+    const { attemptId, fence } = t.executor.dispatched.filter((d) => d.assignment.id === id).at(-1) as AttemptDispatch;
+    return { attemptId, fence };
+  };
+
+  it('runs scripted agents under a token limit and lets one wait for what another holds', async () => {
+    const step: ScriptStep = { do: 'model', worstMicros: 10, actualMicros: 5, worstTokens: 600 };
+    const t = setup(({ assignment }) => (assignment.id === 'a' ? [HANG] : [HANG, step, DONE]));
+    await t.start(two({ maxTokens: 1_000 }));
+    expect(code(t.runtime.beginCall(of(t, 'a'), call('a1', 600)))).toBe('ok');
+    t.executor.resume();
+    await t.settle();
+    expect((await t.run()).assignments.find(({ id }) => id === 'b')?.state).toBe('sleeping');
+    t.runtime.settleCall(of(t, 'a'), 'a1', usage(100, 0, 100));
+    await t.pass(1_000);
+    const run = await t.run();
+    expect(run.assignments.find(({ id }) => id === 'b')?.state).toBe('succeeded');
+    // A scripted call reports no usage, so it counts what it reserved.
+    expect(run.counts?.tokens?.used).toBe(800);
+  });
+
+  it('counts what the provider reports and ends the work that needs more than is left', async () => {
+    const t = setup([HANG]);
+    await t.start(two({ maxTokens: 1_000 }));
+    expect(t.runtime.beginCall(of(t, 'a'), call('a1', 600))).toEqual({ ok: true });
+    expect((await t.run()).counts).toEqual({ tokens: { max: 1_000, used: 600 } });
+    t.runtime.settleCall(of(t, 'a'), 'a1', usage(100, 200, 50));
+    expect((await t.run()).counts?.tokens?.used).toBe(350);
+
+    const refused = t.runtime.beginCall(of(t, 'b'), call('b1', 651));
+    expect(refused).toMatchObject({ ok: false, error: { code: 'token_limit_reached' } });
+    expect(refused.ok ? '' : refused.error.message).toContain('1000 tokens');
+    expect(refused.ok ? '' : refused.error.message).toContain('maxTokens');
+    expect(t.runtime.beginCall(of(t, 'b'), call('b2', 650))).toEqual({ ok: true });
+  });
+
+  it('never lets two agents reserve more than the limit together, and waits for what comes back', async () => {
+    const t = setup([HANG]);
+    await t.start(two({ maxTokens: 1_000 }));
+    expect(code(t.runtime.beginCall(of(t, 'a'), call('a1', 600)))).toBe('ok');
+    const busy = t.runtime.beginCall(of(t, 'b'), call('b1', 600));
+    expect(busy).toMatchObject({ ok: false, error: { code: 'limit_reached' }, needTokens: 600 });
+
+    expect(code(t.runtime.park(of(t, 'b'), { for: 'tokens', needTokens: 600 }))).toBe('ok');
+    await t.settle();
+    expect((await t.run()).assignments[1]).toMatchObject({ state: 'sleeping', reason: null });
+    const before = t.executor.dispatched.length;
+    t.runtime.settleCall(of(t, 'a'), 'a1', usage(100, 0, 100));
+    await t.settle();
+    expect(t.executor.dispatched).toHaveLength(before + 1);
+    expect(t.executor.dispatched.at(-1)).toMatchObject({ wake: 'timer', assignment: { id: 'b' } });
+    expect(code(t.runtime.beginCall(of(t, 'b'), call('b2', 600)))).toBe('ok');
+  });
+
+  it('wakes a waiting agent once no return can make room, so that its work ends', async () => {
+    const t = setup([HANG]);
+    await t.start(two({ maxTokens: 1_000 }));
+    t.runtime.beginCall(of(t, 'a'), call('a1', 600));
+    t.runtime.park(of(t, 'b'), { for: 'tokens', needTokens: 600 });
+    await t.settle();
+    t.runtime.settleCall(of(t, 'a'), 'a1', usage(300, 0, 200));
+    await t.settle();
+    expect(t.executor.dispatched.at(-1)).toMatchObject({ assignment: { id: 'b' } });
+    expect(code(t.runtime.beginCall(of(t, 'b'), call('b1', 600)))).toBe('token_limit_reached');
+  });
+
+  it('keeps the reservation counted when the provider reports no usage', async () => {
+    const t = setup([HANG]);
+    await t.start(two({ maxTokens: 1_000 }));
+    t.runtime.beginCall(of(t, 'a'), call('a1', 400));
+    t.runtime.settleCall(of(t, 'a'), 'a1', { status: 'unknown' });
+    t.runtime.beginCall(of(t, 'a'), call('a2', 300));
+    t.runtime.settleCall(of(t, 'a'), 'a2', { status: 'settled', actualMicros: 1 });
+    t.runtime.beginCall(of(t, 'a'), call('a3', 200));
+    t.runtime.settleCall(of(t, 'a'), 'a3', { status: 'unsent' });
+    expect((await t.run()).counts?.tokens?.used).toBe(700);
+  });
+
+  it('refuses a model call that does not say what it can use', async () => {
+    const t = setup([HANG]);
+    await t.start(two({ maxTokens: 1_000 }));
+    const bare = { callId: 'a1', kind: 'model' as const, worstMicros: 10 };
+    expect(code(t.runtime.beginCall(of(t, 'a'), bare))).toBe('invalid_request');
+  });
+
+  it('counts each tool call once, exactly up to the limit for all agents together', async () => {
+    const t = setup([HANG]);
+    await t.start(two({ maxToolCalls: 2 }));
+    expect(t.executor.dispatched[0]).toMatchObject({ countsToolCalls: true });
+    expect(code(t.runtime.countToolCall(of(t, 'a'), 'x'))).toBe('ok');
+    expect(code(t.runtime.countToolCall(of(t, 'b'), 'y'))).toBe('ok');
+    expect(code(t.runtime.countToolCall(of(t, 'a'), 'x'))).toBe('ok');
+    const refused = t.runtime.countToolCall(of(t, 'b'), 'z');
+    expect(refused).toMatchObject({ ok: false, error: { code: 'tool_call_limit_reached' } });
+    expect(refused.ok ? '' : refused.error.message).toContain('maxToolCalls');
+    expect((await t.run()).counts).toEqual({ toolCalls: { max: 2, used: 2 } });
+  });
+
+  it('keeps both counts when the runtime object restarts', async () => {
+    const sql = openNodeSyncSql();
+    const t = setup([HANG], sql);
+    await t.start(two({ maxTokens: 1_000, maxToolCalls: 1 }));
+    t.runtime.beginCall(of(t, 'a'), call('a1', 600));
+    t.runtime.countToolCall(of(t, 'a'), 'x');
+    const again = createFakeRuntime({ sql, script: () => [HANG], now: () => t.clock.now });
+    expect(code(again.runtime.beginCall(of(t, 'b'), call('b1', 600)))).toBe('limit_reached');
+    expect(code(again.runtime.countToolCall(of(t, 'b'), 'y'))).toBe('tool_call_limit_reached');
+    expect(code(again.runtime.countToolCall(of(t, 'a'), 'x'))).toBe('ok');
+  });
+
+  it('leaves a run without such limits as it was, also one stored before they existed', async () => {
+    const t = setup([HANG]);
+    await t.start(two({}));
+    expect(t.executor.dispatched[0]).not.toHaveProperty('countsToolCalls');
+    expect(code(t.runtime.beginCall(of(t, 'a'), { callId: 'a1', kind: 'model', worstMicros: 10 }))).toBe('ok');
+    expect(code(t.runtime.countToolCall(of(t, 'a'), 'x'))).toBe('ok');
+    expect(await t.run()).not.toHaveProperty('counts');
   });
 });

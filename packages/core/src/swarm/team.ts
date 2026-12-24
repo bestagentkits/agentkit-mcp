@@ -268,9 +268,24 @@ export const draftLines = (drafts: readonly EarlierDraft[]) =>
       `#${issue} ${certain ? 'already has' : 'may already have'} a pull request: ${url}. A second one costs again.`,
   );
 
-type PlanFacts = Pick<SwarmTerms, 'capMicros' | 'maxDurationMs' | 'capabilities' | 'drafts'> & {
+type PlanFacts = Pick<
+  SwarmTerms,
+  'capMicros' | 'maxDurationMs' | 'capabilities' | 'drafts' | 'maxTokens' | 'maxToolCalls'
+> & {
   tasks: Pick<TeamTask, 'id' | 'number' | 'issue' | 'title' | 'after' | 'saved'>[];
 };
+/** The counted limits a person named, as they read them before and while the run works. */
+export function countLines({ maxTokens, maxToolCalls }: Pick<SwarmTerms, 'maxTokens' | 'maxToolCalls'>): string[] {
+  return [
+    ...(maxTokens === undefined
+      ? []
+      : [`At most ${maxTokens.toLocaleString('en-US')} model tokens for everything together.`]),
+    ...(maxToolCalls === undefined
+      ? []
+      : [`At most ${maxToolCalls.toLocaleString('en-US')} tool calls for everything together.`]),
+  ];
+}
+
 /** The order of the work and what it may do, before anything is spent. Titles are quoted text of others. */
 export function planLines(facts: PlanFacts): string[] {
   const { tasks, capMicros, maxDurationMs, capabilities, drafts = [] } = facts;
@@ -295,10 +310,13 @@ export function planLines(facts: PlanFacts): string[] {
       `Up to ${tasks.length} draft pull requests, one for each issue. Each opens when its issue is finished, before anyone reviewed it.`,
     );
   }
+  const counted = countLines(facts);
   lines.push(
     ...draftLines(drafts),
     `A closing review reads all results at the end. ${reserveMs / 60_000} minutes${reserveMicros > 0 ? ` and ${usd(reserveMicros)}` : ''} are kept for it.`,
     capMicros === null ? 'No spending limit.' : `Spending limit: ${usd(capMicros)} for everything together.`,
+    ...counted,
+    ...(counted.length > 0 ? ['None of these are kept for the closing review.'] : []),
     `It ends after ${maxDurationMs / 3_600_000} hours at the latest.`,
   );
   return lines;
@@ -329,6 +347,7 @@ export function planOfRun(request: RunRequest, now: readonly { id: string }[] = 
     capMicros: request.budget.capMicros,
     maxDurationMs: request.deadlineAt - request.createdAt,
     capabilities: request.capabilities,
+    ...request.limits,
   });
 }
 

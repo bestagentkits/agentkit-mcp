@@ -98,11 +98,22 @@ export function isPeak(at: number): boolean {
   return day >= 1 && day <= 5 && ((hour >= 1 && hour < 4) || (hour >= 6 && hour < 10));
 }
 
+/** The most one request can use and cost. */
+export interface WorstCase {
+  micros: Micros;
+  /** Input and output together. */
+  tokens: number;
+}
+
 /** No text has more tokens than bytes, so this can only overstate the input. */
-export function worstCase(entry: CatalogModel, context: unknown): Micros {
+export function worstCase(entry: CatalogModel, context: unknown): WorstCase {
   const bytes = new TextEncoder().encode(JSON.stringify(context)).byteLength + 4_096;
   const input = Math.min(bytes, entry.model.contextWindow);
-  return costMicros(input, entry.peak.input) + costMicros(entry.model.maxTokens, entry.peak.output);
+  const output = entry.model.maxTokens;
+  return {
+    micros: costMicros(input, entry.peak.input) + costMicros(output, entry.peak.output),
+    tokens: input + output,
+  };
 }
 
 /** The cost of an answer, at the peak price when the call started or ended in peak hours. */

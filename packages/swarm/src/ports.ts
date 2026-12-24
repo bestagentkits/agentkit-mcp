@@ -151,6 +151,8 @@ export interface AttemptDispatch extends AttemptRef {
   model: RunRequest['model'];
   privacy: RunRequest['privacy'];
   maxTurns: number;
+  /** The run limits tool calls, so each one is counted before it runs. */
+  countsToolCalls?: true;
   /**
    * When the work has to be over: the end of the run, or the beginning of its review for other work.
    * A heartbeat tells when that changed.

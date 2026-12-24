@@ -49,10 +49,14 @@ export const SELF_HOST_TARIFF: ResourceTariff = {
   countsTools: false,
 };
 
+/** What a scripted model call reserves of a token limit unless its step says otherwise. */
+const SCRIPTED_TOKENS = 10_000;
+
 /** One move of a scripted agent. The coordinator still decides whether each is allowed. */
 export type ScriptStep =
   | { do: 'say'; text: string }
-  | { do: 'model'; worstMicros: Micros; actualMicros: Micros }
+  /** `worstTokens` is what the call reserves of a token limit; a scripted call reports no usage. */
+  | { do: 'model'; worstMicros: Micros; actualMicros: Micros; worstTokens?: number }
   | { do: 'use'; capability: Capability }
   | { do: 'effect'; key: string; capability: Capability; kind: string; target: string; receipt: string }
   | { do: 'artifact'; artifact: ArtifactRef; changedPaths?: string[] }
@@ -167,7 +171,9 @@ export class ScriptedExecutor implements AttemptExecutor {
       attempt.working = false;
       const { code } = result.error;
       // Without an amount to wait for, another agent is at work on the same thing: look again soon.
-      if (code === 'limit_reached' && needMicros === 0) {
+      if ('needTokens' in result && typeof result.needTokens === 'number') {
+        coordinator.park(ref, { for: 'tokens', needTokens: result.needTokens });
+      } else if (code === 'limit_reached' && needMicros === 0) {
         coordinator.park(ref, { for: 'timer', until: this.now() + 1_000 });
       } else if (code === 'budget_exhausted' || code === 'limit_reached')
         coordinator.park(ref, { for: 'budget', needMicros });
@@ -189,7 +195,8 @@ export class ScriptedExecutor implements AttemptExecutor {
         return settle(coordinator.saveCheckpoint(ref, step.checkpoint));
       case 'model': {
         const callId = `${ref.attemptId}:${attempt.position}`;
-        const granted = coordinator.beginCall(ref, { callId, kind: 'model', worstMicros: step.worstMicros });
+        const { worstMicros, worstTokens = SCRIPTED_TOKENS } = step;
+        const granted = coordinator.beginCall(ref, { callId, kind: 'model', worstMicros, worstTokens });
         if (!settle(granted, step.worstMicros)) return false;
         this.sent.push(callId);
         return settle(coordinator.settleCall(ref, callId, { status: 'settled', actualMicros: step.actualMicros }));

@@ -11,6 +11,12 @@ export const SWARM_LIMITS = {
   maxConcurrentWorkers: 1,
   maxAttempts: 2,
   maxTurns: 200,
+  /**
+   * No preset for the tokens or the tool calls of a run: money, turns and time bound it already, and a
+   * number made up here would end work that goes well today. A caller can name either. A smaller token
+   * limit than this holds not even one model call, which reserves the most it can use.
+   */
+  smallestTokenLimit: 50_000,
   attemptLeaseMs: 2 * MINUTE_MS,
   stopGraceMs: 30_000,
   /** Longest a run may work. */

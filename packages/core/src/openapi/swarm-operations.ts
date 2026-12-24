@@ -112,6 +112,8 @@ const SwarmTerms = z.object({
     ),
   priceVersion: z.string(),
   maxDurationMs: count(),
+  maxTokens: count().optional().describe('Model tokens of the whole run; absent without such a limit'),
+  maxToolCalls: count().optional().describe('Tool calls of the whole run; absent without such a limit'),
 });
 const plan = z
   .array(z.string())
@@ -195,6 +197,7 @@ const SwarmRun = z.object({
   clientId: z.string(),
   reason,
   stale: z.boolean().describe('The runtime did not answer: this is the last known state'),
+  counts: RunSnapshotSchema.shape.counts.describe('Each token or tool call limit of the run and how much is used'),
   cancelRequested: z.boolean(),
   pausedByOwner: z.boolean(),
   raisableToMicros: count()

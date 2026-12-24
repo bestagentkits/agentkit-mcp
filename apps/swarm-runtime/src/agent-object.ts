@@ -812,7 +812,7 @@ export class SwarmAgent extends DurableObject<Env> {
 
   private metered(entry: CatalogModel, apiKey: string): Provider {
     const meter: Meter = {
-      begin: async (worstMicros, stop) => {
+      begin: async (worst, stop) => {
         // The results of all calls are stored by now, so neither a stop nor a restart can take one away.
         await this.autosave(stop);
         const attempt = this.attempt();
@@ -828,11 +828,14 @@ export class SwarmAgent extends DurableObject<Env> {
           this.end(pause(BUSY_MS));
           return null;
         }
-        const granted = await this.ledger.begin(this.run(attempt), refOf(attempt), worstMicros);
+        const granted = await this.ledger.begin(this.run(attempt), refOf(attempt), worst);
         if (granted.ok) return granted.callId;
         // No time is left for a turn that only reads what is new, so finished work ends as it is.
         if (granted.error.code === 'deadline_exceeded' && this.ownEnd()) this.end(failed(granted.error));
-        else this.endRefused(granted.error, worstMicros);
+        // Tokens that others only hold can come back, so this waits for them instead of for money.
+        else if ('needTokens' in granted)
+          this.end({ do: 'park', park: { for: 'tokens', needTokens: granted.needTokens }, short: true });
+        else this.endRefused(granted.error, worst.micros);
         return null;
       },
       settle: async (callId, outcome) => {
@@ -905,6 +908,14 @@ export class SwarmAgent extends DurableObject<Env> {
       web: this.web(),
       openMs: this.openTimeoutMs(),
       stopped,
+      count: async (callId) => {
+        if (!this.attempt()?.countsToolCalls) return { ok: true };
+        // A refusal is never for the agent to mend: with no tool calls left the work ends.
+        return answered(
+          (run, ref) => run.countToolCall(ref, callId),
+          () => false,
+        );
+      },
       allow: (tool, capability) => permitted(tool, (run, ref) => run.authorize(ref, capability)),
       readInput: (tool, name) => permitted(tool, (run, ref) => run.readInput(ref, name)),
       readResult: (tool, file) => permitted(tool, (run, ref) => run.readResultFile(ref, file)),

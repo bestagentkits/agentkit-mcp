@@ -17,6 +17,8 @@ const CODING = {
   instructions: 'Find the off-by-one in the session check, fix it and add a test.',
   profile: 'coding',
   capMicros: 1_000_000,
+  maxTokens: 500_000,
+  maxToolCalls: 200,
   repository: { repository: 'acme/shop', issue: 42 },
 };
 const PRIVATE = {
@@ -377,6 +379,10 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       ['acme/shop', '#42', '$1.00', 'hour', 'Standard'].every((text) => terms?.includes(text)),
       'the approval shows the repository, issue, limit, time limit and privacy',
     );
+    check(
+      ['Token limit', '500,000 tokens', 'Tool call limit', '200 tool calls'].every((text) => terms?.includes(text)),
+      'the approval shows the token and tool call limits',
+    );
     await shoot('swarm-approval');
     await pressed('Approve');
     await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
@@ -433,6 +439,11 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // The run page follows events, answers and raises the limit without leaving it.
     await page.getByRole('link', { name: CODING.goal }).click();
     await page.getByText('Open a draft pull request with this fix').first().waitFor();
+    const amounts = await page.locator('.swarm-amounts').first().textContent();
+    check(
+      ['of 500,000', 'of 200'].every((text) => amounts?.includes(text)),
+      'the run shows how much of the token and tool call limits is used',
+    );
     for (const output of await page.getByText('Output', { exact: true }).all()) await output.click();
     check(
       (await page.evaluate(() => window.__injected === undefined && !document.querySelector('main img, main b'))) &&
