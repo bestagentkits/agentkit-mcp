@@ -32,7 +32,7 @@ import {
   type ObservabilityService,
 } from '../../observability/query-service.js';
 import { summarizeRuns } from '../../observability/run-summary.js';
-import { RunSummary, RunsQuery } from '../../observability/run-views.js';
+import { MAX_SERVICE_CLIENTS, RunSummary, RunsQuery } from '../../observability/run-views.js';
 import { ShareEnvelope, ShareId, ShareListQuery, SharePage } from '../../observability/sharing-views.js';
 import { createTraceQueryService, type TraceQueryService } from '../../observability/trace-query.js';
 import {
@@ -71,7 +71,7 @@ import {
   WindowQuery,
 } from '../../observability/views.js';
 import { stopOwner } from '../../policy/owner-stop.js';
-import { visibleRuns } from '../../swarm/viewer.js';
+import { isPersonOnConsole, visibleRuns } from '../../swarm/viewer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { getApprovalCard, listApprovalCards } from './approval-cards.js';
 import { type AttentionInbox, createAttentionInbox } from './attention-inbox.js';
@@ -86,6 +86,7 @@ import {
 } from './limits.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { auditRateLimited, type RateLimitRefusal, rateLimitedToolResult } from './rate-limit.js';
+import { ownedClients } from './service-tenants.js';
 
 /** The MCP tools of the observability surface; each has a REST twin under `/api/v1/observability`. */
 export const OBSERVABILITY_TOOL_NAMES = [
@@ -140,7 +141,10 @@ export function observabilityFor(ctx: GatewayContext, retention: RetentionWindow
   });
 }
 
-/** What the caller's agents did, run by run, with the Swarm runs this caller may list. */
+/**
+ * What the caller's agents did, run by run, with the Swarm runs this caller may list and, for the person
+ * on the console, the work of their service clients (ADR 0068).
+ */
 export function runSummaryFor(
   ctx: GatewayContext,
   retention: RetentionWindows,
@@ -159,6 +163,9 @@ export function runSummaryFor(
     {
       owner: principal.subject,
       stopOwner: stopOwner(principal),
+      serviceClients: isPersonOnConsole(principal, config.consoleOAuthClientId)
+        ? (since, until) => ownedClients(ctx.db, principal.subject, since, until, MAX_SERVICE_CLIENTS + 1)
+        : null,
       swarm: config.swarmEnabled ? (visibleRuns(principal, config.consoleOAuthClientId) ?? 'hidden') : 'off',
     },
     input,

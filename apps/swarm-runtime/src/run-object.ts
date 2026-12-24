@@ -5,11 +5,13 @@ import {
   type AttemptRef,
   changedPaths,
   DEEPSEEK_PRICE_VERSION,
+  type OutputCursor,
   type PurgeEvidence,
   type Result,
   type RunAccess,
   type RunCommand,
   type RunInput,
+  type RunOutput,
   type RunPrincipal,
   type RunRequest,
   type RunSnapshot,
@@ -22,7 +24,7 @@ import {
 } from '@agentkit-mcp/swarm';
 import type { SwarmAgent } from './agent-object.js';
 import { ContentStore, describeArtifact, sha256, TooLarge } from './artifacts.js';
-import { destroyWorkspace, type Env, fundWorkspace } from './env.js';
+import { destroyWorkspace, type Env, fundWorkspace, readOutput } from './env.js';
 import { InputStore } from './inputs.js';
 import { resolveModel } from './models.js';
 import { PUBLISH_WAIT_MS, Publisher } from './publisher.js';
@@ -34,6 +36,10 @@ const TIME_KEY = 'workspaceTime:';
 /** Both charge the same for models. Only the newer one counts the time of the workspaces. */
 const PRICE_VERSIONS = [DEEPSEEK_PRICE_VERSION, WORKSPACE_PRICE_VERSION];
 const DELIVERY_TIMEOUT_MS = 60_000;
+/** Well below the time that the gateway waits for its answer. */
+const OUTPUT_TIMEOUT_MS = 3_000;
+/** For all readers of a run together. */
+const OUTPUT_READS_PER_SECOND = 2;
 /** Attempts renew their lease every 10 seconds, so a shorter lease would lose healthy ones. */
 const MIN_LEASE_MS = 30_000;
 
@@ -52,6 +58,8 @@ export class SwarmRun extends DurableObject<Env> {
   private readonly publisher: Publisher;
   /** How often something asked for the alarm at once. */
   private wakes = 0;
+  /** When the output was read last. Only in memory, as reading must store nothing. */
+  private outputReads: number[] = [];
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -168,6 +176,34 @@ export class SwarmRun extends DurableObject<Env> {
     const ref = known.find((artifact) => artifact?.id === artifactId);
     const content = ref ? await this.content.get(ref.id, ref.sha256) : null;
     return content ? { ok: true, content } : gone;
+  }
+
+  /** Asks the sandbox directly, so that neither the agent nor its container notices. */
+  async output(
+    access: RunAccess,
+    runId: string,
+    assignmentId: string,
+    cursor: OutputCursor | null,
+  ): Promise<Result<RunOutput>> {
+    // The sandbox does not check who asks, so nothing reaches it before the run has.
+    const found = this.coordinator.workspace(access, runId, assignmentId);
+    if (!found.ok) return found;
+    const now = Date.now();
+    this.outputReads = this.outputReads.filter((at) => Math.abs(now - at) < 1_000);
+    if (this.outputReads.length >= OUTPUT_READS_PER_SECOND) {
+      return refuse('limit_reached', 'The output of this run was read a moment ago. Read it again in a second');
+    }
+    this.outputReads.push(now);
+    const { key } = found;
+    if (key === null) return { ok: true, state: found.state, output: null };
+    const output = await inTime(readOutput(this.env, key, cursor), OUTPUT_TIMEOUT_MS).catch(() => undefined);
+    // Meanwhile the run may have been deleted, or the attempt may have ended.
+    const current = this.coordinator.workspace(access, runId, assignmentId);
+    if (!current.ok) return current;
+    if (current.key !== key) return { ok: true, state: current.state, output: null };
+    return output === undefined
+      ? { ok: true, state: 'unavailable', output: null }
+      : { ok: true, state: current.state, output };
   }
 
   /**
@@ -418,10 +454,10 @@ function stillOpen(error: unknown): never {
   throw error;
 }
 
-async function inTime<T>(call: Promise<T>): Promise<T> {
+async function inTime<T>(call: Promise<T>, ms = DELIVERY_TIMEOUT_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('The agent did not answer in time')), DELIVERY_TIMEOUT_MS);
+    timer = setTimeout(() => reject(new Error('There was no answer in time')), ms);
   });
   try {
     return await Promise.race([call, late]);

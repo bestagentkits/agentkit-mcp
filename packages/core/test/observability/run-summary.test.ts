@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type RunReader, summarizeRuns } from '../../src/observability/run-summary.js';
-import { MAX_RUN_ITEMS, type RunsQuery } from '../../src/observability/run-views.js';
+import { MAX_RUN_ITEMS, MAX_SERVICE_RUN_RECORDS, type RunsQuery } from '../../src/observability/run-views.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
 
@@ -59,7 +59,7 @@ async function setup() {
   const summary = (input: RunsQuery = {}, reader: Partial<RunReader> = {}) =>
     summarizeRuns(
       { db, now: () => NOW, retentionDays: 90, consoleUrl: 'https://gw.test/console', consoleClientId: 'console' },
-      { owner: 'user-1', stopOwner: 'user-1', swarm: 'off', ...reader },
+      { owner: 'user-1', stopOwner: 'user-1', serviceClients: null, swarm: 'off', ...reader },
       input,
     );
   /** The saved workflow `w1` of two owners, and runs of it; times are minutes before now. */
@@ -351,6 +351,61 @@ describe('run summary', () => {
       'assistant.example made 1 call: no change was confirmed, 1 workflow or code run failed.',
     );
     expect(JSON.stringify(answer)).not.toContain('not yours');
+  });
+
+  it("shows of a service client only what it did since it was the person's, also what ended later", async () => {
+    const { summary, workflows, calls } = await setup();
+    await workflows([
+      { id: 'before', owner: 'user-2', status: 'failed', code: 'interrupted', claimed: 100, finished: 40 },
+      { id: 'own', status: 'blocked', claimed: 100 },
+    ]);
+    await calls([{ ago: 70, owner: 'user-2' }]);
+    const client = (ago: number) => ({
+      serviceClients: async () => [{ subject: 'user-2', name: 'build', ownedSince: NOW - ago * MINUTE }],
+    });
+    const names = async (ago: number) =>
+      agents(await summary({}, client(ago))).map((run) => [run.app, run.workflows.map(({ name }) => name)]);
+    expect(await names(60)).toEqual([['assistant.example', ['weekly report']]]);
+    expect(await names(110)).toEqual([
+      ['build', ['not yours']],
+      ['assistant.example', ['weekly report']],
+    ]);
+  });
+
+  it("keeps the person's own workflows when a client has too many, and says that some are missing", async () => {
+    const { summary, workflows } = await setup();
+    await workflows([
+      { id: 'own', status: 'running', claimed: 500 },
+      ...Array.from({ length: 200 }, (_, n) => ({
+        id: `c${n}`,
+        owner: 'user-2',
+        status: 'failed',
+        code: 'interrupted',
+        claimed: 100,
+        finished: 90,
+      })),
+    ]);
+    const answer = await summary(
+      {},
+      { serviceClients: async () => [{ subject: 'user-2', name: 'build', ownedSince: 0 }] },
+    );
+    expect(agents(answer).map((run) => run.workflows.map(({ name, count }) => [name, count]))).toEqual([
+      [['not yours', 199]],
+      [['weekly report', 1]],
+    ]);
+    expect(answer.partialReasons).toEqual(['record_limit']);
+  });
+
+  it('reads only the newest records of a service client, and says so', async () => {
+    const { summary, calls } = await setup();
+    const reader = { serviceClients: async () => [{ subject: 'user-2', name: 'build', ownedSince: 0 }] };
+    await calls(Array.from({ length: MAX_SERVICE_RUN_RECORDS }, (_, n) => ({ ago: 1 + n / 1000, owner: 'user-2' })));
+    const first = await summary({}, reader);
+    expect(agents(first)[0]?.calls.total).toBe(MAX_SERVICE_RUN_RECORDS);
+    await calls([{ ago: 5, owner: 'user-2' }]);
+    const answer = await summary({}, reader);
+    expect(agents(answer)[0]?.calls.total).toBe(MAX_SERVICE_RUN_RECORDS);
+    expect(answer.partialReasons).toEqual(['record_limit']);
   });
 
   it('shows a resume that came too late once, also when nobody was at work', async () => {

@@ -13,6 +13,10 @@ export const DEFAULT_RUNS = 20;
 export const MAX_RUNS = 50;
 /** Newest audit records one summary reads; older ones in the window are left out and reported. */
 export const MAX_RUN_RECORDS = 20_000;
+/** Newest audit records of one service client that a summary reads. */
+export const MAX_SERVICE_RUN_RECORDS = 2_000;
+/** Service clients of one person a summary reads, as many as the authorization server lets one person have. */
+export const MAX_SERVICE_CLIENTS = 20;
 /** Changes, and problems, one run names; its counts still cover all of them. */
 export const MAX_RUN_ITEMS = 10;
 /** Entries of saved workflows one run names; runs that went the same way are one entry. */
@@ -74,7 +78,11 @@ const runFields = {
 export const AgentRun = z.object({
   kind: z.literal('agent'),
   ...runFields,
-  app: z.string().nullable().describe('The app that worked, when its client id names one'),
+  app: z
+    .string()
+    .nullable()
+    .describe('The app that worked, when its client id names one, or the name of the service client'),
+  serviceClient: z.boolean().describe('Whether a service client of the person did it, under its own access'),
   calls: z.object({
     total: Count.describe('Tool calls, without those that only waited for an approval'),
     succeeded: Count,
@@ -116,6 +124,11 @@ export const RunSummary = z.object({
     .enum(['included', 'own', 'hidden', 'off'])
     .describe(
       'Which Swarm runs are listed: `included` all, `own` those of the calling app, `hidden` none because the token lacks a Swarm scope, `off` none because Swarm is off',
+    ),
+  serviceClients: z
+    .enum(['included', 'hidden'])
+    .describe(
+      "Whether runs of the person's service clients are listed: only for the person on the console, `hidden` for every other token",
     ),
   runs: z.array(z.discriminatedUnion('kind', [AgentRun, SwarmRunSummary])).describe('Latest activity first'),
 });

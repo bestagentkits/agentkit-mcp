@@ -7,8 +7,9 @@ import { argsDigest } from '../../policy/approvals.js';
 import { JOB_HEARTBEAT_MS, type JobKind, JobPaused } from '../../tasks/job-runner.js';
 import {
   createJob,
-  findJobByKey,
   findJobForPrincipal,
+  findRunByKey,
+  freeKey,
   type Job,
   type NewJob,
   newJobId,
@@ -119,16 +120,21 @@ export async function runOfKey(
   request: ServerContext,
   key: RunKey,
 ): Promise<CallToolResult | null> {
-  const job = await findJobByKey(ctx.db, jobPrincipal(principal), key.name, ctx.now());
+  const job = await findRunByKey(ctx.db, jobPrincipal(principal), key.name, ctx.now());
   if (!job) return null;
   if (job.kind !== WORKFLOW_RUN_JOB || job.params.about !== key.about) return KEY_CONFLICT();
+  if (job.status === 'cancelled' && job.attempts === 0) {
+    // Nothing ran, so the key protects nothing any more.
+    await freeKey(ctx.db, job.id);
+    return null;
+  }
   const run = await getRunToCarryOn(ctx.db, principal.subject, String(job.params.runId));
   // Resumed after an approval, the run went on as a later job, or in the request that resumed it.
   if (run && run.jobId !== job.id) {
-    return (await comeBackToRun(ctx, principal, request, run)) ?? recordedAnswer(ctx, principal.subject, run);
+    return (await comeBackToRun(ctx, principal, request, run, true)) ?? recordedAnswer(ctx, principal.subject, run);
   }
   return (
-    (run && (await comeBackToRun(ctx, principal, request, run))) ??
+    (run && (await comeBackToRun(ctx, principal, request, run, true))) ??
     (await comeBack(ctx, principal, job, request)).result
   );
 }
@@ -139,9 +145,11 @@ export async function comeBackToRun(
   principal: Principal,
   request: ServerContext,
   run: RunToCarryOn,
+  /** The caller named the run by its key, which holds after a new sign-in too. */
+  byKey = false,
 ): Promise<CallToolResult | null> {
   if (run.jobId === null) return null;
-  const found = await findJobForPrincipal(ctx.db, jobPrincipal(principal), run.jobId, ctx.now());
+  const found = await findJobForPrincipal(ctx.db, jobPrincipal(principal), run.jobId, ctx.now(), byKey);
   if (!found.found || found.job.kind !== WORKFLOW_RUN_JOB || found.job.params.runId !== run.id) return null;
   return (await comeBack(ctx, principal, found.job, request)).result;
 }

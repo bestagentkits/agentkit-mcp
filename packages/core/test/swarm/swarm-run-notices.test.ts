@@ -18,7 +18,12 @@ const notices = async (h: Harness) =>
 const summary = (h: Harness, principal = owner()) =>
   summarizeRuns(
     { db: h.db, now: () => h.clock.now, retentionDays: 90, consoleUrl: 'https://gw.test/console' },
-    { owner: principal.subject, stopOwner: principal.subject, swarm: visibleRuns(principal, CONSOLE) ?? 'hidden' },
+    {
+      owner: principal.subject,
+      stopOwner: principal.subject,
+      serviceClients: null,
+      swarm: visibleRuns(principal, CONSOLE) ?? 'hidden',
+    },
     {},
   );
 

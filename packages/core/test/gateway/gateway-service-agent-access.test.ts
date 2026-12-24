@@ -318,6 +318,8 @@ describe('gateway: what the owner lets a service client do', () => {
       agent_hosts: [new URL(OAUTH_UPSTREAM_URL).hostname, new URL(AS_ISSUER).hostname],
     });
     const sent = as.tokenRequests.length;
+    // The answer takes long enough for all three to have asked, also on a busy machine.
+    as.state.beforeToken = () => new Promise((resolve) => setTimeout(resolve, 500));
     const parallel = await Promise.all([1, 2, 3].map(() => h.api('POST', `/connections/${id}/oauth/renew`, both)));
     expect(parallel.map((answer) => answer.json.renewed)).toEqual([true, true, true]);
     expect(as.tokenRequests.length).toBe(sent + 1);

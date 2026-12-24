@@ -78,7 +78,8 @@ on both.
    script function that charges the run by the size of its receiver, arguments and result, in ticks
    (16 Ki units a tick; JSON 4 units a character, pattern methods 2, a sort `2 n log2 n`), calibrated
    so a tick of charged work takes about as long as a tick of interpreted code. Then a wall-clock
-   deadline (15 s default, 30 s at most, broker waits
+   deadline (15 s default, 30 s at most and 10 minutes in the background
+   ([ADR 0067](0067-code-and-functions-go-on-in-the-background.md)), broker waits
    included), a 32 MiB heap, a 256 KiB native stack (below the WebAssembly stack, so deep recursion
    is a catchable `RangeError`), a 64 KiB JSON result (and never above `UPSTREAM_MAX_RESULT_BYTES`),
    16 KiB of logs, 8 MiB of tool results received, at most 4 calls in flight (the rest queue in

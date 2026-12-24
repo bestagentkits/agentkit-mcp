@@ -70,6 +70,8 @@ export interface Principal {
    * service clients under one shared budget (see {@link budgetOwner}).
    */
   serviceOwner?: ServiceOwner;
+  /** Only on `service`, when its token carries one: the name its owner gave it. A label, never a right. */
+  serviceName?: string;
   /** Only on `service`, when its owner chose: the owner's setting for connected servers. */
   agentAccess?: AgentAccess;
   /** Only on `enterprise`: the organization, link and grant behind the token. */

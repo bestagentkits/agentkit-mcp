@@ -6,18 +6,21 @@ import type { RunFilter } from './store.js';
 export const actsAsAgent = (principal: Principal): boolean =>
   principal.scopes.some((scope) => scope === SCOPES.swarmRun || scope === SCOPES.mcpInvoke);
 
+/** Whether the token is the person's own on the console, which carries no authority of an agent. */
+export const isPersonOnConsole = (principal: Principal, consoleClientId: string | undefined): boolean =>
+  principal.kind === 'user' &&
+  consoleClientId !== undefined &&
+  principal.clientId === consoleClientId &&
+  !actsAsAgent(principal);
+
 /**
  * The runs a caller may list: all of the person's on the console's client, those its own client and
  * session started for an agent with `swarm:read`, and null for anyone else.
  */
 export function visibleRuns(principal: Principal, deciderClientId: string | undefined): RunFilter | null {
   if (principal.kind !== 'user' && principal.kind !== 'delegated') return null;
-  const decides =
-    principal.kind === 'user' &&
-    principal.clientId === deciderClientId &&
-    hasScope(principal, SCOPES.swarmManage) &&
-    !actsAsAgent(principal);
-  if (decides) return { owner: principal.subject };
+  if (isPersonOnConsole(principal, deciderClientId) && hasScope(principal, SCOPES.swarmManage))
+    return { owner: principal.subject };
   if (!hasScope(principal, SCOPES.swarmRead)) return null;
   return {
     owner: principal.subject,

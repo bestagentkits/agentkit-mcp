@@ -8318,7 +8318,7 @@ paths:
       tags:
         - observability
       summary: "Summarize what the caller's agents did, run by run, and what still needs the person"
-      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. A run is the work of one app with no pause longer than 30 minutes, computed on read from the audit log; Swarm runs are listed as far as the token may see them. MCP twin: `observability_get_run_summary`."
+      description: "`since` and `until` are RFC 3339 date-times (any offset; answers are UTC). `until` defaults to now and never passes it, `since` to 24 hours before `until`, and one window spans at most 7 days. Every route counts against the owner's `observability_query` limit (60 a minute, 5000 a day). Mounted only when the instance sets `OBSERVABILITY_ENABLED=true`; otherwise every route answers 404 `observability_disabled`. A run is the work of one app with no pause longer than 30 minutes, computed on read from the audit log; Swarm runs are listed as far as the token may see them, and the runs of the person's own service clients only for the person on the console. MCP twin: `observability_get_run_summary`."
       security:
         - bearerAuth:
             - "observability:read"
@@ -33902,7 +33902,7 @@ components:
           description: "Opaque job handle; the same id is the MCP `taskId` of a job created over MCP"
         kind:
           type: string
-          description: "What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact; `tool_call` and `approved_call` are tool calls that go on in the background, whose answers only their client gets; `workflow_run` is a workflow run that does"
+          description: "What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact; `tool_call` and `approved_call` are tool calls that go on in the background, whose answers only their client gets; `workflow_run` and `code_run` are workflow runs, and code or functions, that do"
         connectionId:
           description: "The connection a catalog refresh or a tool call acts on; null for an export and for a workflow run"
           type:
@@ -36218,6 +36218,12 @@ components:
             - hidden
             - "off"
           description: "Which Swarm runs are listed: `included` all, `own` those of the calling app, `hidden` none because the token lacks a Swarm scope, `off` none because Swarm is off"
+        serviceClients:
+          type: string
+          enum:
+            - included
+            - hidden
+          description: "Whether runs of the person's service clients are listed: only for the person on the console, `hidden` for every other token"
         runs:
           type: array
           items:
@@ -36239,10 +36245,13 @@ components:
                     type: boolean
                     description: "Not known to have ended: a Swarm run still at work, or an app active in the last 30 minutes"
                   app:
-                    description: "The app that worked, when its client id names one"
+                    description: "The app that worked, when its client id names one, or the name of the service client"
                     type:
                       - string
                       - "null"
+                  serviceClient:
+                    type: boolean
+                    description: "Whether a service client of the person did it, under its own access"
                   calls:
                     type: object
                     properties:
@@ -36380,6 +36389,7 @@ components:
                   - lastActivityAt
                   - ongoing
                   - app
+                  - serviceClient
                   - calls
                   - changed
                   - changes
@@ -36435,6 +36445,7 @@ components:
         - stoppedAt
         - needsYou
         - swarm
+        - serviceClients
         - runs
       additionalProperties: false
     TenantOverview:
@@ -51534,9 +51545,10 @@ components:
               - tool
             additionalProperties: false
         timeoutMs:
+          description: "Longest one call may take; over 30000 it goes on in the background; a gateway without one stops it at 120000\n\nDefault: 30000."
           type: integer
           minimum: 100
-          maximum: 120000
+          maximum: 600000
         maxToolCalls:
           type: integer
           minimum: 0
@@ -51601,9 +51613,10 @@ components:
               - tool
             additionalProperties: false
         timeoutMs:
+          description: "Longest one call may take; over 30000 it goes on in the background; a gateway without one stops it at 120000\n\nDefault: 30000."
           type: integer
           minimum: 100
-          maximum: 120000
+          maximum: 600000
         maxToolCalls:
           type: integer
           minimum: 0
@@ -51674,9 +51687,10 @@ components:
               - tool
             additionalProperties: false
         timeoutMs:
+          description: "Longest one call may take; over 30000 it goes on in the background; a gateway without one stops it at 120000\n\nDefault: 30000."
           type: integer
           minimum: 100
-          maximum: 120000
+          maximum: 600000
         maxToolCalls:
           type: integer
           minimum: 0

@@ -10,6 +10,10 @@ export const REQUEST_CALL_TIMEOUT_MS = 30_000;
 export const BACKGROUND_CALL_TIMEOUT_MS = 12 * 60_000;
 /** Most calls one owner may have in the background at once; one more runs within its request. */
 export const MAX_BACKGROUND_CALLS = 20;
+/** Longest a Code Mode run or function call takes in the background, within one attempt (ADR 0067). */
+export const MAX_BACKGROUND_CODE_MS = 10 * 60_000;
+/** Longest a function call takes within its request. */
+export const MAX_REQUEST_FUNCTION_MS = 120_000;
 /** A call sent longer ago than this was lost with its runtime: longer than any call may take. */
 export const CALL_LOST_AFTER_MS = 15 * 60_000;
 
@@ -170,3 +174,33 @@ export const REFUSAL_AUDIT_WINDOW_MS = MINUTE_MS;
  */
 export const PURGE_AUDIT_ROUNDS = 15;
 export const PURGE_COUNTER_ROUNDS = 5;
+
+/**
+ * Worst-case D1 queries (a batch counted as one, as Workers counts them) of one batch item, measured
+ * on the REST path and pinned in `gateway-api-vault-batch.test.ts`: a read costs 14, an item a
+ * person must approve 15 (the hold), and an item sent with its `approvalId` up to 19 (the approved
+ * write rechecks the approval and the operation before it sends).
+ */
+export const BATCH_ITEM_QUERIES = 15;
+
+/**
+ * The allowance of one tool call: the MCP handshake (initialize and its notification), the SDK's
+ * standalone stream GET and the `tools/call` request, each following at most 2 redirects. With a
+ * DNS-over-HTTPS A and AAAA lookup per hop that is at most 4 x 3 x 3 = 36 outbound fetches. Renewing
+ * an expiring OAuth grant first adds one token request (redirects refused, 3 fetches), and revoking
+ * a grant renewed while its connection was deleted one more (3 fetches): 42 at worst, inside the 50
+ * external subrequests Workers Free allows one invocation. Every request counts, so a client that
+ * sends one more (for example a version probe before the handshake) has its `tools/call` refused
+ * and the call fails closed with `budget_exceeded`; it is never sent past the allowance. A 2026-era
+ * upstream needs fewer: `server/discover` and the call, or a re-list and repeated call when the tool
+ * needs `Mcp-Param-*` headers.
+ *
+ * A stored era that no longer answers costs one refused handshake or discovery. When the upstream
+ * answered it directly, without a redirect, the allowance grows by that one request
+ * (`eraTracking`), so the stale era never refuses a call that would otherwise fit: the refused
+ * request adds 3 fetches (45 at worst), and a session opened in the legacy era after a refusal sends
+ * no standalone stream GET. The era that worked is stored at once, so only the first call after the
+ * upstream changed pays the extra request.
+ */
+export const CALL_MAX_REQUESTS = 4;
+export const CALL_MAX_REDIRECTS = 2;

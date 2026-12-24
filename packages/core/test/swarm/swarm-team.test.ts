@@ -643,7 +643,7 @@ describe('while some of several wait for their owner', () => {
     const summary = async () => {
       const answer = await summarizeRuns(
         { db: h.db, now: () => h.clock.now + 1, retentionDays: 90, consoleUrl: null },
-        { owner: owner().subject, stopOwner: owner().subject, swarm: { owner: owner().subject } },
+        { owner: owner().subject, stopOwner: owner().subject, serviceClients: null, swarm: { owner: owner().subject } },
         {},
       );
       expect(JSON.stringify(answer)).not.toMatch(/Secret title|Clear the backlog/);

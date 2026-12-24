@@ -119,6 +119,26 @@ a deletion. All bytes of a run are in its own `SwarmRun` object, in rows of 1 MB
   `workspace`, `snapshots` and `history` stay `failed` until every container and conversation is
   confirmed to be gone; the runtime keeps trying by itself, and the next call says how it went.
 
+## Live output
+
+The operation `output` shows what the commands of an assignment print, also while one runs. It takes the run, the
+assignment and the position of the last answer, and answers with the cleaned text since then
+([what is cleaned](../swarm-sandbox/README.md#watch-the-output)).
+
+- **Who may read:** whoever may read the run. Everyone else gets the answer for an unknown run. The gateway shows
+  the text only to the owner, and only as text: an unusual secret may still be in it.
+- **It only reads.** The run object asks the sandbox directly. No agent or container wakes, no time is bought, and
+  the text is neither stored nor logged here.
+- **At most two reads per second and run**, for all readers together. One more is refused with `limit_reached` and
+  can be repeated a second later.
+- **`state` says what there is to see:** `none` before the work starts and always for research, `running`, `waiting`
+  while the agent waits or is replaced, `ended`, or `unavailable` when the sandbox does not answer within 3
+  seconds or is of an earlier release. None of them is a failure of the run.
+- **After a new attempt** the output is that of its new workspace, and `missed` tells the reader to start again.
+
+Deploy the sandbox first, then this runtime, then the gateway. A runtime of an earlier release answers with
+`capability_denied`, and so does a run that still works with its code.
+
 ## Messages between tasks
 
 Tasks that dependencies connect, directly or through others, can tell each other findings, corrections and

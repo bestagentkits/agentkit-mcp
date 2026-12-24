@@ -4,22 +4,20 @@ import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type VisibleTool, visibleTools } from '../../catalog/index.js';
-import { codeRuntime } from '../../codemode/runtime-provider.js';
-import type { BrokerStop, SandboxOutcome } from '../../codemode/sandbox-model.js';
 import { type DeclaredTool, sdkDeclarations } from '../../codemode/type-declarations.js';
-import { jsonResult, toolError } from '../../tools/tool-results.js';
-import { openChain } from './call-chain.js';
+import { toolError } from '../../tools/tool-results.js';
+import { type CodeWork, codeInBackground, codeKey, codeOfKey, NO_ROOM_IN_BACKGROUND } from './background-code.js';
+import { IdempotencyKey } from './catalog-refresh-jobs.js';
 import {
   codeRunCallLimit,
-  codeRunLimits,
   DEFAULT_TIMEOUT_MS,
-  gatewayBroker,
   MAX_CODE_IN_FLIGHT,
   MAX_SOURCE_CHARS,
   MAX_TIMEOUT_MS,
-  sandboxOwner,
 } from './code-mode-broker.js';
+import { runCode } from './code-run.js';
 import type { GatewayContext } from './context.js';
+import { MAX_BACKGROUND_CODE_MS } from './limits.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
 import { refuseStopped } from './owner-stop.js';
 import { profileAllowsTool } from './profile-store.js';
@@ -59,22 +57,33 @@ const TypesInput = z
   })
   .strict();
 
-const RunInput = z
-  .object({
-    code: z
-      .string()
-      .min(1)
-      .max(MAX_SOURCE_CHARS)
-      .describe('TypeScript or JavaScript: the body of an async function. Use await and return a JSON value.'),
-    timeoutMs: z
-      .number()
-      .int()
-      .min(100)
-      .max(MAX_TIMEOUT_MS)
-      .optional()
-      .describe(`Stop the run after this many milliseconds\n\nDefault: ${DEFAULT_TIMEOUT_MS}.`),
-  })
-  .strict();
+const runInput = (background: boolean) => {
+  const input = z
+    .object({
+      code: z
+        .string()
+        .min(1)
+        .max(MAX_SOURCE_CHARS)
+        .describe('TypeScript or JavaScript: the body of an async function. Use await and return a JSON value.'),
+      timeoutMs: z
+        .number()
+        .int()
+        .min(100)
+        .max(background ? MAX_BACKGROUND_CODE_MS : MAX_TIMEOUT_MS)
+        .optional()
+        .describe(
+          `Stop the run after this many milliseconds, up to ${background ? `${MAX_BACKGROUND_CODE_MS}; over ${MAX_TIMEOUT_MS} it goes on in the background` : MAX_TIMEOUT_MS}\n\nDefault: ${DEFAULT_TIMEOUT_MS}.`,
+        ),
+    })
+    .strict();
+  const keyed = input.extend({
+    idempotencyKey: IdempotencyKey.optional().describe(
+      'Names the run for 24 hours, so a repeat of it never starts it twice',
+    ),
+  });
+  // Only a run in the background can keep what a key promises.
+  return background ? keyed : (input as unknown as typeof keyed);
+};
 
 function declared(entry: VisibleTool, server: string): DeclaredTool {
   return {
@@ -130,32 +139,11 @@ async function callableTools(
   return out;
 }
 
-/**
- * The answer of a failed run: the error envelope, plus what the code logged before it stopped and
- * what became of each call it made (never arguments or results), so the caller can tell which
- * writes were answered, which were held for approval and which may have reached the upstream.
- */
-function runFailure(runId: string, error: BrokerStop, outcome: SandboxOutcome | null): CallToolResult {
-  const retryable = error.code === 'rate_limited' || error.code === 'runtime_busy';
-  const body = {
-    error: {
-      code: error.code,
-      message: error.message,
-      ...(error.remediation ? { remediation: error.remediation } : {}),
-      retryable,
-      ...(error.details ? { details: error.details } : {}),
-    },
-    runId,
-    ...(outcome ? { logs: outcome.logs, usage: outcome.usage, calls: outcome.calls } : {}),
-  };
-  return { content: [{ type: 'text', text: JSON.stringify(body) }], isError: true };
-}
-
 export function registerCodeModeTools(
   server: McpServer,
   principal: Principal | undefined,
   load: () => Promise<GatewayContext>,
-  options: { budget: RunCost; maxResultBytes: number },
+  options: { budget: RunCost; maxResultBytes: number; background: boolean },
 ): void {
   if (!principal) return;
   const maxCalls = codeRunCallLimit(options.budget);
@@ -204,78 +192,38 @@ export function registerCodeModeTools(
         'The code is the body of an async function: await tools.<server>.<tool>(args) or call(server, tool, args), aggregate, and return a JSON value. ' +
         'Get the declarations from mcp_code_types. Each call is checked, rate limited and audited like mcp_call_tool; a refused call throws ToolError (catch it and read error.code). ' +
         'A call that needs a person’s approval stops the run with approval_required, its approvalId and approvalUrl: after the approval, send that call with mcp_call_tool. ' +
+        (options.background
+          ? 'If the result has status "running", the run goes on without you: get its result with mcp_get_call_result. '
+          : '') +
         'No network, timers or modules; console.log output is returned in logs. Limits: time, computation, memory and result size.',
-      inputSchema: RunInput,
+      inputSchema: runInput(options.background),
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
-    ({ code, timeoutMs }, request) =>
+    ({ code, timeoutMs, idempotencyKey }, request) =>
       guarded(async () => {
         const ctx = await load();
         const runId = crypto.randomUUID();
+        const work: CodeWork = { tool: 'mcp_run_code', input: { code, timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS } };
+        const key = idempotencyKey === undefined ? undefined : await codeKey(idempotencyKey, work);
+        const known = key && (await codeOfKey(ctx, principal, request, key));
+        if (known) return known;
         // The run itself is one charge on the caller's call limit; each SDK call is charged on its own.
         const limited = await consumeToolCall(ctx, principal, { signal: request.mcpReq.signal, invocationId: runId });
         if (limited) return limited;
         const stopped = await refuseStopped(ctx, principal, { action: 'gateway.code.run', detail: { runId } });
         if (stopped) return stopped;
-        // Every SDK call of the run shares one trace id and nests under the run's span (ADR 0046).
-        const chain = openChain(request, 'code_run', runId);
-        let outcome: SandboxOutcome;
-        try {
-          outcome = await codeRuntime().run({
-            source: code,
-            limits: codeRunLimits({
-              timeoutMs: timeoutMs ?? DEFAULT_TIMEOUT_MS,
-              maxCalls,
-              maxResultBytes: options.maxResultBytes,
-            }),
-            broker: gatewayBroker(ctx, principal, chain.request, runId),
-            signal: request.mcpReq.signal,
-            owner: sandboxOwner(ctx, principal),
-          });
-        } catch (error) {
-          chain.end('error', 'error');
-          throw error;
-        }
-        chain.end(outcome.status === 'ok' ? 'ok' : 'error', outcome.status === 'ok' ? 'success' : outcome.error.code);
-        if (outcome.status === 'error' && outcome.error.code === 'runtime_busy') {
-          // Nothing ran: the charge is given back, and the refusal is recorded as one.
+        if (key || work.input.timeoutMs > MAX_TIMEOUT_MS) {
+          const answer = await codeInBackground(ctx, principal, request, { id: runId, work, key });
+          if (answer) return answer;
+          // In its request it would be cut off half way, or run twice.
           await releaseToolCall(ctx, principal);
-          await ctx.audit.record(principal, {
-            action: 'gateway.code.run',
-            outcome: 'denied',
-            target: runId,
-            detail: { runId, reason: 'runtime_busy' },
-          });
-          return runFailure(runId, outcome.error, null);
+          return NO_ROOM_IN_BACKGROUND();
         }
-        const detail = {
+        return runCode(ctx, principal, request, {
           runId,
-          // The chain's trace id: the run's SDK calls record the same one (ADR 0046).
-          traceId: chain.chain.traceId,
-          sourceChars: code.length,
-          calls: outcome.usage.calls,
-          wallMs: outcome.usage.wallMs,
-          cpuTicks: outcome.usage.cpuTicks,
-          ...(outcome.status === 'error' ? { code: outcome.error.code } : {}),
-        };
-        await ctx.audit.record(principal, {
-          action: 'gateway.code.run',
-          outcome:
-            outcome.status === 'ok'
-              ? 'success'
-              : outcome.error.code === 'approval_required'
-                ? 'approval_required'
-                : 'error',
-          target: runId,
-          detail,
-          payload: { code },
-        });
-        if (outcome.status === 'error') return runFailure(runId, outcome.error, outcome);
-        return jsonResult({
-          runId,
-          result: JSON.parse(outcome.result) as unknown,
-          logs: outcome.logs,
-          usage: outcome.usage,
+          code,
+          limits: { timeoutMs: work.input.timeoutMs, maxCalls, maxResultBytes: options.maxResultBytes },
+          ...(options.background ? { longest: MAX_BACKGROUND_CODE_MS } : {}),
         });
       }),
   );
