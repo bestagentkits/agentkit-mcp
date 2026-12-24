@@ -1,7 +1,19 @@
-import type { ArtifactRef, Result, SandboxProvider } from '@agentkit-mcp/swarm';
-import { SandboxError, type SandboxServiceRpc, type WorkspaceMeter, type WorkspaceTimeRpc } from './protocol.js';
+import type { ArtifactRef, LiveOutput, OutputCursor, Result, SandboxProvider } from '@agentkit-mcp/swarm';
+import {
+  SandboxError,
+  type SandboxServiceRpc,
+  type WorkspaceMeter,
+  type WorkspaceOutputRpc,
+  type WorkspaceTimeRpc,
+} from './protocol.js';
 
-export { SandboxError, type SandboxServiceRpc, type WorkspaceMeter, type WorkspaceTimeRpc } from './protocol.js';
+export {
+  SandboxError,
+  type SandboxServiceRpc,
+  type WorkspaceMeter,
+  type WorkspaceOutputRpc,
+  type WorkspaceTimeRpc,
+} from './protocol.js';
 
 export interface MeteredSandboxProvider extends SandboxProvider {
   /**
@@ -9,6 +21,11 @@ export interface MeteredSandboxProvider extends SandboxProvider {
    * payment comes before `open`: a workspace nobody ever paid for has no limit.
    */
   fund(key: string, paidMs: number): Promise<WorkspaceMeter>;
+  /**
+   * What the commands printed since `cursor`, or the latest of it without one. Null when there is no output or
+   * it is gone.
+   */
+  output(key: string, cursor?: OutputCursor | null): Promise<LiveOutput | null>;
 }
 
 /**
@@ -16,7 +33,7 @@ export interface MeteredSandboxProvider extends SandboxProvider {
  * `SandboxService` entrypoint; `loadPatch` reads the artifact store, which only the caller can reach.
  */
 export function createSandboxProvider(options: {
-  service: SandboxServiceRpc & Partial<WorkspaceTimeRpc>;
+  service: SandboxServiceRpc & Partial<WorkspaceTimeRpc & WorkspaceOutputRpc>;
   loadPatch: (patch: ArtifactRef) => Promise<Uint8Array | null>;
 }): MeteredSandboxProvider {
   const { service, loadPatch } = options;
@@ -70,6 +87,11 @@ export function createSandboxProvider(options: {
       const answer = await service.fund?.(key, paidMs).catch(() => undefined);
       if (!answer) throw new SandboxError('sandbox_unavailable', 'This sandbox could not count the workspace time');
       return unwrap(answer).meter;
+    },
+    async output(key, cursor = null) {
+      const answer = await service.output?.(key, cursor).catch(() => undefined);
+      if (!answer) throw new SandboxError('sandbox_unavailable', 'This sandbox could not show the output');
+      return unwrap(answer).output;
     },
   };
 }

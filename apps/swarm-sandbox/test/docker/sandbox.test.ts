@@ -234,6 +234,35 @@ test('a workspace whose paid time is nearly over ends at once, although a comman
   await workspace.destroy();
 });
 
+test('the output of a command is visible while it runs, cleaned and with both streams', async () => {
+  const workspace = stack.workspace('watched', { target: target(), installationId: null, capabilities: ALL });
+  await workspace.open();
+  expect(await workspace.output()).toBeNull();
+  const secret = `ghp_${'a1B2'.repeat(10)}`;
+  // The pauses keep the order: the container joins both streams as they come.
+  const parts = `printf '\\033[31mto-stderr ${secret.slice(0, 9)}'; sleep 0.2; echo '${secret.slice(9)}'`;
+  const program = `echo first; sleep 0.5; { ${parts}; } >&2; sleep 5; exit 3`;
+  const running = workspace.exec(['sh', '-c', program]);
+  const text = 'first\nto-stderr [secret removed]\n';
+  let live = await workspace.output();
+  for (let i = 0; i < 40 && live?.text !== text; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    live = await workspace.output();
+  }
+  expect(live).toMatchObject({ text, missed: false, command: { number: 1, endedAt: null, exitCode: null } });
+  expect((await running).exitCode).toBe(3);
+
+  // More than any limit on the way, while nobody reads.
+  const flood = await workspace.exec(['sh', '-c', 'yes | head -c 20000000; echo last words']);
+  expect(flood).toMatchObject({ exitCode: 0, truncated: true });
+  const cursor = { epoch: live?.epoch ?? '', after: live?.next ?? 0 };
+  expect(await workspace.output(cursor)).toMatchObject({ missed: true, command: { number: 2, exitCode: 0 } });
+  expect((await workspace.output())?.text).toMatch(/y\ny\nlast words\n$/);
+
+  await workspace.destroy();
+  expect(await workspace.output()).toBeNull();
+});
+
 test('independent workspaces do not see each other, and a killed command does not lose saved files', async () => {
   const [a, b] = ['one', 'two'].map((key) =>
     stack.workspace(key, { target: target(), installationId: null, capabilities: ALL }),

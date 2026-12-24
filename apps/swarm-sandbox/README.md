@@ -69,6 +69,33 @@ const meter = await sandboxes.fund(key, 0); // only reads
 
 A sandbox Worker of an earlier release has no `fund`; the call is refused as `sandbox_unavailable`.
 
+## Watch the output
+
+`output` answers with what the commands of a workspace printed last, also while one runs:
+
+```ts
+let live = await sandboxes.output(key); // the latest text, or null when there is none
+live = await sandboxes.output(key, live && { epoch: live.epoch, after: live.next }); // what came since
+```
+
+- **It changes nothing for the command.** Reading does not wait for other calls, start a container, keep an idle
+  workspace alive or use paid time. Without a reader the result of a command is the same.
+- **It is cleaned before it is kept.** Control sequences go, a progress line keeps its last state, and secrets of
+  a well-known shape are replaced, also JWTs and passwords in URLs. An unfinished word appears after a
+  second, up to an end that may begin a secret. After a secret the rest of its word goes too. It is not a promise:
+  an unusual or encoded secret stays visible, and so does one that is printed in parts while the other output
+  stream prints in between. So show the text only to the owner of the run, and only as text.
+- **What is left out is said in the text.** That is text of more than 8 KB without a space, and the middle of
+  output that comes faster than it can be cleaned.
+- **It never says what was run.** `command` has the number of the latest command, when it started, printed and
+  ended, and its exit code, which is null when it is not known. What the sandbox runs for itself does not appear.
+- **`missed` means a gap.** The text was overwritten, and the answer goes on with the latest text. Or the
+  workspace object restarted. Then `epoch` is another one, and only what was stored at the end of the last
+  command is there.
+- **`more` means that the answer was full.** Read again at once to see the rest.
+
+A sandbox Worker of an earlier release has no `output`; the call is refused as `sandbox_unavailable`.
+
 ## Set up
 
 1. Turn on Containers with the `durable_object` scheduling policy for the Cloudflare account.
@@ -126,6 +153,8 @@ submodules and Git LFS are not supported.
 - An allowed address can still carry data out: a registry request can hold text in its URL. Grant
   `sandbox.packages` only when needed.
 - Patches are not searched for secrets. Do that before storing them.
+- [Output to watch](#watch-the-output) is searched, but only for well-known shapes. Whoever holds the binding can read
+  it with the key of the workspace.
 
 ## Limits
 
@@ -133,6 +162,8 @@ submodules and Git LFS are not supported.
 | -------------------------------------- | ----------------------------------------------- |
 | Container                              | `standard-1`: 1/2 vCPU, 4 GiB memory, 8 GB disk |
 | One command                            | 1 hour, 8 MiB of kept output                    |
+| Output to watch, per workspace         | 256 K characters, 64 K in one answer            |
+| Output to watch, stored                | The last 32 K characters                        |
 | One file, and one patch                | 16 MiB                                          |
 | Checkout, saving, or restoring a patch | 5 minutes per step                              |
 | Containers at once                     | None here; the coordinator has to limit them    |
@@ -146,7 +177,7 @@ by its new name.
 - `destroy` removes the container, the snapshots and everything stored except the
   [receipt](#count-and-limit-the-time). A crash, a refused deletion or a
   container that does not answer is retried about every minute until nothing is left, because what exists
-  is recorded first.
+  is recorded first. The output to watch goes first.
 - After 10 idle minutes the change is saved and the container stops. If saving fails, also because the
   container does not answer, it is tried again a minute later. After 5 failed attempts the container is
   stopped without saving, and the last checkpoint remains.
