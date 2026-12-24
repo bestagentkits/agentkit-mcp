@@ -2,7 +2,8 @@ import { withoutJoinedSecrets } from './secrets.js';
 
 /** All sizes of text are in characters, as JavaScript counts them. */
 const BUFFER_CHARS = 256 * 1024;
-const ANSWER_CHARS = 64 * 1024;
+/** The most text in one answer. */
+export const ANSWER_CHARS = 64 * 1024;
 const STORED_CHARS = 32 * 1024;
 const PIECE_CHARS = 16 * 1024;
 

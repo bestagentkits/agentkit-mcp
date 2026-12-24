@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { SwarmErrorSchema } from './errors.js';
+import { ANSWER_CHARS, type LiveOutput, type OutputCursor } from './live-output.js';
 import { MAX_MICROS, type Micros } from './money.js';
 
 /**
@@ -623,3 +624,42 @@ export const RunAccessSchema = z.discriminatedUnion('as', [
   z.object({ as: z.literal('owner'), owner: principalId }).strict(),
 ]);
 export type RunAccess = z.infer<typeof RunAccessSchema>;
+
+/** Where the next read of the output goes on: `epoch` and `next` of the last answer. */
+export const OutputCursorSchema = z
+  .object({ epoch: id, after: z.number().int().nonnegative() })
+  .strict() satisfies z.ZodType<OutputCursor>;
+
+const LiveOutputSchema = z.object({
+  epoch: id,
+  from: z.number().int().nonnegative(),
+  next: z.number().int().nonnegative(),
+  text: z.string().max(ANSWER_CHARS),
+  missed: z.boolean(),
+  more: z.boolean(),
+  command: z
+    .object({
+      number: z.number().int().positive(),
+      startedAt: time,
+      lastOutputAt: time.nullable(),
+      endedAt: time.nullable(),
+      exitCode: z.number().int().nullable(),
+    })
+    .nullable(),
+}) satisfies z.ZodType<LiveOutput>;
+
+/**
+ * The workspace of an assignment: `none` before its work ever started, and always for research; `running` while its
+ * agent works; `waiting` while the agent is paused, waits for something or is being replaced; `ended` for good.
+ */
+export const WORKSPACE_STATES = ['none', 'running', 'waiting', 'ended'] as const;
+export type WorkspaceState = (typeof WORKSPACE_STATES)[number];
+
+/** What one read of the output of an assignment found. */
+export const RunOutputSchema = z.object({
+  /** `unavailable`: the sandbox cannot be reached now, or its release cannot show output. The run is not affected. */
+  state: z.enum([...WORKSPACE_STATES, 'unavailable']),
+  /** Only while `running` or `waiting`, and also then null when nothing was printed or it is gone. */
+  output: LiveOutputSchema.nullable(),
+});
+export type RunOutput = z.infer<typeof RunOutputSchema>;

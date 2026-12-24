@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { RunAccess } from '../src/index.js';
+import type { RunAccess, RunLive } from '../src/index.js';
 import {
+  ANSWER_CHARS,
   CONTRACT_LIMITS,
   createRuntimeClient,
   createRuntimeHandler,
@@ -8,7 +9,7 @@ import {
   RunRequestSchema,
 } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
-import { createFakeRuntime, exampleRun, MemoryArtifactStore, MemoryRunFiles } from '../src/testing.js';
+import { createFakeRuntime, exampleRun, MemoryArtifactStore, MemoryRunFiles, MemoryRunLive } from '../src/testing.js';
 
 const NOW = 1_800_000_000_000;
 const RUN_ID = 'swr_0123456789abcdef';
@@ -227,5 +228,89 @@ describe('files over HTTP', () => {
     expect(accepts([input, input])).toBe(false);
     const big = { ...input, bytes: CONTRACT_LIMITS.inputBytes };
     expect(accepts([1, 2, 3, 4, 5].map((n) => ({ ...big, id: `i${n}`, name: `${n}.txt` })))).toBe(false);
+  });
+});
+
+describe('live output over HTTP', () => {
+  async function withLive() {
+    const parts = setup();
+    const { fake, clock } = parts;
+    const live = new MemoryRunLive({ runtime: fake.runtime, now: () => clock.now });
+    Object.defineProperty(fake.runtime, 'live', { value: live });
+    await fake.runtime.submit(exampleRun({ createdAt: NOW }));
+    await fake.settle();
+    const workspace = live.workspace(fake.executor.dispatched[0]?.attemptId ?? '');
+    const remote = parts.client().live as RunLive;
+    return { ...parts, live, workspace, remote };
+  }
+
+  it('carries text of any kind and size, and the position in both directions', async () => {
+    const { remote, workspace } = await withLive();
+    expect(await remote.output(access, RUN_ID, 'issue-1', null)).toMatchObject({
+      state: 'running',
+      output: { text: '', command: null },
+    });
+    workspace.begin(NOW);
+    const line = '<b>"\u{1f600}\\ \u00e9 \ud800</b>\n';
+    workspace.write(new TextEncoder().encode(line.repeat(12_000)), NOW);
+    let text = '';
+    let cursor = null;
+    for (let more = true, reads = 0; more && reads < 10; reads += 1) {
+      const answer = await remote.output(access, RUN_ID, 'issue-1', cursor);
+      if (!answer.ok || !answer.output) throw new Error('No output');
+      const { output } = answer;
+      expect(output.text.length).toBeLessThanOrEqual(ANSWER_CHARS);
+      if (cursor) expect(output).toMatchObject({ from: cursor.after, missed: false });
+      cursor = { epoch: output.epoch, after: output.next };
+      text += output.text;
+      more = output.more;
+      // The first answer has only the latest text, so what follows is printed after it.
+      if (reads === 0) {
+        workspace.write(new TextEncoder().encode('z\n'.repeat(50_000)), NOW);
+        more = true;
+      }
+    }
+    expect(text).toContain('<b>"\u{1f600}\\ \u00e9 ');
+    expect(text.endsWith('z\n'.repeat(50_000))).toBe(true);
+    workspace.finish(3, NOW + 1);
+    expect(await remote.output(access, RUN_ID, 'issue-1', { epoch: 'another', after: 5 })).toMatchObject({
+      output: { missed: true, command: { number: 1, startedAt: NOW, endedAt: NOW + 1, exitCode: 3 } },
+    });
+  });
+
+  it('answers another owner as for an unknown run', async () => {
+    const { remote, client } = await withLive();
+    const other: RunAccess = { as: 'owner', owner: 'other' };
+    const answer = await remote.output(other, RUN_ID, 'issue-1', null);
+    expect(answer).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(answer).toEqual(await client().inspect(other, RUN_ID));
+    expect(answer).toEqual(await remote.output(access, RUN_ID.replace('0123', '9999'), 'issue-1', null));
+  });
+
+  it('refuses a key of a workspace and a position that is none', async () => {
+    const { remote } = await withLive();
+    const refused = { ok: false, error: { code: 'invalid_request' } };
+    for (const cursor of [{ epoch: 'e', after: -1 }, { epoch: 'e' }, { epoch: 'e', after: 0, key: 'k' }]) {
+      expect(await remote.output(access, RUN_ID, 'issue-1', cursor as never)).toMatchObject(refused);
+    }
+    expect(await remote.output(access, RUN_ID, '', null)).toMatchObject(refused);
+  });
+
+  it('says so when the runtime shows no output, also one that predates it', async () => {
+    const { client } = setup();
+    const denied = { ok: false, error: { code: 'capability_denied', retryable: false } };
+    expect(await client().live?.output(access, RUN_ID, 'issue-1', null)).toMatchObject(denied);
+    const old = client({
+      fetch: async () =>
+        Response.json(
+          { ok: false, error: { code: 'not_found', message: 'Unknown operation', retryable: false } },
+          { status: 404 },
+        ),
+    });
+    expect(await old.live?.output(access, RUN_ID, 'issue-1', null)).toMatchObject(denied);
+    const gone = client({ fetch: async () => Promise.reject(new Error('No connection')) });
+    expect(await gone.live?.output(access, RUN_ID, 'issue-1', null)).toMatchObject({
+      error: { code: 'runtime_unavailable', retryable: true },
+    });
   });
 });
