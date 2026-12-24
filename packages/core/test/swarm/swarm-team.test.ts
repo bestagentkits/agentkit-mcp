@@ -474,7 +474,12 @@ describe('while some of several wait for their owner', () => {
         {},
       );
       expect(JSON.stringify(answer)).not.toMatch(/Secret title|Clear the backlog/);
-      return { needsYou: answer.needsYou, headline: answer.runs[0]?.headline };
+      const [latest] = answer.runs;
+      return {
+        needsYou: answer.needsYou,
+        headline: latest?.headline,
+        state: latest?.kind === 'swarm' ? latest.state : null,
+      };
     };
     const decide = async (id: string) =>
       value(
@@ -516,17 +521,20 @@ describe('while some of several wait for their owner', () => {
     // A pause and its end are no new question either, and while it is paused the person has nothing to answer.
     value(await h.service.control(agent(), h.runId, { action: 'pause' }));
     expect((await h.look()).state).toBe('paused');
-    expect(await h.summary()).toEqual({ headline: 'A Swarm run is paused.', needsYou: [] });
+    expect(await h.summary()).toEqual({ state: 'paused', headline: 'A Swarm run is paused.', needsYou: [] });
     value(await h.service.control(agent(), h.runId, { action: 'resume' }));
     expect((await h.look()).state).toBe('waiting_approval');
     expect(await h.stuck()).toEqual(both);
 
     await h.decide('12');
     await h.look(2);
-    expect((await h.summary()).headline).toBe('#13 of a Swarm run waits for your approval.');
+    expect(await h.summary()).toMatchObject({
+      state: 'waiting_approval',
+      headline: '#13 of a Swarm run waits for your approval.',
+    });
     await h.decide('13');
     await h.finished(h.runId);
-    expect(await h.summary()).toEqual({ headline: 'A Swarm run finished its work.', needsYou: [] });
+    expect(await h.summary()).toEqual({ state: 'completed', headline: 'A Swarm run finished its work.', needsYou: [] });
     expect(await h.stuck()).toEqual(both);
   });
 
@@ -621,7 +629,7 @@ describe('while some of several wait for their owner', () => {
         'sleeping',
       ]);
       expect(await h.stuck()).toEqual([]);
-      expect(await h.summary()).toEqual({ headline: 'A Swarm run is working.', needsYou: [] });
+      expect(await h.summary()).toEqual({ state: 'active', headline: 'A Swarm run is working.', needsYou: [] });
     };
     await asleep();
     await h.later(60_000);
@@ -631,7 +639,10 @@ describe('while some of several wait for their owner', () => {
     await h.later(60_000);
     await h.look(3);
     expect(await h.stuck()).toEqual([h.about('task 1', 'budget')]);
-    expect((await h.summary()).headline).toBe('Task 1 of a Swarm run waits for a higher spending limit.');
+    expect(await h.summary()).toMatchObject({
+      state: 'waiting_budget',
+      headline: 'Task 1 of a Swarm run waits for a higher spending limit.',
+    });
   });
 
   it('tells about every waiting issue once when two looks at the run overlap', async () => {

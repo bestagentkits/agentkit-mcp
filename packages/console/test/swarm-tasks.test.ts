@@ -83,6 +83,16 @@ describe('The tasks of a run in words', () => {
     expect([needsBudget(stuck), neededFrom(stuck)]).toEqual([true, 'answer']);
   });
 
+  it('asks for no money while another task sleeps and may still leave some', () => {
+    const waiting = task('a', 'waiting_budget', { reason: reason('budget_exhausted') });
+    const view = run([waiting, task('b', 'sleeping')], { state: 'waiting_budget' });
+    expect([needsBudget(view), neededFrom(view)]).toEqual([false, null]);
+    expect(runStatus(view)).toEqual(runStatus(run([task('b', 'sleeping')], { state: 'sleeping' })));
+    expect(groupRuns([view]).active).toHaveLength(1);
+    const alone = run([waiting, task('b', 'succeeded')], { state: 'waiting_budget' });
+    expect([needsBudget(alone), neededFrom(alone)]).toEqual([true, 'budget']);
+  });
+
   it('says that a run needs the person also while its other tasks work', () => {
     const view = run([task('a', 'waiting_approval'), task('b', 'running')]);
     expect(neededFrom(view)).toBe('answer');

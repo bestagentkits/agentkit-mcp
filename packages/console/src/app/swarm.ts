@@ -81,6 +81,8 @@ export function runStatus(run: RunFacts): { label: string; tone: Tone } {
   if (run.cancelRequested && !run.finished) return { label: 'Stopping', tone: 'warn' };
   const need = neededFrom(run);
   if (need) return RUN_STATES[need === 'answer' ? 'waiting_approval' : 'waiting_budget'];
+  // The run is named after its work without enough money, also while other work only sleeps.
+  if (run.state === 'waiting_budget' && !isHeld(run)) return RUN_STATES.sleeping;
   return RUN_STATES[run.state] ?? { label: 'Unknown', tone: 'unknown' };
 }
 
@@ -118,11 +120,14 @@ export function agentStatus(
 
 const isHeld = (run: RunFacts): boolean => run.finished || run.cancelRequested || run.state === 'paused';
 
-/** Whether only a higher limit lets some work go on. While other tasks work, they may still leave enough. */
+/** Work that goes on without the person, also when it only sleeps for a while, may still leave enough money. */
+const GOES_ON: readonly AgentState[] = ['running', 'recovering', 'paused', 'sleeping'];
+
+/** Whether only a higher limit lets some work go on, by the same rule as the gateway's notices. */
 export function needsBudget(run: RunFacts): boolean {
   if (isHeld(run)) return false;
-  const has = (state: AgentState) => run.assignments?.some((task) => task.state === state) === true;
-  return run.state === 'waiting_budget' || (has('waiting_budget') && !has('running') && !has('recovering'));
+  if (run.assignments?.some(({ state }) => GOES_ON.includes(state))) return false;
+  return run.state === 'waiting_budget' || run.assignments?.some(({ state }) => state === 'waiting_budget') === true;
 }
 
 /**

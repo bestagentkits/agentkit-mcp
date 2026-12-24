@@ -588,6 +588,15 @@ function waitingHeadline(row: SwarmRow): string | null {
   return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
+/** The state as the person should read it: any piece that waits for them counts, and nothing else does. */
+function shownState(row: SwarmRow): string {
+  if (SWARM_ENDED.includes(row.state) || row.state === 'paused') return row.state;
+  const waits = JSON.parse(row.waits) as { reason: WaitReason }[];
+  if (waits.some(({ reason }) => reason === 'approval')) return 'waiting_approval';
+  if (waits.length > 0) return 'waiting_budget';
+  return row.state === 'waiting_budget' ? 'active' : row.state;
+}
+
 function swarmRun(row: SwarmRow, consoleUrl: string | null): SwarmRunSummary {
   const ended = SWARM_ENDED.includes(row.state);
   return {
@@ -599,7 +608,7 @@ function swarmRun(row: SwarmRow, consoleUrl: string | null): SwarmRunSummary {
     startedAt: iso(row.created_at),
     lastActivityAt: iso(row.active_at),
     ongoing: !ended,
-    state: row.state,
+    state: shownState(row),
     // Never more than the limit of the run, as its own page shows it. 0 is a run without one.
     spentMicros:
       row.spent_micros === null || row.cap_micros === 0 ? row.spent_micros : Math.min(row.spent_micros, row.cap_micros),
