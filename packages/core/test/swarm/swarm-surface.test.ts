@@ -316,6 +316,30 @@ describe('Swarm over MCP and REST', () => {
     expect([last.status, last.json.error]).toEqual([404, 'not_found']);
   });
 
+  it('moves one task over both interfaces, with a number to move and one to go before', async () => {
+    const s = await createSurface(LISTS_MOST);
+    const client = await s.mcp(s.agent);
+    const tasks = [{ task: 'Prices' }, { task: 'Dates', after: [1] }, { task: 'Names', after: [1] }];
+    const { runId } = payload(await client.callTool({ name: 'swarm_start', arguments: { ...WORK, tasks } })).run;
+    const move = (more: object) =>
+      client.callTool({ name: 'swarm_control', arguments: { runId, action: 'move_issue', ...more } });
+    for (const wrong of [{}, { before: 2 }, { issue: 3, before: 0 }, { issue: 3, text: 'x' }]) {
+      expect((await move(wrong)).isError, JSON.stringify(wrong)).toBe(true);
+    }
+    const pause = { runId, action: 'pause', before: 2 };
+    expect((await client.callTool({ name: 'swarm_control', arguments: pause })).isError).toBe(true);
+    expect(payload(await move({ issue: 3, before: 2 })).message).toMatch(/in this order: .*task 3, task 2\./);
+    const path = `/swarm/runs/${runId}/commands`;
+    const last = await s.api('POST', path, s.agent, { action: 'move_issue', issue: 3 });
+    expect([last.status, last.json.message]).toEqual([200, expect.stringMatching(/task 2, task 3\./)]);
+    const refused = await s.api('POST', path, s.agent, { action: 'move_issue', issue: 2, before: 1 });
+    expect([refused.status, refused.json.error]).toEqual([409, 'state_conflict']);
+    const reader = await s.token('swarm:read');
+    const unscoped = await s.api('POST', path, reader, { action: 'move_issue', issue: 3 });
+    expect([unscoped.status, unscoped.json.error]).toEqual([403, 'insufficient_scope']);
+    expect((await s.api('POST', path, s.agent, { action: 'move_issue' })).status).toBe(400);
+  });
+
   it('raises or removes a limit only with the token of the account page', async () => {
     const s = await createSurface({ ...SWARM_ON, OAUTH_ISSUER: 'https://as.test' });
     await s.api('POST', '/swarm/limits/lower', s.agent, { perRunMicros: 1_000_000, perDayMicros: 2_000_000 });

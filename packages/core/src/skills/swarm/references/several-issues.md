@@ -44,6 +44,7 @@ Tell the person every line of `plan` before you start: the order, how many work 
 - The run stays `active` while any of them works. One in `waiting_approval` still needs the person's answer in the console: name it. One in `waiting_budget` needs [more money](budget.md#over-budget) once no other one works or sleeps.
 - `reviewReserveMicros` and the time from `reviewStartsAt` are kept for the closing review. An agent that stops with money left may have reached that part.
 - `stop_issue` with `issue` ends one of them for good, and the others go on. What was to start after it does not start. A draft pull request that exists stays open: `message` has the link.
+- `move_issue` with `issue` changes the order: before the one in `before`, or to the end without it. Work that has not started can be moved before other such work, or to the end. It cannot pass work it depends on or that depends on it. Move it only when the person asks. `message` has the new order.
 - `steer` needs `issue` too, so that the right agent gets it.
 
 ## Hand over

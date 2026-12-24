@@ -476,6 +476,14 @@ export function openRequests(events: readonly SwarmEvent[]): OpenRequest[] {
 export const lastActivity = (events: readonly SwarmEvent[], assignmentId: string): SwarmEvent | null =>
   events.findLast((event) => event.type === 'activity' && event.assignmentId === assignmentId) ?? null;
 
+/** What the agents on an assignment wrote. A move is told without an attempt: no agent wrote it. */
+export const outputOf = (events: readonly SwarmEvent[], id: string): string =>
+  events
+    .flatMap(({ assignmentId, attemptId, text }) =>
+      assignmentId === id && attemptId !== null && text !== null ? [text] : [],
+    )
+    .join('\n');
+
 export const lastCheckpointAt = (events: readonly SwarmEvent[]): number | null =>
   events.findLast((event) => event.type === 'checkpoint.saved')?.at ?? null;
 

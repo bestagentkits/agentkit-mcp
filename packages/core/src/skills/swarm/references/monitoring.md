@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `starting`, `planning` | getting ready | nothing |
 | `active` | working | nothing |
-| `sleeping` | waiting for a set time | nothing |
+| `sleeping` | waiting for a set time, or for another task's answer; it goes on by itself, also without an answer | nothing |
 | `recovering` | the agent was lost or is stopping; it goes on from saved work | nothing; do not start again |
 | `paused` | stopped for now | `resume` when the person asks. If `pausedByOwner`, only they can, in the console |
 | `waiting_approval` | asks to be allowed a step | the person decides in the console |

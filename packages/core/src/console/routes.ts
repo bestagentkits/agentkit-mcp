@@ -269,7 +269,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'POST',
     path: /^\/api\/v1\/swarm\/runs\/[^/]+\/commands$/,
-    fields: ['action', 'requestId', 'decision', 'capMicros', 'issue'],
+    fields: ['action', 'requestId', 'decision', 'capMicros', 'issue', 'before'],
   },
   { method: 'POST', path: /^\/api\/v1\/swarm\/approvals\/[^/]+\/decision$/, fields: ['decision'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/controls\/(?:stop|resume)$/, fields: [] },

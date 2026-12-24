@@ -17,6 +17,7 @@ import {
   lastCheckpointAt,
   limitLabel,
   needsBudget,
+  outputOf,
   progressLabel,
   proseOf,
   raiseBound,
@@ -30,7 +31,7 @@ import {
   unsettledNote,
 } from '../swarm.js';
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
-import { latestDiffs, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
+import { latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
 import { FilesPanel } from './swarm-files.js';
 import {
   Ago,
@@ -115,10 +116,7 @@ function Agents({ run, events, now }: { run: SwarmRunView; events: SwarmEvent[];
       {run.assignments.map((agent) => {
         const { label, tone } = agentStatus(agent.state, run);
         const activity = lastActivity(events, agent.id);
-        const output = events
-          .filter((event) => event.assignmentId === agent.id && event.text !== null)
-          .map((event) => event.text)
-          .join('\n');
+        const output = outputOf(events, agent.id);
         return (
           <li key={agent.id} class="swarm-card">
             <div class="swarm-card-head">
@@ -272,6 +270,7 @@ function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmR
 type Command =
   | { action: 'pause' | 'resume' | 'cancel' | 'purge' }
   | { action: 'stop_issue'; issue: number }
+  | { action: 'move_issue'; issue: number; before?: number }
   | { action: 'raise_cap'; capMicros: number }
   | { action: 'resolve_approval'; requestId: string; decision: 'approved' | 'denied' };
 
@@ -294,6 +293,7 @@ function RunDetail({ id }: { id: string }) {
     setDone(success);
     const answer = await change.run(label, () => client.post('POST /swarm/runs/{runId}/commands', { runId: id }, body));
     if (answer) refresh();
+    return answer?.ok ? (answer.data as SwarmRunView) : null;
   };
   const stopApp = async (clientId: string) => {
     setDone(APP_STOPPED);
@@ -429,6 +429,21 @@ function RunDetail({ id }: { id: string }) {
                 ? null
                 : (what, issue) =>
                     send(`Stop ${what}`, 'Stopping it. The others go on.', { action: 'stop_issue', issue })
+            }
+            onMove={
+              locked
+                ? null
+                : async (task, before) => {
+                    if (task.number === undefined) return null;
+                    const what = nameOf(task, run);
+                    const name = `${what[0]?.toUpperCase()}${what.slice(1)}`;
+                    const after = await send(
+                      `${before ? 'Move up' : 'Move to the end'} ${what}`,
+                      `${name} ${before ? `now comes before ${nameOf(before, run)}` : 'is now last'}. Nothing was started by this.`,
+                      { action: 'move_issue', issue: task.number, ...(before ? { before: before.number } : {}) },
+                    );
+                    return after?.lastSeq ?? null;
+                  }
             }
           />
         </Panel>

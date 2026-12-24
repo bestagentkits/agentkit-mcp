@@ -207,14 +207,16 @@ const SwarmRun = z.object({
       retryAt: assignment.retryAt,
       number: count()
         .optional()
-        .describe('Only in a run with several: `issue` of `stop_issue` and `steer`. The closing review has none'),
+        .describe(
+          'Only in a run with several: `issue` of `stop_issue`, `move_issue` and `steer`. The closing review has none',
+        ),
     }),
   ),
   plan,
   reviewStartsAt: time().optional().describe('From then on only the closing review works'),
   reviewReserveMicros: count().optional().describe('Money only the closing review may use'),
   overlaps: RunSnapshotSchema.shape.overlaps.describe('Files that the finished work of several assignments changes'),
-  message: z.string().optional().describe('What stopping one issue did and left'),
+  message: z.string().optional().describe('What stopping one issue did and left, or the new order after moving one'),
   lastSeq: count(),
   jobId: z.string().nullable(),
   createdAt: time(),
@@ -562,8 +564,8 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/runs/{runId}/commands',
     operationId: 'commandSwarmRun',
     summary:
-      'Pause, resume, cancel or steer a run, stop one of its issues, or delete the content of a finished one; the owner also raises its limit and answers its requests',
-    description: `\`stop_issue\` ends one issue or task for good and leaves a draft pull request that exists; the rest goes on. \`raise_cap\` and \`resolve_approval\` need a person's \`${SCOPES.swarmManage}\` token from the console, which works for the other actions too. \`purge\` deletes goal, results and files of a finished run now and cannot be undone.`,
+      'Pause, resume, cancel or steer a run, stop one of its issues, move one that has not started, or delete the content of a finished one; the owner also raises its limit and answers its requests',
+    description: `\`stop_issue\` ends one issue or task for good and leaves a draft pull request that exists; the rest goes on. \`move_issue\` puts one that has not started before another such one, or to the end; it cannot pass work it depends on or that depends on it, starts nothing and changes no limit. \`raise_cap\` and \`resolve_approval\` need a person's \`${SCOPES.swarmManage}\` token from the console, which works for the other actions too. \`purge\` deletes goal, results and files of a finished run now and cannot be undone.`,
     body: 'SwarmCommandRequest',
     ok: { 200: 'SwarmRun' },
     buckets: ['tool_call', 'api_mutation'],

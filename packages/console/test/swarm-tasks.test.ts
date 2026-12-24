@@ -1,9 +1,18 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
-import { groupRuns, neededFrom, needsBudget, progressLabel, runStatus, type SwarmEvent } from '../src/app/swarm.js';
+import {
+  groupRuns,
+  neededFrom,
+  needsBudget,
+  outputOf,
+  progressLabel,
+  runStatus,
+  type SwarmEvent,
+} from '../src/app/swarm.js';
 import {
   costLabel,
   latestDiffs,
+  moveOffers,
   overlapsOf,
   requestsOf,
   stopOffer,
@@ -265,6 +274,37 @@ describe('The tasks of a run in words', () => {
     ]).toEqual([null, null, null, null]);
   });
 
+  it('offers a move only to work that has not started and that nothing holds in its place', () => {
+    const fresh = (id: string, number: number, dependsOn: string[] = []) =>
+      task(id, 'pending', { number, dependsOn, attempts: 0 });
+    const view = run([
+      task('a', 'running', { number: 1 }),
+      fresh('b', 2, ['a']),
+      task('again', 'pending', { number: 3 }),
+      fresh('c', 4),
+      fresh('d', 5, ['c']),
+      fresh('e', 6),
+      task('review', 'pending', { attempts: 0 }),
+    ]);
+    const offers = (more: Partial<SwarmRunView> = {}) => {
+      const now = { ...view, ...more };
+      const tasks = tasksOf(now);
+      return tasks.flatMap((one) => {
+        const { up, end } = moveOffers(one, tasks, now);
+        return up || end ? [[one.id, up?.id ?? null, end]] : [];
+      });
+    };
+    expect(offers()).toEqual([
+      ['b', null, true],
+      ['c', 'b', false],
+      ['d', null, true],
+      ['e', 'd', false],
+    ]);
+    expect([offers({ cancelRequested: true }), offers({ finished: true })]).toEqual([[], []]);
+    const one = [fresh('b', 2), task('review', 'pending', { attempts: 0 })];
+    expect(offers({ assignments: one })).toEqual([]);
+  });
+
   it('names an issue by its number too, and a task by its title alone', () => {
     const tasks = [task('a', 'running', { number: 12 }), task('review', 'pending')];
     const titles = (repository: string | null) => tasksOf(run(tasks, { repository })).map(({ title }) => title);
@@ -279,6 +319,20 @@ describe('The tasks of a run in words', () => {
       '#12 and #13 change the same file, src/a.ts. Their drafts may conflict.',
     ]);
     expect(overlapsOf(run(tasks))).toEqual([]);
+  });
+
+  it('keeps the move of a task out of its output, also once the task has started', () => {
+    const event = (seq: number, assignmentId: string, attemptId: string | null, text: string | null) =>
+      ({ seq, type: 'activity', assignmentId, text, data: {}, at: seq, attemptId }) as SwarmEvent;
+    const moved = event(1, 'b', null, 'Moved before "Task a"');
+    expect(outputOf([moved], 'b')).toBe('');
+    const started = [
+      moved,
+      event(2, 'b', 'b-1', 'Reading.'),
+      event(3, 'a', 'a-1', 'Other'),
+      event(4, 'b', 'b-1', null),
+    ];
+    expect(outputOf([...started, event(5, 'b', 'b-2', 'Done.')], 'b')).toBe('Reading.\nDone.');
   });
 
   it('keeps the latest code changes of each task apart', () => {
