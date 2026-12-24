@@ -3906,6 +3906,20 @@ describe('the draft pull request', () => {
     expect(world.requests).toHaveLength(2);
   });
 
+  it('is announced to the agent only when the run may open one, so that it does not try to push', async () => {
+    const told = async (run: RunRequest) => {
+      works();
+      await submit(run);
+      await ended(run.runId);
+      return JSON.stringify(world.requests.at(-1)?.messages.filter(({ role }) => role === 'system'));
+    };
+    const note = 'the system opens one draft pull request';
+    expect(await told(publishing())).toContain(note);
+    const without = await told(coding());
+    expect(without).toContain('Work on the assignment');
+    expect(without).not.toContain(note);
+  });
+
   it('states the cost of its own assignment, not of the whole run', async () => {
     works();
     const run = publishing({ assignments: [exampleAssignment('issue-1'), exampleAssignment('issue-2')] });
