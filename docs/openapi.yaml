@@ -27406,7 +27406,7 @@ paths:
       tags:
         - swarm-owner
       summary: "Watch what the commands of one assignment print"
-      description: "For the person on the console only; no agent token and no MCP tool reads it. Not served with `SWARM_LIVE_OUTPUT_ENABLED=false`. `text` is what the agent's commands printed, cleaned of control sequences and known secrets: it is untrusted and may still hold an unusual secret, so show it only as plain text. It never says what was run. Ask again with `epoch` and `after` for what came since. `missed`, or another `epoch`, means text was lost. `output` is null when there is nothing to show; `state` says why. Every answer with output to a read without a cursor, and every answer with `missed`, writes an audit entry. `capability_denied`: this run shows no live output."
+      description: "For the person on the console only; no agent token and no MCP tool reads it. Not served with `SWARM_LIVE_OUTPUT_ENABLED=false`. `text` is what the agent's commands printed, cleaned of control sequences and known secrets: it is untrusted and may still hold an unusual secret, so show it only as plain text. It never says what was run. Ask again with `epoch` and `after` for what came since. `missed`, or another `epoch`, means text was lost. `output` is null when there is nothing to show; `state` says why. Every answer with output to a read whose `epoch` is not that of the output, or that sends none, writes an audit entry. `capability_denied`: this run shows no live output."
       security:
         - bearerAuth:
             - "swarm:manage"

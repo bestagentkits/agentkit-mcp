@@ -934,9 +934,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return fail('capability_denied', 'Live output is not available for this run');
       }
       if (!answer.ok) return failWith(answer.error);
-      // Once for each time somebody starts to watch: the reads that follow carry a cursor. A cursor that
-      // does not fit, which anyone can make up, begins again at the latest text and is written down too.
-      if (answer.output && (cursor === null || answer.output.missed)) {
+      // Once for each time somebody starts to watch: the reads that follow carry the epoch of the output,
+      // also when they fell behind. No cursor, a made-up one and one from before the sandbox restarted do not.
+      if (answer.output && cursor?.epoch !== answer.output.epoch) {
         await audit.record(principal, { action: 'swarm.run.output', outcome: 'success', target: runId });
       }
       return ok({ state: answer.state, output: answer.output });

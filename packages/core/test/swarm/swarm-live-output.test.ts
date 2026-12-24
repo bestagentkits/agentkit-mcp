@@ -186,6 +186,21 @@ describe('the live output of a run', () => {
     expect(await auditRows(s, 'swarm.run.output')).toMatchObject([{ outcome: 'success', target: s.runId }]);
   });
 
+  it('writes no entry for a reader that only fell behind, and one once the sandbox restarted', async () => {
+    const s = await create();
+    s.print('start\n');
+    const first = await s.read();
+    s.print('word \n'.repeat(60_000));
+    const behind = await s.read(first.json.output);
+    expect(behind.json.output.missed).toBe(true);
+    expect(await auditRows(s, 'swarm.run.output')).toHaveLength(1);
+
+    const buffers = (s.live as unknown as { buffers: Map<string, OutputBuffer> }).buffers;
+    buffers.set(s.attempt(), new OutputBuffer({ text: 'kept tail\n', command: null }));
+    await s.read(behind.json.output);
+    expect(await auditRows(s, 'swarm.run.output')).toHaveLength(2);
+  });
+
   it('says that text was lost when it was overwritten or the sandbox restarted', async () => {
     const s = await create();
     s.print('start\n');
