@@ -88,8 +88,10 @@ live = await sandboxes.output(key, live && { epoch: live.epoch, after: live.next
   output that comes faster than it can be cleaned.
 - **It never says what was run.** `command` has the number of the latest command, when it started, printed and
   ended, and its exit code, which is null when it is not known. What the sandbox runs for itself does not appear.
-- **`missed` means a gap.** The text was overwritten, or the workspace object restarted. Then `epoch` is
-  another one, and only what was stored at the end of the last command is there.
+- **`missed` means a gap.** The text was overwritten, and the answer goes on with the latest text. Or the
+  workspace object restarted. Then `epoch` is another one, and only what was stored at the end of the last
+  command is there.
+- **`more` means that the answer was full.** Read again at once to see the rest.
 
 A sandbox Worker of an earlier release has no `output`; the call is refused as `sandbox_unavailable`.
 

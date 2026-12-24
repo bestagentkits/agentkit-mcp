@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { holdsSecret, OutputBuffer, withoutSecrets } from '../src/index.js';
+import { holdsSecret, OutputBuffer, type OutputCursor, withoutSecrets } from '../src/index.js';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 const COLOUR = '\x1b[1;32m';
@@ -8,11 +8,20 @@ const KEY_WORDS = ['RSA', 'PRIVATE', 'KEY'].join(' ');
 
 /** All that the buffer holds, over as many answers as it takes. */
 function whole(buffer: OutputBuffer, now: number): string {
-  const { epoch } = buffer.read(null, now);
-  let part = buffer.read({ epoch, after: -1 }, now);
+  const latest = buffer.read(null, now);
+  const { epoch } = latest;
+  // The oldest position that is still there.
+  let after = latest.from;
+  for (let lost = -1; after - lost > 1; ) {
+    const middle = Math.floor((lost + after) / 2);
+    if (buffer.read({ epoch, after: middle }, now).missed) lost = middle;
+    else after = middle;
+  }
+  let part = buffer.read({ epoch, after }, now);
   let text = part.text;
-  while (part.text) {
+  while (part.more) {
     part = buffer.read({ epoch, after: part.next }, now);
+    expect(part.missed).toBe(false);
     text += part.text;
   }
   return text;
@@ -225,20 +234,40 @@ describe('reading', () => {
     expect(latest.text).toMatch(/39\n$/);
     expect(latest.missed).toBe(false);
 
-    let part = buffer.read({ epoch: latest.epoch, after: 0 }, now());
-    expect(part.missed).toBe(true);
-    expect(part.from).toBeGreaterThan(0);
-    let all = part.text;
-    while (part.next < latest.next) {
-      part = buffer.read({ epoch: latest.epoch, after: part.next }, now());
-      expect(part.missed).toBe(false);
-      expect(part.text.length).toBeLessThanOrEqual(64 * 1024);
-      all += part.text;
-    }
+    // Who lost the place goes on with the latest text, not with the next that will be overwritten.
+    expect(buffer.read({ epoch: latest.epoch, after: 0 }, now())).toEqual({ ...latest, missed: true });
+    expect(latest.more).toBe(false);
+
+    const behind = latest.from - 100 * 1024;
+    const part = buffer.read({ epoch: latest.epoch, after: behind }, now());
+    expect(part).toMatchObject({ missed: false, more: true });
+    expect(part.text.length).toBeLessThanOrEqual(64 * 1024);
+    const all = whole(buffer, now());
     expect(all.length).toBeGreaterThan(200 * 1024);
     expect(all.length).toBeLessThanOrEqual(256 * 1024);
     expect(encode(all).includes(0xef)).toBe(false);
     expect(all).toMatch(/39\n$/);
+  });
+
+  test.each([80, 100, 200, 1_000])('shows the newest line after a gap at %i KB a second', (rate) => {
+    const buffer = new OutputBuffer();
+    buffer.begin(0);
+    let cursor: OutputCursor | null = null;
+    let gaps = 0;
+    for (let second = 1; second <= 60; second++) {
+      for (let i = 1; i <= 40; i++) {
+        const text = `${'words of output\n'.repeat(rate * 1.6)}line ${second}.${i}\n`;
+        buffer.write(encode(text), second * 1_000 - 1_000 + i * 25);
+      }
+      const answer = buffer.read(cursor, second * 1_000);
+      if (answer.missed) {
+        gaps += 1;
+        expect(answer.text.endsWith(`line ${second}.40\n`), `in second ${second}`).toBe(true);
+        expect(answer.more).toBe(false);
+      }
+      cursor = { epoch: answer.epoch, after: answer.next };
+    }
+    expect(gaps).toBeGreaterThan(0);
   });
 
   test('begins again for a cursor of another life or one that cannot be', () => {

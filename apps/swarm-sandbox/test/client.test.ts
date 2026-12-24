@@ -121,7 +121,7 @@ test.each([
 });
 
 test('reads the latest output, with and without a cursor', async () => {
-  const live = { epoch: 'epoch-1', from: 0, next: 3, text: 'ok\n', missed: false, command: null };
+  const live = { epoch: 'epoch-1', from: 0, next: 3, text: 'ok\n', missed: false, more: false, command: null };
   const output = vi.fn(async () => ({ ok: true as const, output: live }));
   const provider = createSandboxProvider({ service: { ...service(), output }, loadPatch: async () => null });
   expect(await provider.output('key-1')).toEqual(live);

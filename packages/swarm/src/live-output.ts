@@ -72,8 +72,10 @@ export interface LiveOutput {
   next: number;
   /** Plain text, never HTML. An unusual secret may still be in it. */
   text: string;
-  /** Text after the cursor was lost before it was read. */
+  /** Text after the cursor was lost before it was read. The answer then begins again near the latest text. */
   missed: boolean;
+  /** There is more after `next` already. */
+  more: boolean;
   /** The latest command. It never says what was run. */
   command: OutputCommand | null;
 }
@@ -118,14 +120,15 @@ export class OutputBuffer {
     if (this.command) Object.assign(this.command, { endedAt: now, exitCode });
   }
 
-  /** Without a cursor it answers with the latest text. */
+  /**
+   * Without a cursor, or when the text at the cursor is gone, it answers with the latest text. The oldest would be
+   * overwritten next, and who fell behind once would lose text again and again and never see the newest.
+   */
   read(cursor: OutputCursor | null, now: number): LiveOutput {
     this.append(this.cleaner.release(now));
     const text = this.pieces.join('');
     const known = cursor?.epoch === this.epoch && cursor.after >= this.start && cursor.after <= this.end;
-    let from = this.start;
-    if (known) from = cursor.after;
-    else if (!cursor) from = Math.max(this.start, this.end - ANSWER_CHARS);
+    let from = known ? cursor.after : Math.max(this.start, this.end - ANSWER_CHARS);
     if (isSecondHalf(text, from - this.start)) from += 1;
     let next = Math.min(this.end, from + ANSWER_CHARS);
     if (isSecondHalf(text, next - this.start)) next -= 1;
@@ -135,6 +138,7 @@ export class OutputBuffer {
       next,
       text: text.slice(from - this.start, next - this.start),
       missed: cursor !== null && !known,
+      more: next < this.end,
       command: this.command && { ...this.command },
     };
   }
