@@ -1,6 +1,6 @@
 import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -32,22 +32,36 @@ export type Stack = Awaited<ReturnType<typeof startStack>>;
 /**
  * Runs both Workers in `wrangler dev` with real containers on the local Docker daemon. `caller` configures
  * another Worker in place of the test caller; the sandbox Worker then runs as shipped, without snapshots
- * and with repository credentials only from the `github` Worker.
+ * and with repository credentials only from the `github` Worker. `repository` is served without one.
+ * `secrets` are variables of `caller` that `wrangler dev` does not print.
  */
-export async function startStack(caller?: { main: string; [setting: string]: unknown }, github?: GitHubSide) {
+export async function startStack(
+  caller?: { main: string; secrets?: Record<string, string>; [setting: string]: unknown },
+  github?: GitHubSide,
+  repository?: HostedRepository,
+) {
   const token = `ghs_${randomBytes(18).toString('hex')}`;
-  const upstream: Upstream = await startUpstream(token, github?.repository);
+  const upstream: Upstream = await startUpstream(token, repository ?? github?.repository);
   const directory = mkdtempSync(join(tmpdir(), 'swarm-stack-'));
   const before = new Set(allImages());
   // Part of every container name, so this stack never counts or removes the containers of another one.
   const sandbox = `sandbox-${randomBytes(4).toString('hex')}`;
   const port = await freePort();
   const common = { compatibility_date: '2026-11-01' };
+  const { secrets = {}, ...settings } = caller ?? {};
+  // In a directory of its own, because every Worker reads the secrets next to its configuration.
+  mkdirSync(join(directory, 'caller'));
   writeFileSync(
-    join(directory, 'caller.json'),
+    join(directory, 'caller/.dev.vars'),
+    Object.entries(secrets)
+      .map(([name, value]) => `${name}=${JSON.stringify(value)}\n`)
+      .join(''),
+  );
+  writeFileSync(
+    join(directory, 'caller/caller.json'),
     JSON.stringify({
       ...common,
-      ...(caller ?? { main: join(APP, 'test/docker/caller-worker.ts') }),
+      ...(caller ? settings : { main: join(APP, 'test/docker/caller-worker.ts') }),
       name: 'caller',
       services: [
         { binding: 'SANDBOX', service: sandbox, entrypoint: 'SandboxService' },
@@ -55,7 +69,7 @@ export async function startStack(caller?: { main: string; [setting: string]: unk
       ],
     }),
   );
-  const configs = ['caller', 'sandbox'];
+  const configs = ['caller/caller', 'sandbox'];
   if (github) {
     configs.push('github');
     const { main, vars } = github;
@@ -234,7 +248,7 @@ export function searchContainer(container: string, text: string): string {
       ...['exec', '-i', container, 'sh', '-c'],
       'grep -rlaF -f - /workspace /home /root /tmp /etc /run /var /proc/[0-9]*/environ /proc/[0-9]*/cmdline',
     ],
-    { input: text, encoding: 'utf8' },
+    { input: text, encoding: 'utf8', timeout: 60_000 },
   ).stdout;
 }
 

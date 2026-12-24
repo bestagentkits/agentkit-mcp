@@ -16,7 +16,10 @@ import { ARMS, drillsSchema, planSchema, runSchema } from './records.js';
 /** @typedef {'pass' | 'fail' | 'not enough data'} Verdict */
 /** @typedef {{ name: string, verdict: Verdict, detail: string }} Gate */
 
-const CAP_MICROS = 20_000_000;
+/** The most that one arm may cost a customer for one batch: 20 dollars. */
+const PRICE_CAP_MICROS = 20_000_000;
+/** The direct cost at which that price is reached, with a price of three times the cost. */
+export const CAP_MICROS = Math.floor(PRICE_CAP_MICROS / 3);
 export const LIMITS = {
   G2: { batches: 3, accepted: 21, deadlineMinutes: 480, marginPercent: 60, settled: false },
   G3: { batches: 5, accepted: 40, deadlineMinutes: 480, marginPercent: 65, settled: true },
@@ -98,8 +101,8 @@ export function frozenBatch(id) {
   }
 }
 
-/** @param {Plan} plan @param {(id: string) => FrozenBatch} lookup */
-function checkPlan(plan, lookup) {
+/** Refuses a plan that no series can pass or that costs too much. @param {Plan} plan @param {(id: string) => FrozenBatch} lookup */
+export function checkPlan(plan, lookup) {
   const limits = LIMITS[plan.gate];
   must(plan.batches.length === limits.batches, `${plan.gate} needs exactly ${limits.batches} batches.`);
   must(new Set(plan.batches.map(({ id }) => id)).size === limits.batches, 'A repeated batch does not count.');
@@ -107,7 +110,10 @@ function checkPlan(plan, lookup) {
     plan.deadlineMinutes === limits.deadlineMinutes,
     `The deadline of ${plan.gate} is ${limits.deadlineMinutes} minutes.`,
   );
-  must(plan.capMicros === CAP_MICROS, 'The cap is 20 dollars for each arm and batch.');
+  must(
+    plan.capMicros === CAP_MICROS,
+    `The cap is 20 dollars for each arm and batch, so ${dollars(CAP_MICROS)} of direct cost.`,
+  );
   const runIds = plan.batches.flatMap(({ runIds }) => ARMS.map((arm) => runIds[arm]));
   must(new Set(runIds).size === runIds.length, 'The same run is planned twice.');
   for (const [index, { id, sha256, first }] of plan.batches.entries()) {
@@ -266,15 +272,17 @@ function untriedTasks(plan, run) {
   const attempts = run.tasks.flatMap((task) => task.attempts);
   // Only a cost that is known and not 0 proves that the model answered.
   const worked = (/** @type {TaskResult['attempts']} */ list) => list.some(({ modelMicros }) => (modelMicros ?? 0) > 0);
-  const { chargedMicros, heldMicros, unknownMicros } = run.ledger;
-  const spent = total([chargedMicros, heldMicros, unknownMicros]).known;
+  const { providerMicros, heldMicros, unknownMicros } = run.ledger;
+  const spent = total([providerMicros, heldMicros, unknownMicros]).known;
+  const costOf = (/** @type {TaskResult['attempts'][number]} */ { modelMicros, sandboxMicros }) =>
+    total([modelMicros, sandboxMicros]).known;
   // At the cap means that another attempt like the dearest one would not have fitted in.
-  const dearest = Math.max(0, ...attempts.map((attempt) => attempt.chargedMicros ?? 0));
+  const dearest = Math.max(0, ...attempts.map(costOf));
   // A limit explains only what ended when it was reached, not an outage hours before.
   const atLimit = (/** @type {TaskResult} */ { finishedAt, attempts: own }) => {
     const ended = Math.min(...[run.endedAt, finishedAt ?? run.endedAt, ...own.map(({ endedAt }) => endedAt)].map(ms));
     const later = attempts.filter(({ startedAt }) => ms(startedAt) >= ended);
-    const before = spent - total(later.map((attempt) => attempt.chargedMicros)).known;
+    const before = spent - total(later.map(costOf)).known;
     return ended >= deadline || before + dearest > plan.capMicros;
   };
   return run.tasks.filter(
@@ -300,7 +308,7 @@ function summarize(plan, run) {
   const attempts = run.tasks.flatMap((task) => task.attempts);
   const reviews = run.tasks.flatMap(({ review }) => (review ? [review] : []));
   const interventions = run.tasks.flatMap((task) => task.interventions);
-  const minutes = (/** @type {{ minutes: number }[]} */ list) => list.reduce((sum, entry) => sum + entry.minutes, 0);
+  const minutes = (/** @type {{ minutes: number | null }[]} */ list) => total(list.map((entry) => entry.minutes)).known;
   return {
     accepted: results.filter((result) => result.acceptance === 'accepted').length,
     unknown: results.filter((result) => result.acceptance === 'unknown').length,
@@ -316,6 +324,7 @@ function summarize(plan, run) {
     ...run.ledger,
     reviews: reviews.length,
     blinded: reviews.filter(({ blinded }) => blinded).length,
+    byAgent: reviews.filter(({ kind }) => kind === 'agent').length,
     reviewMinutes: minutes(reviews),
     interventions: interventions.length,
     interventionMinutes: minutes(interventions),
@@ -361,14 +370,15 @@ function capGate(plan, runs) {
   let complete = true;
   for (const { batch, arm, ledger } of runs) {
     const open = [ledger.heldMicros, ledger.unknownMicros];
-    const sums = [total([ledger.chargedMicros, ...open]), total([ledger.providerMicros, ...open])];
-    if (sums.some(({ known }) => known > plan.capMicros)) over.push(`${batch} ${arm}`);
+    const sums = [total([ledger.chargedMicros]), total([ledger.providerMicros, ...open])];
+    const limits = [PRICE_CAP_MICROS, plan.capMicros];
+    if (sums.some(({ known }, index) => known > (limits[index] ?? 0))) over.push(`${batch} ${arm}`);
     if (sums.some((value) => !value.complete)) complete = false;
   }
   return {
     name: 'Cost cap',
     verdict: judge(over.length > 0, complete),
-    detail: `$20 for each arm and batch, held and unknown cost included; over it: ${over.join(', ') || 'none'}${complete ? '' : '; some cost was not measured'}`,
+    detail: `$20 charged and ${dollars(plan.capMicros)} of cost for each arm and batch, held and unknown cost included; over it: ${over.join(', ') || 'none'}${complete ? '' : '; some cost was not measured'}`,
   };
 }
 
@@ -530,7 +540,7 @@ export function report({ gate, synthetic, verdict, gates, pairs }) {
       lines.push(
         `  ${arm}: ${value.accepted}/10 accepted, ${value.unknown} with missing data, ${hours(value.elapsedMs)}, ${value.attempts} attempts (${value.uncounted} not counted)`,
         `    charged ${dollars(value.chargedMicros)}, provider ${dollars(value.providerMicros)}, held ${dollars(value.heldMicros)}, unknown cost ${dollars(value.unknownMicros)}`,
-        `    ${value.reviews} reviews (${value.blinded} blinded, ${value.reviewMinutes} min), ${value.interventions} interventions (${value.interventionMinutes} min)`,
+        `    ${value.reviews} reviews (${value.byAgent} graded by AI, not by a person; ${value.blinded} blinded, ${value.reviewMinutes} min), ${value.interventions} interventions (${value.interventionMinutes} min)`,
       );
     }
     lines.push(

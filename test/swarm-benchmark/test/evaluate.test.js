@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { batchDir, verifyBatch } from '../src/batch.js';
-import { evaluate, frozenBatch, LIMITS, readSeries, report } from '../src/evaluate.js';
+import { CAP_MICROS, evaluate, frozenBatch, LIMITS, readSeries, report } from '../src/evaluate.js';
 import { ARMS, drillsSchema, planSchema, runSchema } from '../src/records.js';
 
 /** @typedef {import('../src/records.js').Run} Run */
@@ -46,6 +46,7 @@ const delivered = (id, start, end) => ({
   evidence: ['synthetic evidence'],
   review: {
     reviewer: 'synthetic reviewer',
+    kind: 'person',
     blinded: true,
     verdict: 'mergeable',
     minutes: 6,
@@ -95,7 +96,7 @@ function synthetic(gate = 'G2') {
       runId: runIds[arm],
       startedAt: at(start),
       endedAt: at(end),
-      configuration: { ...configuration, maxConcurrent: atOnce, capMicros: 20 * DOLLAR, deadlineMinutes },
+      configuration: { ...configuration, maxConcurrent: atOnce, capMicros: CAP_MICROS, deadlineMinutes },
       chargeBasis: gate === 'G2' ? 'modeled' : 'settled',
       ledger: { chargedMicros: 10 * DOLLAR, providerMicros: 2_500_000, heldMicros: 0, unknownMicros: 0 },
       incidents: {
@@ -119,7 +120,7 @@ function synthetic(gate = 'G2') {
       gate,
       createdAt: at(-HOUR),
       deadlineMinutes,
-      capMicros: 20 * DOLLAR,
+      capMicros: CAP_MICROS,
       configuration,
       maxConcurrent: { swarm: 4, control: /** @type {const} */ (1) },
       batches,
@@ -378,12 +379,23 @@ describe('deadline', () => {
 });
 
 describe('cost cap', () => {
-  it.each(ARMS)('allows exactly 20 dollars with held and unknown cost in the %s arm', (arm) => {
+  it.each(ARMS)('allows a third of 20 dollars as cost, held and unknown cost included, in the %s arm', (arm) => {
     const series = synthetic();
     const { ledger } = firstRun(series, arm);
-    Object.assign(ledger, { heldMicros: 4 * DOLLAR, unknownMicros: 6 * DOLLAR });
+    Object.assign(ledger, { heldMicros: DOLLAR, unknownMicros: CAP_MICROS - 3_500_000 });
     expect(judged(series).gates['Cost cap']).toBe('pass');
-    ledger.heldMicros = 4 * DOLLAR + 1;
+    ledger.heldMicros = DOLLAR + 1;
+    expect(judged(series).gates['Cost cap']).toBe('fail');
+  });
+
+  it.each(ARMS)('allows 20 dollars as price in the %s arm', (arm) => {
+    const series = synthetic();
+    const run = firstRun(series, arm);
+    some(run.tasks[0]?.attempts[0]).chargedMicros = 11 * DOLLAR;
+    run.ledger.chargedMicros = 20 * DOLLAR;
+    expect(judged(series).gates['Cost cap']).toBe('pass');
+    some(run.tasks[0]?.attempts[0]).chargedMicros = 11 * DOLLAR + 1;
+    run.ledger.chargedMicros = 20 * DOLLAR + 1;
     expect(judged(series).gates['Cost cap']).toBe('fail');
   });
 
@@ -423,11 +435,11 @@ describe('margin', () => {
 
   it('counts what was still held at the end as cost', () => {
     const series = synthetic();
-    const { ledger } = firstRun(series);
     // 30 dollars were charged and 7.50 spent, so 4.50 more leave exactly 60 percent.
-    ledger.heldMicros = 4_500_000;
+    for (const run of runsOf(series, 'swarm')) run.ledger.heldMicros = 1_500_000;
+    const { ledger } = firstRun(series);
     expect(judged(series)).toMatchObject({ verdict: 'pass', notPassed: [] });
-    ledger.heldMicros += 1;
+    ledger.heldMicros = 1_500_001;
     expect(judged(series)).toMatchObject({ verdict: 'fail', notPassed: ['Margin'] });
     ledger.heldMicros = null;
     expect(judged(series)).toMatchObject({ verdict: NO_DATA, notPassed: ['Cost cap', 'Margin'] });
@@ -604,8 +616,8 @@ describe('a single agent that was not really run', () => {
     Object.assign(some(task.attempts[0]), { outcome: 'failed', chargedMicros: 0, modelMicros: 0 });
     Object.assign(run.ledger, { chargedMicros: 9 * DOLLAR, providerMicros: 2_300_000 });
     if (limit === 'cap') {
-      last.chargedMicros = 12 * DOLLAR;
-      run.ledger.chargedMicros = 20 * DOLLAR;
+      last.modelMicros = CAP_MICROS - 2_100_000;
+      run.ledger.providerMicros = CAP_MICROS;
     }
     const result = judged(series);
     expect(result).toMatchObject({ verdict: NO_DATA, notPassed: [BASELINE] });
@@ -628,7 +640,8 @@ describe('a single agent that was not really run', () => {
     const series = synthetic();
     const run = firstRun(series, 'control');
     neverStarted(run, run.tasks.slice(9), 'failed');
-    run.ledger.heldMicros = 10 * DOLLAR;
+    // Nine attempts were paid, and one more like them would just fit in.
+    run.ledger.heldMicros = CAP_MICROS - 10 * 250_000;
     expect(judged(series).gates[BASELINE]).toBe(NO_DATA);
     run.ledger.heldMicros += 1;
     expect(judged(series)).toMatchObject({ verdict: 'pass', notPassed: [] });
@@ -867,7 +880,7 @@ it('shows raw counts and the difference of every task', () => {
   expect(text).toContain('G2: PASS (SYNTHETIC RECORDS, NOT A RESULT)');
   expect(text).toContain('  difference: +1 accepted, -1.00 h');
   expect(text).toContain('task-1: swarm accepted (delivered), control unaccepted (delivered), DIFFERENT');
-  expect(text).toContain('10 reviews (10 blinded, 60 min), 1 interventions (2 min)');
+  expect(text).toContain('10 reviews (0 graded by AI, not by a person; 10 blinded, 60 min), 1 interventions (2 min)');
   expect(text.match(/^batch-\d$/gm)).toHaveLength(3);
   expect(text.match(/^ {2}task-/gm)).toHaveLength(30);
 });

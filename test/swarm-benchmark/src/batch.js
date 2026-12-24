@@ -2,7 +2,17 @@
 // Only Node and Git are needed, so a submitted patch can be checked inside the sandbox image.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -166,6 +176,8 @@ function readTap({ code, stdout }) {
   };
 }
 
+const isFile = (/** @type {string} */ path) => existsSync(path) && lstatSync(path).isFile();
+
 /** @param {string} cwd @param {string[]} files */
 const runTests = async (cwd, files) =>
   readTap(await run(process.execPath, ['--test', '--test-reporter=tap', ...files], cwd));
@@ -193,7 +205,7 @@ export async function checkPatch(dir, taskIds, patch) {
     // Tests and checks that the patch changed or removed; the reviewer looks at them.
     const changedChecks = frozen.filter((path) => {
       const now = join(repository, path);
-      return !existsSync(now) || !readFileSync(now).equals(readFileSync(join(fixture, path)));
+      return !isFile(now) || !readFileSync(now).equals(readFileSync(join(fixture, path)));
     });
     const submitted = await runTests(repository, []);
 
@@ -213,7 +225,11 @@ export async function checkPatch(dir, taskIds, patch) {
     }
 
     for (const path of frozen) {
-      mkdirSync(dirname(join(repository, path)), { recursive: true });
+      // The patch may have put a file where a directory was, or the other way round.
+      const directory = dirname(join(repository, path));
+      if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) rmSync(directory, { force: true });
+      mkdirSync(directory, { recursive: true });
+      rmSync(join(repository, path), { recursive: true, force: true });
       cpSync(join(fixture, path), join(repository, path));
     }
     const originals = frozen.filter((path) => path.endsWith('.test.js'));

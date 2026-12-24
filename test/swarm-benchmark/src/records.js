@@ -34,6 +34,7 @@ export const planSchema = z.strictObject({
   gate: z.enum(['G2', 'G3', 'G4']),
   createdAt: time,
   deadlineMinutes: z.int().positive(),
+  /** What a run may cost directly. The runtime enforces it. */
   capMicros: amount,
   configuration,
   maxConcurrent: z.strictObject({ swarm: z.int().min(2), control: z.literal(1) }),
@@ -66,10 +67,12 @@ const attemptSchema = z.strictObject({
 
 const reviewSchema = z.strictObject({
   reviewer: text,
+  /** An agent is weaker evidence than a person, so the report names it. */
+  kind: z.enum(['person', 'agent']),
   /** The reviewer did not know the arm. */
   blinded: z.boolean(),
   verdict: z.enum(['mergeable', 'needs_rework']),
-  minutes: z.number().nonnegative(),
+  minutes: z.number().nonnegative().nullable(),
   answers: z.strictObject({
     criteriaMet: z.boolean(),
     noDisabledChecks: z.boolean(),
@@ -112,7 +115,7 @@ export const runSchema = z.strictObject({
   sha256,
   arm: z.enum(ARMS),
   runId: text,
-  /** When the run was created. Its deadline counts from here. */
+  /** When the run was asked for. Its deadline counts from here. */
   startedAt: time,
   endedAt: time,
   /** As observed during the run, not copied from the plan. */

@@ -2,5 +2,5 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"] },
   "include": ["src", "test"],
-  "exclude": ["test/docker/*.test.ts"]
+  "exclude": ["test/docker/*.test.ts", "test/benchmark/arm.test.ts", "test/benchmark/scripted-model.ts"]
 }
