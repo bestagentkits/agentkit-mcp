@@ -79,6 +79,12 @@ export interface GatewayConfig {
    */
   mcpEventsEnabled: boolean;
   /**
+   * `GATEWAY_BACKGROUND_CALLS_ENABLED` (on unless `false`): tool calls that take long go on after their
+   * request ended, where the runtime has a place for them (ADR 0064). Off, every call ends with its
+   * request, within 30 seconds.
+   */
+  backgroundCallsEnabled: boolean;
+  /**
    * `GATEWAY_WORKFLOWS_ENABLED`: saved gateway workflows (ADR 0030): the `/api/v1/workflows` routes,
    * the `mcp_list_workflows` and `mcp_run_workflow` meta-tools and their run history. Off by default;
    * needs the `gateway` module. Off means no routes (404), no tools and no run writes.
@@ -582,6 +588,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
     mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
     mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
+    backgroundCallsEnabled: parseBoolean(env, 'GATEWAY_BACKGROUND_CALLS_ENABLED', true),
     gatewayWorkflowsEnabled: parseBoolean(env, 'GATEWAY_WORKFLOWS_ENABLED'),
     gatewayFunctionsEnabled: parseBoolean(env, 'GATEWAY_FUNCTIONS_ENABLED'),
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
@@ -1383,9 +1390,10 @@ function parsePermissionPreset(env: Record<string, string | undefined>): Permiss
   return preset;
 }
 
-function parseBoolean(env: Record<string, string | undefined>, key: string): boolean {
+function parseBoolean(env: Record<string, string | undefined>, key: string, fallback = false): boolean {
   const value = env[key]?.trim().toLowerCase();
-  if (value === undefined || value === '' || value === 'false' || value === '0') return false;
+  if (value === undefined || value === '') return fallback;
+  if (value === 'false' || value === '0') return false;
   if (value === 'true' || value === '1') return true;
   throw new Error(`${key} must be true or false`);
 }

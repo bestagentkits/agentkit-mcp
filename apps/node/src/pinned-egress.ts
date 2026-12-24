@@ -69,8 +69,18 @@ export interface PinnedFetch {
  * allowed address, which Workers cannot do. A refused connection surfaces as a
  * `blocked_destination` {@link SafeFetchError}.
  */
-export function createPinnedFetch(policy: EgressPolicy, options: { lookup?: BaseLookup } = {}): PinnedFetch {
-  const agent = new Agent({ connect: { lookup: createGuardedLookup(policy, options.lookup) } });
+export function createPinnedFetch(
+  policy: EgressPolicy,
+  options: {
+    lookup?: BaseLookup;
+    /** Leave the time a server may stay silent (5 minutes by default) to the deadline of each request. */
+    patient?: boolean;
+  } = {},
+): PinnedFetch {
+  const agent = new Agent({
+    connect: { lookup: createGuardedLookup(policy, options.lookup) },
+    ...(options.patient ? { headersTimeout: 0, bodyTimeout: 0 } : {}),
+  });
   const pinned = async (input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> => {
     if (typeof input !== 'string' && !(input instanceof URL)) {
       throw new TypeError('The pinned fetch accepts a URL string or URL, not a Request');

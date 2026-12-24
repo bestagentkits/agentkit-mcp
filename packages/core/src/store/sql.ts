@@ -2638,6 +2638,16 @@ export const MIGRATIONS: readonly Migration[] = [
        WHERE status IN ('pending', 'claimed')`,
     ],
   },
+  {
+    id: '0074_background_calls',
+    // Calls that go on in the background (ADR 0064): when a tool last took so long that its next call runs
+    // there, and which call a key was sent for, so an interrupted one settles no other. Additive.
+    statements: [],
+    columns: [
+      { table: 'catalog_tools', column: 'slow_at', definition: 'INTEGER' },
+      { table: 'call_keys', column: 'invocation_id', definition: 'TEXT' },
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

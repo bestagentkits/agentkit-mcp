@@ -631,6 +631,45 @@ describe('scheduled gateway maintenance', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('settles a call a crash interrupted soon after the start, once its lease ran out', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-calls-'));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, 'gateway.db');
+    const seeded = openNodeSqlite(path);
+    await ensureSchema(seeded);
+    const at = Date.now();
+    await seeded
+      .prepare(
+        `INSERT INTO jobs (id, owner, client_id, required_scope, kind, target, params, request_digest, origin, status,
+           attempts, lease_id, lease_until, poll_interval_ms, created_at, updated_at, expires_at)
+         VALUES ('call', 'user-1', 'agent', 'mcp:invoke', 'tool_call', 'conn', '{"tool":"send","read":false}', 'd', 'mcp',
+           'working', 1, 'crashed', ?, 5000, ?, ?, ?)`,
+      )
+      .bind(at + 400, at, at, at + 60_000)
+      .run();
+    seeded.close();
+    const server = await startNodeServer(
+      { ...BASE_ENV, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, DATABASE_PATH: path },
+      { warn: () => undefined, recoveryDelayMs: 600 },
+    );
+    const check = openNodeSqlite(path);
+    try {
+      await vi.waitFor(
+        async () =>
+          expect(await check.prepare("SELECT status FROM jobs WHERE id = 'call'").first()).toEqual({
+            status: 'failed',
+          }),
+        { timeout: 4_000, interval: 50 },
+      );
+      expect(
+        await check.prepare("SELECT outcome FROM audit_events WHERE action = 'gateway.tool.invoke'").first(),
+      ).toEqual({ outcome: 'error' });
+    } finally {
+      check.close();
+      await server.close();
+    }
+  });
+
   it('runs the maintenance on a timer without warnings and stops it on close', async () => {
     const warnings: string[] = [];
     const server = await startNodeServer(

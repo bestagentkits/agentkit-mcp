@@ -7,6 +7,7 @@ import { canonicalJson } from '../../policy/canonical-json.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import type { GatewayContext } from './context.js';
+import { REQUEST_CALL_TIMEOUT_MS } from './limits.js';
 import type { ExposureProfile } from './profile-store.js';
 import {
   ALL_CONNECTIONS,
@@ -373,8 +374,15 @@ export async function purgeCache(
  * {@link CACHE_WRITE_WINDOW_MS}, so reads planned until the write ends never store. Throws on
  * failure, and the caller then refuses the call before anything is used up or sent.
  */
-export async function startCacheWrite(ctx: GatewayContext, owner: string, connectionId: string): Promise<void> {
-  await purgeCache(ctx, owner, connectionId, { kind: 'write_start', writesUntil: ctx.now() + CACHE_WRITE_WINDOW_MS });
+export async function startCacheWrite(
+  ctx: GatewayContext,
+  owner: string,
+  connectionId: string,
+  /** Longest the write may take; the window outlasts it. */
+  timeoutMs = REQUEST_CALL_TIMEOUT_MS,
+): Promise<void> {
+  const writesUntil = ctx.now() + CACHE_WRITE_WINDOW_MS + timeoutMs - REQUEST_CALL_TIMEOUT_MS;
+  await purgeCache(ctx, owner, connectionId, { kind: 'write_start', writesUntil });
 }
 
 /**

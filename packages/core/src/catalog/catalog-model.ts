@@ -130,6 +130,8 @@ export interface CatalogTool {
   useCount: number;
   /** When the last such call started (Unix ms), or null. */
   lastUsedAt: number | null;
+  /** When a call last took long enough to belong in the background (Unix ms), or null. */
+  slowAt: number | null;
 }
 
 export interface CatalogRow {
@@ -152,6 +154,8 @@ export interface CatalogRow {
   /** Absent only on a row read before the usage columns were migrated. */
   use_count?: number | null;
   last_used_at?: number | null;
+  /** Absent only on a row read before the column was migrated. */
+  slow_at?: number | null;
   /** Absent only on a row read before the view column was migrated. */
   ui_view?: string | null;
   /** The fingerprint without the view link, set only with `ui_view`; absent before the migration. */
@@ -240,6 +244,7 @@ export function toCatalogTool(row: CatalogRow): CatalogTool {
     discoveredAt: row.discovered_at,
     useCount: row.use_count ?? 0,
     lastUsedAt: row.last_used_at ?? null,
+    slowAt: row.slow_at ?? null,
   };
 }
 

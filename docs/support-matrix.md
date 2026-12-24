@@ -303,9 +303,15 @@ capabilities the MCP server advertises.
   (scopes, money gating, idempotency and confirmation per grant and operation; no business logic)
   ([`account-contributor.test.ts`](../packages/core/test/first-party-api/account-contributor.test.ts)).
   No deployment enables the modules yet, and no host has called them against the real APIs.
+- **Background calls are verified in-process only.** A call held for ten minutes, collected by another
+  connection after the first one closed, its progress, cancellation, interruption and deadline are covered
+  by UNIT ([`gateway-background-calls.test.ts`](../packages/core/test/gateway/gateway-background-calls.test.ts)),
+  and the Durable Object by UNIT with a fake object state
+  ([`durable-calls.test.ts`](../apps/worker/test/durable-calls.test.ts)). No deployed object has run a long
+  call yet.
 - **MCP Tasks are verified in-process only.** Off by default and on in staging: with
   `MCP_TASKS_ENABLED=true` the gateway advertises `io.modelcontextprotocol/tasks` (2026-07-28) and serves
-  `mcp_refresh_catalog` as a task with `tasks/get`, `tasks/update` and `tasks/cancel`. Task
+  `mcp_refresh_catalog`, and a tool call that takes long, as a task with `tasks/get`, `tasks/update` and `tasks/cancel`. Task
   creation, polling, cancellation, the `-32021` refusal of undeclaring clients, handle binding,
   expiry and restart recovery are covered by UNIT with raw 2026-era requests
   ([`mcp-tasks-gateway.test.ts`](../packages/core/test/tasks/mcp-tasks-gateway.test.ts)), since the
