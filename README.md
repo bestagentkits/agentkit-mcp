@@ -26,8 +26,8 @@ OAuth sign-in. Apache-2.0.
   for the account, one connection or one tool; an operator can set `PERMISSION_PRESET=review`.
 - **Safe by default.** Upstream credentials are sealed with AES-256-GCM and never shown again.
   Upstream traffic goes through an SSRF-safe fetch. Caller tokens are never forwarded upstream.
-- **Long work goes on.** A tool call that takes minutes continues in the background when the agent
-  disconnects, and its result waits 24 hours.
+- **Long work goes on.** A tool call or a workflow run that takes minutes continues in the background when
+  the agent disconnects, and its result waits 24 hours.
 - **Discovery and routing.** One search ranks the tools, skills, resources and prompts a caller may
   use, and a deterministic Decision Layer recommends the best few for a task. It needs no model key.
 - **AgentKit OAuth.** RFC 9728 metadata, local JWT verification, scope challenges hosts understand,

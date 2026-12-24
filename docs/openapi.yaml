@@ -50760,7 +50760,7 @@ components:
                         timeoutMs:
                           type: integer
                           minimum: 100
-                          maximum: 120000
+                          maximum: 600000
                         retries:
                           description: "Automatic retries of a retryable failure; applied only to tools whose risk is read"
                           type: integer
@@ -50814,7 +50814,7 @@ components:
                   timeoutMs:
                     type: integer
                     minimum: 100
-                    maximum: 120000
+                    maximum: 600000
                   retries:
                     description: "Automatic retries of a retryable failure; applied only to tools whose risk is read"
                     type: integer
@@ -50831,7 +50831,7 @@ components:
           description: "Whole-run deadline"
           type: integer
           minimum: 1000
-          maximum: 300000
+          maximum: 3600000
       required:
         - name
         - steps
@@ -50906,7 +50906,7 @@ components:
                         timeoutMs:
                           type: integer
                           minimum: 100
-                          maximum: 120000
+                          maximum: 600000
                         retries:
                           description: "Automatic retries of a retryable failure; applied only to tools whose risk is read"
                           type: integer
@@ -50960,7 +50960,7 @@ components:
                   timeoutMs:
                     type: integer
                     minimum: 100
-                    maximum: 120000
+                    maximum: 600000
                   retries:
                     description: "Automatic retries of a retryable failure; applied only to tools whose risk is read"
                     type: integer
@@ -50977,7 +50977,7 @@ components:
           description: "Whole-run deadline"
           type: integer
           minimum: 1000
-          maximum: 300000
+          maximum: 3600000
         revision:
           description: "The revision last read"
           type: integer

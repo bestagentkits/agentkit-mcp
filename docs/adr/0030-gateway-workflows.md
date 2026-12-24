@@ -2,7 +2,9 @@
 
 Status: accepted for #155 on 2026-12-17 by the owner-directed run that implemented it. The feature
 ships **disabled** behind its own flag, `GATEWAY_WORKFLOWS_ENABLED`, which needs the `gateway`
-module. The owner may revise any decision below before an operator turns it on.
+module. The owner may revise any decision below before an operator turns it on. Since
+[ADR 0065](0065-workflow-runs-go-on-in-the-background.md) (2026-12-24) a run goes on in the background and
+the limits in 9 and 10 apply only to a run that stays in its request; the stored state holds up to 512 KiB.
 
 ## Context
 
@@ -94,7 +96,7 @@ operation** is a catalogued upstream tool: one of the owner's connections plus a
    when the window ended (`resume_expired`, 24 hours) or the workflow changed or was deleted
    (`workflow_changed`); either ends the run.
 9. **Sealed, bounded resume state.** A blocked run keeps its inputs and only the outputs some step
-   references, at most 64 KiB, sealed with the data keyring (`sealData`, purpose
+   references, at most 64 KiB (now 512), sealed with the data keyring (`sealData`, purpose
    `gateway.workflow_resume`, bound to the owner and the run id) as approvals seal arguments. The
    state is cleared when the run leaves `blocked`; a state over the cap fails the run
    (`resume_state_too_large`) instead of storing it.
