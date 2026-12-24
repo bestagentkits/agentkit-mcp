@@ -109,6 +109,12 @@ export const SWARM_MODEL_PRESET: ModelPreset = {
   priceVersion: WORKSPACE_PRICE_VERSION,
   approvedForPrivate: false,
 };
+/** For the one person named in `SWARM_OPENCODE_OWNER`, through their own OpenCode Go subscription. */
+export const SWARM_OPENCODE_PRESET: ModelPreset = {
+  model: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+  priceVersion: WORKSPACE_PRICE_VERSION,
+  approvedForPrivate: false,
+};
 
 /** What each profile may use. With a connected GitHub account, coding may also open a draft pull request. */
 export const SWARM_CAPABILITIES: Readonly<Record<RunRequest['profile'], readonly Capability[]>> = {

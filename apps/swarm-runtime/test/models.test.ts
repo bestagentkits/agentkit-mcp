@@ -1,6 +1,7 @@
+import { exampleAssignment } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
 import type { Env } from '../src/env.js';
-import { isPeak, resolveModel, settledCost, worstCase } from '../src/models.js';
+import { isPeak, resolveModel, sessionHeaders, settledCost, worstCase } from '../src/models.js';
 
 const go = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' };
 const flash = { provider: 'deepseek', model: 'deepseek-flash' };
@@ -9,22 +10,56 @@ const MONDAY = Date.UTC(2026, 11, 21);
 const at = (hour: number, day = 0) => MONDAY + (day * 24 + hour) * 3_600_000;
 
 describe('the model catalog', () => {
-  it('allows OpenCode Go only when its subscriber runs the runtime', () => {
-    const key = { OPENCODE_GO_API_KEY: 'x', DEEPSEEK_API_KEY: 'y' };
-    for (const flag of [undefined, '', 'false', '1']) {
-      const values = flag === undefined ? key : { ...key, SELF_HOST_OPENCODE_GO: flag };
-      expect(resolveModel(go, withEnv(values))).toMatchObject({ ok: false, error: { code: 'provider_denied' } });
-    }
-    const allowed = resolveModel(go, withEnv({ ...key, SELF_HOST_OPENCODE_GO: 'true' }));
+  const keys = { OPENCODE_API_KEY: 'x', DEEPSEEK_API_KEY: 'y' };
+
+  it.each([
+    ['nobody is named', undefined, 'owner-1'],
+    ['the name is empty', '', ''],
+    ['the name is blank', ' ', ' '],
+    ['another person is named', 'owner-1', 'owner-2'],
+    ['the name only starts the same', 'owner-1', 'owner-10'],
+    ['the case differs', 'owner-1', 'Owner-1'],
+    ['an earlier release stored no owner', 'owner-1', undefined],
+  ])('refuses OpenCode Go when %s, although there is a key', (_name, named, owner) => {
+    const env = withEnv(named === undefined ? keys : { ...keys, SWARM_OPENCODE_OWNER: named });
+    const refused = resolveModel(go, owner, env);
+    expect(refused).toMatchObject({ ok: false, error: { code: 'provider_denied' } });
+    expect(JSON.stringify(refused)).not.toContain('owner-1');
+  });
+
+  it('allows OpenCode Go to the person it is set up for, with its own key only', () => {
+    // A secret typed into a terminal may end with a line break.
+    const env = withEnv({ ...keys, SWARM_OPENCODE_OWNER: 'owner-1\n' });
+    const allowed = resolveModel(go, 'owner-1', env);
     expect(allowed).toMatchObject({ ok: true, apiKey: 'x', entry: { model: { id: 'deepseek-v4.1-flash' } } });
-    expect(resolveModel(go, withEnv({ SELF_HOST_OPENCODE_GO: 'true', DEEPSEEK_API_KEY: 'y' }))).toMatchObject({
-      ok: false,
-      error: { code: 'credential_missing' },
-    });
+    expect(resolveModel(flash, 'owner-1', env)).toMatchObject({ ok: true, apiKey: 'y' });
+    expect(resolveModel(flash, 'owner-2', env)).toMatchObject({ ok: true, apiKey: 'y' });
+    const noKey = withEnv({ SWARM_OPENCODE_OWNER: 'owner-1', DEEPSEEK_API_KEY: 'y' });
+    expect(resolveModel(go, 'owner-1', noKey)).toMatchObject({ ok: false, error: { code: 'credential_missing' } });
+  });
+
+  it('counts OpenCode Go at the peak price at every hour', () => {
+    const found = resolveModel(go, 'owner-1', withEnv({ ...keys, SWARM_OPENCODE_OWNER: 'owner-1' }));
+    if (!found.ok) throw new Error('unreachable');
+    expect(found.entry.offPeak).toEqual(found.entry.peak);
+    expect(found.entry.peak).toEqual({ cachedInput: 6_000, input: 300_000, output: 1_200_000 });
+  });
+
+  it('gives one conversation one opaque id, for OpenCode Go only', async () => {
+    const env = withEnv({ ...keys, SWARM_OPENCODE_OWNER: 'owner-1' });
+    const [subscribed, usual] = [resolveModel(go, 'owner-1', env), resolveModel(flash, 'owner-1', env)];
+    if (!subscribed.ok || !usual.ok) throw new Error('unreachable');
+    const work = (runId: string, id: string) => ({ runId, assignment: exampleAssignment(id) });
+    const first = await sessionHeaders(subscribed.entry, work('swr_one', 'issue-1'));
+    expect(first).toEqual({ 'x-opencode-session': expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(await sessionHeaders(subscribed.entry, work('swr_one', 'issue-1'))).toEqual(first);
+    expect(await sessionHeaders(subscribed.entry, work('swr_one', 'issue-2'))).not.toEqual(first);
+    expect(await sessionHeaders(subscribed.entry, work('swr_two', 'issue-1'))).not.toEqual(first);
+    expect(await sessionHeaders(usual.entry, work('swr_one', 'issue-1'))).toEqual({});
   });
 
   it('reserves at the peak price and never below what the call can cost', () => {
-    const found = resolveModel(flash, withEnv({ DEEPSEEK_API_KEY: 'x' }));
+    const found = resolveModel(flash, 'owner-1', withEnv({ DEEPSEEK_API_KEY: 'x' }));
     if (!found.ok) throw new Error('unreachable');
     const { entry } = found;
     const usage = {

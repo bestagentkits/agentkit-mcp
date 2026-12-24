@@ -169,7 +169,7 @@ function RunItem({ run, now }: { run: Run; now: number }) {
       {run.kind === 'swarm' ? (
         <>
           {run.spentMicros === null ? null : (
-            <p>Spent {formatMoney(run.spentMicros)} (simulated, nobody is charged).</p>
+            <p>Spent {formatMoney(run.spentMicros)} (simulated, AgentKit charges nothing).</p>
           )}
           {run.url === null ? null : <a href={new URL(run.url).pathname}>Open this run</a>}
         </>

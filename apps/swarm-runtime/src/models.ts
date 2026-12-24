@@ -1,9 +1,18 @@
-import { costMicros, type Micros, type Result, type RunRequest, refuse, type Usage } from '@agentkit-mcp/swarm';
+import {
+  type AttemptDispatch,
+  costMicros,
+  type Micros,
+  type Result,
+  type RunRequest,
+  refuse,
+  type Usage,
+} from '@agentkit-mcp/swarm';
 import type { Model, Usage as PiUsage } from '@earendil-works/pi-ai';
 import { DEEPSEEK_MODELS } from '@earendil-works/pi-ai/providers/deepseek.models';
+import { sha256 } from './artifacts.js';
 import type { Env } from './env.js';
 
-/** Micro-USD per million tokens. Every change needs a new `DEEPSEEK_PRICE_VERSION`. */
+/** Micro-USD per million tokens. Every change needs a new `WORKSPACE_PRICE_VERSION`, the one new runs name. */
 interface Prices {
   cachedInput: Micros;
   input: Micros;
@@ -32,30 +41,53 @@ const GO_FLASH: CatalogModel = {
     name: 'DeepSeek V4.1 Flash (OpenCode Go)',
     provider: 'opencode-go',
     baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+    // OpenCode asks clients to name themselves instead of the SDK they use.
+    headers: { 'User-Agent': 'agentkit-swarm/1' },
   },
   peak: PEAK,
   offPeak: PEAK,
 };
 
-/** The one model the run was authorized for. There is no substitute when it cannot be used. */
-export function resolveModel(ref: RunRequest['model'], env: Env): Result<{ entry: CatalogModel; apiKey: string }> {
+/**
+ * The one model the run was authorized for. There is no substitute when it cannot be used. `owner` is
+ * the one of the stored run, which came with a request the gateway signed.
+ */
+export function resolveModel(
+  ref: RunRequest['model'],
+  owner: string | undefined,
+  env: Env,
+): Result<{ entry: CatalogModel; apiKey: string }> {
   let entry: CatalogModel;
   let apiKey: string | undefined;
   if (ref.provider === 'deepseek' && ref.model === DEEPSEEK_FLASH.model.id) {
     entry = DEEPSEEK_FLASH;
     apiKey = env.DEEPSEEK_API_KEY;
   } else if (ref.provider === 'opencode-go' && ref.model === GO_FLASH.model.id) {
-    if (env.SELF_HOST_OPENCODE_GO !== 'true') {
-      return refuse('provider_denied', 'OpenCode Go is only available on a runtime run by its own subscriber');
+    const subscriber = env.SWARM_OPENCODE_OWNER?.trim();
+    if (!subscriber || owner !== subscriber) {
+      return refuse('provider_denied', 'OpenCode Go is only available to the subscriber this runtime is set up for');
     }
     entry = GO_FLASH;
-    apiKey = env.OPENCODE_GO_API_KEY;
+    apiKey = env.OPENCODE_API_KEY;
   } else {
     return refuse('invalid_request', 'model: not in the catalog of this runtime');
   }
   return apiKey
     ? { ok: true, entry, apiKey }
     : refuse('credential_missing', 'The runtime has no key for this model provider');
+}
+
+/**
+ * What OpenCode Go asks for with each request: the same id for all requests of one conversation, here
+ * one assignment with all its attempts. The hash tells nothing about the owner, the run or the work.
+ */
+export async function sessionHeaders(
+  { model }: CatalogModel,
+  { runId, assignment }: Pick<AttemptDispatch, 'runId' | 'assignment'>,
+): Promise<Record<string, string>> {
+  if (model.provider !== GO_FLASH.model.provider) return {};
+  const conversation = JSON.stringify(['agentkit-swarm', runId, assignment.id]);
+  return { 'x-opencode-session': await sha256(new TextEncoder().encode(conversation)) };
 }
 
 /** DeepSeek's weekday peak hours. Chinese public holidays are off-peak but count as peak here. */

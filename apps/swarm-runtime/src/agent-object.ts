@@ -28,7 +28,7 @@ import { MAX_ARTIFACT_BYTES, sha256 } from './artifacts.js';
 import { destroyWorkspace, type Env, fundWorkspace } from './env.js';
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
-import { type CatalogModel, resolveModel } from './models.js';
+import { type CatalogModel, resolveModel, sessionHeaders } from './models.js';
 import { type RunPort, runPort } from './run-port.js';
 import { installTools, messagesText, type ToolHost, type WebProvider } from './tools.js';
 import { type Bought, buyTime, meterOf, START_AHEAD_MS, settleTime } from './workspace-time.js';
@@ -210,7 +210,7 @@ export class SwarmAgent extends DurableObject<Env> {
       const registry = createRegistry();
       const attempt = this.attempt();
       if (attempt) {
-        const model = resolveModel(attempt.model, this.env);
+        const model = resolveModel(attempt.model, attempt.owner, this.env);
         if (model.ok) models.setProvider(this.metered(model.entry, model.apiKey));
         installTools(registry, this.toolHost(), attempt);
       }
@@ -404,7 +404,7 @@ export class SwarmAgent extends DurableObject<Env> {
       // Work the agent has ended needs no paid turn, unless there is something it has not read.
       const isDone = this.ownEnd() !== undefined && (this.isDelivering() || !this.hasUntold());
       if (this.outcome(attempt) || this.stopping(attempt) || isDone) return this.report(attempt, null);
-      const model = resolveModel(attempt.model, this.env);
+      const model = resolveModel(attempt.model, attempt.owner, this.env);
       if (!model.ok) {
         this.end(failed(model.error));
         return this.report(attempt, null);
@@ -769,7 +769,7 @@ export class SwarmAgent extends DurableObject<Env> {
             result: { status: 'failed', error: swarmError('no_progress', 'The agent ended without an answer') },
           };
     }
-    const model = resolveModel(attempt.model, this.env);
+    const model = resolveModel(attempt.model, attempt.owner, this.env);
     if (!model.ok) return failed(model.error);
     if (result.reason === 'interrupted' || result.reason === 'restart_limit') {
       return failed(swarmError('outcome_unknown', 'The agent was interrupted too often to go on'));
@@ -789,6 +789,11 @@ export class SwarmAgent extends DurableObject<Env> {
       begin: async (worstMicros) => {
         const attempt = this.attempt();
         if (!attempt || this.outcome(attempt) || this.stopping(attempt)) return null;
+        const allowed = resolveModel(attempt.model, attempt.owner, this.env);
+        if (!allowed.ok) {
+          this.end(failed(allowed.error));
+          return null;
+        }
         // Pi may repeat an interrupted request before the timer runs, so close the first one here.
         // The run limits the repeats, so it has to know of that one before it grants another.
         if (!(await this.reconcile(attempt))) {
@@ -827,7 +832,16 @@ export class SwarmAgent extends DurableObject<Env> {
       fail: (error) => this.end(failed(error)),
     };
     const fetch = this.modelFetch();
-    return meteredProvider(this.provider(entry, apiKey), { entry, meter, timeoutMs: this.modelTimeoutMs(), fetch });
+    return meteredProvider(this.provider(entry, apiKey), {
+      entry,
+      meter,
+      timeoutMs: this.modelTimeoutMs(),
+      fetch,
+      headers: async () => {
+        const attempt = this.attempt();
+        return attempt ? sessionHeaders(entry, attempt) : {};
+      },
+    });
   }
 
   private toolHost(): ToolHost {

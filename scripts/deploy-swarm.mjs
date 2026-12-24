@@ -79,6 +79,12 @@ export const WORKERS = [
   },
 ];
 const GATEWAY = WORKERS[3];
+// One person's runs on their own OpenCode Go subscription: either none of these secrets exists or all do.
+const SUBSCRIPTION = [
+  [WORKERS[2], 'OPENCODE_API_KEY', "the subscriber's OpenCode Go key"],
+  [WORKERS[2], 'SWARM_OPENCODE_OWNER', "the subscriber's owner id"],
+  [GATEWAY, 'SWARM_OPENCODE_OWNER', 'the same owner id as in the runtime'],
+];
 const DEPLOYED = WORKERS.slice(0, 3);
 
 export function parseArgs(argv) {
@@ -160,6 +166,11 @@ export function readiness(states) {
     lines.push(`  ${ok ? 'ok     ' : 'MISSING'} ${text}`);
     if (!ok) missing.push(todo);
   };
+  const has = (worker, name) => Boolean(states[worker.name]?.secrets.includes(name));
+  const secret = (worker, name, what) => {
+    const todo = `Store the secret ${name} (${what}): in ${worker.dir} run npx wrangler secret put ${name} --env staging`;
+    report(has(worker, name), `secret ${name}`, todo);
+  };
   for (const worker of WORKERS) {
     const state = states[worker.name];
     const deploy = worker === GATEWAY ? 'pnpm deploy:staging' : 'pnpm deploy:swarm:staging';
@@ -179,10 +190,11 @@ export function readiness(states) {
       const todo = `Set the variable ${name} (${what}) in the Cloudflare dashboard of ${worker.name}`;
       report(state?.variables.includes(name), `variable ${name}`, todo);
     }
-    for (const [name, what] of Object.entries(worker.secrets)) {
-      const todo = `Store the secret ${name} (${what}): in ${worker.dir} run npx wrangler secret put ${name} --env staging`;
-      report(state?.secrets.includes(name), `secret ${name}`, todo);
-    }
+    for (const [name, what] of Object.entries(worker.secrets)) secret(worker, name, what);
+  }
+  if (SUBSCRIPTION.some(([worker, name]) => has(worker, name))) {
+    lines.push('OpenCode Go for one person');
+    for (const [worker, name, what] of SUBSCRIPTION) secret(worker, name, what);
   }
   const on = states[GATEWAY.name]?.on ?? [];
   const flag = (name) => `${name} is ${on.includes(name) ? 'on' : 'off'}`;
@@ -235,6 +247,7 @@ function check(env) {
     [
       '\nNot visible from here, so check by hand:',
       '- SWARM_RUNTIME_KEY has the same value in the gateway and the runtime.',
+      '- SWARM_OPENCODE_OWNER, if used, has the same value in the gateway and the runtime.',
       '- The GitHub App is installed on the test repository.',
       '- AGENTKIT_MCP_CONSOLE_CLIENT_ID on the staging sign-in server equals CONSOLE_OAUTH_CLIENT_ID of the gateway.',
       `See ${DOCS}.`,

@@ -203,7 +203,8 @@ needs its own `skills:read` grant to read skills.
 ## Follow Swarm runs
 
 **Swarm** is in the menu only while the operator runs AgentKit Swarm. Costs are simulated for now:
-nothing is charged.
+AgentKit charges nothing. A run on your own OpenCode Go subscription still uses its allowance or
+balance there.
 
 1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The run
    starts and appears here, and your agent tells you its limit and how to end it.

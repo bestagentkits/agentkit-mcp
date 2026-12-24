@@ -48,6 +48,83 @@ async function asEarlierRelease(h: Pick<Harness, 'rows'>): Promise<void> {
   );
 }
 
+describe('the OpenCode Go subscription of one person', () => {
+  const DEEPSEEK = SWARM_MODEL_PRESET.model;
+  const GO = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' };
+  const setup = async () => {
+    const h = await createSwarmHarness();
+    const naming = (owner?: string) => h.serviceOver(h.db, SWARM_MODEL_PRESET, undefined, undefined, undefined, owner);
+    return { h, naming, sent: () => h.link.state.submitted.map(({ model }) => model) };
+  };
+
+  it('is used for that person only and named before anything starts', async () => {
+    const { naming, sent } = await setup();
+    const service = naming('user-1');
+    const { terms, dataHandling } = value(await service.preview(agent(), task()));
+    expect(terms).toMatchObject({ model: GO, priceVersion: WORKSPACE_PRICE_VERSION });
+    expect(dataHandling.sharedWith[0]?.name).toBe('OpenCode Go');
+    expect(dataHandling.notes.join(' ')).toMatch(/DeepSeek V4\.1 Flash through your own OpenCode Go subscription/);
+    expect(dataHandling.notes.join(' ')).toMatch(/counted at DeepSeek's peak price/);
+    const mine = value(await service.start(agent(), task(), 'mcp'));
+    expect(mine).toMatchObject({
+      status: 'started',
+      message: expect.stringContaining('DeepSeek V4.1 Flash through your own OpenCode Go subscription'),
+    });
+    const other = value(await service.start(agent({ subject: 'user-2' }), task(), 'mcp'));
+    expect(other).toMatchObject({
+      status: 'started',
+      message: expect.stringContaining('DeepSeek Flash from DeepSeek'),
+    });
+    expect(sent()).toEqual([GO, DEEPSEEK]);
+    // Whose subscription it is stays with the gateway.
+    expect(JSON.stringify([terms, dataHandling, other])).not.toContain('user-1');
+  });
+
+  it.each([undefined, '', 'user-10', 'User-1'])('is not used when the setting is %j', async (named) => {
+    const { naming, sent } = await setup();
+    value(await naming(named).start(agent(), task(), 'mcp'));
+    expect(sent()).toEqual([DEEPSEEK]);
+  });
+
+  it('says in the request for approval which model it is about', async () => {
+    const { naming } = await setup();
+    const service = naming('user-1');
+    await leaveLittle(service, agent());
+    expect(value(await service.start(agent(), task(), 'mcp'))).toMatchObject({
+      status: 'approval_required',
+      message: expect.stringContaining('It uses DeepSeek V4.1 Flash through your own OpenCode Go subscription.'),
+    });
+  });
+
+  it('starts with the model that was approved, also after the person is named', async () => {
+    const { naming, sent } = await setup();
+    const { approvalId } = await ask(naming());
+    value(await naming().decideApproval(owner(), approvalId, 'approved'));
+    expect(value(await naming('user-1').start(agent(), task(), 'mcp')).status).toBe('started');
+    expect(sent()).toEqual([DEEPSEEK]);
+  });
+
+  it('never moves an approved request to DeepSeek once the person is no longer named', async () => {
+    const { naming, sent } = await setup();
+    const { approvalId } = await ask(naming('user-1'));
+    value(await naming('user-1').decideApproval(owner(), approvalId, 'approved'));
+    for (const service of [naming(), naming('user-2')]) {
+      expect(code(await service.start(agent(), task(), 'mcp'))).toBe('approval_expired');
+    }
+    expect(sent()).toEqual([]);
+    expect(value(await naming('user-1').start(agent(), task(), 'mcp')).status).toBe('started');
+    expect(sent()).toEqual([GO]);
+  });
+
+  it('is not used for private work', async () => {
+    const h = await createSwarmHarness();
+    const service = h.serviceOver(h.db, undefined, undefined, undefined, undefined, 'user-1');
+    const refused = await service.start(agent(), task('key-1', { privacy: 'private' }), 'mcp');
+    expect(refused.ok).toBe(false);
+    expect(h.link.state.submitted).toEqual([]);
+  });
+});
+
 describe('repeated requests and changed presets', () => {
   it('offers the model and prices of the preset, with one owner of the price version', async () => {
     const h = await createSwarmHarness();

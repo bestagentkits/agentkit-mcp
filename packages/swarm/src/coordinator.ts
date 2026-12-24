@@ -2354,6 +2354,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       maxTurns: request.limits.maxTurns,
       deadlineAt: this.workEndsAt(run, attempt.assignment_id),
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
+      owner: request.principal.owner,
       installationId: request.github?.installationId ?? null,
       inputs: request.inputs ?? [],
       ...(sources.length > 0 && { results: this.results(run, sources) }),

@@ -161,6 +161,16 @@ describe('the readiness check', () => {
     expect(lines.at(-1)).toContain('SWARM_ENABLED is on, SWARM_GITHUB_ENABLED is off');
   });
 
+  it('asks for every part of the OpenCode Go setup once one of them exists', () => {
+    const states = complete();
+    const runtime = 'agentkit-swarm-runtime-staging';
+    change(states, runtime, { secrets: [...(states[runtime] as State).secrets, 'OPENCODE_API_KEY'] });
+    const { missing } = readiness(states);
+    expect(missing).toHaveLength(2);
+    expect(missing[0]).toContain('in apps/swarm-runtime run npx wrangler secret put SWARM_OPENCODE_OWNER');
+    expect(missing[1]).toContain('in apps/worker run npx wrangler secret put SWARM_OPENCODE_OWNER');
+  });
+
   it('keeps the names of a version and leaves the values behind', () => {
     const state = readVersion({
       resources: {

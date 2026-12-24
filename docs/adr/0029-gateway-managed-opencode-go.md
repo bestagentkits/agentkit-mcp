@@ -167,6 +167,23 @@ used instead. Revisit if AK Vault gains a recurring, scoped grant for a named se
 - **Deleting in one batch without a `deleting` state.** A failed batch would leave the key stored;
   wiping it first and retrying only the cleanup removes the secret even when the rest fails.
 
+## Swarm runs of the operator (2026-12-24)
+
+The owner of a gateway may let their own Swarm runs use their own OpenCode Go subscription, also when
+other people use that gateway. OpenCode's terms (effective 2026-11-25) allow a subscriber's own internal
+use and forbid making the key or the service available to a third party without written approval. So
+`SWARM_OPENCODE_OWNER` names exactly one person, the subscriber:
+
+- The gateway chooses the model on OpenCode Go only for runs of that person. The runtime holds the key and
+  checks the owner of the signed request again, up to each model request.
+- Anyone else is refused with `provider_denied`, and everybody is while the setting is missing. Their runs
+  use DeepSeek with the runtime's DeepSeek key. No run ever moves from one provider to the other.
+- The setting names a person, so it is a secret: never logged, never answered, never committed.
+
+This does not change the decision above: other people's use of a hosted key stays blocked until OpenCode
+approves it in writing. How to set it up is in the
+[runtime's README](../../apps/swarm-runtime/README.md#opencode-go).
+
 ## Rollback
 
 Migration `0035_subscription_gateway_credentials` creates one table and two indexes and changes no

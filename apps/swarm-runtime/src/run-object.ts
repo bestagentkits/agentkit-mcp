@@ -33,7 +33,7 @@ const EXPIRES_KEY = 'expiresAt';
 const RUN_KEY = 'run';
 /** With the attempt id: an attempt that bought workspace time which is not settled for good. */
 const TIME_KEY = 'workspaceTime:';
-/** Both charge the same for models. Only the newer one counts the time of the workspaces. */
+/** Both charge the same for models. Only the newer one counts the time of the workspaces. A new version is added. */
 const PRICE_VERSIONS = [DEEPSEEK_PRICE_VERSION, WORKSPACE_PRICE_VERSION];
 const DELIVERY_TIMEOUT_MS = 60_000;
 /** Well below the time that the gateway waits for its answer. */
@@ -281,7 +281,7 @@ export class SwarmRun extends DurableObject<Env> {
 
   /** What this deployment cannot honour, said before anything starts. */
   private refusal(request: RunRequest): SwarmError | null {
-    const model = resolveModel(request.model, this.env);
+    const model = resolveModel(request.model, request.principal.owner, this.env);
     if (!model.ok) return model.error;
     if (!PRICE_VERSIONS.includes(request.budget.priceVersion)) {
       const message = `budget.priceVersion: this runtime charges by ${PRICE_VERSIONS.join(' or ')}`;

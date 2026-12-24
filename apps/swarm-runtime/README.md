@@ -60,11 +60,36 @@ AgentKit's own staging is already bound to the other Workers and is deployed wit
 
 ### OpenCode Go
 
-`opencode-go/deepseek-v4.1-flash` is for a person who runs this Worker with their own subscription. Set
-the variable `SELF_HOST_OPENCODE_GO` to `true` and the secret `OPENCODE_GO_API_KEY`. Without the
-variable the model is refused, even when a key exists. A hosted service must leave it unset, because
-the subscription does not cover serving other people
-([ADR 0029](../../docs/adr/0029-gateway-managed-opencode-go.md)).
+`opencode-go/deepseek-v4.1-flash` is for one person: the subscriber who operates this Worker. DeepSeek
+stays the provider of everyone else. Set two secrets here, and the second one on the gateway too:
+
+| Name                   | Value                                                       |
+| ---------------------- | ----------------------------------------------------------- |
+| `OPENCODE_API_KEY`     | The subscriber's own OpenCode Go key                        |
+| `SWARM_OPENCODE_OWNER` | The subscriber's owner id, the same value as on the gateway |
+
+- **Find the owner id:** sign in to the gateway's web console as the subscriber, in a wide
+  window (narrow ones hide the id). It is at the right end of the top bar, next to **Sign out**. A long id is
+  cut off on screen: hover over it to see it in full, above the scopes, and check that you copied all of it.
+  It names a person, so it is a secret and not a variable.
+- **Set the secrets:** each command asks for the value; do not put it onto a command line or into a file.
+  Without `--env` the secret goes to a separate development Worker.
+  - From `apps/swarm-runtime`: `npx wrangler secret put OPENCODE_API_KEY --env <staging|production>`, then
+    `npx wrangler secret put SWARM_OPENCODE_OWNER --env <staging|production>`.
+  - From `apps/worker`, the owner id only: `npx wrangler secret put SWARM_OPENCODE_OWNER --env <staging|production>`.
+    The gateway never gets the key.
+- **Everyone else is refused** with `provider_denied`, even when a key exists, and so is everybody while the
+  setting is missing. The runtime compares it with the owner in the request the gateway signed, when a
+  run is submitted, before each step and before each model request. The subscription does not cover
+  serving other people ([ADR 0029](../../docs/adr/0029-gateway-managed-opencode-go.md)).
+- **In the OpenCode settings:** the model needs the "Global" region under Privacy. "Use balance" is
+  the subscriber's choice. Off, a used-up allowance stops the work. On, further requests spend the paid
+  balance: real money, which the run's limit also covers, because it counts every request at the peak price.
+- **Cost:** the subscription has no price per token. Each request is still counted at DeepSeek's peak price,
+  so that every limit holds. That amount is not a bill: OpenCode's usage page shows what it charged.
+- **A used-up allowance** pauses the work and says why, as with any provider that refuses for now.
+- Requests carry the user agent `agentkit-swarm/1` and an `x-opencode-session` header: a hash that stays the
+  same for one assignment and tells nothing about the owner, the run or the repository.
 
 No model ever falls back to another one.
 
@@ -76,9 +101,10 @@ stays held as unknown, and a repeated request reserves again. After a restart or
 a request is repeated at most three times per assignment; then the assignment ends with its saved work.
 A pause also stops an open request, which is sent again after the resume. That does not count towards
 the three. The progress names each possible double cost, and the final cost includes them as unknown. Prices are in
-[`src/models.ts`](src/models.ts). A price change needs a new `DEEPSEEK_PRICE_VERSION` in
-[`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Deploy
-the runtime first: it refuses a run with a version it does not know.
+[`src/models.ts`](src/models.ts). A price change needs a new `WORKSPACE_PRICE_VERSION` in
+[`packages/swarm`](../../packages/swarm/src/prices.ts), which the gateway submits runs with. Keep
+accepting the versions that runs still name, and deploy the runtime first: it refuses a run with a
+version it does not know.
 
 A provider that refuses with 429 or 402 is taken to charge nothing, so the amount and the turn return.
 DeepSeek's documentation gives both as refusals but does not say in words that they are free, and it
@@ -194,7 +220,8 @@ times; if it stays so, the run fails.
 ## Operate it
 
 - **Stop everything:** revoke the runs from the gateway. If the gateway is gone, delete
-  `DEEPSEEK_API_KEY`, then run `npx wrangler deploy --env production --durable-objects-code-update-mode immediate`,
+  `DEEPSEEK_API_KEY` (and `OPENCODE_API_KEY`, if set), then run
+  `npx wrangler deploy --env production --durable-objects-code-update-mode immediate`,
   as agents at work may otherwise keep the key for two hours. They then fail with `credential_missing` at
   their next dispatch. Rotate the key at the provider to stop them at once.
 - **The model provider refuses requests (429 or 402):** nothing to do for a rate limit. For an empty
@@ -260,7 +287,7 @@ in memory. It makes no provider call.
 | Part                                            | State                                                      |
 | ----------------------------------------------- | ---------------------------------------------------------- |
 | DeepSeek                                        | Untested live. Its adapter runs against scripted responses |
-| OpenCode Go                                     | Untested live. Only its refusal and key lookup are tested  |
+| OpenCode Go                                     | Untested live. Tested against a scripted provider          |
 | Sandbox Worker                                  | A fake in `pnpm test`, real containers in the local demo   |
 | Containers on Cloudflare                        | The sandbox Worker ran there alone, not with this Worker   |
 | Web search and fetch                            | No provider included; the tools say that nothing was read  |

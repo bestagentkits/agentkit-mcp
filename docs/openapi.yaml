@@ -28772,7 +28772,9 @@ components:
               properties:
                 provider:
                   type: string
-                  const: deepseek
+                  enum:
+                    - deepseek
+                    - opencode-go
                 model:
                   type: string
               required:
@@ -29000,7 +29002,7 @@ components:
         simulated:
           type: boolean
           const: true
-          description: "Prices are simulated: nobody is charged"
+          description: "Prices are simulated: AgentKit charges nothing"
         approvalRequired:
           type: boolean
           description: "Whether a person is asked first, because of their own limits"
@@ -29090,7 +29092,9 @@ components:
               properties:
                 provider:
                   type: string
-                  const: deepseek
+                  enum:
+                    - deepseek
+                    - opencode-go
                 model:
                   type: string
               required:
@@ -29318,7 +29322,7 @@ components:
         simulated:
           type: boolean
           const: true
-          description: "Prices are simulated: nobody is charged"
+          description: "Prices are simulated: AgentKit charges nothing"
         runId:
           type:
             - string
@@ -29499,7 +29503,7 @@ components:
             simulated:
               type: boolean
               const: true
-              description: "Prices are simulated: nobody is charged"
+              description: "Prices are simulated: AgentKit charges nothing"
             noticePercent:
               type: integer
               minimum: 0
@@ -30566,7 +30570,7 @@ components:
             simulated:
               type: boolean
               const: true
-              description: "Prices are simulated: nobody is charged"
+              description: "Prices are simulated: AgentKit charges nothing"
             noticePercent:
               type: integer
               minimum: 0
@@ -30678,7 +30682,7 @@ components:
         simulated:
           type: boolean
           const: true
-          description: "Prices are simulated: nobody is charged"
+          description: "Prices are simulated: AgentKit charges nothing"
       required:
         - perRunMicros
         - perDayMicros
@@ -30738,7 +30742,7 @@ components:
         simulated:
           type: boolean
           const: true
-          description: "Prices are simulated: nobody is charged"
+          description: "Prices are simulated: AgentKit charges nothing"
         workingRuns:
           type: array
           items:
@@ -36419,7 +36423,7 @@ components:
                     anyOf:
                       - type: integer
                       - type: "null"
-                    description: "Simulated cost in micro-dollars, nobody is charged; null while unknown"
+                    description: "Simulated cost in micro-dollars, AgentKit charges nothing; null while unknown"
                   url:
                     description: "Its console page, for the person"
                     type:

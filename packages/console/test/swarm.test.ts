@@ -26,6 +26,7 @@ import {
   lastCheckpointAt,
   limitAmount,
   limitLabel,
+  modelLabel,
   neededFrom,
   OPEN_LIMIT_BYTES,
   openRequests,
@@ -144,6 +145,14 @@ describe('Swarm navigation', () => {
 });
 
 describe('Swarm runs in words', () => {
+  it('names the model and who runs it, without inventing a name', () => {
+    expect(modelLabel({ provider: 'deepseek', model: 'deepseek-flash' })).toBe('DeepSeek Flash from DeepSeek');
+    expect(modelLabel({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' })).toBe(
+      'DeepSeek V4.1 Flash through your own OpenCode Go subscription',
+    );
+    expect(modelLabel({ provider: 'deepseek', model: 'deepseek-next' })).toBe('deepseek-next from DeepSeek');
+  });
+
   it('puts the runs that need the person first, then active, then finished', () => {
     const runs = [run('completed'), run('active'), run('waiting_budget'), run('paused'), run('waiting_approval')];
     const groups = groupRuns(runs);

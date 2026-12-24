@@ -149,7 +149,7 @@ export function Budget({ spend, profile }: Pick<SwarmRunView, 'spend' | 'profile
       {spend.simulated ? (
         <p class="meta">
           {capMicros !== null && workspaceMicros !== undefined && profile === 'coding' ? `${limitCovers(true)} ` : ''}
-          These are test prices. No money is charged.
+          These are test prices. AgentKit charges nothing.
         </p>
       ) : null}
     </>

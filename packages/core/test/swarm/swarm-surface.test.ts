@@ -555,6 +555,13 @@ describe('Files over MCP and REST', () => {
     expect(parse({ SWARM_ISSUES_PER_RUN: '10' }).swarmIssuesPerRun).toBe(10);
     expect(parse({}).swarmLimitsClientId).toBe(ACCOUNT_PAGE);
     expect(parse({ SWARM_LIMITS_CLIENT_ID: '' }).swarmLimitsClientId).toBeUndefined();
+    // Whose subscription it is shows neither in the configuration nor in an error.
+    const named = parse({ SWARM_OPENCODE_OWNER: ' person-1\n' });
+    expect(named.swarmOpenCodeOwner).toBe('person-1');
+    expect(JSON.stringify(named)).not.toContain('person-1');
+    expect({ ...named }).not.toHaveProperty('swarmOpenCodeOwner');
+    for (const none of ['', ' ']) expect(parse({ SWARM_OPENCODE_OWNER: none }).swarmOpenCodeOwner).toBeUndefined();
+    expect(() => parse({ SWARM_OPENCODE_OWNER: 'person-1 person-2' })).toThrow(/^(?!.*person-).*SWARM_OPENCODE_OWNER/);
     for (const [name, wrong] of [
       ['SWARM_LIMITS_CLIENT_ID', CONSOLE],
       ['SWARM_LIMITS_CLIENT_ID', 'two words'],

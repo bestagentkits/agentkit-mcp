@@ -41,7 +41,7 @@ import type { Operation } from './document.js';
 
 const count = () => z.number().int().nonnegative();
 const time = () => count().describe('Milliseconds since the Unix epoch');
-const simulated = z.literal(true).describe('Prices are simulated: nobody is charged');
+const simulated = z.literal(true).describe('Prices are simulated: AgentKit charges nothing');
 const state = z.enum(['starting', ...RUN_STATES]);
 const reason = RunSnapshotSchema.shape.reason;
 const profile = z.enum(['research', 'coding']);
@@ -69,7 +69,7 @@ const SwarmTerms = z.object({
   instructions: z.string(),
   profile,
   capabilities: z.array(z.enum(CAPABILITIES)),
-  model: z.object({ provider: z.literal('deepseek'), model: z.string() }),
+  model: z.object({ provider: z.enum(['deepseek', 'opencode-go']), model: z.string() }),
   privacy,
   files: z.array(
     z.object({

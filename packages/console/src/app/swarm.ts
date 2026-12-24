@@ -244,6 +244,12 @@ const PRIVACY = {
 } as const;
 export const privacyLabel = (privacy: SwarmApprovalView['terms']['privacy']): string => PRIVACY[privacy];
 
+/** Which model does the work and who runs it, in the words the gateway uses in chat. */
+export const modelLabel = ({ provider, model }: SwarmApprovalView['terms']['model']): string =>
+  provider === 'opencode-go'
+    ? `${model === 'deepseek-v4.1-flash' ? 'DeepSeek V4.1 Flash' : model} through your own OpenCode Go subscription`
+    : `${model === 'deepseek-flash' ? 'DeepSeek Flash' : model} from DeepSeek`;
+
 const CAPABILITIES: Record<SwarmApprovalView['terms']['capabilities'][number], string> = {
   'web.search': 'search the web',
   'web.fetch': 'read web pages',

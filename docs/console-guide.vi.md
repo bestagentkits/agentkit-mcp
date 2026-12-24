@@ -190,8 +190,8 @@ library, refresh skill list hoặc reconnect MCP client. MCP host vẫn cần gr
 
 ## Theo dõi Swarm
 
-Mục **Swarm** chỉ có trong menu khi operator bật AgentKit Swarm. Chi phí hiện là mô phỏng, không trừ
-tiền.
+Mục **Swarm** chỉ có trong menu khi operator bật AgentKit Swarm. Chi phí hiện là mô phỏng, AgentKit
+không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn vẫn dùng hạn mức hoặc số dư của bạn ở đó.
 
 1. Giao việc trong ứng dụng AI của bạn, ví dụ "Dùng Swarm so sánh ba nhà cung cấp thanh toán". Run bắt
    đầu ngay và hiện ở đây; agent cho bạn biết giới hạn chi phí của run và cách dừng.

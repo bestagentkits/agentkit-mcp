@@ -25,7 +25,7 @@ import { type JobPrincipal, jobError } from '../tasks/job-store.js';
 import { fail, notFound, type SwarmResult } from './failure.js';
 import { type RetentionSettings, SWARM_LIMITS } from './limits.js';
 import { bareReason, type ContentState, type RunRow, type StoredRun, toRun } from './store.js';
-import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile } from './terms.js';
+import { artifactIdOf, modelInWords, retentionOf, type SwarmTerms, type TermsFile } from './terms.js';
 
 export interface RunContentDeps {
   db: SqlDatabase;
@@ -812,7 +812,10 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
     privacy,
     retention,
     sharedWith: [
-      { name: terms.model.provider, sees: 'Goal, instructions, files and everything the agent reads (model)' },
+      {
+        name: terms.model.provider === 'opencode-go' ? 'OpenCode Go' : 'DeepSeek',
+        sees: 'Goal, instructions, files and everything the agent reads (model)',
+      },
       { name: 'Swarm runtime and its sandbox host', sees: 'Goal, instructions, files and all work on them' },
       { name: 'Web search and visited sites', sees: 'Search terms and requested addresses' },
       ...(repository
@@ -827,6 +830,12 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
         : []),
     ],
     notes: [
+      `The AI model is ${modelInWords(terms.model)}. No other model or provider takes over when it cannot be used.`,
+      ...(terms.model.provider === 'opencode-go'
+        ? [
+            "The run uses the allowance of your OpenCode Go subscription, or your paid balance there when you allow that. So that every limit still holds, its use is counted at DeepSeek's peak price; OpenCode's usage page shows what it really took.",
+          ]
+        : []),
       privacy === 'private'
         ? `Take the files out within ${content} after the run: then goal, results and files are deleted here, attached files included. A cancelled run is deleted at once and keeps no results.`
         : `Goal, results and files are deleted here after ${content}, logs after ${lasting(retention.logsMs)}.`,

@@ -49,6 +49,8 @@ export interface World {
   /** What each model request was shown. */
   requests: TranscriptContext[];
   providerKey: boolean;
+  /** The subscription of one person: their key, and the owner id the operator named. */
+  openCode: { key: string | undefined; owner: string | undefined };
   exec: (
     command: Omit<SandboxCommand, 'signal'>,
     files: Map<string, string>,
@@ -182,6 +184,7 @@ export function freshWorld(): World {
     heartbeatMs: 10_000,
     requests: [],
     providerKey: true,
+    openCode: { key: ['synthetic', 'subscription', 'key'].join('-'), owner: undefined },
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
     onOpen: async () => {},
     onOpened: async () => {},
@@ -243,6 +246,8 @@ export const world: World = shared.swarmWorld;
 function testEnv(env: Env): Env {
   return Object.create(env, {
     DEEPSEEK_API_KEY: { get: () => (world.providerKey ? env.DEEPSEEK_API_KEY : undefined) },
+    OPENCODE_API_KEY: { get: () => world.openCode.key },
+    SWARM_OPENCODE_OWNER: { get: () => world.openCode.owner },
     GITHUB: { get: () => (world.github.connected ? env.GITHUB : undefined) },
   }) as Env;
 }

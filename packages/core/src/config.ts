@@ -318,6 +318,11 @@ export interface GatewayConfig {
    * Without it a limit can only be set or lowered.
    */
   swarmLimitsClientId?: string;
+  /**
+   * `SWARM_OPENCODE_OWNER`: the one owner whose runs use their own OpenCode Go subscription, as the
+   * runtime's setting of the same name says. Personal data, so non-enumerable.
+   */
+  swarmOpenCodeOwner?: string;
   /** `SWARM_RUNTIME_KEY`: signs the requests to the Swarm runtime. Non-enumerable. */
   swarmRuntimeKey?: string;
   /** `SWARM_RUNTIME_URL`: the runtime's https URL, where no service binding reaches it. */
@@ -1482,6 +1487,13 @@ function applySwarm(config: GatewayConfig, env: Record<string, string | undefine
     const url = requireUrl(env, 'SWARM_RUNTIME_URL');
     if (!url.startsWith('https://')) throw new Error('SWARM_RUNTIME_URL must be an https URL');
     config.swarmRuntimeUrl = url;
+  }
+  const openCodeOwner = env.SWARM_OPENCODE_OWNER?.trim();
+  if (openCodeOwner) {
+    if (!/^[\x21-\x7e]{1,512}$/.test(openCodeOwner)) {
+      throw new Error('SWARM_OPENCODE_OWNER must be one owner id: printable characters without spaces');
+    }
+    Object.defineProperty(config, 'swarmOpenCodeOwner', { value: openCodeOwner, enumerable: false });
   }
   const limitsClientId = env.SWARM_LIMITS_CLIENT_ID?.trim();
   if (limitsClientId) {

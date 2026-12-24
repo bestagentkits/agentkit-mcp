@@ -9,7 +9,14 @@ import {
 import * as z from 'zod/v4';
 import { canonicalJson } from '../policy/canonical-json.js';
 import type { JobPrincipal } from '../tasks/job-store.js';
-import { type ModelPreset, type RetentionSettings, SWARM_CAPABILITIES, SWARM_LIMITS } from './limits.js';
+import {
+  type ModelPreset,
+  type RetentionSettings,
+  SWARM_CAPABILITIES,
+  SWARM_LIMITS,
+  SWARM_MODEL_PRESET,
+  SWARM_OPENCODE_PRESET,
+} from './limits.js';
 import type { EarlierDraft } from './team.js';
 
 export const RunId = z.string().regex(/^swr_[0-9a-f]{32}$/);
@@ -249,6 +256,15 @@ export function termsOf(
     priceVersion: preset.priceVersion,
     maxDurationMs: ceilingOf(work.tasks),
   };
+}
+
+/** The model and who runs it, as a person reads it before they agree. */
+export function modelInWords({ provider, model }: SwarmTerms['model']): string {
+  if (provider === 'opencode-go') {
+    const name = model === SWARM_OPENCODE_PRESET.model.model ? 'DeepSeek V4.1 Flash' : model;
+    return `${name} through your own OpenCode Go subscription`;
+  }
+  return `${model === SWARM_MODEL_PRESET.model.model ? 'DeepSeek Flash' : model} from DeepSeek`;
 }
 
 /** Terms the gateway fills in. They can change between two calls of the same request. */
