@@ -159,7 +159,7 @@ assignment and the position of the last answer, and answers with the cleaned tex
   the text only to the owner, and only as text: an unusual secret may still be in it.
 - **It only reads.** The run object asks the sandbox directly. No agent or container wakes, no time is bought, and
   the text is neither stored nor logged here.
-- **At most two reads per second and run**, for all readers together. One more is refused with `limit_reached` and
+- **At most six reads per second and run**, for all readers together. One more is refused with `limit_reached` and
   can be repeated a second later.
 - **`state` says what there is to see:** `none` before the work starts and always for research, `running`, `waiting`
   while the agent waits or is replaced, `ended`, or `unavailable` when the sandbox does not answer within 3

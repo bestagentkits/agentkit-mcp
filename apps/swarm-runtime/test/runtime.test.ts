@@ -6554,15 +6554,15 @@ describe('live output', () => {
     expect(world.output.reads).toEqual([]);
   });
 
-  it('allows two reads per second and run, for all readers and assignments together', async () => {
+  it('allows six reads per second and run, for all readers and assignments together', async () => {
     const runId = await working();
     await print(runId, 'x\n');
     const answers = await Promise.all(
-      [owner, access, owner, access, owner].map((by) => live.output(by, runId, 'issue-1', null)),
+      Array.from({ length: 9 }, (_, i) => live.output(i % 2 ? access : owner, runId, 'issue-1', null)),
     );
-    expect(answers.filter(({ ok }) => ok)).toHaveLength(2);
+    expect(answers.filter(({ ok }) => ok)).toHaveLength(6);
     for (const answer of answers.filter(({ ok }) => !ok)) expect(answer).toMatchObject(LIMITED);
-    expect(world.output.reads).toHaveLength(2);
+    expect(world.output.reads).toHaveLength(6);
     await scheduler.wait(1_100);
     expect(await live.output(owner, runId, 'issue-1', null)).toMatchObject({ ok: true, state: 'running' });
   });
