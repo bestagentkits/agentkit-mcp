@@ -680,8 +680,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if ('ok' in viewer) return refused(principal, 'preview', viewer);
       const unavailable = privateGate(input.privacy);
       if (unavailable) return unavailable;
+      const stopped = await stoppedFor(viewer.owner, principal?.clientId ?? '');
+      // Nothing can start, so GitHub is not asked about work that has to wait anyway.
+      if (stopped && reads === SCOPES.swarmRun) return stopped;
       const plan = planStart(await store.allowance(viewer.owner, now(), operator), input.capMicros);
-      if (!plan.ok) return plan;
+      if (!plan.ok) return stopped ?? plan;
       const self = principal && jobPrincipal(principal);
       const found = await handover.gather(
         viewer.filter,
@@ -689,10 +692,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         input,
         plan.value.capMicros,
       );
-      if (!found.ok) return found;
+      if (!found.ok) return stopped ?? found;
       const { work, files } = found.value;
       const terms = termsOf(input, work, files, retention, preset, plan.value.capMicros);
-      const stopped = await stoppedFor(viewer.owner, principal?.clientId ?? '');
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       return ok({
         ...termsView(terms, false),
@@ -869,7 +871,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         runId,
         state: run.state,
         reason: run.reason,
-        ...(isTeam(run) ? { outcome: outcomeOf(run, files) } : {}),
+        ...(isTeam(run)
+          ? { outcome: outcomeOf(run, files, (await stoppedFor(run.owner, run.clientId))?.error.code) }
+          : {}),
         assignments: (run.snapshot?.assignments ?? []).map(
           ({ id, title, state, reason, summary, artifacts, effects, checkpoint, actualMicros, unknownMicros }) => ({
             id,

@@ -22,7 +22,8 @@ record owns the reasons.
    pull request, in the order given; `after` names issues whose results it needs. A closing review reads
    everything at the end. No model decides what a run works on. Research takes a list of `tasks` in the same way.
 2. **The plan is free and comes first.** `swarm_preview`, an approval and the run show the same lines: issues,
-   order, drafts, review, spending limit and time. The title of an issue is text of others: the person sees it
+   order, drafts, review, spending limit and time. While nothing may start, a
+   preview that would look up a repository says so instead and asks GitHub nothing. The title of an issue is text of others: the person sees it
    in the plan, and an agent only inside the quoted issue, never as the name of its assignment.
 3. **One refusal lists every problem.** Nothing is dropped, added or merged silently. The refusal names each
    problem and holds a corrected call, which the agent may send only after the person agreed. A
@@ -37,7 +38,9 @@ record owns the reasons.
    same work again. The person can ask for a second draft. The preview and the approval then name the draft that
    exists, and an approval from before that draft does not cover a second one.
 7. **The result needs no model.** The gateway composes from stored facts what came of each issue, the next step,
-   and a call that continues what is unfinished. It is there also when the review failed or never ran.
+   and a call that continues what is unfinished. It is there also when the review failed or never ran. While
+   the person stopped all agents or the app, it says that they have to allow them again first; the call stays,
+   because it works once they did.
 8. **Continuing repeats no finished work.** A finished issue is refused by name, and an unfinished one gets the
    last saved change as a file, also when a run in between was given that change and added none. Files and a spending limit are not carried over, because the person gave them
    for the earlier run.

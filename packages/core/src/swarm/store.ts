@@ -1,5 +1,5 @@
-import type { PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
-import { type EventGuard, runEvent } from '../events/outbox.js';
+import type { AssignmentView, PurgeEvidence, RunRequest, RunSnapshot, RunState, SwarmError } from '@agentkit-mcp/swarm';
+import { type EventGuard, piecesStuckStatements, runEvent } from '../events/outbox.js';
 import { batchChanges, type ChangeCommit, type SqlDatabase, type SqlStatement, type SqlValue } from '../store/sql.js';
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
@@ -15,6 +15,7 @@ import {
   ownerSpentSql,
 } from './spend-limits.js';
 import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile, type TermsRetention } from './terms.js';
+import { WAIT_REASON_SQL, WAITS_SQL, type WaitReason, waitingName } from './waits.js';
 
 /**
  * How far the gateway got with a run: `starting` until the runtime confirmed it stored the run,
@@ -238,8 +239,8 @@ function filterSql(filter: RunFilter): { sql: string; params: SqlValue[] } {
     : { sql: 'owner = ?', params: [filter.owner] };
 }
 
-/** States of a run that goes on only once a person did something. */
-const STUCK_STATES: Partial<Record<RunState, 'approval' | 'budget'>> = {
+/** States of a run, or of one of its assignments, that goes on only once a person did something. */
+const STUCK_STATES: Partial<Record<RunState | AssignmentView['state'], WaitReason>> = {
   waiting_approval: 'approval',
   waiting_budget: 'budget',
 };
@@ -309,7 +310,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
     run: StoredRun,
     fact:
       | { type: 'run.finished'; status: string; errorCode: string | null }
-      | { type: 'run.stuck'; reason: 'approval' | 'budget' },
+      | { type: 'run.stuck'; reason: WaitReason },
     moves: EventGuard,
     now: number,
   ): Promise<SqlStatement[]> {
@@ -324,6 +325,34 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       },
     );
     return statements;
+  }
+
+  /** `run.stuck` for a snapshot about to replace an older one, when somebody waits who did not before. */
+  async function stuckNotices(run: StoredRun, snapshot: RunSnapshot, now: number): Promise<SqlStatement[]> {
+    const replaces = `${WORKING} AND (snapshot IS NULL OR json_extract(snapshot, '$.revision') <= ?)`;
+    if (!run.request.closing) {
+      const reason = STUCK_STATES[snapshot.state];
+      if (!reason) return [];
+      const moves = { sql: `state <> ? AND ${replaces}`, values: [snapshot.state, snapshot.revision] };
+      return notices(run, { type: 'run.stuck', reason }, moves, now);
+    }
+    if (!options.events) return [];
+    const pieces = snapshot.assignments.flatMap(({ id, state }) => {
+      const reason = STUCK_STATES[state];
+      const task = waitingName(id);
+      return reason && task ? [{ assignmentId: id, reason, task }] : [];
+    });
+    if (pieces.length === 0) return [];
+    // Compared with what is stored when the batch runs, so looks that overlap tell it once.
+    const waitsIn = (stored: string) =>
+      `EXISTS (SELECT 1 FROM ${stored} r, json_each(r.snapshot, '$.assignments') a
+         WHERE json_extract(a.value, '$.id') = c.assignment AND ${WAIT_REASON_SQL} = c.reason AND ${WAITS_SQL})`;
+    return piecesStuckStatements(db, { owner: run.owner, runId: run.id, at: now }, pieces, {
+      sql: `EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ? AND id = ? AND ${replaces})
+        AND ${waitsIn('(SELECT ? AS snapshot)')}
+        AND NOT ${waitsIn('(SELECT snapshot FROM swarm_runs WHERE owner = ? AND id = ?)')}`,
+      values: [run.owner, run.id, snapshot.revision, JSON.stringify(snapshot), run.owner, run.id],
+    });
   }
 
   return {
@@ -590,19 +619,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
 
     /** Keep the newest snapshot; an answer that arrives late never replaces a newer one. */
     async saveSnapshot(run: StoredRun, snapshot: RunSnapshot, now: number): Promise<void> {
-      const reason = STUCK_STATES[snapshot.state];
-      const stuck = reason
-        ? await notices(
-            run,
-            { type: 'run.stuck', reason },
-            {
-              sql: `${WORKING} AND state <> ?
-                AND (snapshot IS NULL OR json_extract(snapshot, '$.revision') <= ?)`,
-              values: [snapshot.state, snapshot.revision],
-            },
-            now,
-          )
-        : [];
+      const stuck = await stuckNotices(run, snapshot, now);
       const update = db
         .prepare(
           `UPDATE swarm_runs SET phase = CASE phase WHEN 'starting' THEN 'running' ELSE phase END,

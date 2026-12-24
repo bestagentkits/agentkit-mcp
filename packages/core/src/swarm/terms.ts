@@ -31,7 +31,7 @@ const work = {
   profile: z
     .enum(['research', 'coding'])
     .default('research')
-    .describe('research reads the web; coding works on `repository`, which it needs.'),
+    .describe('research reads the web; coding needs `repository`.'),
   repository: RepositoryTargetSchema.optional().describe('For coding only.'),
   tasks: z
     .array(z.object({ task: z.string().trim().min(1).max(CONTRACT_LIMITS.goalChars), after }).strict())
@@ -57,7 +57,7 @@ const work = {
     .optional()
     // Not a default: a repeated call must be able to tell "left out" from an amount.
     .describe(
-      'Limit on model cost, 1000000 = 1 USD. Name one only when the person does. Left out: what their limits leave, or no limit.',
+      'Model cost limit, 1000000 = 1 USD. Only if the person names one. Left out: what their limits leave, or no limit.',
     ),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
@@ -77,7 +77,7 @@ const startFields = z
     idempotencyKey: z
       .string()
       .regex(/^[\x21-\x7e]{1,128}$/)
-      .describe('Your own id for this work. Repeat the same call with it to continue or after a lost answer.'),
+      .describe('Your own id for this work. Repeat the call with it after a lost answer.'),
     ...work,
   })
   .strict();
@@ -91,7 +91,7 @@ export type StartInput = z.infer<typeof StartInput>;
 const RepositoryPick = z
   .object({
     repository: RepositoryTargetSchema.shape.repository.describe('owner/name'),
-    issue: z.number().int().positive().optional().describe('An open issue to work on.'),
+    issue: z.number().int().positive().optional().describe('An open issue.'),
     issues: z
       .array(z.object({ issue: z.number().int().positive(), after }).strict())
       .min(1)

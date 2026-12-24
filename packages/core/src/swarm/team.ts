@@ -336,7 +336,10 @@ export interface OutcomeView {
   review: { done: boolean; message: string; actualMicros: number; unknownMicros: number };
   /** Finished work that changes the same file, which may conflict. */
   overlaps: string[];
-  /** A `swarm_start` call for what is unfinished; it only lacks a new `idempotencyKey`. */
+  /**
+   * A `swarm_start` call for what is unfinished; it only lacks a new `idempotencyKey`. While the person
+   * stopped all agents or this app, `message` says that it has to wait for them.
+   */
   continueCall: Record<string, unknown> | null;
 }
 
@@ -355,11 +358,17 @@ export const draftsOf = (effects: AssignmentView['effects']): OutcomeTask['draft
     .filter(({ kind }) => kind === 'pull_request')
     .map(({ state, receipt, target }) => ({ url: receipt ?? target, certain: state === 'applied' }));
 
-function nextOf(state: OutcomeTask['state'], drafts: OutcomeTask['drafts'], continues: boolean): string {
+function nextOf(
+  state: OutcomeTask['state'],
+  drafts: OutcomeTask['drafts'],
+  continues: boolean,
+  allows: string | null,
+): string {
   const [draft] = drafts;
   if (draft && !draft.certain) return 'Look on GitHub whether its draft pull request exists before doing it again.';
   if (state === 'finished') return draft ? 'Review its draft pull request.' : 'Read its result.';
   if (draft) return 'It has a draft pull request already. Finish the work there, or ask for a second one.';
+  if (continues && allows) return `It can go on in a new run once the person ${allows}.`;
   return continues ? 'It can go on in a new run.' : 'It was stopped. Name it in a new request if it is still wanted.';
 }
 
@@ -403,7 +412,14 @@ function continueCall(
 export function outcomeOf(
   run: { id: string; request: RunRequest; snapshot: RunSnapshot | null; state: string },
   files: readonly { artifactId: string | null; assignmentId: string | null; direction: string }[],
+  stopped?: string,
 ): OutcomeView {
+  // What the person has to do before anything new can start.
+  const allows = stopped
+    ? stopped === 'app_stopped'
+      ? 'allows the app to start work again'
+      : 'allows agents to work again'
+    : null;
   const { request, snapshot } = run;
   const views = new Map((snapshot?.assignments ?? []).map((view) => [view.id, view]));
   const pieces = piecesOfRun(request);
@@ -428,7 +444,7 @@ export function outcomeOf(
       ),
       actualMicros: view?.actualMicros ?? 0,
       unknownMicros: view?.unknownMicros ?? 0,
-      next: nextOf(state, drafts, continues),
+      next: nextOf(state, drafts, continues, allows),
     };
   });
   const review = views.get(request.closing?.assignmentId ?? '');
@@ -441,7 +457,7 @@ export function outcomeOf(
     pieces.map(({ id, number, issue }) => [id, nameOf({ number, task: issue === null ? '' : null })]),
   );
   return {
-    message: `${finished} of ${tasks.length} ${what} finished. ${reviewed}.`,
+    message: `${finished} of ${tasks.length} ${what} finished. ${reviewed}.${allows && open.length > 0 ? ` Nothing new starts until the person ${allows}, in the gateway console.` : ''}`,
     tasks,
     review: {
       done,

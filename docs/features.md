@@ -888,7 +888,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   person with an `mcp:manage` token (a person acting directly, not a service principal or delegated token, and without `mcp:invoke`)
   subscribes an `https` endpoint to `approval.required`, `mcp.tool.schema_changed`,
   `mcp.server.disconnected`, `run.finished` and `run.stuck` (a saved workflow or Swarm run ended, or waits
-  for a person; [ADR 0062](adr/0062-what-agents-did.md)) and (with observability on)
+  for a person, told for each waiting issue of a run with several; [ADR 0062](adr/0062-what-agents-did.md)) and (with observability on)
   `attention.incident.opened` under `/api/v1/events/subscriptions`. The signing secret and the full
   URL are answered once, at creation; later reads show the URL as scheme, host and port with
   `/REDACTED` in place of its path and query, which may carry the receiver's token. The endpoint

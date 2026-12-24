@@ -17,7 +17,7 @@ export const ListQuery = z
   })
   .strict();
 const eventsPage = {
-  after: z.number().int().min(0).default(0).describe('`nextAfter` of the previous page; 0 reads from the start.'),
+  after: z.number().int().min(0).default(0).describe('`nextAfter` of the previous page; 0 is the start.'),
   limit: z.number().int().min(1).max(SWARM_LIMITS.eventsPageMax).default(SWARM_LIMITS.eventsPageDefault),
 };
 export const EventsQuery = z.object(eventsPage).strict();
@@ -40,7 +40,7 @@ export const ControlToolInput = z
     runId: RunId,
     action: z.enum(['pause', 'resume', 'cancel', 'steer', 'stop_issue', 'purge']),
     text: steerText.optional().describe('For steer: what to do differently.'),
-    issue: issue.optional().describe('For stop_issue and steer: the issue, or the position of a task.'),
+    issue: issue.optional().describe('For stop_issue and steer: the issue or task position.'),
     requestId,
   })
   .strict()
@@ -122,7 +122,7 @@ export const SetLimitsBody = z
 /** For an agent: nothing reads the limits, an amount lowers one. */
 export const LimitsToolInput = z
   .object({
-    perRunMicros: limitAmount.optional().describe('New limit for each run, in micro-dollars (1000000 = 1 USD).'),
+    perRunMicros: limitAmount.optional().describe('New limit for each run, 1000000 = 1 USD.'),
     perDayMicros: limitAmount.optional().describe('New limit for one UTC day.'),
   })
   .strict();

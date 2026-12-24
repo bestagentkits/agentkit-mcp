@@ -26894,7 +26894,7 @@ paths:
       tags:
         - swarm
       summary: "Show the terms and limits a run would have, and whether a person is asked first; starts and spends nothing"
-      description: "With `SWARM_GITHUB_ENABLED`, `repository` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes `swarm:run`. `continueRun` hands the saved work of a finished run of the same caller to the agents of its unfinished issues. `issues` of a repository, or `tasks` for research, give each one an agent of its own and a closing review at the end: up to 3 work at once, for at most 8 hours. How many one request may hold is `limits.perRequest` of a quote. A list that cannot be used as it is gets one 409 `request_not_usable` with every entry in `problems` and, where that is enough, a `correctedCall`; so does an issue that an earlier run already opened a pull request for. Only a call that names one is rate limited."
+      description: "With `SWARM_GITHUB_ENABLED`, `repository` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes `swarm:run`. `continueRun` hands the saved work of a finished run of the same caller to the agents of its unfinished issues. `issues` of a repository, or `tasks` for research, give each one an agent of its own and a closing review at the end: up to 3 work at once, for at most 8 hours. How many one request may hold is `limits.perRequest` of a quote. A list that cannot be used as it is gets one 409 `request_not_usable` with every entry in `problems` and, where that is enough, a `correctedCall`; so does an issue that an earlier run already opened a pull request for. Only a call that names one is rate limited. While the person stopped all agents or this app, a call that would look up a repository is refused instead of quoted."
       security:
         - bearerAuth:
             - "swarm:read"
@@ -26924,7 +26924,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `access_revoked`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`"
+          description: "Forbidden: `access_revoked`, `app_stopped`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -26938,6 +26938,7 @@ paths:
                   - "$ref": "#/components/schemas/GatewayErrorBody"
           x-error-codes:
             - access_revoked
+            - app_stopped
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
@@ -26952,7 +26953,7 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `branch_not_found`, `coding_unavailable`, `files_unavailable`, `github_not_connected`, `issue_not_usable`, `not_finished`, `private_unavailable`, `request_not_usable`"
+          description: "Conflict: `branch_not_found`, `coding_unavailable`, `emergency_stopped`, `files_unavailable`, `github_not_connected`, `issue_not_usable`, `not_finished`, `private_unavailable`, `request_not_usable`"
           content:
             application/json:
               schema:
@@ -26960,6 +26961,7 @@ paths:
           x-error-codes:
             - branch_not_found
             - coding_unavailable
+            - emergency_stopped
             - files_unavailable
             - github_not_connected
             - issue_not_usable
@@ -30117,7 +30119,7 @@ components:
                     type: string
                   additionalProperties: {}
                 - type: "null"
-              description: "A start request for what is unfinished; add a new `idempotencyKey`"
+              description: "A start request for what is unfinished; add a new `idempotencyKey`. `message` says when nothing new may start"
           required:
             - message
             - tasks
@@ -48875,7 +48877,7 @@ components:
           maxLength: 16000
         profile:
           default: research
-          description: "research reads the web; coding works on `repository`, which it needs."
+          description: "research reads the web; coding needs `repository`."
           type: string
           enum:
             - research
@@ -48891,7 +48893,7 @@ components:
                   pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
                   description: owner/name
                 issue:
-                  description: "An open issue to work on."
+                  description: "An open issue."
                   type: integer
                   exclusiveMinimum: 0
                 issues:
@@ -49001,7 +49003,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Limit on model cost, 1000000 = 1 USD. Name one only when the person does. Left out: what their limits leave, or no limit."
+          description: "Model cost limit, 1000000 = 1 USD. Only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -49014,7 +49016,7 @@ components:
         idempotencyKey:
           type: string
           pattern: "^[\\x21-\\x7e]{1,128}$"
-          description: "Your own id for this work. Repeat the same call with it to continue or after a lost answer."
+          description: "Your own id for this work. Repeat the call with it after a lost answer."
         goal:
           type: string
           minLength: 1
@@ -49027,7 +49029,7 @@ components:
           maxLength: 16000
         profile:
           default: research
-          description: "research reads the web; coding works on `repository`, which it needs."
+          description: "research reads the web; coding needs `repository`."
           type: string
           enum:
             - research
@@ -49043,7 +49045,7 @@ components:
                   pattern: "^[A-Za-z0-9._-]+\\/[A-Za-z0-9._-]+$"
                   description: owner/name
                 issue:
-                  description: "An open issue to work on."
+                  description: "An open issue."
                   type: integer
                   exclusiveMinimum: 0
                 issues:
@@ -49153,7 +49155,7 @@ components:
             - standard
             - private
         capMicros:
-          description: "Limit on model cost, 1000000 = 1 USD. Name one only when the person does. Left out: what their limits leave, or no limit."
+          description: "Model cost limit, 1000000 = 1 USD. Only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000

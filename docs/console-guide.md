@@ -77,6 +77,8 @@ service before you ask an agent to repeat it. The page never shows what was sent
 
 You can also ask an agent in chat what your agents did. To be told when a saved workflow or a Swarm run
 ends or waits for you, subscribe a webhook to `run.finished` and `run.stuck`.
+When some issues of one Swarm run wait for you while others go on, the page and the webhook
+name the waiting ones by number.
 
 ## Discover and add MCP servers
 

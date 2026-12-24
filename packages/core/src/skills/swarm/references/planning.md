@@ -84,7 +84,7 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 
 `swarm_preview` starts nothing and spends nothing. `terms` is what the run would get, `approvalRequired` tells whether a person is asked first, and `dataHandling` says who sees the content and when it is deleted. Send the same work to `swarm_start`.
 
-`blockedBy` tells why a start would be refused now:
+`blockedBy` tells why a start would be refused now. For a repository, the last two can come as a refusal with the same code instead:
 
 - `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, say that [cancelling a private run deletes everything](deletion.md#cancel-a-run), attached files included, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits, normally at most 2 hours, or 8 with several issues. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service.
 - `emergency_stopped`: the owner stopped Swarm, or all their agents. Only they can allow new runs, in the console.

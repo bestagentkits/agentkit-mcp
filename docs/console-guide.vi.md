@@ -75,6 +75,8 @@ dung đã gửi hay nhận.
 
 Bạn cũng có thể hỏi agent ngay trong chat xem các agent đã làm gì. Muốn được báo khi một workflow đã lưu
 hoặc một lần chạy Swarm kết thúc hay đang chờ bạn, hãy đăng ký webhook cho `run.finished` và `run.stuck`.
+Khi vài issue của một lần chạy Swarm chờ bạn trong lúc các issue khác vẫn làm tiếp, cả trang này lẫn webhook
+đều nêu số của những issue đang chờ.
 
 ## Tìm và thêm MCP server
 

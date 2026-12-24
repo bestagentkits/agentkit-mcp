@@ -41,6 +41,7 @@ Tell the person every line of `plan` before you start: the order, how many work 
 ## While it runs
 
 - `swarm_status` lists each with its `number` and `state`. `delivering` means that its result is being published, `retryAt` when a waiting agent goes on.
+- The run stays `active` while any of them works. One in `waiting_approval` still needs the person's answer in the console: name it. One in `waiting_budget` needs [more money](budget.md#over-budget) once no other one works.
 - `reviewReserveMicros` and the time from `reviewStartsAt` are kept for the closing review. An agent that stops with money left may have reached that part.
 - `stop_issue` with `issue` ends one of them for good, and the others go on. What was to start after it does not start. A draft pull request that exists stays open: `message` has the link.
 - `steer` needs `issue` too, so that the right agent gets it.
@@ -57,6 +58,8 @@ Tell the person every line of `plan` before you start: the order, how many work 
 ## Go on with what is left
 
 `continueCall` in `outcome` is the request for what is unfinished; null means that nothing is left. Finished issues are not in it, nor those the person stopped one by one. What the money, the time or a cancel of the whole run ended is.
+
+While the person stopped all agents or this app, `message` says that nothing new starts. Tell them, and send the call only once they allow it again.
 
 1. Send it only when the person asks. It is new work and costs again.
 2. Add a new `idempotencyKey`. Add `capMicros` if they name a limit, and `files` if the agents need them again: neither is in it.

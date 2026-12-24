@@ -1,6 +1,7 @@
 import { RunRequestSchema } from '@agentkit-mcp/swarm';
 import type { ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it } from 'vitest';
+import { summarizeRuns } from '../../src/observability/run-summary.js';
 import { NO_OPERATOR_LIMITS } from '../../src/swarm/spend-limits.js';
 import { digestOf, inputsFor, type WorkInput } from '../../src/swarm/terms.js';
 import { createGitHubFake } from './github-fake.js';
@@ -436,6 +437,178 @@ describe('while several issues are worked on', () => {
   });
 });
 
+describe('while some of several wait for their owner', () => {
+  const TITLE = 'Secret title';
+  const HANG: ScriptStep[] = [{ do: 'hang' }, ...FINISH];
+  const asks = (id: string): ScriptStep[] => [
+    { do: 'approval', requestId: `ask-${id}`, action: `Open ${id}` },
+    ...FINISH,
+  ];
+  const steps =
+    (special: Record<string, ScriptStep[]>): Exclude<Script, readonly ScriptStep[] | undefined> =>
+    ({ assignment }) =>
+      special[assignment.id] ?? FINISH;
+  async function waiting(special: Record<string, ScriptStep[]>, input: ReturnType<typeof start>) {
+    const h = await harness(steps(special));
+    for (const issue of [12, 13, 14]) h.github.app.issues.set(issue, { title: TITLE, body: TITLE, truncated: false });
+    const { runId } = await h.run(input);
+    const look = async (times = 1) => {
+      let view = value(await h.service.status(agent(), runId));
+      for (let round = 0; round < times; round += 1) {
+        await h.later();
+        view = value(await h.service.status(agent(), runId));
+      }
+      return view;
+    };
+    const stuck = async () => {
+      const rows = await h.rows<{ data: string }>(
+        `SELECT data FROM event_outbox WHERE type = 'run.stuck' ORDER BY occurred_at, data`,
+      );
+      expect(JSON.stringify(rows)).not.toMatch(/Secret title|Clear the backlog/);
+      return rows.map(({ data }) => JSON.parse(data));
+    };
+    const summary = async () => {
+      const answer = await summarizeRuns(
+        { db: h.db, now: () => h.clock.now + 1, retentionDays: 90, consoleUrl: null },
+        { owner: owner().subject, stopOwner: owner().subject, swarm: { owner: owner().subject } },
+        {},
+      );
+      expect(JSON.stringify(answer)).not.toMatch(/Secret title|Clear the backlog/);
+      return { needsYou: answer.needsYou, headline: answer.runs[0]?.headline };
+    };
+    const decide = async (id: string) =>
+      value(
+        await h.service.decide(owner(), runId, {
+          action: 'resolve_approval',
+          requestId: `ask-${id}`,
+          decision: 'approved',
+        }),
+      );
+    const about = (task: string, reason = 'approval') => ({ kind: 'swarm', runId, workflowId: null, reason, task });
+    return { ...h, runId, look, stuck, summary, decide, about };
+  }
+
+  it('names the issues that wait while another one works, and tells about each once', async () => {
+    const h = await waiting(
+      { 'issue-12': asks('12'), 'issue-13': asks('13'), 'issue-14': HANG },
+      issues('w', [12, 13, 14]),
+    );
+    const view = await h.look(3);
+    expect(view.state).toBe('active');
+    expect(view.assignments.map(({ state }) => state).slice(0, 3)).toEqual([
+      'waiting_approval',
+      'waiting_approval',
+      'running',
+    ]);
+    const both = [h.about('#12'), h.about('#13')];
+    expect(await h.stuck()).toEqual(both);
+    expect(await h.summary()).toMatchObject({
+      headline: '#12 and #13 of a Swarm run wait for your approval while other work goes on.',
+      needsYou: [{ kind: 'swarm_approval', count: 2, names: ['#12', '#13'], message: 'Answer 2 Swarm requests.' }],
+    });
+
+    // The whole run stops once nothing else works: nobody new waits.
+    h.fake.executor.resume();
+    expect((await h.look(2)).state).toBe('waiting_approval');
+    expect(await h.stuck()).toEqual(both);
+    expect((await h.summary()).headline).toBe('#12 and #13 of a Swarm run wait for your approval.');
+
+    // A pause and its end are no new question either, and while it is paused the person has nothing to answer.
+    value(await h.service.control(agent(), h.runId, { action: 'pause' }));
+    expect((await h.look()).state).toBe('paused');
+    expect(await h.summary()).toEqual({ headline: 'A Swarm run is paused.', needsYou: [] });
+    value(await h.service.control(agent(), h.runId, { action: 'resume' }));
+    expect((await h.look()).state).toBe('waiting_approval');
+    expect(await h.stuck()).toEqual(both);
+
+    await h.decide('12');
+    await h.look(2);
+    expect((await h.summary()).headline).toBe('#13 of a Swarm run waits for your approval.');
+    await h.decide('13');
+    await h.finished(h.runId);
+    expect(await h.summary()).toEqual({ headline: 'A Swarm run finished its work.', needsYou: [] });
+    expect(await h.stuck()).toEqual(both);
+  });
+
+  it('tells about one that starts to wait later, and names a task by its position', async () => {
+    const h = await waiting(
+      { 'task-1': asks('1'), 'task-2': asks('2'), 'task-3': HANG },
+      tasks('later', [{ task: 'A' }, { task: 'B', after: [1] }, { task: 'C' }]),
+    );
+    await h.look();
+    expect(await h.stuck()).toEqual([h.about('task 1')]);
+    await h.decide('1');
+    await h.look(3);
+    expect(await h.stuck()).toEqual([h.about('task 1'), h.about('task 2')]);
+    expect((await h.summary()).needsYou).toMatchObject([{ count: 1, names: ['task 2'] }]);
+  });
+
+  it('tells about work without enough money once no other task can leave some', async () => {
+    const h = await waiting(
+      {
+        'task-1': [{ do: 'model', worstMicros: 900_000, actualMicros: 10_000 }, ...FINISH],
+        'task-2': HANG,
+        'task-3': asks('3'),
+      },
+      tasks('money', [{ task: 'A' }, { task: 'B' }, { task: 'C' }], { capMicros: 900_000 }),
+    );
+    const view = await h.look(2);
+    expect(view.assignments.map(({ state }) => state).slice(0, 3)).toEqual([
+      'waiting_budget',
+      'running',
+      'waiting_approval',
+    ]);
+    expect(await h.stuck()).toEqual([h.about('task 3')]);
+    h.fake.executor.resume();
+    await h.look(3);
+    expect(await h.stuck()).toEqual([h.about('task 3'), h.about('task 1', 'budget')]);
+    expect(await h.summary()).toMatchObject({
+      headline: 'Task 3 of a Swarm run waits for your approval, and task 1 for a higher spending limit.',
+      needsYou: [
+        { kind: 'swarm_approval', count: 1, names: ['task 3'] },
+        { kind: 'swarm_budget', count: 1, names: ['task 1'], message: 'Raise the limit of 1 Swarm run, or stop it.' },
+      ],
+    });
+    for (const action of ['pause', 'resume'] as const) {
+      value(await h.service.control(agent(), h.runId, { action }));
+      await h.look();
+      expect(await h.stuck()).toHaveLength(2);
+    }
+    // A run that is being cancelled needs nobody.
+    value(await h.service.control(agent(), h.runId, { action: 'cancel' }));
+    await h.look();
+    expect((await h.summary()).needsYou).toEqual([]);
+    expect(await h.stuck()).toHaveLength(2);
+  });
+
+  it('tells about every waiting issue once when two looks at the run overlap', async () => {
+    const h = await waiting(
+      { 'issue-12': asks('12'), 'issue-13': asks('13'), 'issue-14': HANG },
+      issues('race', [12, 13, 14]),
+    );
+    await h.later();
+    await Promise.all([1, 2, 3].map(() => h.service.status(agent(), h.runId)));
+    expect(await h.stuck()).toEqual([h.about('#12'), h.about('#13')]);
+  });
+
+  it('sends each notice to the webhooks that asked for it', async () => {
+    const h = await waiting(
+      { 'issue-12': asks('12'), 'issue-13': asks('13'), 'issue-14': HANG },
+      issues('hooks', [12, 13, 14]),
+    );
+    await h.db
+      .prepare(
+        `INSERT INTO event_subscriptions (id, owner, created_by_client_id, url, types, status, key_id, iv, ciphertext,
+           created_at, updated_at, verified_at)
+         VALUES ('sub-1', ?, 'c', 'https://hook.test', '["run.stuck"]', 'active', 'k', 'i', 'c', 1, 1, 1)`,
+      )
+      .bind(owner().subject)
+      .run();
+    await h.look(2);
+    expect(await h.rows('SELECT status FROM event_deliveries')).toEqual([{ status: 'pending' }, { status: 'pending' }]);
+  });
+});
+
 describe('what came of several issues', () => {
   it('lists every issue with its draft, cost and next step, and the review', async () => {
     const h = await harness(drafting({ 'issue-13': FAILS }));
@@ -589,6 +762,48 @@ describe('what came of several issues', () => {
     expect(purged).not.toHaveProperty('plan');
     expect(value(await h.service.result(agent(), run.runId))).not.toHaveProperty('outcome');
     expect(JSON.stringify(await h.rows('SELECT * FROM swarm_approvals'))).not.toMatch(/Body 13|Problem 13/);
+  });
+});
+
+describe('while the person stopped every agent', () => {
+  it('says so in a preview before it asks GitHub about any issue', async () => {
+    const h = await harness(drafting());
+    const { idempotencyKey: _, ...work } = issues('first', [12, 13]);
+    await h.finished((await h.run(issues('first', [12, 13]))).runId);
+    value(await h.service.stopAll(owner()));
+    const calls = h.github.state.calls.length;
+    expect(code(await h.service.preview(agent(), work))).toBe('emergency_stopped');
+    expect(h.github.state.calls).toHaveLength(calls);
+    // Research needs no lookup, so its plan is still shown with what blocks it.
+    const { idempotencyKey: __, ...research } = tasks('r', [{ task: 'A' }, { task: 'B' }]);
+    expect(value(await h.service.preview(agent(), research)).blockedBy).toBe('emergency_stopped');
+  });
+
+  it('offers to go on with unfinished work only once agents may start again', async () => {
+    const h = await harness(drafting({ 'issue-13': FAILS }));
+    const { runId } = await h.run(issues('rest', [12, 13]));
+    await h.finished(runId);
+    const seen = async (reader = agent()) => {
+      const outcome = value(await h.service.result(reader, runId)).outcome;
+      return { message: outcome?.message, next: outcome?.tasks[1]?.next, issues: outcome?.continueCall?.repository };
+    };
+    const allowed = await seen();
+    expect(allowed.next).toBe('It can go on in a new run.');
+    value(await h.service.stopAll(owner()));
+    const stopped = {
+      message: `${allowed.message} Nothing new starts until the person allows agents to work again, in the gateway console.`,
+      next: 'It can go on in a new run once the person allows agents to work again.',
+      issues: allowed.issues,
+    };
+    expect(await seen()).toEqual(stopped);
+    expect(await seen(owner())).toEqual(stopped);
+    value(await h.service.liftStop(owner()));
+    expect(await seen()).toEqual(allowed);
+    // The stopped app may not read the run any more, but its person can.
+    value(await h.service.revokeClient(owner(), agent().clientId));
+    expect((await seen(owner())).next).toBe(
+      'It can go on in a new run once the person allows the app to start work again.',
+    );
   });
 });
 

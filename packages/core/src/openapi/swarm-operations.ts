@@ -263,7 +263,9 @@ const outcome = z
     continueCall: z
       .record(z.string(), z.unknown())
       .nullable()
-      .describe('A start request for what is unfinished; add a new `idempotencyKey`'),
+      .describe(
+        'A start request for what is unfinished; add a new `idempotencyKey`. `message` says when nothing new may start',
+      ),
   })
   .optional()
   .describe('Only for a run with several issues or tasks: what came of each. It costs nothing');
@@ -455,11 +457,13 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     operationId: 'quoteSwarmRun',
     summary:
       'Show the terms and limits a run would have, and whether a person is asked first; starts and spends nothing',
-    description: `${REPOSITORY_NOTE} ${SEVERAL_NOTE} Only a call that names one is rate limited.`,
+    description: `${REPOSITORY_NOTE} ${SEVERAL_NOTE} Only a call that names one is rate limited. While the person stopped all agents or this app, a call that would look up a repository is refused instead of quoted.`,
     body: 'SwarmQuoteRequest',
     ok: { 200: 'SwarmQuote' },
     buckets: ['tool_call', 'api_mutation'],
     errors: errors(
+      'emergency_stopped',
+      'app_stopped',
       'gateway_limit',
       'request_not_usable',
       'private_unavailable',

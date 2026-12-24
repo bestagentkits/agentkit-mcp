@@ -55,9 +55,13 @@ function listedBriefly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown,
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(
       Object.entries(value).flatMap(([key, inner]) =>
-        SAID_ONCE.has(key) ? [] : [[key, key === 'capMicros' ? inner : brief(inner)]],
+        SAID_ONCE.has(key) ? [] : [[key, key === 'capMicros' ? saying(inner) : brief(inner)]],
       ),
     );
+  };
+  const saying = (field: unknown) => {
+    const { description } = field as { description?: string };
+    return { description, ...(brief(field) as object) };
   };
   return {
     '~standard': {
@@ -101,7 +105,7 @@ export function registerSwarmTools(
       {
         title: 'Preview a Swarm run',
         description:
-          'Show the plan of a Swarm run, its limit and whether a person is asked first. Free; starts nothing. Takes what swarm_start takes, without `idempotencyKey`.',
+          'Show its plan, its limit and whether a person is asked first. Free; starts nothing. Same input as swarm_start, without `idempotencyKey`.',
         inputSchema: listedBriefly(inputs.preview),
         outputSchema: z.looseObject({ blockedBy: z.string().nullable() }),
         annotations: READS,
@@ -116,7 +120,7 @@ export function registerSwarmTools(
       'swarm_status',
       {
         title: 'Check Swarm runs',
-        description: 'Read the state, progress and spend of one Swarm run, or list the latest runs.',
+        description: 'Read the state, progress and spend of one Swarm run, or list the latest.',
         inputSchema: StatusInput,
         outputSchema: z.looseObject({ state: z.string().optional(), runs: z.array(RunOutput).optional() }),
         annotations: READS,
@@ -133,7 +137,7 @@ export function registerSwarmTools(
       'swarm_events',
       {
         title: 'Read Swarm run events',
-        description: 'Read what a Swarm run did, in order. Pass `nextAfter` back as `after` to continue.',
+        description: 'Read what a Swarm run did, in order.',
         inputSchema: EventsInput,
         outputSchema: z.looseObject({ events: z.array(z.unknown()), nextAfter: z.number() }),
         annotations: READS,
@@ -145,7 +149,7 @@ export function registerSwarmTools(
       {
         title: 'Get a Swarm run result',
         description:
-          'Read the outcome of a finished Swarm run: summaries, files, drafts and final spend. For several issues, `outcome` lists each with its next step. Fetch ready `files` with artifact_get by `artifactId`.',
+          'Read the outcome of a finished Swarm run: summaries, files, drafts and spend. For several issues, `outcome` lists each with its next step. Fetch ready `files` with artifact_get by `artifactId`.',
         inputSchema: RunInput,
         outputSchema: z.looseObject({ state: z.string() }),
         annotations: READS,
@@ -179,8 +183,8 @@ export function registerSwarmTools(
         title: 'Start a Swarm run',
         description:
           'Hand a goal to an agent that works on its own, also after you disconnect.\n\n' +
-          'It starts at once within the spending limits. Otherwise it answers `approval_required`: tell the person `message`, and repeat the same call once they decided. ' +
-          'Repeating it never starts a second run.',
+          'Starts at once within the spending limits. Otherwise answers `approval_required`: tell the person `message`, and repeat the same call once they decided. ' +
+          'Repeating never starts a second run.',
         inputSchema: inputs.start,
         outputSchema: z.looseObject({ status: z.enum(['approval_required', 'started']) }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },

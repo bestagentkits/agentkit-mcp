@@ -15,6 +15,24 @@ import { ACCOUNT_PAGE, APPROVED_PRESET, CONSOLE, FINISH, flaky, SWARM_ON, text }
 const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
 /** Estimated as characters / 4. Hosts read the listing in every session. */
 const LISTING_TOKENS = 2_500;
+/** Kept free, so that a new field does not have to fight for its description. */
+const LISTING_ROOM = 60;
+/** Everything that adds to what a Swarm token lists. */
+const LISTS_MOST = {
+  ...SWARM_ON,
+  SWARM_GITHUB_ENABLED: 'true',
+  SWARM_ISSUES_PER_RUN: '10',
+  ARTIFACTS_ENABLED: 'true',
+  MCP_FILE_TRANSFER_ENABLED: 'true',
+  MCP_TASKS_ENABLED: 'true',
+  MCP_EVENTS_ENABLED: 'true',
+  MCP_APPS_ENABLED: 'true',
+  OBSERVABILITY_ENABLED: 'true',
+  GATEWAY_WORKFLOWS_ENABLED: 'true',
+  GATEWAY_FUNCTIONS_ENABLED: 'true',
+  GATEWAY_CODE_MODE_ENABLED: 'true',
+  GATEWAY_MONITORING_ENABLED: 'true',
+};
 const PATCH = { kind: 'patch', mediaType: 'text/x-diff', content: text('+ one line\n') } as const;
 const WORK = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
 
@@ -177,9 +195,12 @@ describe('Swarm over MCP and REST', () => {
     ]);
     expect(await s.names(await s.token('swarm:run'))).toEqual(['swarm_control', 'swarm_start']);
     expect(await s.names(await s.token('mcp:read mcp:invoke mcp:manage'))).toEqual([]);
-    const { tools } = await (await s.mcp(s.agent)).listTools();
+    const full = await createSurface(LISTS_MOST);
+    const { tools } = await (await full.mcp(full.agent)).listTools();
     const swarm = tools.filter((tool) => tool.name.startsWith('swarm_'));
-    expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThan(LISTING_TOKENS);
+    expect(swarm.map(({ name }) => name).sort()).toEqual(TOOLS);
+    expect(JSON.stringify(swarm)).toContain('secondDraft');
+    expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThanOrEqual(LISTING_TOKENS - LISTING_ROOM);
     // No fixed default: without an amount, the limits decide.
     for (const name of ['swarm_preview', 'swarm_start']) {
       const schema = swarm.find((tool) => tool.name === name)?.inputSchema.properties?.capMicros;
