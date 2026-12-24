@@ -9,6 +9,7 @@ Repository layout, local commands and tests. Configuration variables are in the
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `packages/core`         | Portable gateway core: config, auth, MCP server factory, skills, HTTP app                                        |
 | `packages/console`      | Web console (Preact), built into assets both adapters embed                                                      |
+| `apps/swarm-preview`    | Serves live previews from a domain of their own, not deployed yet ([README](../apps/swarm-preview/README.md))    |
 | `apps/swarm-github`     | Opens draft pull requests for Swarm runs, deployed on its own ([README](../apps/swarm-github/README.md))         |
 | `apps/swarm-runtime`    | Runs the agents of Swarm runs, deployed on its own ([README](../apps/swarm-runtime/README.md))                   |
 | `apps/swarm-sandbox`    | Isolated repository containers for Swarm agents, deployed on its own ([README](../apps/swarm-sandbox/README.md)) |

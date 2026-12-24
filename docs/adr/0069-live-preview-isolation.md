@@ -2,9 +2,10 @@
 
 Status: accepted as a design for [#252](https://github.com/bestagentkits/agentkit-mcp/issues/252) and
 [#254](https://github.com/bestagentkits/agentkit-mcp/issues/254) on 2026-12-24 by the owner-directed run that
-prepared it. The owner chose the domain and the abuse address. **Only the sandbox part exists:** the sandbox
-can run a server in a workspace, but there is no preview Worker, tool, route, setting or button. It builds on
-the runtime of [ADR 0049](0049-swarm-execution-contracts.md).
+prepared it. The owner chose the domain and the abuse address. **Only the two ends exist:** the sandbox can run a
+server in a workspace, and the preview Worker is written ([`apps/swarm-preview`](../../apps/swarm-preview/README.md)).
+The Worker is not deployed, and the runtime does not offer the binding it needs yet. There is no tool, route, setting
+or button. It builds on the runtime of [ADR 0049](0049-swarm-execution-contracts.md).
 
 ## Context
 
