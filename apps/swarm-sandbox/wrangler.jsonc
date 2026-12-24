@@ -14,7 +14,7 @@
   "observability": { "enabled": true },
   "exports": { "SwarmSandbox": { "type": "durable-object", "storage": "sqlite" } },
   // A new version waits until a workspace is idle, at most eight hours: the longest run of the gateway. A
-  // command at work then ends as usual, instead of being cut off by a deploy.
+  // deploy then does not cut off a command at work. Cloudflare may still restart a workspace at any time.
   "durable_objects": {
     "code_update_strategy": { "mode": "deferred", "max_delay": 28800 },
     "bindings": [{ "name": "SANDBOXES", "class_name": "SwarmSandbox" }]
