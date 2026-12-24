@@ -145,6 +145,8 @@ export function createLivePage(ports: PagePorts): LivePage {
   /** Reads that failed in a row. The whole page waits, so that more open sections do not ask more in an outage. */
   let failures = 0;
   let offUntil = 0;
+  /** The sections that failed since the last answer. More than one means that the page is cut off. */
+  const failing = new Set<Follower>();
   /** Poked during a read, whose failure then says nothing about now. */
   let poked = false;
 
@@ -181,13 +183,14 @@ export function createLivePage(ports: PagePorts): LivePage {
         }
         // Another section tries next.
         one.dueAt = ports.now();
-        // One failure may be that section's alone; the others have not been cut off until another read fails.
-        if (failures > 1) for (const other of followers) if (other !== one) show(other, { link: 'reconnecting' });
+        failing.add(one);
+        if (failing.size > 1) for (const other of followers) if (other !== one) show(other, { link: 'reconnecting' });
       }
       show(one, { link: end ?? 'reconnecting', failure: answer });
       return;
     }
     failures = 0;
+    failing.clear();
     refused(0);
     const { state, output } = answer.data;
     const parts = output ? withOutput(one.view.parts, output, one.cursor !== null) : one.view.parts;
