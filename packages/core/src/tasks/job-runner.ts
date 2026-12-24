@@ -2,6 +2,7 @@ import type { Scope } from '../auth/scopes.js';
 import type { SqlDatabase } from '../store/sql.js';
 import {
   claimJob,
+  endCancelledJob,
   type Job,
   type JobMaintenanceResult,
   type JobSettlement,
@@ -122,6 +123,8 @@ export interface JobRunner {
    * skipped, left for a poll's unbounded attempt.
    */
   recover(limit: number, options?: { bounded?: boolean }): Promise<{ recovered: number; deferred: number }>;
+  /** Record a job that was cancelled after its runner had stopped, when its attempt may have applied a change. */
+  recordInterrupted(job: Job): Promise<void>;
   /** Expire, settle and purge (see {@link maintainJobs}). */
   maintain(options?: { limit?: number; purgeLimit?: number }): Promise<JobMaintenanceResult>;
 }
@@ -247,6 +250,9 @@ function progressText({ progress, total }: JobProgress): string {
   return total === undefined ? `Running, progress ${progress}` : `Running, ${progress} of ${total}`;
 }
 
+const isIdempotent = (kind: JobKind, job: Job): boolean =>
+  typeof kind.idempotent === 'function' ? kind.idempotent(job) : kind.idempotent;
+
 export function createJobRunner(options: {
   db: SqlDatabase;
   kinds: readonly JobKind[];
@@ -269,6 +275,15 @@ export function createJobRunner(options: {
   const settle = (job: Job, leaseId: string, settlement: JobSettlement) =>
     settleJob(db, job.id, leaseId, settlement, now());
 
+  /** Tell the kind of an attempt that may have applied its change and whose outcome nobody will learn. */
+  async function recordInterrupted(job: Job): Promise<void> {
+    const kind = kinds.get(job.kind);
+    if (!kind?.interrupted || isIdempotent(kind, job)) return;
+    await kind.interrupted(job).catch((error: unknown) => {
+      console.error('interrupted job not recorded', error instanceof Error ? error.name : 'unknown');
+    });
+  }
+
   async function attempt(job: Job, leaseId: string, bounded: boolean): Promise<Attempted> {
     const done = async (settlement: JobSettlement): Promise<Attempted> => ({
       job: await settle(job, leaseId, settlement),
@@ -282,12 +297,10 @@ export function createJobRunner(options: {
         message: 'Unknown task kind',
       });
     }
-    const idempotent = typeof kind.idempotent === 'function' ? kind.idempotent(job) : kind.idempotent;
+    const idempotent = isIdempotent(kind, job);
     // The claim already counted this attempt, so more than one means an earlier one may have run.
     if (job.attempts > 1 && !idempotent) {
-      await kind.interrupted?.(job).catch((error: unknown) => {
-        console.error('interrupted job not recorded', error instanceof Error ? error.name : 'unknown');
-      });
+      await recordInterrupted(job);
       return done({
         status: 'failed',
         error: jobError(
@@ -411,7 +424,12 @@ export function createJobRunner(options: {
   }
 
   async function execute(jobId: string, attemptOptions: { takeover?: boolean } = {}): Promise<Job | undefined> {
-    return (await claimAndRun(jobId, false, attemptOptions.takeover))?.job;
+    const attempted = await claimAndRun(jobId, false, attemptOptions.takeover);
+    if (attempted) return attempted.job;
+    // Nothing to claim: it ended, runs elsewhere, or its runner stopped while it was being cancelled.
+    const cancelled = await endCancelledJob(db, jobId, now(), attemptOptions.takeover);
+    if (cancelled) await recordInterrupted(cancelled);
+    return cancelled;
   }
 
   return {
@@ -420,6 +438,8 @@ export function createJobRunner(options: {
     async cancel(jobId) {
       const job = await requestCancel(db, jobId, now());
       abortAttempts([jobId]);
+      // Cancelled at once although an attempt began: its runner is gone.
+      if (job?.status === 'cancelled' && job.attempts > 0) await recordInterrupted(job);
       if (job && job.status === 'working') {
         await options.abortElsewhere?.(job).catch((error: unknown) => {
           console.error('running job not told of its cancellation', error instanceof Error ? error.name : 'unknown');
@@ -443,6 +463,7 @@ export function createJobRunner(options: {
       }
       return { recovered, deferred };
     },
+    recordInterrupted,
     maintain(maintenance = {}) {
       return maintainJobs(db, now(), {
         purgeGraceMs: JOB_PURGE_GRACE_MS,

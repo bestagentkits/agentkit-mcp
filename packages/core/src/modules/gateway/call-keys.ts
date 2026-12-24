@@ -54,6 +54,8 @@ export interface KeyedCall {
   destination: string;
   /** The upstream is given a key too, so sending the call again under it applies it once. */
   upstreamKey: boolean;
+  /** This very attempt at the call; a repeat is another. */
+  invocationId: string;
 }
 
 export type Earlier =
@@ -165,12 +167,13 @@ function putKey(
 ) {
   return db
     .prepare(
-      `INSERT INTO call_keys (owner, client_id, key_digest, connection_id, tool_name, args_digest, destination, state, sent_at, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO call_keys (owner, client_id, key_digest, connection_id, tool_name, args_digest, destination, state, sent_at, expires_at,
+         invocation_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (owner, client_id, key_digest) DO UPDATE SET connection_id = excluded.connection_id,
          tool_name = excluded.tool_name, args_digest = excluded.args_digest, destination = excluded.destination,
          state = excluded.state, result_sealed = NULL,
-         sent_at = excluded.sent_at, expires_at = excluded.expires_at
+         sent_at = excluded.sent_at, expires_at = excluded.expires_at, invocation_id = excluded.invocation_id
        WHERE call_keys.expires_at <= excluded.sent_at OR (${SAME_CALL} AND (${replaces}))`,
     )
     .bind(
@@ -184,6 +187,7 @@ function putKey(
       state,
       now,
       now + CALL_KEY_TTL_MS,
+      call.invocationId,
       ...params,
     );
 }
@@ -228,16 +232,20 @@ export async function claimKey(db: SqlDatabase, call: KeyedCall, now: number): P
   return batchChanges(results.at(-1)) > 0;
 }
 
-/** Nobody will ever know how the call sent under this key ended: its runtime stopped. */
+/**
+ * Nobody will ever know how the call sent under this key ended: its runtime stopped. A repeat that took
+ * the key since is another call and keeps it.
+ */
 export async function loseKey(
   db: SqlDatabase,
-  { owner, clientId, idempotencyKey }: { owner: string; clientId: string; idempotencyKey: string },
+  call: { owner: string; clientId: string; idempotencyKey: string; invocationId: string },
 ): Promise<void> {
   await db
     .prepare(
-      `UPDATE call_keys SET state = 'unknown' WHERE owner = ? AND client_id = ? AND key_digest = ? AND state = 'sent'`,
+      `UPDATE call_keys SET state = 'unknown'
+       WHERE owner = ? AND client_id = ? AND key_digest = ? AND state = 'sent' AND invocation_id = ?`,
     )
-    .bind(owner, clientId, await keyDigest(idempotencyKey))
+    .bind(call.owner, call.clientId, await keyDigest(call.idempotencyKey), call.invocationId)
     .run();
 }
 

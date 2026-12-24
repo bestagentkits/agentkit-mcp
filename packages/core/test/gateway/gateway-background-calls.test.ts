@@ -63,6 +63,8 @@ function losingDatabase() {
   return { next, wrap };
 }
 
+const INVOCATION = '00000000-0000-4000-8000-000000000288';
+
 /** A place that hears of every call and runs none. */
 function idlePlace(starts: string[] = []): NonNullable<Exclude<GatewayModuleOptions['callBackground'], 'in-process'>> {
   return {
@@ -392,14 +394,25 @@ describe('a call whose runtime stopped', () => {
   /** A call claimed by a runtime that died: its lease ran out and nothing settled it. */
   async function interrupted(tool: string, more: Record<string, unknown> = {}) {
     const starts: string[] = [];
-    const h = await setup({}, { callBackground: idlePlace(starts), sleep: async () => undefined });
+    const starting: { current?: Promise<void> } = {};
+    const place = {
+      ...idlePlace(),
+      start: async (jobId: string) => {
+        starts.push(jobId);
+        await starting.current;
+      },
+    };
+    const h = await setup({}, { callBackground: place, sleep: async () => undefined });
+    // The call's own id is sealed in its job, so the test picks it.
+    const ids = vi.spyOn(crypto, 'randomUUID').mockReturnValue(INVOCATION);
     const { callId } = await h.call(tool, more);
+    ids.mockRestore();
     expect(starts).toEqual([callId]);
     await h.db
       .prepare("UPDATE jobs SET attempts = 1, lease_id = 'gone', lease_until = ? WHERE id = ?")
       .bind(h.clock.at, callId)
       .run();
-    return { ...h, callId, starts };
+    return { ...h, callId, starts, starting };
   }
 
   it('never sends a write again, and records that its outcome is unknown', async () => {
@@ -435,13 +448,16 @@ describe('a call whose runtime stopped', () => {
     expect(payload(await h.resultRaw(h.callId)).error.code).toBe('outcome_unknown');
   });
 
-  it('tells a repeat under the key of an interrupted write that nobody knows', async () => {
+  it.each([
+    ['itself', 'unknown'],
+    ['a repeat that took the key since', 'sent'],
+  ])('settles the key of an interrupted write only when it was sent for %s', async (by, state) => {
     const h = await interrupted('hop_meta', { idempotencyKey: 'order-1' });
     // What the attempt did before its runtime stopped.
     await h.db
       .prepare(
         `INSERT INTO call_keys (owner, client_id, key_digest, connection_id, tool_name, args_digest, destination, state,
-           sent_at, expires_at) VALUES ('user-1', 'agent', ?, ?, 'hop_meta', ?, ?, 'sent', ?, ?)`,
+           sent_at, expires_at, invocation_id) VALUES ('user-1', 'agent', ?, ?, 'hop_meta', ?, ?, 'sent', ?, ?, ?)`,
       )
       .bind(
         await keyDigest('order-1'),
@@ -450,13 +466,41 @@ describe('a call whose runtime stopped', () => {
         UPSTREAM_URL,
         h.clock.at,
         h.clock.at + DAY,
+        by === 'itself' ? INVOCATION : 'another-call',
       )
       .run();
     h.clock.at += MINUTE;
     await h.runJob(h.callId);
+    expect(await h.db.prepare('SELECT state FROM call_keys').first()).toEqual({ state });
     const { error } = await h.call('hop_meta', { idempotencyKey: 'order-1' });
-    expect(error).toMatchObject({ outcome: 'unknown' });
+    if (by === 'itself') expect(error).toMatchObject({ outcome: 'unknown' });
+    else expect(error).toMatchObject({ code: 'call_in_progress' });
     expect(h.sent).toHaveLength(0);
+  });
+
+  it.each(['the agent', 'the stop of every agent'])(
+    'records a write whose runtime stopped when %s ends it',
+    async (by) => {
+      const h = await interrupted('hop_meta');
+      h.clock.at += MINUTE;
+      if (by === 'the agent') {
+        expect(payload(await h.resultRaw(h.callId, { cancel: true })).error).toMatchObject({ outcome: 'unknown' });
+      } else {
+        expect((await h.api('POST', '/permissions/stop', h.manager)).status).toBe(200);
+      }
+      expect(await auditRows(h, 'gateway.tool.invoke')).toMatchObject([
+        { outcome: 'error', detail: { outcomeUnknown: true, tool: 'hop_meta' } },
+      ]);
+    },
+  );
+
+  it('ends a write whose runtime stopped while it was being cancelled', async () => {
+    const h = await interrupted('hop_meta');
+    await h.db.prepare('UPDATE jobs SET cancel_requested_at = ?').bind(h.clock.at).run();
+    h.clock.at += MINUTE;
+    await h.restart();
+    expect(await h.db.prepare('SELECT status FROM jobs').first()).toEqual({ status: 'cancelled' });
+    expect(await auditRows(h, 'gateway.tool.invoke')).toMatchObject([{ detail: { outcomeUnknown: true } }]);
   });
 
   it('does not count the calls of a dead runtime against the owner', async () => {
@@ -474,6 +518,34 @@ describe('a call whose runtime stopped', () => {
     const before = (await jobs(h)) ?? 0;
     expect(await h.call('hop_meta', { background: true })).toMatchObject({ status: 'running' });
     expect(await jobs(h)).toBe(before + 1);
+  });
+
+  it('keeps the runtime alive while the call starts again', async () => {
+    let started: () => void = () => undefined;
+    const h = await interrupted('hop_meta');
+    h.starting.current = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    h.clock.at += MINUTE;
+    await h.resultRaw(h.callId);
+    let idle = false;
+    const all = Promise.all(h.work).then(() => {
+      idle = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(idle).toBe(false);
+    started();
+    await all;
+  });
+
+  it('says of an interrupted read it cannot make in time that it may be made again', async () => {
+    const h = await interrupted('echo');
+    h.clock.at += 16 * MINUTE;
+    await h.runJob(h.callId);
+    const { error } = payload(await h.resultRaw(h.callId));
+    expect(error).toMatchObject({ code: 'unavailable', retryable: true });
+    expect(JSON.stringify(error)).not.toContain('Nothing was sent');
+    expect(h.sent).toHaveLength(0);
   });
 
   it('does not send a call nobody started in time', async () => {
@@ -548,16 +620,52 @@ describe('a call at the moment it is handed over', () => {
     expect(h.sent).toHaveLength(1);
   });
 
-  it('is found again by an agent that left before it had the callId: a read as it is, a write by its key', async () => {
+  it('is found again under its key by an agent that left before it had the callId', async () => {
+    const h = await setup({}, { sleep: async () => undefined });
+    h.hold();
+    for (const tool of ['echo', 'hop_meta']) {
+      const first = await h.call(tool, { idempotencyKey: tool });
+      expect(await h.call(tool, { idempotencyKey: tool })).toMatchObject({ status: 'running', callId: first.callId });
+      expect((await h.call(tool, { idempotencyKey: `${tool}-2` })).callId).not.toBe(first.callId);
+    }
+    // Without a key it is another call: a write may be meant twice, a read may look for what changed since.
+    expect((await h.call('echo')).callId).not.toBe((await h.call('echo')).callId);
+    expect((await h.call()).callId).not.toBe((await h.call()).callId);
+    await h.release();
+    expect(h.sent).toHaveLength(8);
+  });
+
+  it('is made anew when a read is repeated after its cancellation', async () => {
     const h = await setup();
     h.hold();
-    const read = await h.call('echo');
-    expect(await h.call('echo')).toMatchObject({ status: 'running', callId: read.callId });
-    // The same write twice may be meant, so without a key it is another call.
-    const write = await h.call();
-    expect((await h.call()).callId).not.toBe(write.callId);
+    const first = await h.call('echo', { idempotencyKey: 'look' });
+    await h.db.prepare('UPDATE jobs SET cancel_requested_at = 1 WHERE id = ?').bind(first.callId).run();
+    const again = await h.call('echo', { idempotencyKey: 'look' });
+    expect(again).toMatchObject({ status: 'running' });
+    expect(again.callId).not.toBe(first.callId);
     await h.release();
-    expect(h.sent).toHaveLength(3);
+  });
+
+  it('is made when a running one cannot be looked for', async () => {
+    const lossy = losingDatabase();
+    const h = await setup({}, {}, { wrapDb: lossy.wrap });
+    lossy.next.sql = /\$\.key/;
+    expect(text(await h.callRaw('echo', { idempotencyKey: 'look' }))).toBe('go');
+    expect(lossy.next.sql).toBeNull();
+  });
+
+  it('keeps its handle when nobody can tell whether it started', async () => {
+    const lossy = losingDatabase();
+    const place = {
+      ...idlePlace(),
+      start: async () => {
+        lossy.next.sql = /attempts = 0/;
+        throw new Error('no answer');
+      },
+    };
+    const h = await setup({}, { callBackground: place }, { wrapDb: lossy.wrap });
+    expect(await h.call()).toMatchObject({ status: 'running', tool: 'hop_meta' });
+    expect(h.sent).toHaveLength(0);
   });
 
   it('is cancelled at once when it never started', async () => {

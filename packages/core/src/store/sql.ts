@@ -2639,10 +2639,14 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    id: '0074_slow_tools',
-    // When a tool last took so long that its next call runs in the background (ADR 0064). Additive.
+    id: '0074_background_calls',
+    // Calls that go on in the background (ADR 0064): when a tool last took so long that its next call runs
+    // there, and which call a key was sent for, so an interrupted one settles no other. Additive.
     statements: [],
-    columns: [{ table: 'catalog_tools', column: 'slow_at', definition: 'INTEGER' }],
+    columns: [
+      { table: 'catalog_tools', column: 'slow_at', definition: 'INTEGER' },
+      { table: 'call_keys', column: 'invocation_id', definition: 'TEXT' },
+    ],
   },
 ];
 

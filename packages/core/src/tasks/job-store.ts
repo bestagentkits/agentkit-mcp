@@ -305,7 +305,10 @@ export async function findJobForPrincipal(
   return { found: true, job: toJob(row) };
 }
 
-/** The principal's background call still running under this key digest, so a repeat gets its handle back. */
+/**
+ * The principal's background call still running under this key digest, so a repeat gets its handle back.
+ * A read being cancelled is not one: making it again is safe, and what the repeat asks for.
+ */
 export async function findRunningCall(
   db: SqlDatabase,
   principal: JobPrincipal,
@@ -315,7 +318,8 @@ export async function findRunningCall(
   const row = await db
     .prepare(
       `SELECT * FROM jobs WHERE owner = ? AND client_id = ? AND grant_id IS ? AND kind = '${TOOL_CALL_JOB}'
-         AND status IN ${ACTIVE} AND expires_at > ? AND json_extract(params, '$.key') = ? LIMIT 1`,
+         AND status IN ${ACTIVE} AND expires_at > ? AND json_extract(params, '$.key') = ?
+         AND (cancel_requested_at IS NULL OR json_extract(params, '$.read') = 0) LIMIT 1`,
     )
     .bind(principal.owner, principal.clientId, principal.grantId, now, key)
     .first<JobRow>();
@@ -365,15 +369,19 @@ export async function withdrawJob(db: SqlDatabase, id: string, now: number): Pro
 }
 
 /** Background calls whose runtime stopped while they ran, for a runtime that has to look for them. */
-export async function abandonedCalls(db: SqlDatabase, now: number, limit: number): Promise<string[]> {
+export async function abandonedCalls(
+  db: SqlDatabase,
+  now: number,
+  limit: number,
+): Promise<{ id: string; cancelled: boolean }[]> {
   const { results } = await db
     .prepare(
-      `SELECT id FROM jobs WHERE status = 'working' AND kind IN ${CALL_KINDS} AND attempts > 0
+      `SELECT id, cancel_requested_at IS NOT NULL AS cancelled FROM jobs WHERE status = 'working' AND kind IN ${CALL_KINDS} AND attempts > 0
          AND lease_until <= ? AND expires_at > ? ORDER BY lease_until LIMIT ?`,
     )
     .bind(now, now, limit)
-    .all<{ id: string }>();
-  return results.map((row) => row.id);
+    .all<{ id: string; cancelled: number }>();
+  return results.map((row) => ({ id: row.id, cancelled: row.cancelled !== 0 }));
 }
 
 /** The `SET` of a cancellation request made at `?1`: see {@link requestCancel}. */
@@ -407,6 +415,29 @@ export async function requestCancel(db: SqlDatabase, id: string, now: number): P
 }
 
 /**
+ * End a job whose cancellation was asked for and whose runner stopped before it could: nobody may claim it
+ * any more. `takeover` as in {@link claimJob}.
+ */
+export async function endCancelledJob(
+  db: SqlDatabase,
+  id: string,
+  now: number,
+  takeover = false,
+): Promise<Job | undefined> {
+  const row = await db
+    .prepare(
+      `UPDATE jobs SET status = 'cancelled', lease_id = NULL, lease_until = NULL, updated_at = ?,
+         status_message = 'Cancelled; an interrupted attempt may have applied part of its work'
+       WHERE id = ? AND status = 'working' AND cancel_requested_at IS NOT NULL AND attempts > 0
+         AND (lease_until IS NULL OR lease_until <= ? OR ?)
+       RETURNING *`,
+    )
+    .bind(now, id, now, takeover ? 1 : 0)
+    .first<JobRow>();
+  return row ? toJob(row) : undefined;
+}
+
+/**
  * {@link requestCancel} for every active job of the owners in `scope`. The job of a Swarm run is left
  * to the Swarm reconciler, which settles it with its run.
  */
@@ -417,7 +448,7 @@ export function cancelOwnerJobsStatement(db: SqlDatabase, scope: OwnerScope, now
       `UPDATE jobs SET ${CANCEL_SET}
        WHERE status IN ${ACTIVE} AND expires_at > ?1 AND cancel_requested_at IS NULL
          AND kind <> 'swarm_run' AND ${scope.sql}
-       RETURNING id, kind`,
+       RETURNING id, owner, kind, status, attempts`,
     )
     .bind(now, ...scope.params);
 }

@@ -143,7 +143,11 @@ export async function callInBackground(
     ...(call.alias === undefined ? {} : { alias: call.alias }),
   };
   if (call.read && call.key !== undefined) {
-    const running = await runningCall(ctx, principal, call.key, request);
+    // Best effort: a read that finds no earlier one is simply made.
+    const running = await runningCall(ctx, principal, call.key, request).catch((error: unknown) => {
+      logFailure('gateway.tool', 'running_call_not_read', error, { invocationId: call.invocationId });
+      return null;
+    });
     if (running) return running;
   }
   const id = newJobId();
@@ -411,9 +415,15 @@ export function toolCallKind(gateway: GatewayContext): JobKind {
     async interrupted(job) {
       const opened = await openCall(gateway, job);
       const idempotencyKey = opened?.call.input.idempotencyKey;
-      if (idempotencyKey !== undefined) {
+      if (opened && idempotencyKey !== undefined) {
+        const { invocationId } = opened.call;
         // So a repeat under its key hears at once that nobody knows, instead of that it still runs.
-        await loseKey(gateway.db, { owner: job.owner, clientId: job.clientId, idempotencyKey }).catch((error) =>
+        await loseKey(gateway.db, {
+          owner: job.owner,
+          clientId: job.clientId,
+          idempotencyKey,
+          invocationId,
+        }).catch((error) =>
           logFailure('gateway.tool', 'call_key_not_settled', error, { connectionId: job.target ?? '' }),
         );
       }
@@ -563,5 +573,8 @@ const RESUME_BATCH = 20;
  * For a process that runs its calls itself; a Durable Object is woken again by its own alarm.
  */
 export async function resumeAbandonedCalls(ctx: GatewayContext): Promise<void> {
-  for (const id of await abandonedCalls(ctx.db, ctx.now(), RESUME_BATCH)) resumeCall(ctx, id);
+  for (const { id, cancelled } of await abandonedCalls(ctx.db, ctx.now(), RESUME_BATCH)) {
+    if (cancelled) await gatewayJobRunner(ctx).execute(id);
+    else resumeCall(ctx, id);
+  }
 }

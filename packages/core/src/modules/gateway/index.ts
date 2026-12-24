@@ -1222,6 +1222,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.deferred.push('purge');
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
+        if (options.callBackground === 'in-process' && services.config.backgroundCallsEnabled) {
+          // First, because maintenance ends a cancelled call without knowing what an interruption means for it.
+          try {
+            await resumeAbandonedCalls(await load(services));
+          } catch (error) {
+            logFailure('gateway.scheduled', 'calls_not_resumed', error);
+            result.failed.push('jobs');
+          }
+        }
         await runGatewaySteps(
           load,
           services,
@@ -1232,14 +1241,6 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           { deliveryLimit: eventDeliveryLimit, purge: eventPurge },
           options.kitLeaseFetch ?? ((input, init) => globalThis.fetch(input, init)),
         );
-        if (options.callBackground === 'in-process' && services.config.backgroundCallsEnabled) {
-          try {
-            await resumeAbandonedCalls(await load(services));
-          } catch (error) {
-            logFailure('gateway.scheduled', 'calls_not_resumed', error);
-            result.failed.push('jobs');
-          }
-        }
       }
       result.budgetRemaining = budget.remaining();
       return result;

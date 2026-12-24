@@ -1,5 +1,5 @@
 import type { AddressInfo } from 'node:net';
-import { configWarnings } from '@agentkit-mcp/core';
+import { configWarnings, JOB_LEASE_MS } from '@agentkit-mcp/core';
 import { type Http2Bindings, type HttpBindings, serve } from '@hono/node-server';
 import { rememberClientAddress } from './client-address.js';
 import { createNodeGateway } from './gateway.js';
@@ -36,6 +36,8 @@ export interface StartOptions {
   warn?: (message: string) => void;
   /** Scheduled maintenance interval in ms; defaults to {@link PURGE_INTERVAL_MS} (tests shorten it). */
   purgeIntervalMs?: number;
+  /** When the one extra run after the start happens, in ms; just past a job's lease by default (tests shorten it). */
+  recoveryDelayMs?: number;
 }
 
 type Server = ReturnType<typeof serve>;
@@ -118,11 +120,15 @@ export async function startNodeServer(
     ? setInterval(maintain, startOptions.purgeIntervalMs ?? PURGE_INTERVAL_MS)
     : undefined;
   maintenanceTimer?.unref();
+  // Calls a crash interrupted are settled once their leases ran out, which the first run is too early for.
+  const recoveryTimer = setTimeout(maintain, startOptions.recoveryDelayMs ?? JOB_LEASE_MS + 5_000);
+  recoveryTimer.unref();
   maintain();
 
   let closing: Promise<void> | undefined;
   const close = () => {
     clearInterval(maintenanceTimer);
+    clearTimeout(recoveryTimer);
     closing ??= new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if ('closeAllConnections' in server) server.closeAllConnections();

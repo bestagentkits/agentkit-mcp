@@ -255,7 +255,8 @@ describe('a write named with an idempotency key', () => {
     await h.db
       .prepare(
         `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-         INSERT INTO call_keys SELECT owner, client_id, 'k' || i, connection_id, tool_name, args_digest, destination, state,
+         INSERT INTO call_keys (owner, client_id, key_digest, connection_id, tool_name, args_digest, destination, state,
+           result_sealed, sent_at, expires_at) SELECT owner, client_id, 'k' || i, connection_id, tool_name, args_digest, destination, state,
            result_sealed, sent_at + i, expires_at + i FROM call_keys, n`,
       )
       .bind(MAX_KEPT_ANSWERS)

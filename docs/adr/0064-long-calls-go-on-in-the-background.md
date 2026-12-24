@@ -39,11 +39,12 @@ the request at once.
    audit log. An interrupted read is made once more. A call that could not start within 15 minutes is not
    sent. When storing or starting a call fails, the gateway runs it in the request only once it is sure
    that the stored call cannot start any more. On Workers the object's alarm settles an interrupted call; on
-   Node the process does, when it starts and in every scheduled run.
+   Node the process does, two minutes after it started and in every scheduled run. Cancelling an interrupted
+   write, or stopping every agent, records its unknown outcome too.
 6. **Coming back.** An agent that left before it had the `callId` makes its call again: under the same
-   `idempotencyKey`, or as the same read, it is given the call that still runs. The same write without a key
-   is a second call, because it may be meant. An upstream that ends its event stream early is asked for the
-   rest, up to 12 times for a call in the background.
+   `idempotencyKey` it is given the call that still runs. Without a key it is another call: a write may be
+   meant twice, and a read may look for what changed since. An upstream that ends its event stream early is
+   asked for the rest, up to 12 times for a call in the background.
 7. **Stopping.** `mcp_get_call_result` with `cancel` aborts the request to the upstream. Closing the
    agent's own request no longer does. The owner's stop ([ADR 0061](0061-stop-every-agent.md)) ends
    background calls with everything else.
@@ -79,7 +80,8 @@ the request at once.
 ## Consequences
 
 - One more meta-tool when the feature is on, and one more column: `catalog_tools.slow_at` (migration
-  `0074_slow_tools`). An older build ignores both.
+  `0074_background_calls`, which also adds `call_keys.invocation_id`: the call a key was sent for). An older
+  build ignores them.
 - The first call of every tool writes a job row, sealed, purged a day after it expired.
 - Cloudflare does not roll a Worker back across the migration that creates an object class. To go back
   further, turn the switch off or deploy the older code with the class kept

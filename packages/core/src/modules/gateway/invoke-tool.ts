@@ -625,6 +625,7 @@ async function governedInvoke(
         argsDigest: digest,
         destination: connection.url,
         upstreamKey,
+        invocationId,
       };
       // Another key is another call: an approval, or the answer of an approved call, never serves it.
       boundDigest = await keyedDigest(digest, idempotencyKey);
@@ -891,6 +892,10 @@ async function governedInvoke(
       : (await ctx.approvals.get(approvalOwner, approvalId))?.status === 'approved')
   ) {
     const read = tool.risk === 'read' && approvalId === undefined;
+    const readKey = tool.risk === 'read' ? input.idempotencyKey : undefined;
+    const callKey = keyed
+      ? backgroundKey
+      : readKey && `${connection.id}/${tool.name}/${await keyedDigest(digest, readKey)}`;
     const answer = await callInBackground(
       ctx,
       principal,
@@ -899,9 +904,9 @@ async function governedInvoke(
       {
         connectionId: connection.id,
         read,
-        // An agent that lost its connection before it had the callId finds its call by making it again:
-        // under its key, or for a read as it is. The same write twice may be meant.
-        ...(keyed || read ? { key: backgroundKey } : {}),
+        // An agent that lost its connection before it had the callId finds its call by repeating it under
+        // its key. Without one it is another call: a read may be repeated to see what changed since.
+        ...(callKey === undefined ? {} : { key: callKey }),
         invocationId,
         alias: via.alias,
       },
