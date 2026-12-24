@@ -5894,9 +5894,15 @@ describe('workspace time', () => {
       world.onOpen = async () => {};
       world.workspaces.delete(await lastAttempt(runId));
     };
+    const before = time().log.length;
     await raise(runId);
     const done = await ended(runId);
     expect(done).toMatchObject({ state: 'completed', assignments: [{ attempts: 1 }] });
+    // The time is bought first, so the next model reservation finds the promise used.
+    const after = time()
+      .log.slice(before)
+      .filter((step) => step !== 'stop');
+    expect(after.slice(0, 3)).toEqual(['ask 3 ok', 'pay 3', 'model']);
     // The same conversation goes on.
     expect(transcript(world.requests[2])).toContain('a.txt');
     expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));

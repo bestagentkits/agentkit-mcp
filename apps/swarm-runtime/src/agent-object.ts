@@ -1163,7 +1163,8 @@ export class SwarmAgent extends DurableObject<Env> {
       ? left >= LAST_MS || this.isEnding()
       : left > SAVE_START_MS && this.mayStartToSave(attempt);
     if (!refusal || isEnough) {
-      this.ctx.storage.kv.delete('waitsForTime');
+      // Saving unfinished work does not end the wait, so the time is still bought before the next model request.
+      if (!refusal || this.ownEnd()) this.ctx.storage.kv.delete('waitsForTime');
       return isRunning ? refusal : undefined;
     }
     this.waitForTime(attempt, refusal);
