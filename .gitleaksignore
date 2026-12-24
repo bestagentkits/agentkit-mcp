@@ -35,3 +35,5 @@ b610226363567f5724d2bf19ff3e79135fcb0c7a:packages/core/test/apivault/fixtures/re
 b610226363567f5724d2bf19ff3e79135fcb0c7a:packages/core/test/apivault/fixtures/requests.curl:curl-auth-user:2
 # A made-up run id in a test, on an abandoned branch that could not be deleted.
 5f6195288aef726312caa07d1ebcd4eb0d08c105:packages/swarm/test/transport.test.ts:generic-api-key:287
+# A made-up secret in a test of the Swarm benchmark, on its branch. The test now builds it at runtime.
+de582e12f8240c3b1ff76a7c4be791fc97124fa5:test/swarm-benchmark/test/recording.test.js:generic-api-key:220

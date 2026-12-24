@@ -217,12 +217,12 @@ describe('record of a run', () => {
 });
 
 it('takes a secret out of a text, also when it was cut short', () => {
-  const secret = 'synthetic-secret-0123456789-abcdefghij';
-  const redact = redactor([secret, 'another-value-9876543210-zyx']);
-  expect(redact(`a ${secret} b "${secret.slice(0, 20)}..." c another-value-9876543210-zyx`)).toBe(
+  const [first = '', second = ''] = ['one', 'two'].map((name) => [name, ...Array(12).keys()].join('-'));
+  const redact = redactor([first, second]);
+  expect(redact(`a ${first} b "${first.slice(0, 20)}..." c ${second}`)).toBe(
     'a [redacted] b "[redacted]..." c [redacted]',
   );
-  expect(redact('synthetic-s is only a word')).toBe('synthetic-s is only a word');
+  expect(redact('one-0-1 is not enough')).toBe('one-0-1 is not enough');
   expect(() => redactor(['short'])).toThrow('too short');
 });
 
