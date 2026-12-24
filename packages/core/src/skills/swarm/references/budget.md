@@ -13,6 +13,12 @@ The person may have a limit for each run, one for each day, both or none. Withou
 - To lower one, call it with the new amount, only when the person asks. It works at once, for runs that start from then on. When `workingRuns` lists a run, say that it goes on as it started and offer to cancel it.
 - To raise or remove one, give the person `settingsUrl`. You cannot do it, and neither can the console. Without that link, whoever runs the gateway can help.
 
+## Tokens and tool calls
+
+Name `maxTokens` or `maxToolCalls` in `swarm_start` only when the person asks for such a limit; there is no preset. All agents of the run share them, and `counts` in `swarm_status` shows what is used. A run that reaches one ends that work (`token_limit_reached`, `tool_call_limit_reached`) and keeps what was saved. It cannot be raised: offer a new run with a higher limit.
+
+`maxTokens` is at least 50,000, which holds little more than one model call: each call reserves the most it can use before it is sent. So suggest several hundred thousand. In a run with several issues or tasks, say: None of these are kept for the closing review.
+
 ## Approval
 
 Most runs start at once. `swarm_start` answers `approval_required` with an `approval` only when the run would pass a limit of the person, or when little of their day is left. Nothing runs and nothing is spent yet.

@@ -124,6 +124,13 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS swarm_cut_off (
      run_id TEXT NOT NULL, call_id TEXT NOT NULL, assignment_id TEXT NOT NULL, counted INTEGER NOT NULL,
      PRIMARY KEY (run_id, call_id))`,
+  // The most tokens each model call could use, for runs with a token limit.
+  `CREATE TABLE IF NOT EXISTS swarm_call_tokens (
+     run_id TEXT NOT NULL, call_id TEXT NOT NULL, reserved INTEGER NOT NULL, PRIMARY KEY (run_id, call_id))`,
+  // The tool calls of runs that limit them. A call that is repeated keeps its id, so it is one row.
+  `CREATE TABLE IF NOT EXISTS swarm_tool_call (
+     run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, call_id TEXT NOT NULL,
+     PRIMARY KEY (run_id, assignment_id, call_id))`,
   // Since when an assignment waits, or since when a woken one has money promised to it and how much.
   `CREATE TABLE IF NOT EXISTS swarm_assignment_control (
      run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, at INTEGER NOT NULL, promised INTEGER,
@@ -180,7 +187,7 @@ interface AssignmentRow {
  * `terminating` lost its authority and its compute is being destroyed; `ended` is over.
  */
 type AttemptState = 'running' | 'stopping' | 'parked' | 'terminating' | 'ended';
-type WaitKind = 'stop' | 'approval' | 'budget' | 'timer' | 'reply';
+type WaitKind = 'stop' | 'approval' | 'budget' | 'timer' | 'reply' | 'tokens';
 interface AttemptRow {
   attempt_id: string;
   run_id: string;
@@ -242,6 +249,8 @@ interface EffectRow {
 export type Park =
   | { for: 'stop' }
   | { for: 'approval'; requestId: string }
+  /** Others hold the rest of the token limit; `needTokens` is what the refused call would reserve. */
+  | { for: 'tokens'; needTokens: number }
   /** `needMicros` is the reservation that was refused. */
   | { for: 'budget'; needMicros: Micros }
   | { for: 'timer'; until: number }
@@ -702,9 +711,11 @@ export class SwarmCoordinator implements SwarmRuntime {
       worstMicros: Micros;
       capability?: Capability;
       ended?: boolean;
+      /** For a model call: the most tokens it can use. A run with a token limit needs it. */
+      worstTokens?: number;
     },
-  ): Result<object> {
-    return this.asWorker(ref, call.capability ?? null, (run, attempt) => {
+  ): Result<object> | { ok: false; error: SwarmError; needTokens: number } {
+    return this.asWorker<object>(ref, call.capability ?? null, (run, attempt) => {
       if (!isMicros(call.worstMicros)) return refuse('invalid_request', 'worstMicros must be whole micro-USD');
       if (this.call(run.run_id, call.callId)) return refuse('state_conflict', 'This call was already reserved');
       if (call.kind === 'compute') {
@@ -732,6 +743,20 @@ export class SwarmCoordinator implements SwarmRuntime {
       }
       const isSave = call.kind === 'compute' && call.ended === true;
       if (!isSave && this.isReviewTime(run, attempt.assignment_id)) return refuse('deadline_exceeded', REVIEW_TIME);
+      const maxTokens = call.kind === 'model' ? limits.maxTokens : undefined;
+      if (maxTokens !== undefined) {
+        const need = call.worstTokens;
+        if (need === undefined || !Number.isSafeInteger(need) || need < 0) {
+          return refuse('invalid_request', 'A run with a token limit needs the worstTokens of each model call');
+        }
+        const { used, held } = this.tokens(run.run_id);
+        if (used + need > maxTokens) {
+          if (used - held + need > maxTokens) return refuse('token_limit_reached', tokensReached(maxTokens));
+          const busy = refuse('limit_reached', 'Other agents hold the rest of the token limit right now');
+          const waiting = { ...busy, needTokens: need };
+          return waiting;
+        }
+      }
       const { free, returning } = this.allowance(run, attempt.assignment_id);
       if (call.worstMicros > free) {
         return call.worstMicros <= free + returning
@@ -748,6 +773,9 @@ export class SwarmCoordinator implements SwarmRuntime {
         call.worstMicros,
         this.now(),
       );
+      if (maxTokens !== undefined) {
+        this.sql.all('INSERT INTO swarm_call_tokens VALUES (?, ?, ?)', run.run_id, call.callId, call.worstTokens ?? 0);
+      }
       // A slice is not what a woken agent waited to pay, so the money promised to it stays its own.
       if (call.kind !== 'compute') this.clearControl(attempt);
       if (call.kind === 'model') {
@@ -757,6 +785,28 @@ export class SwarmCoordinator implements SwarmRuntime {
           attempt.assignment_id,
         );
       }
+      this.touch(run.run_id);
+      return DONE;
+    });
+  }
+
+  /**
+   * Count one tool call before it runs. Run the tool only after this returns ok. The same call id is
+   * counted once, so a call that is repeated after a restart is let through again.
+   */
+  countToolCall(ref: AttemptRef, callId: string): Result<object> {
+    return this.asWorker(ref, null, (run, attempt) => {
+      const max = this.request(run).limits.maxToolCalls;
+      if (max === undefined) return DONE;
+      const [known] = this.sql.all(
+        'SELECT 1 FROM swarm_tool_call WHERE run_id = ? AND assignment_id = ? AND call_id = ?',
+        run.run_id,
+        attempt.assignment_id,
+        callId,
+      );
+      if (known) return DONE;
+      if (this.toolCalls(run.run_id) >= max) return refuse('tool_call_limit_reached', toolCallsReached(max));
+      this.sql.all('INSERT INTO swarm_tool_call VALUES (?, ?, ?)', run.run_id, attempt.assignment_id, callId);
       this.touch(run.run_id);
       return DONE;
     });
@@ -1112,7 +1162,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         `UPDATE swarm_attempt SET state = 'parked', due_at = NULL, wait = ?, wait_need = ?, wait_until = ?,
            wait_request = ? WHERE attempt_id = ?`,
         park.for,
-        park.for === 'budget' ? park.needMicros : null,
+        park.for === 'budget' ? park.needMicros : park.for === 'tokens' ? park.needTokens : null,
         park.for === 'timer' ? park.until : (question?.answerBy ?? null),
         park.for === 'approval' ? park.requestId : (question?.id ?? null),
         attempt.attempt_id,
@@ -1124,6 +1174,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         budget: 'waiting_budget',
         timer: 'sleeping',
         reply: 'sleeping',
+        tokens: 'sleeping',
       };
       const reason =
         park.for === 'budget'
@@ -1455,7 +1506,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         attempt.attempt_id,
       );
       // It reserves the money only once it works again, so until then nobody else may take it.
-      this.setControl(attempt, attempt.wait_need);
+      this.setControl(attempt, attempt.wait === 'tokens' ? null : attempt.wait_need);
       this.post(attempt, 'dispatch', { wake });
       this.setAssignment(run.run_id, attempt.assignment_id, 'running', null);
       takePlace(attempt.assignment_id);
@@ -1502,6 +1553,13 @@ export class SwarmCoordinator implements SwarmRuntime {
     if (attempt.wait === 'timer') return (attempt.wait_until ?? 0) <= now ? 'timer' : null;
     if (attempt.wait === 'budget') {
       return this.allowance(run, attempt.assignment_id).free >= (attempt.wait_need ?? 0) ? 'budget' : null;
+    }
+    if (attempt.wait === 'tokens') {
+      // Also once no return can make room: its next call is then refused for good, which ends the work.
+      const max = this.request(run).limits.maxTokens ?? 0;
+      const { used, held } = this.tokens(run.run_id);
+      const need = attempt.wait_need ?? 0;
+      return used + need <= max || used - held + need > max ? 'timer' : null;
     }
     if (attempt.wait === 'reply') {
       const question = this.mailbox.question(run.run_id, attempt.wait_request ?? '');
@@ -1899,7 +1957,19 @@ export class SwarmCoordinator implements SwarmRuntime {
     // Nobody can report on an open call any more.
     this.sql.all(`UPDATE swarm_call SET state = 'unknown' WHERE run_id = ? AND state = 'held'`, run.run_id);
     this.sql.all(`DELETE FROM swarm_outbox WHERE run_id = ? AND kind <> 'terminate'`, run.run_id);
-    const tables = ['assignment', 'attempt', 'event', 'effect', 'artifact', 'approval', 'command', 'heard', 'cut_off'];
+    const tables = [
+      'assignment',
+      'attempt',
+      'event',
+      'effect',
+      'artifact',
+      'approval',
+      'command',
+      'heard',
+      'cut_off',
+      'call_tokens',
+      'tool_call',
+    ];
     for (const table of [...tables, 'assignment_control', 'assignment_end', 'patch_path', 'message', 'question']) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
@@ -2228,6 +2298,39 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   /**
+   * Tokens of the run. A settled call counts what the provider reported. A call in flight, one whose
+   * answer never came and one without a report count what they reserved; `held` is the part of the first.
+   */
+  private tokens(runId: string): { used: number; held: number } {
+    const [row] = this.sql.all<{ used: number | null; held: number | null }>(
+      `SELECT SUM(CASE c.state WHEN 'released' THEN 0 WHEN 'settled' THEN COALESCE(
+           json_extract(c.usage, '$.inputUnits') + json_extract(c.usage, '$.cachedInputUnits')
+             + json_extract(c.usage, '$.outputUnits'), t.reserved) ELSE t.reserved END) AS used,
+         SUM(CASE WHEN c.state = 'held' THEN t.reserved ELSE 0 END) AS held
+       FROM swarm_call_tokens t JOIN swarm_call c ON c.run_id = t.run_id AND c.call_id = t.call_id
+       WHERE t.run_id = ?`,
+      runId,
+    );
+    return { used: row?.used ?? 0, held: row?.held ?? 0 };
+  }
+
+  private toolCalls(runId: string): number {
+    const [row] = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM swarm_tool_call WHERE run_id = ?', runId);
+    return row?.n ?? 0;
+  }
+
+  private counts(run: RunRow): Pick<RunSnapshot, 'counts'> {
+    const { maxTokens, maxToolCalls } = this.request(run).limits;
+    if (maxTokens === undefined && maxToolCalls === undefined) return {};
+    return {
+      counts: {
+        ...(maxTokens !== undefined && { tokens: { max: maxTokens, used: this.tokens(run.run_id).used } }),
+        ...(maxToolCalls !== undefined && { toolCalls: { max: maxToolCalls, used: this.toolCalls(run.run_id) } }),
+      },
+    };
+  }
+
+  /**
    * What this assignment may reserve now: endless without a cap, below zero once a call cost more than
    * its reservation. `returning` may still come back, because others only hold it or have it promised;
    * money spent or unaccounted for does not, nor does workspace time, which is bought to be used and stays
@@ -2352,6 +2455,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       model: request.model,
       privacy: request.privacy,
       maxTurns: request.limits.maxTurns,
+      ...(request.limits.maxToolCalls !== undefined && { countsToolCalls: true as const }),
       deadlineAt: this.workEndsAt(run, attempt.assignment_id),
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
       owner: request.principal.owner,
@@ -2407,6 +2511,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       cancelRequested: run.ending === 'cancel' || run.ending === 'revoke',
       reason: parse(run.reason),
       spend: this.spend(run),
+      ...this.counts(run),
       assignments: this.assignments(run.run_id).map((row) => ({
         id: row.id,
         title: requests.get(row.id)?.title ?? row.id,
@@ -2521,6 +2626,12 @@ export class SwarmCoordinator implements SwarmRuntime {
     };
   }
 }
+
+const GO_ON = 'What was saved is kept. To go on, continue it in a new run with a higher';
+const tokensReached = (max: number) =>
+  `The limit of ${max} tokens for this run does not cover another model call. ${GO_ON} maxTokens.`;
+const toolCallsReached = (max: number) =>
+  `The limit of ${max} tool calls for this run is used up. ${GO_ON} maxToolCalls.`;
 
 function messageId(runId: string, commandId: string): string {
   return `${runId}:${commandId}`;

@@ -65,16 +65,27 @@ function listedBriefly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown,
   return listedAs(schema, brief);
 }
 
-/** The same input without the largest safe integer as a bound, which says nothing to a caller. */
+/** Their bounds are checked on each call, and a refusal names them. */
+const BOUNDLESS = new Set(['maxTokens', 'maxToolCalls']);
+
+/**
+ * The same input without what says nothing to a caller: the largest safe integer as a bound, the bounds of
+ * the counted limits, and the schema dialect, which is the default one.
+ */
 function listedPlainly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown, T> {
   const plain = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(plain);
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(
-      Object.entries(value).flatMap(([key, inner]) =>
-        key === 'maximum' && inner === Number.MAX_SAFE_INTEGER ? [] : [[key, plain(inner)]],
-      ),
+      Object.entries(value).flatMap(([key, inner]) => {
+        if (key === '$schema' || (key === 'maximum' && inner === Number.MAX_SAFE_INTEGER)) return [];
+        return [[key, BOUNDLESS.has(key) ? unbounded(plain(inner)) : plain(inner)]];
+      }),
     );
+  };
+  const unbounded = (field: unknown) => {
+    const { minimum: _, maximum: __, ...rest } = field as { minimum?: number; maximum?: number };
+    return rest;
   };
   return listedAs(schema, plain);
 }

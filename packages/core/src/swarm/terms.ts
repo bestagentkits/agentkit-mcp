@@ -66,6 +66,14 @@ const work = {
     .describe(
       'Cost limit for AI model and workspace time, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit.',
     ),
+  maxTokens: z
+    .number()
+    .int()
+    .min(SWARM_LIMITS.smallestTokenLimit)
+    .max(CONTRACT_LIMITS.runTokens)
+    .optional()
+    .describe('If asked.'),
+  maxToolCalls: z.number().int().min(1).max(CONTRACT_LIMITS.runToolCalls).optional().describe('If asked.'),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
   (input.profile === 'coding') === (input.repository !== undefined);
@@ -219,6 +227,9 @@ export interface SwarmTerms {
   capMicros: number | null;
   priceVersion: string;
   maxDurationMs: number;
+  /** Only when the caller named one; both count all agents of the run together. */
+  maxTokens?: number;
+  maxToolCalls?: number;
 }
 
 /** Without the installation of the GitHub App there is nobody to publish as. */
@@ -255,8 +266,22 @@ export function termsOf(
     capMicros,
     priceVersion: preset.priceVersion,
     maxDurationMs: ceilingOf(work.tasks),
+    ...countLimitsOf(input),
   };
 }
+
+export type CountLimits = Pick<SwarmTerms, 'maxTokens' | 'maxToolCalls'>;
+/** Only the limits that were named, so that terms and digests without them stay as they were. */
+export const countLimitsOf = ({
+  maxTokens,
+  maxToolCalls,
+}: {
+  maxTokens?: number | undefined;
+  maxToolCalls?: number | undefined;
+}): CountLimits => ({
+  ...(maxTokens !== undefined && { maxTokens }),
+  ...(maxToolCalls !== undefined && { maxToolCalls }),
+});
 
 /** The model and who runs it, as a person reads it before they agree. */
 export function modelInWords({ provider, model }: SwarmTerms['model']): string {
@@ -268,7 +293,8 @@ export function modelInWords({ provider, model }: SwarmTerms['model']): string {
 }
 
 /** Terms the gateway fills in. They can change between two calls of the same request. */
-export type PresetTerms = Pick<SwarmTerms, 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs' | 'capMicros'>;
+export type PresetTerms = Pick<SwarmTerms, 'capabilities' | 'model' | 'priceVersion' | 'maxDurationMs' | 'capMicros'> &
+  CountLimits;
 
 /**
  * Whether a run on stored terms would still be accepted: the model and prices of today, within the
@@ -308,7 +334,7 @@ function namedRepository(repository: WorkInput['repository']) {
 }
 
 /** What the caller asked for. A cap left out means the one the request already has. */
-const askedFor = (input: WorkInput, capMicros: number | null) => ({
+const askedFor = (input: WorkInput, { capMicros, ...stored }: Pick<PresetTerms, 'capMicros'> & CountLimits) => ({
   goal: input.goal,
   instructions: input.instructions ?? input.goal,
   profile: input.profile,
@@ -316,6 +342,8 @@ const askedFor = (input: WorkInput, capMicros: number | null) => ({
   repository: namedRepository(input.repository),
   capMicros: input.capMicros ?? capMicros,
   files: input.files,
+  // Like the cap, one left out means the one the request already has.
+  ...countLimitsOf({ ...stored, ...countLimitsOf(input) }),
   ...(input.tasks ? { tasks: input.tasks.map(({ task, after = [] }) => ({ task, after })) } : {}),
 });
 
@@ -325,16 +353,16 @@ const askedFor = (input: WorkInput, capMicros: number | null) => ({
  * retention) does not count: the approval and the run keep the terms that were shown, so a repeated
  * call still finds them after a preset, a file or a setting changed.
  */
-export const digestOf = (input: WorkInput, terms: Pick<PresetTerms, 'capMicros'>): Promise<string> =>
-  hashed(askedFor(input, terms.capMicros));
+export const digestOf = (input: WorkInput, terms: Pick<PresetTerms, 'capMicros'> & CountLimits): Promise<string> =>
+  hashed(askedFor(input, { ...countLimitsOf(terms), capMicros: terms.capMicros }));
 
 /** Whether a call repeats a stored request, given the digest and the terms stored with it. */
 export async function repeats(input: WorkInput, digest: string, stored: PresetTerms): Promise<boolean> {
   if ((await digestOf(input, stored)) === digest) return true;
   // Digests stored by earlier releases also covered the presets of their time.
-  const { capMicros, capabilities, model, priceVersion, maxDurationMs } = stored;
+  const { capabilities, model, priceVersion, maxDurationMs } = stored;
   const presets = { capabilities, model, priceVersion, maxDurationMs };
-  return (await hashed({ ...askedFor(input, capMicros), ...presets })) === digest;
+  return (await hashed({ ...askedFor(input, stored), ...presets })) === digest;
 }
 
 /** The preset terms a run was started with. They stay readable after its content was deleted. */
@@ -344,6 +372,7 @@ export const presetTermsOf = (request: RunRequest): PresetTerms => ({
   model: request.model,
   priceVersion: request.budget.priceVersion,
   maxDurationMs: request.deadlineAt - request.createdAt,
+  ...countLimitsOf(request.limits),
 });
 
 /** An artifact id may start with a character the runtime does not take at the start of an id. */
@@ -421,6 +450,7 @@ export function runRequest(
       maxTurns: SWARM_LIMITS.maxTurns,
       attemptLeaseMs: SWARM_LIMITS.attemptLeaseMs,
       stopGraceMs: SWARM_LIMITS.stopGraceMs,
+      ...countLimitsOf(terms),
     },
     budget: { capMicros: terms.capMicros, priceVersion: terms.priceVersion, approvalId: run.approvalId },
     authorityUntil: deadlineAt,

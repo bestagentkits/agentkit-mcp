@@ -700,6 +700,64 @@ describe('what the owner says', () => {
     expect(await undelivered(run.runId)).toHaveLength(1);
   });
 
+  it('counts a tool call that a restart repeats once', async () => {
+    const first = gate();
+    let writes = 0;
+    world.onWrite = async () => {
+      writes += 1;
+      if (writes === 1) await first.wait();
+    };
+    world.model = (context) => (toolResult(context) ? never() : use('write_file', { path: 'a.txt', content: 'one' }));
+    const run = coding();
+    run.limits = { ...run.limits, maxToolCalls: 1 };
+    await submit(run);
+    await until(
+      () => writes,
+      (count) => count === 1,
+      'the write',
+    );
+    await restartAll();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    // The one call of the limit is used, and the repeated call still writes.
+    await asked(2);
+    expect(writes).toBe(2);
+    expect(toolResult(world.requests[1] as TranscriptContext)).toContain('Written');
+    expect((await inspect(run.runId)).counts).toEqual({ toolCalls: { max: 1, used: 1 } });
+    first.open();
+  });
+
+  it('ends work at the tool call limit with what was saved, also after a restart', async () => {
+    const answer = gate();
+    world.model = async () => {
+      if (world.requests.length === 1) return use('write_file', { path: 'a.txt', content: 'one' });
+      await answer.wait();
+      return use('write_file', { path: 'b.txt', content: 'two' });
+    };
+    const run = coding();
+    run.limits = { ...run.limits, maxToolCalls: 1 };
+    await submit(run);
+    await asked(2);
+    await restartAll();
+    answer.open();
+    const done = await ended(run.runId);
+    expect(done.counts).toEqual({ toolCalls: { max: 1, used: 1 } });
+    expect(done.assignments[0]).toMatchObject({ state: 'failed', reason: { code: 'tool_call_limit_reached' } });
+    const files = await patchOf(done);
+    expect([...files.keys()]).toContain('a.txt');
+    expect([...files.keys()]).not.toContain('b.txt');
+  });
+
+  it('sends no model request that the token limit does not cover', async () => {
+    world.model = () => use('write_file', { path: 'a.txt', content: 'one' });
+    const run = coding();
+    run.limits = { ...run.limits, maxTokens: 1_000 };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(world.requests).toHaveLength(0);
+    expect(done.counts).toEqual({ tokens: { max: 1_000, used: 0 } });
+    expect(done.assignments[0]?.reason?.code).toBe('token_limit_reached');
+  });
+
   it('leaves the work done when the turn limit allows no turn to read it', async () => {
     const answer = gate();
     world.model = async () => {
@@ -4977,6 +5035,28 @@ describe('messages between linked tasks', () => {
       (run) => run.assignments.find(({ id }) => id === 'a')?.state === 'sleeping',
       'the wait',
     );
+
+  it('leaves an agent asleep while the other holds the rest of the token limit', async () => {
+    const answer = gate();
+    const held = async () => {
+      await answer.wait();
+      return say('Done');
+    };
+    plays({ a: held, b: held });
+    const run = team();
+    // One model call fits, two do not.
+    run.limits = { ...run.limits, maxTokens: 70_000 };
+    await submit(run);
+    const waiting = await until(
+      () => inspect(run.runId),
+      ({ assignments }) => assignments.some(({ state }) => state === 'sleeping'),
+      'the wait for tokens',
+    );
+    await scheduler.wait(1_000);
+    expect((await inspect(run.runId)).revision).toBe(waiting.revision);
+    answer.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+  });
 
   it('sleeps until the reply comes, without a place, a workspace or a paid call', async () => {
     let runId = '';

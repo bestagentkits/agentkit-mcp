@@ -26,6 +26,8 @@ export interface ToolHost {
   web: WebProvider | null;
   /** Whether the attempt is ending, so that no further effect may start. */
   stopped(): boolean;
+  /** Count a tool call before it runs. `stopped` when the run has none left or the attempt has to end. */
+  count(callId: string): Promise<Result<object> | 'stopped'>;
   /** Ask the run for permission and note the use. False when the attempt has to end. */
   allow(tool: string, capability: Capability): Promise<Result<object> | 'stopped'>;
   /** The bytes of a file the owner attached, under the same conditions as `allow`. */
@@ -157,6 +159,13 @@ export function installTools(
           type Ready = { refusal: Reply } | { refusal?: undefined; opened: Opened };
           const readyMs = open ? host.openMs : IO_TIMEOUT_MS;
           const ready = await cutOff(readyMs, context.abortSignal, async (signal): Promise<Ready> => {
+            // `finish` only ends the work, so it stays possible when no other call is left.
+            if (spec.name !== 'finish') {
+              const counted = await host.count(api.callId);
+              if (counted === 'stopped') return { refusal: STOPPED };
+              if (!counted.ok) return { refusal: refused(counted.error) };
+              if (signal.aborted) return { refusal: STOPPED };
+            }
             if (spec.capability) {
               const allowed = await host.allow(spec.name, spec.capability);
               if (allowed === 'stopped') return { refusal: STOPPED };

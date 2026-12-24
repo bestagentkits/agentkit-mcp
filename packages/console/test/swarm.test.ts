@@ -8,6 +8,8 @@ import {
   canResume,
   canStopAll,
   contentStateOf,
+  countAmounts,
+  countLimits,
   dayEndLabel,
   describeEvent,
   diffLineKind,
@@ -74,6 +76,14 @@ const run = (state: Parameters<typeof runStatus>[0]['state'], more = {}) => ({
   finished: ['completed', 'partial', 'failed', 'cancelled', 'expired'].includes(state),
   cancelRequested: false,
   ...more,
+});
+
+describe('token and tool call limits', () => {
+  it('names only the limits that were set, with what is used', () => {
+    expect(countLimits({})).toEqual([]);
+    expect(countLimits({ maxToolCalls: 40 })).toEqual([['Tool call limit', '40 tool calls']]);
+    expect(countAmounts({ tokens: { max: 500_000, used: 12_345 } })).toEqual([['Tokens', '12,345 of 500,000']]);
+  });
 });
 
 describe('what a run used', () => {
@@ -244,6 +254,12 @@ describe('Swarm runs in words', () => {
     expect(reasonLabel({ code: 'deadline_exceeded', message: 'raw' })).toBe('It ran out of time.');
     expect(reasonLabel({ code: 'internal', message: 'raw' })).toBe('raw');
     expect(reasonLabel({ code: 'outcome_unknown', message: 'raw' })).toContain('What was saved is kept');
+    expect(reasonLabel({ code: 'token_limit_reached', message: 'raw' })).toBe(
+      'It used up its token limit. What was saved is kept. To go on, ask for a new run with a higher limit.',
+    );
+    expect(reasonLabel({ code: 'tool_call_limit_reached', message: 'raw' })).toBe(
+      'It used up its tool call limit. What was saved is kept. To go on, ask for a new run with a higher limit.',
+    );
     // A runtime that cannot do what was approved says so itself, and its sentence must reach the person.
     const message = 'This Swarm runtime cannot open pull requests yet. Ask its operator to connect the GitHub Worker';
     expect(reasonLabel({ code: 'invalid_request', message })).toBe(message);

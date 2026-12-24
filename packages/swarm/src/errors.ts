@@ -19,6 +19,8 @@ export const SWARM_ERRORS = {
   cancelled: { retryable: false },
   budget_exhausted: { retryable: false },
   limit_reached: { retryable: true },
+  token_limit_reached: { retryable: false },
+  tool_call_limit_reached: { retryable: false },
   deadline_exceeded: { retryable: false },
   dependency_failed: { retryable: false },
   approval_denied: { retryable: false },

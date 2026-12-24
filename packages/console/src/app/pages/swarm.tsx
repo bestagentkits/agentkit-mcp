@@ -17,6 +17,7 @@ import { useChange, useConsole, useResource } from '../state.js';
 import {
   abilitiesLabel,
   canStopAll,
+  countLimits,
   groupRuns,
   isContentGone,
   limitAmount,
@@ -107,6 +108,7 @@ function StartRequest({
             'Limit',
             `${limitAmount(terms.capMicros)}${approval.simulated ? ' (test prices, AgentKit charges nothing)' : ''}`,
           ],
+          ...countLimits(terms),
           ['Time limit', limitLabel(terms.maxDurationMs)],
           ['Privacy', privacyLabel(terms.privacy)],
           ['It may', abilitiesLabel(terms.capabilities)],
@@ -165,6 +167,7 @@ function ApprovedRequest({ approval, now }: { approval: SwarmApprovalView; now: 
       <p class="meta">
         {terms.repository ? `${terms.repository.repository} · ` : ''}
         Limit {limitAmount(terms.capMicros)}
+        {countLimits(terms).map(([name, amount]) => ` · ${name}: ${amount}`)}
         {approval.simulated ? ' (test prices, AgentKit charges nothing)' : ''}
       </p>
       <p class="meta">

@@ -214,6 +214,9 @@ balance there.
    raise or remove a limit, follow the button to your account page. The limit covers what the AI model
    costs and, for coding, the time the agent's workspace runs. The platform pays for workspace time lost
    through its own failure, but that time still counts toward the limit.
+   When you ask your agent for a limit on model tokens or tool calls, the request and the run show it
+   too, with how much is used. The agents of the run share it. When it is used up the work ends and what
+   was saved is kept; to go on, ask for a new run with a higher limit.
 3. Your agent asks you first only when a run would pass a limit you set, or when little of the day is
    left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
    its time limit and its privacy. Choose **Approve** or **Decline**, then tell your agent to go ahead. The

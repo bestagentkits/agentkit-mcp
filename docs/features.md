@@ -1030,7 +1030,11 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   can raise the limit of a run, stop everything at once, or stop one app and allow it again. Limits for
   each run and for each day are set and lowered at once in chat (`swarm_limits`), on the console's Swarm
   page or over the management API, and raised or removed only on the account page. The operator can set
-  daily limits of their own. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
+  daily limits of their own. A caller can also name a limit on the model tokens (`maxTokens`, at least
+  50,000) and on the tool calls (`maxToolCalls`) of one run; all its agents share both, and neither has a
+  preset. They are part of the terms a person sees and approves, and status and the console show what is
+  used. Reaching one ends the work that needs more, keeps what was saved and says which limit it was; it
+  cannot be raised on a working run, so the work goes on in a new run. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
   steps; the two take turns to go first, so on `free` either waits at most one run for the other.
   - With artifact storage and a runtime that moves files, patch, report, test evidence and logs of a
     finished or partial run become artifacts of its owner and client. `swarm_result` lists them by

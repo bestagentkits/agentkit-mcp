@@ -52,6 +52,27 @@ untrusted content could start paid work that nobody looked at first.
     same rules: the owner's and the operator's limits, and otherwise the largest limit a person can set. No other
     fixed ceiling applies.
 
+## Token and tool call limits
+
+A caller may also limit the model tokens and the tool calls of one run. Neither has a preset, for the
+same reason as money: money, turns for each assignment and time bound a run already, and a number made up
+here would end work that goes well today. They are part of the terms and of the request digest only when
+named, so requests made without them keep their digests.
+
+- A tool call is counted before it runs, in the step that checks the limit, under the id of the call. The
+  agents of a run cannot pass the limit together, and a call repeated after a restart counts once.
+  `finish` is not counted, so work can always end.
+- A model call reserves the most it can use before it is sent: its request in bytes, at most the context
+  window, plus the output limit it is sent with. Settled calls count what the provider reported; calls
+  without an answer or without a report keep their reservation. The limit is passed only when a provider
+  uses more than that bound. The price is that work ends while up to one reservation is still unused.
+- A call that does not fit only because other calls hold reservations waits for them to return. The waiting
+  is not fair, since a smaller call can pass one that has waited longer, but it is bounded: the wait ends
+  when the limit can no longer cover the call, and no later than the time limit of the run.
+- The closing review has no reserve of tokens or tool calls: other work can use them up.
+- Reaching a limit ends the assignment, like the turn and time limits. Raising one on a working run is not
+  offered; the saved work goes on in a new run.
+
 ## Rejected alternatives
 
 - **A preset limit for everyone:** the owner decided that who sets no limit has none. The console offers a

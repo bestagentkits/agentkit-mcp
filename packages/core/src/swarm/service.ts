@@ -69,6 +69,7 @@ import {
 } from './store.js';
 import {
   asSingle,
+  countLines,
   draftLines,
   draftsOf,
   leastMicros,
@@ -218,6 +219,8 @@ export interface RunView {
     /** Only in a run with several: what `stop_issue`, `move_issue` and `steer` name it by. The closing review has none. */
     number?: number;
   })[];
+  /** Only for a run with a token or tool call limit: each limit and how much of it is used. */
+  counts?: RunSnapshot['counts'];
   /** The rest only for a run with several issues or tasks. */
   plan?: string[];
   /** From then on only the closing review may work. */
@@ -571,16 +574,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         : `It can spend up to ${usd(capMicros)} on the AI model${countsWorkspace(run) ? ' and the time its workspace runs' : ''}, and stops for a decision there`;
     const model = `It uses ${modelInWords(run.request.model)}`;
     const hours = (run.deadlineAt - run.createdAt) / 3_600_000;
+    const counted = countLines(run.request.limits ?? {}).join(' ');
     const message = view.finished
       ? `This run already ended: "${goalOf(view.goal)}".${view.reason ? ` ${view.reason.message}.` : ''}`
-      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${model}. ${cost}. Prices are simulated. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
+      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${model}. ${cost}.${counted ? ` ${counted}` : ''} Prices are simulated. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
     return { status: 'started', message, replayed, run: view };
   }
 
   function askedView(approval: SpendApproval, why: string): StartView {
     const view = approvalView(approval, now());
     const raise = settingsUrl ? `, or change the limit (${settingsUrl})` : '';
-    const message = `Nothing has started. ${why}. Approve ${usd(approval.terms.capMicros ?? 0)} for this run on the Swarm page${consolePage}${raise}. It uses ${modelInWords(approval.terms.model)}. Then repeat this request.`;
+    const counted = countLines(approval.terms).join(' ');
+    const message = `Nothing has started. ${why}. Approve ${usd(approval.terms.capMicros ?? 0)} for this run on the Swarm page${consolePage}${raise}.${counted ? ` ${counted}` : ''} It uses ${modelInWords(approval.terms.model)}. Then repeat this request.`;
     return { status: 'approval_required', message, approval: view };
   }
 
@@ -1591,6 +1596,16 @@ function spendOf(run: StoredRun): RunView['spend'] {
   };
 }
 
+/** As the runtime last reported them; before its first report nothing is used. */
+function countsOf({ snapshot, request }: StoredRun): Pick<RunView, 'counts'> {
+  const { maxTokens, maxToolCalls } = request.limits ?? {};
+  const counts = snapshot?.counts ?? {
+    ...(maxTokens !== undefined && { tokens: { max: maxTokens, used: 0 } }),
+    ...(maxToolCalls !== undefined && { toolCalls: { max: maxToolCalls, used: 0 } }),
+  };
+  return counts.tokens || counts.toolCalls ? { counts } : {};
+}
+
 /** Whether the charge is final. */
 function isSpendSettled(run: StoredRun): boolean {
   if (run.phase !== 'ended') return false;
@@ -1617,6 +1632,7 @@ function viewOf(run: StoredRun): RunView {
     cancelRequested: run.ending === 'cancel' || run.ending === 'revoke' || snapshot?.cancelRequested === true,
     pausedByOwner: run.ownerPaused,
     spend: spendOf(run),
+    ...countsOf(run),
     assignments: (snapshot?.assignments ?? []).map(
       ({
         id,
