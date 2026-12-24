@@ -1050,6 +1050,15 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       assignments.filter(({ state }) => state === 'running').length === 1,
       'moving issues says what changed and starts nothing',
     );
+    await api(`/runs/${ordered}/commands`, { action: 'stop_issue', issue: 41 });
+    gateway.stdin.write('continue\n');
+    await cardOf(42).getByText('Working', { exact: true }).waitFor({ timeout: 20_000 });
+    await cardOf(42).getByText('Output', { exact: true }).click();
+    const wrote = await cardOf(42).locator('.swarm-output').textContent();
+    check(
+      wrote.includes('Comparing the first two providers.') && !wrote.includes('Moved'),
+      `a moved issue that started shows only what its agent wrote (${wrote})`,
+    );
     await api(`/runs/${ordered}/commands`, { action: 'cancel' });
 
     // Losing access is said, not shown as an old page that looks live.

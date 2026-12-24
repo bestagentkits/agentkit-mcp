@@ -5,6 +5,7 @@ import {
   effectLink,
   lastActivity,
   lastCheckpointAt,
+  outputOf,
   progressLabel,
   proseOf,
   type SwarmEvent,
@@ -86,8 +87,7 @@ function TaskCard({
   const own = events.filter(({ assignmentId }) => assignmentId === task.id);
   const activity = lastActivity(own, task.id);
   const savedAt = task.state === 'succeeded' ? null : lastCheckpointAt(own);
-  // Moving work leaves a line in the run too, but work that never started has no output.
-  const output = task.attempts === 0 ? '' : own.flatMap(({ text }) => (text === null ? [] : [text])).join('\n');
+  const output = outputOf(own, task.id);
   return (
     // A link from another task moves the focus here.
     <li class="swarm-card" id={anchorOf(task)} tabIndex={-1}>

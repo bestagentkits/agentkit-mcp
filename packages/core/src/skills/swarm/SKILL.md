@@ -9,7 +9,7 @@ Swarm runs agents in the cloud on one goal, also after this chat ends. A run sta
 
 Answer in the person's language, in plain words, without tool names, fields and states. Ready sentences in English and Vietnamese: [messages.md](references/messages.md).
 
-Links do not open? Read them with `skills_read`, for example `skill://swarm/references/messages.md`.
+Links do not open? Read them with `skills_read`, like `skill://swarm/references/messages.md`.
 
 ## First: a question or new work?
 
@@ -32,7 +32,7 @@ Links do not open? Read them with `skills_read`, for example `skill://swarm/refe
 ## Start
 
 1. **Look first.** Call `swarm_status` without `runId`. If a run already does this work, follow it or hand over its result, unless the person asked for a fresh one.
-2. **Write the goal.** Use the person's own outcome. Presets: `profile` `research`, `capMicros` left out. Ask only what you cannot find out. For code, see [planning.md](references/planning.md#coding); for several issues or tasks, [this](references/several-issues.md). Tasks that depend on each other can share findings and ask each other questions. Waiting for an answer costs nothing and ends by itself. To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
+2. **Write the goal.** Use the person's own outcome. Presets: `profile` `research`, `capMicros` left out. Ask only what you cannot find out. For code, see [planning.md](references/planning.md#coding); for several issues or tasks, [this](references/several-issues.md). Tasks that depend on each other can share findings and ask each other questions. Waiting for an answer costs nothing and ends by itself. Independent tasks work without this. To hand over files, or when the work is confidential, read [files.md](references/files.md) first.
 3. **Preview.** Call `swarm_preview`. If `blockedBy` is not null, stop and [say why](references/planning.md#preview). Tell the person `plan`, if there is one.
 4. **Say what matters first.** For a private run, say before you start it [what gets deleted and how soon](references/files.md#private-runs), and wait for a yes. Otherwise just start.
 5. **Start.** Call `swarm_start` once with a new `idempotencyKey`. Keep the key and the exact arguments. On `started`, tell them `message`.
@@ -83,6 +83,6 @@ Call `server_info` and say the one thing that fixes it:
 - `modules` has no enabled `swarm`: whoever runs the gateway has to turn Swarm on.
 - `scopes` lacks `swarm:read` (to look) or `swarm:run` (to start and change): the person reconnects this gateway in their app and allows that access.
 - No `artifact_*` tool: Swarm still works, only without files. With `mcp:discover` (to fetch) and `mcp:invoke` (to upload) in `scopes`, this gateway stores no files. Otherwise the person allows that access as above.
-- All of that is fine: reload the tool list or reconnect the gateway in the app.
+- All of that is fine: reload the tool list or reconnect the gateway.
 
 Do not do the work another way without saying so.

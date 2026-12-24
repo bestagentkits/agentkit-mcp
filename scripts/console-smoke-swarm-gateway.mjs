@@ -113,7 +113,7 @@ const LINKED = [
   },
 ];
 
-/** Two issues of one request: one is finished with a draft, the other works until the person stops it. */
+/** Issues of a request: one is finished with a draft, one works until the person stops it, and one until it goes on. */
 const HANDED_OVER = {
   30: [
     { do: 'model', worstMicros: 200_000, actualMicros: 150_000 },
@@ -128,6 +128,7 @@ const HANDED_OVER = {
     { do: 'finish', summary: 'The cart keeps its items.' },
   ],
   31: [{ do: 'say', text: 'Reading the receipt code.' }, { do: 'hang' }],
+  40: [{ do: 'hang' }, { do: 'finish', summary: 'The address is checked.' }],
 };
 
 /** A coding agent that needs the person twice, one that ends at once, and one that works until it is stopped. */

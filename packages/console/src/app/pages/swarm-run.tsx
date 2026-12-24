@@ -17,6 +17,7 @@ import {
   lastCheckpointAt,
   limitLabel,
   needsBudget,
+  outputOf,
   progressLabel,
   proseOf,
   raiseBound,
@@ -115,10 +116,7 @@ function Agents({ run, events, now }: { run: SwarmRunView; events: SwarmEvent[];
       {run.assignments.map((agent) => {
         const { label, tone } = agentStatus(agent.state, run);
         const activity = lastActivity(events, agent.id);
-        const output = events
-          .filter((event) => event.assignmentId === agent.id && event.text !== null)
-          .map((event) => event.text)
-          .join('\n');
+        const output = outputOf(events, agent.id);
         return (
           <li key={agent.id} class="swarm-card">
             <div class="swarm-card-head">

@@ -1,6 +1,14 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
-import { groupRuns, neededFrom, needsBudget, progressLabel, runStatus, type SwarmEvent } from '../src/app/swarm.js';
+import {
+  groupRuns,
+  neededFrom,
+  needsBudget,
+  outputOf,
+  progressLabel,
+  runStatus,
+  type SwarmEvent,
+} from '../src/app/swarm.js';
 import {
   costLabel,
   latestDiffs,
@@ -311,6 +319,20 @@ describe('The tasks of a run in words', () => {
       '#12 and #13 change the same file, src/a.ts. Their drafts may conflict.',
     ]);
     expect(overlapsOf(run(tasks))).toEqual([]);
+  });
+
+  it('keeps the move of a task out of its output, also once the task has started', () => {
+    const event = (seq: number, assignmentId: string, attemptId: string | null, text: string | null) =>
+      ({ seq, type: 'activity', assignmentId, text, data: {}, at: seq, attemptId }) as SwarmEvent;
+    const moved = event(1, 'b', null, 'Moved before "Task a"');
+    expect(outputOf([moved], 'b')).toBe('');
+    const started = [
+      moved,
+      event(2, 'b', 'b-1', 'Reading.'),
+      event(3, 'a', 'a-1', 'Other'),
+      event(4, 'b', 'b-1', null),
+    ];
+    expect(outputOf([...started, event(5, 'b', 'b-2', 'Done.')], 'b')).toBe('Reading.\nDone.');
   });
 
   it('keeps the latest code changes of each task apart', () => {
