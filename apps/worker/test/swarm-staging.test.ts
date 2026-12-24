@@ -88,7 +88,7 @@ describe('the gateway deploy', () => {
     const on = { SWARM_ENABLED: 'true' };
     const both = { ...on, SWARM_GITHUB_ENABLED: 'true' };
     const { services = [] } = target(config(shipped(), 'apps/worker'), 'staging');
-    const off = { SWARM_ENABLED: 'false', SWARM_GITHUB_ENABLED: 'false' };
+    const off: Record<string, string> = { SWARM_ENABLED: 'false', SWARM_GITHUB_ENABLED: 'false' };
     for (const vars of [{}, off]) expect(swarmGuard({ vars })).toEqual({ problems: [], secrets: [] });
     expect(swarmGuard({ vars: both, services })).toEqual({ problems: [], secrets: ['SWARM_RUNTIME_KEY'] });
     const unbound = (name: string) => `Swarm is on without the service binding ${name}`;
@@ -97,8 +97,9 @@ describe('the gateway deploy', () => {
   });
 
   it('is refused when only the first of the two settings was removed', () => {
-    for (const rest of [{}, { SWARM_ENABLED: 'false' }]) {
-      const { problems } = swarmGuard({ vars: { ...rest, SWARM_GITHUB_ENABLED: 'true' } });
+    const left: Record<string, string> = { SWARM_GITHUB_ENABLED: 'true' };
+    for (const vars of [left, { ...left, SWARM_ENABLED: 'false' }]) {
+      const { problems } = swarmGuard({ vars });
       expect(problems).toEqual(['SWARM_GITHUB_ENABLED needs SWARM_ENABLED: set both or remove both']);
     }
   });
