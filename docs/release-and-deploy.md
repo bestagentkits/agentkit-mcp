@@ -90,8 +90,8 @@ off and deploy corrected code.
 ### Previews on staging
 
 Optional, and off until all of this is set. `pnpm deploy:swarm:staging` deploys the preview Worker last, and
-only once its variable and secret exist; `pnpm check:swarm:staging` names what is missing. None of these steps
-has been run yet.
+only once its variable and secret exist; `pnpm check:swarm:staging` names what is missing. On staging these
+steps were run for `devpocket.app`; no preview of a real run has been observed yet.
 
 1. Deploy the sandbox and runtime (`pnpm deploy:swarm:staging`). Previews stay off.
 2. Store one random value of at least 32 characters as the secret `PREVIEW_LABEL_KEY` in both
