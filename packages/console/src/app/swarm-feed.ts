@@ -138,10 +138,14 @@ export interface Follower {
   stop: () => void;
 }
 
-/** The answer of one read, or a failure once it took too long; the request itself is then given up. */
+/**
+ * The answer of one read, or a failure once it took too long or `unwanted` fired; the request itself is then
+ * given up.
+ */
 export function inTime<T>(
   ask: (signal: AbortSignal) => Promise<ApiResult<T>>,
   now: () => number,
+  unwanted?: AbortSignal,
 ): Promise<ApiResult<T>> {
   return new Promise((resolve) => {
     const request = new AbortController();
@@ -158,6 +162,7 @@ export function inTime<T>(
       request.abort();
     };
     const limit = setTimeout(giveUp, READ_LIMIT_MS);
+    unwanted?.addEventListener('abort', giveUp);
     ask(request.signal).then((answer) => {
       clearTimeout(limit);
       resolve(answer);

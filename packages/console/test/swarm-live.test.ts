@@ -51,11 +51,10 @@ function follow(...answers: ApiResult<SwarmOutputView>[]) {
 }
 
 /**
- * The runtime's limit of two reads a second for a run, and pages of sections behind it. Every request and
+ * The runtime's limit of reads a second for a run, and pages of sections behind it. Every request and
  * answer takes up to `latency` on its way.
  */
-async function share(sections: number[], latency: number, ms = 120_000) {
-  let seed = 7;
+async function share(sections: number[], latency: number, { ms = 120_000, limit = 6, seed = 7 } = {}) {
   const random = () => {
     seed = (seed * 48_271) % 2_147_483_647;
     return seed / 2_147_483_647;
@@ -70,7 +69,7 @@ async function share(sections: number[], latency: number, ms = 120_000) {
       most = Math.max(most, ++inFlight);
       await wait();
       taken = taken.filter((at) => Date.now() - at < 1_000);
-      const allowed = taken.length < 2;
+      const allowed = taken.length < limit;
       if (allowed) taken.push(Date.now());
       await wait();
       inFlight -= 1;
@@ -194,17 +193,19 @@ describe('watching the output of one agent', () => {
     expect(f.view()).toMatchObject({ link: 'connected', parts: ['kept\nnext\n'] });
   });
 
-  it('pauses longer each time a read is refused, without calling that an outage, and says so', async () => {
+  it('pauses longer each time a read is refused, up to about two seconds, and says so', async () => {
     const busy = failure('rate_limited', { code: 'limit_reached', retryAfter: 60 });
     const f = follow(found('a', 0), busy, busy, busy, found('b', 1));
     await f.after();
     await f.after(1_000);
     expect(f.view()).toMatchObject({ link: 'connected', slower: false });
-    await f.after(1_000);
+    await f.after(999);
+    expect(f.cursors).toHaveLength(2);
+    await f.after(1);
     await f.after(2_000);
     expect(f.cursors).toHaveLength(4);
     expect(f.view()).toMatchObject({ link: 'connected', slower: true });
-    await f.after(3_999);
+    await f.after(1_999);
     expect(f.cursors).toHaveLength(4);
     await f.after(1);
     expect(f.view()).toMatchObject({ slower: false, parts: ['ab'] });
@@ -241,6 +242,86 @@ describe('watching the output of one agent', () => {
   });
 });
 
+/** Sections of one page, each with its own answer to its n-th read and the signal of that read. */
+function sections(...answerOf: ((n: number) => Promise<ApiResult<SwarmOutputView>>)[]) {
+  const page = createLivePage({ visible: () => true, now: Date.now, random: () => 0.5 });
+  const all = answerOf.map((answerNow) => {
+    const signals: AbortSignal[] = [];
+    const views: LiveView[] = [];
+    const stop = page.follow(
+      (_cursor, signal) => {
+        signals.push(signal);
+        return answerNow(signals.length);
+      },
+      (view) => views.push(view),
+    );
+    return { stop, signals, views };
+  });
+  return { page, all, reads: () => all.reduce((sum, section) => sum + section.signals.length, 0) };
+}
+const never = () => new Promise<ApiResult<SwarmOutputView>>(() => {});
+const after = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+
+describe('the open sections of one page', () => {
+  it('back off together while reading fails, and all go on once it works', async () => {
+    let down = true;
+    const read = async () => (down ? failure('offline') : found('', 0));
+    const { page, all, reads } = sections(read, read, read, read, read, read, read, read, read, read);
+    // After 0, 2, 6, 14 and 30 seconds, however many sections are open.
+    await after(30_000);
+    expect(reads()).toBe(5);
+    for (const section of all) expect(section.views.at(-1)?.link).toBe('reconnecting');
+    down = false;
+    page.poke();
+    await after(10_000);
+    for (const section of all) expect(section.views.at(-1)?.link).toBe('connected');
+  });
+
+  it('give the next turn to another one when the reading of one keeps failing', async () => {
+    const { all } = sections(
+      async () => failure('error', { status: 500 }),
+      async () => found('', 0),
+    );
+    await after(60_000);
+    expect(all[1]?.signals.length).toBeGreaterThan(3);
+  });
+
+  it('give up the read of a section that closes, and do not wait for it', async () => {
+    const { all } = sections(never, async () => found('', 0));
+    await after();
+    expect(all[1]?.signals).toHaveLength(0);
+    all[0]?.stop();
+    await after(600);
+    expect(all[0]?.signals[0]?.aborted).toBe(true);
+    expect(all[1]?.signals).toHaveLength(1);
+  });
+
+  it('tell nothing to a section that was closed while it was read', async () => {
+    let release = (_: ApiResult<SwarmOutputView>) => {};
+    const { all } = sections(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    await after();
+    all[0]?.stop();
+    release(found('late', 0));
+    await after(60_000);
+    expect(all[0]?.views).toEqual([]);
+  });
+
+  it('start no second read while one is under way', async () => {
+    const { page, reads } = sections(never, never);
+    await after();
+    page.poke();
+    await after(5_000);
+    expect(reads()).toBe(1);
+  });
+});
+
+const SEEDS = [1, 7, 42, 1_234, 99_991];
+
 describe('open sections that share the read limit of a run', () => {
   it.each([
     [3, 100],
@@ -251,19 +332,31 @@ describe('open sections that share the read limit of a run', () => {
     const [page] = await share([count], latency);
     expect(page?.most()).toBe(1);
     for (const section of page?.followers ?? []) {
-      // A turn takes the pause between reads or the way there and back, and now and then a refusal.
-      expect(section.longestGap()).toBeLessThan(count * Math.max(600, 2 * latency) + 5_000);
+      // A turn takes the pause between reads or the way there and back.
+      expect(section.longestGap()).toBeLessThan(count * Math.max(600, 2 * latency) + 2_000);
       expect(section.reads()).toBeGreaterThan(5);
+      expect(section.refused()).toBe(0);
     }
   });
 
-  it('is not refused when the answers come quickly', async () => {
-    const [page] = await share([10], 100);
-    expect(page?.followers.reduce((sum, section) => sum + section.refused(), 0)).toBe(0);
+  it.each(SEEDS)('leaves no long wait to three pages at full rhythm (seed %i)', async (seed) => {
+    const pages = await share([1, 3, 3], 100, { ms: 600_000, seed });
+    for (const section of pages.flatMap((page) => page.followers)) {
+      expect(section.longestGap()).toBeLessThan(8_000);
+      expect(section.slower()).toBe(false);
+    }
   });
 
-  it('lets every page of a run go on when together they ask for more than it gives', async () => {
-    const pages = await share([3, 3, 3, 1], 100, 600_000);
+  it.each(SEEDS)('lets a fourth page go on too (seed %i)', async (seed) => {
+    const pages = await share([3, 3, 3, 1], 100, { ms: 600_000, seed });
+    for (const section of pages.flatMap((page) => page.followers)) {
+      expect(section.reads()).toBeGreaterThan(100);
+      expect(section.longestGap()).toBeLessThan(30_000);
+    }
+  });
+
+  it.each(SEEDS)('lets every page go on with a runtime that allows two reads a second (seed %i)', async (seed) => {
+    const pages = await share([3, 3, 1], 100, { ms: 600_000, limit: 2, seed });
     for (const section of pages.flatMap((page) => page.followers)) {
       expect(section.reads()).toBeGreaterThan(20);
       expect(section.longestGap()).toBeLessThan(90_000);

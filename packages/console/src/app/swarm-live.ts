@@ -12,13 +12,16 @@ export const KEPT_CHARS = 256 * 1024;
 const RUNNING_MS = 1_000;
 const IDLE_MS = 5_000;
 /**
- * The runtime takes two reads a second for a whole run, shared by every section, tab and device. A page
- * starts fewer, so that reads which arrive closer together than they left are not refused.
+ * The runtime takes six reads a second for a whole run, shared by every section, tab and device. A page
+ * starts fewer than two, so that three pages go at full pace.
  */
 const GAP_MS = 600;
-/** After a refused read the page pauses, longer each time and never the same, so that no reader always loses. */
+/**
+ * After a refused read the page pauses, longer the second time and never the same, so that no reader always
+ * loses. A runtime of an earlier release takes only two reads a second and refuses more often.
+ */
 const PAUSE_MS = 500;
-const PAUSE_MAX_MS = 8_000;
+const PAUSE_MAX_MS = 2_000;
 /** So many refusals in a row, and the person is told that updates are slower. */
 const SLOWER_AFTER = 3;
 const QUIET_MS = 10_000;
@@ -122,7 +125,8 @@ interface Follower {
   cursor: Cursor | null;
   /** When this one wants to read again. The longest waiting goes first. */
   dueAt: number;
-  retries: number;
+  /** Gives up the read that is under way. */
+  request: AbortController | null;
   /** The last thing the latest command was seen to have printed, and since when in this browser. */
   printed: string;
   since: number;
@@ -138,6 +142,9 @@ export function createLivePage(ports: PagePorts): LivePage {
   let reading = false;
   let notBefore = 0;
   let refusals = 0;
+  /** Reads that failed in a row. The whole page waits, so that more open sections do not ask more in an outage. */
+  let failures = 0;
+  let offUntil = 0;
 
   const show = (one: Follower, next: Partial<LiveView>) => {
     one.view = { ...one.view, ...next };
@@ -151,10 +158,12 @@ export function createLivePage(ports: PagePorts): LivePage {
   };
 
   async function read(one: Follower): Promise<void> {
-    const answer = await inTime((signal) => one.read(one.cursor, signal), ports.now);
+    one.request = new AbortController();
+    const answer = await inTime((signal) => one.read(one.cursor, signal), ports.now, one.request.signal);
     if (!followers.has(one)) return;
     if (!answer.ok && answer.code === 'limit_reached') {
       // It keeps its turn; the whole page waits.
+      failures = 0;
       refused(refusals + 1);
       const pause = Math.min(PAUSE_MAX_MS, PAUSE_MS * 2 ** refusals) * (0.5 + ports.random());
       notBefore = Math.max(notBefore, ports.now() + pause);
@@ -162,12 +171,18 @@ export function createLivePage(ports: PagePorts): LivePage {
     }
     if (!answer.ok) {
       const end = endOf(answer);
-      one.retries += 1;
-      one.dueAt = ports.now() + backoffMs(one.retries, answer);
       if (end) followers.delete(one);
+      else {
+        failures += 1;
+        offUntil = ports.now() + backoffMs(failures, answer);
+        // Another section tries next.
+        one.dueAt = ports.now();
+        for (const other of followers) if (other !== one) show(other, { link: 'reconnecting' });
+      }
       show(one, { link: end ?? 'reconnecting', failure: answer });
       return;
     }
+    failures = 0;
     refused(0);
     const { state, output } = answer.data;
     const parts = output ? withOutput(one.view.parts, output, one.cursor !== null) : one.view.parts;
@@ -180,7 +195,6 @@ export function createLivePage(ports: PagePorts): LivePage {
       one.since = at;
     }
     const busy = state === 'running' && command && command.endedAt === null;
-    one.retries = 0;
     one.dueAt = at + (output?.more ? 0 : busy ? RUNNING_MS : IDLE_MS);
     if (state === 'ended') followers.delete(one);
     show(one, { parts, state, command, link: 'connected', quietMs: at - one.since, failure: null });
@@ -192,7 +206,7 @@ export function createLivePage(ports: PagePorts): LivePage {
     let first: Follower | undefined;
     for (const one of followers) if (!first || one.dueAt < first.dueAt) first = one;
     if (!first) return;
-    const wait = Math.max(first.dueAt, notBefore) - ports.now();
+    const wait = Math.max(first.dueAt, notBefore, offUntil) - ports.now();
     if (wait > 0) {
       timer = setTimeout(turn, wait);
       return;
@@ -221,16 +235,21 @@ export function createLivePage(ports: PagePorts): LivePage {
         },
         cursor: null,
         dueAt: ports.now(),
-        retries: 0,
+        request: null,
         printed: '',
         since: ports.now(),
       };
       followers.add(one);
       turn();
-      // A timer that is set finds the others, and none is read while a whole page closes.
-      return () => void followers.delete(one);
+      return () => {
+        followers.delete(one);
+        // The next section does not wait for an answer that nobody shows. Its turn comes once this read has
+        // ended, by when a page that closes as a whole has no section left.
+        one.request?.abort();
+      };
     },
     poke() {
+      offUntil = 0;
       for (const one of followers) one.dueAt = Math.min(one.dueAt, ports.now());
       turn();
     },
