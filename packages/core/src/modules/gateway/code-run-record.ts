@@ -116,7 +116,7 @@ export async function stoppedTask(ctx: GatewayContext, job: Job): Promise<Job> {
   const told = `${message}. ${remediation}`;
   if (job.status === 'cancelled') {
     // A cancelled task has no place for data.
-    const calls = details?.calls?.map(({ tool, outcome }) => `${tool} (${outcome})`).join(', ');
+    const calls = details?.calls?.map(({ tool, outcome }) => `${tool ?? 'an unknown tool'} (${outcome})`).join(', ');
     return { ...job, statusMessage: calls === undefined ? told : `${told} Calls: ${calls || 'none recorded'}.` };
   }
   return { ...job, error: { code: job.error?.code ?? -32603, message: told, data: { ...details, reason: code } } };

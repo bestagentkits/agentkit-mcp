@@ -39,7 +39,8 @@ one invocation, enough for three steps. Work that takes a while is what a workfl
    passes the policy, the approval, the owner's stop and the connection's state as they are at that moment.
 6. **A repeat finds the run.** With an `idempotencyKey`, the same workflow, revision and inputs give the
    same run for 24 hours, running or ended, also after the person signed in again; other inputs are refused.
-   An organization's sign-in finds only its own runs.
+   An organization's sign-in finds only its own runs, and only it can resume one that waited for an approval.
+   Nor can it resume a run of the person's own.
    A run cancelled before it started frees its key. A key that could protect nothing is refused before
    anything runs. The key is looked up before any check of a new run, so a repeat finds its
    run also when a new one could not start. The run's latest job has its answer: a resume whose reply got
