@@ -44,7 +44,7 @@ describe('the committed configuration', () => {
 
   it('turns Swarm on in staging only, and binds nothing new in production', () => {
     for (const worker of Object.values(shipped())) expect(target(worker, 'production').services).toBeUndefined();
-    expect(staging).toMatchObject({ SWARM_ENABLED: 'true', SWARM_GITHUB_ENABLED: 'true' });
+    expect(staging).toMatchObject({ SWARM_ENABLED: 'true', SWARM_GITHUB_ENABLED: 'true', SWARM_OWNER_ONLY: 'true' });
     expect(production.SWARM_ENABLED).toBeUndefined();
     expect(production.SWARM_GITHUB_ENABLED).toBeUndefined();
   });

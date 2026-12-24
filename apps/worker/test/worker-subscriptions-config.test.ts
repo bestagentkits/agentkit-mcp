@@ -13,6 +13,7 @@ const SECRETS = {
   AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: 's'.repeat(40),
   API_VAULT_DEVICE_GRANT_KEY: 'A'.repeat(43),
   SWARM_RUNTIME_KEY: 'k'.repeat(40),
+  SWARM_OPENCODE_OWNER: 'person-1',
 };
 /** The Workers that staging binds. No test here calls them. */
 const unused = () => Promise.reject(new Error('not called in this test'));

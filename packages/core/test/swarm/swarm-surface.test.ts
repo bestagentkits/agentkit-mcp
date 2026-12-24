@@ -562,6 +562,9 @@ describe('Files over MCP and REST', () => {
     expect({ ...named }).not.toHaveProperty('swarmOpenCodeOwner');
     for (const none of ['', ' ']) expect(parse({ SWARM_OPENCODE_OWNER: none }).swarmOpenCodeOwner).toBeUndefined();
     expect(() => parse({ SWARM_OPENCODE_OWNER: 'person-1 person-2' })).toThrow(/^(?!.*person-).*SWARM_OPENCODE_OWNER/);
+    expect(named.swarmOwnerOnly).toBeUndefined();
+    expect(parse({ SWARM_OPENCODE_OWNER: 'person-1', SWARM_OWNER_ONLY: 'true' }).swarmOwnerOnly).toBe(true);
+    expect(() => parse({ SWARM_OWNER_ONLY: 'true' })).toThrow('SWARM_OWNER_ONLY needs SWARM_OPENCODE_OWNER');
     for (const [name, wrong] of [
       ['SWARM_LIMITS_CLIENT_ID', CONSOLE],
       ['SWARM_LIMITS_CLIENT_ID', 'two words'],

@@ -209,6 +209,7 @@ export async function createSwarmHarness(
     operatorLimits?: OperatorLimits,
     issuesPerRun?: number,
     openCodeOwner?: string,
+    ownerOnly?: boolean,
   ): SwarmService =>
     createSwarmService({
       github,
@@ -223,6 +224,7 @@ export async function createSwarmHarness(
       ...(operatorLimits ? { operatorLimits } : {}),
       ...(issuesPerRun ? { issuesPerRun } : {}),
       openCodeOwner,
+      ownerOnly,
     });
   const service = serviceOver(db);
 
