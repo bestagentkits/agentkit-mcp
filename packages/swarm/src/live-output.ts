@@ -149,7 +149,8 @@ export class OutputBuffer {
     return { text: text.slice(isSecondHalf(text, from) ? from + 1 : from), command: this.command };
   }
 
-  private append(text: string): void {
+  private append(shown: string): void {
+    const text = copyOf(shown);
     for (let i = 0; i < text.length; i += PIECE_CHARS) {
       const piece = text.slice(i, i + PIECE_CHARS);
       const last = this.pieces.at(-1);
@@ -160,6 +161,17 @@ export class OutputBuffer {
     this.end += text.length;
     while (this.end - this.start > BUFFER_CHARS) this.start += this.pieces.shift()?.length ?? 0;
   }
+}
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+/**
+ * The same text in memory of its own. A part of a string can keep the whole string in memory, so without this a
+ * few kept words of every write would keep everything the command ever printed.
+ */
+function copyOf(text: string): string {
+  return text && decoder.decode(encoder.encode(text));
 }
 
 /** Whether a cut here would go through a character that takes two places. */
@@ -196,6 +208,8 @@ class OutputCleaner {
   private line = '';
   private lineShown = false;
   private returned = false;
+  /** How much text `held` and `line` may keep in memory besides their own. */
+  private uncopied = 0;
   private allowance = ALLOWANCE_BYTES;
   private countedAt = 0;
   private skipped: Skipped | null = null;
@@ -248,7 +262,13 @@ class OutputCleaner {
   }
 
   private take(bytes: Uint8Array, now: number): void {
+    this.uncopied += bytes.byteLength + this.held.length;
     this.clean(this.withoutControls(this.decoder.decode(bytes, { stream: true })), now);
+    // Not with every write, because many short ones may add to the same line.
+    if (this.uncopied < TAIL_BYTES) return;
+    this.held = copyOf(this.held);
+    this.line = copyOf(this.line);
+    this.uncopied = 0;
   }
 
   private skip(bytes: Uint8Array): void {

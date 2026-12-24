@@ -1,3 +1,5 @@
+import { getHeapStatistics, setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, test } from 'vitest';
 import { holdsSecret, OutputBuffer, type OutputCursor, withoutSecrets } from '../src/index.js';
 
@@ -333,6 +335,28 @@ describe('a command that prints without end', () => {
     // Later it keeps up again.
     buffer.write(encode('done\n'), now() + 10_000);
     expect(buffer.read({ epoch, after: next }, now() + 10_000)).toMatchObject({ text: 'done\n', missed: false });
+  });
+
+  test.each([
+    ['a progress line', `${'\r 42% of a very long download'.repeat(2_000)}\n`],
+    ['a progress line without an end', '\r 42% of a very long download'.repeat(2_000)],
+    ['hardly any visible text', `${'\x1b[m'.repeat(20_000)}some visible words `],
+    ['hardly any visible text in one word', `${'\x1b[m'.repeat(20_000)}some-visible-word`],
+    ['characters of two places', `${'\r 42% 下载下载下载下载下载'.repeat(1_500)}\n`],
+  ])('does not keep what it dropped in memory, with %s', (_, text) => {
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc') as () => void;
+    const heap = () => {
+      collect();
+      return getHeapStatistics().used_heap_size;
+    };
+    const { buffer, now } = printed();
+    const chunk = encode(text);
+    const before = heap();
+    for (let i = 0; i < 500; i++) buffer.write(chunk, now() + i * 2_000);
+    // About 30 MB were cleaned.
+    expect(heap() - before).toBeLessThan(4 * 1024 * 1024);
+    expect(buffer.read(null, now() + 1_000_000).text).not.toBe('');
   });
 
   test('loses nothing when it was only behind for a moment', () => {
