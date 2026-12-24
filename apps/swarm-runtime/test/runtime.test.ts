@@ -4,6 +4,7 @@ import {
   type AttemptDispatch,
   createRuntimeClient,
   DEEPSEEK_PRICE_VERSION,
+  isTerminalAssignmentState,
   isTerminalRunState,
   type Result,
   type RunAccess,
@@ -4107,8 +4108,15 @@ describe('the draft pull request', () => {
   });
 });
 
+const RESERVE_MS = 20 * 60_000;
+/** Moves the end of the run, so that its review time began `ago` ms ago. */
+const beginReview = (runId: string, ago = 1) =>
+  runInDurableObject(runStub(runId), async (_run, state) => {
+    state.storage.sql.exec('UPDATE swarm_run SET deadline_at = ?', Date.now() + RESERVE_MS - ago);
+    await state.storage.setAlarm(Date.now());
+  });
+
 describe('the closing review', () => {
-  const RESERVE_MS = 20 * 60_000;
   const github = { installationId: 77, userId: 501 };
   const REVIEW = 'Your assignment: Assignment review';
   const diffOf = (path: string) =>
@@ -4143,12 +4151,6 @@ describe('the closing review', () => {
       (run) => part(run, id)?.state === state,
       `${id} to be ${state}`,
     );
-  /** Moves the end of the run, so that its review time began `ago` ms ago. */
-  const beginReview = (runId: string, ago = 1) =>
-    runInDurableObject(runStub(runId), async (_run, state) => {
-      state.storage.sql.exec('UPDATE swarm_run SET deadline_at = ?', Date.now() + RESERVE_MS - ago);
-      await state.storage.setAlarm(Date.now());
-    });
   const delivered = () =>
     until(
       () => world.github.delivered.length,
@@ -5586,6 +5588,200 @@ describe('workspace time', () => {
     expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
     expect(await slices(runId)).toHaveLength(4);
   });
+
+  /** Stops the workspace as the sandbox does by itself, which keeps the files. */
+  const park = async (runId: string) => {
+    const key = await lastAttempt(runId);
+    world.parked.set(key, new Map(world.workspaces.get(key)));
+    world.workspaces.delete(key);
+  };
+  /** The next look at the change fails, after which the agent has to find its workspace again. */
+  const breakDiff = () => {
+    let failures = 1;
+    world.onDiff = async () => {
+      failures -= 1;
+      if (failures >= 0) throw new Error('The connection was lost');
+    };
+  };
+
+  it.each([
+    ['stopped by itself', 'has money', 3, ['ask 3 ok', 'pay 3', 'open']],
+    ['stopped by itself', 'has money', 10, ['ask 3 ok', 'ask 4 ok', 'pay 4', 'open']],
+    ['stopped by itself', 'has no money', 3, ['ask 3 budget_exhausted', 'open']],
+    ['did not answer once', 'has money', 3, ['ask 3 ok', 'pay 3']],
+    ['did not answer once', 'has no money', 3, ['ask 3 budget_exhausted']],
+  ])(
+    'saves finished work in the review time when its workspace %s and the run %s (%i minutes used)',
+    async (how, money, used, steps) => {
+      let runId = '';
+      let turns = 0;
+      let before = 0;
+      world.model = async (context) => {
+        if (transcript(context).includes('Your assignment: Assignment review')) return say('Looks right');
+        turns += 1;
+        if (turns === 1) return write();
+        useUp(used);
+        if (how === 'stopped by itself') await park(runId);
+        else breakDiff();
+        if (money === 'has no money') await setCap(runId, 2 * SLICE_MICROS + 10_000);
+        before = bought().length;
+        await beginReview(runId);
+        return say('Done');
+      };
+      const run = counted({ assignments: ['issue-1', 'review'].map((id) => exampleAssignment(id)) });
+      run.closing = { assignmentId: 'review', reserveMicros: 10_000, reserveMs: RESERVE_MS };
+      runId = run.runId;
+      await submit(run);
+      await until(
+        () => inspect(runId),
+        ({ assignments: [first] }) => first !== undefined && isTerminalAssignmentState(first.state),
+        'the end of the work',
+      );
+      // The review may need more money than was left for the work.
+      if (money === 'has no money') await raise(runId);
+      const done = await ended(runId);
+      const work = done.assignments.find(({ id }) => id === 'issue-1');
+      expect(work).toMatchObject({ state: 'succeeded', summary: 'Done', attempts: 1 });
+      expect(await patchOf({ ...done, assignments: work ? [work] : [] })).toEqual(new Map([['a.txt', 'fix']]));
+      expect(done.state).toBe('completed');
+      expect(bought().slice(before, before + steps.length)).toEqual(steps);
+      if (how !== 'stopped by itself') expect(bought().filter((step) => step === 'open')).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ['stopped by itself', 5],
+    ['did not answer once', 5.8],
+  ])('saves finished work with the time that is left when its workspace %s', async (how, used) => {
+    let runId = '';
+    world.model = async () => {
+      if (world.requests.length === 1) return write();
+      useUp(used);
+      if (how === 'stopped by itself') await park(runId);
+      else breakDiff();
+      await setCap(runId, 1);
+      return say('Done');
+    };
+    const run = counted();
+    runId = run.runId;
+    await submit(run);
+    const done = await until(
+      () => inspect(runId),
+      ({ assignments: [work], state }) => isTerminalRunState(state) || work?.state === 'waiting_budget',
+      'the end',
+    );
+    expect(done).toMatchObject({ state: 'completed', assignments: [{ summary: 'Done', attempts: 1 }] });
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
+    expect(await slices(runId)).toHaveLength(2);
+  });
+
+  it('keeps finished work when the time that is left runs down before its workspace has started', async () => {
+    let runId = '';
+    world.model = async () => {
+      if (world.requests.length === 1) return write();
+      useUp(5);
+      await park(runId);
+      await setCap(runId, 1);
+      world.onOpen = async () => {
+        world.onOpen = async () => {};
+        useUp(6);
+      };
+      return say('Done');
+    };
+    const run = counted();
+    runId = run.runId;
+    await submit(run);
+    await inState(runId, 'waiting_budget');
+    await raise(runId);
+    const done = await ended(runId);
+    expect(done).toMatchObject({ state: 'completed', assignments: [{ summary: 'Done', attempts: 1 }] });
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
+  });
+
+  it('starts no replacement for a workspace that stops while finished work is saved with too little time left', async () => {
+    let runId = '';
+    world.model = async () => {
+      if (world.requests.length === 1) return write();
+      useUp(5.8);
+      breakDiff();
+      await setCap(runId, 1);
+      world.onOpen = async () => {
+        world.onOpen = async () => {};
+        await park(runId);
+      };
+      return say('Done');
+    };
+    const run = counted();
+    runId = run.runId;
+    await submit(run);
+    await inState(runId, 'waiting_budget');
+    expect(bought().filter((step) => step === 'open')).toHaveLength(1);
+    await raise(runId);
+    const done = await ended(runId);
+    expect(done).toMatchObject({ state: 'completed', assignments: [{ summary: 'Done', attempts: 1 }] });
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
+  });
+
+  it('waits for money before unfinished work starts a workspace that would soon stop again', async () => {
+    let runId = '';
+    world.model = async () => {
+      const turn = world.requests.length;
+      if (turn === 1) return write();
+      if (turn > 2) return say('Done');
+      useUp(5);
+      await park(runId);
+      await setCap(runId, 1);
+      return look();
+    };
+    const run = counted();
+    runId = run.runId;
+    await submit(run);
+    await inState(runId, 'waiting_budget');
+    expect(bought().filter((step) => step === 'open')).toHaveLength(1);
+    await raise(runId);
+    const done = await ended(runId);
+    expect(done.state).toBe('completed');
+    expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
+  });
+
+  it.each(['as the agent ends its work', 'while its save still runs'])(
+    'does not fail finished work when no more can be bought %s',
+    async (when) => {
+      let runId = '';
+      const answer = gate();
+      const saving = gate();
+      let diffs = 0;
+      world.onDiff = async () => {
+        diffs += 1;
+        if (diffs > 1) return;
+        saving.open();
+        await scheduler.wait(600);
+      };
+      const isEarly = when === 'while its save still runs';
+      if (isEarly) world.heartbeatMs = 50;
+      world.model = async () => {
+        if (world.requests.length === 1) return write();
+        await setCap(runId, 1);
+        useUp(6);
+        if (isEarly) await saving.wait();
+        answer.open();
+        return say('All finished');
+      };
+      const run = counted();
+      run.limits = { ...run.limits, maxAttempts: 1 };
+      runId = run.runId;
+      await submit(run);
+      await answer.wait();
+      const done = await until(
+        () => inspect(runId),
+        ({ assignments: [work], state }) => isTerminalRunState(state) || work?.state === 'waiting_budget',
+        'the end',
+      );
+      expect(done).toMatchObject({ state: 'completed', assignments: [{ summary: 'All finished', reason: null }] });
+      expect(await patchOf(done)).toEqual(new Map([['a.txt', 'fix']]));
+      expect(time().log).toContain('ask 3 budget_exhausted');
+    },
+  );
 
   it('never uses a sandbox that cannot count, and holds no money for it', async () => {
     time().isSold = false;

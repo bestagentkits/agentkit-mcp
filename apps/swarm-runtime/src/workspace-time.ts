@@ -48,10 +48,12 @@ export async function buyTime(purchase: {
   /** What one slice costs. */
   price: Micros;
   aheadMs: number;
+  /** Whether the agent ended the work, so that the time only serves to save it. */
+  ended: boolean;
   /** Called before each reservation with its number. It throws when nothing may be bought any more. */
   asking: (slice: number) => void;
 }): Promise<Bought> {
-  const { env, run, ref, price, aheadMs, asking } = purchase;
+  const { env, run, ref, price, aheadMs, ended, asking } = purchase;
   // Asked before anything is reserved: a sandbox that cannot count must be neither paid for nor used.
   let meter = (await meterOf(env, ref)) ?? NOTHING_PAID;
   const { usedMs } = meter;
@@ -61,7 +63,7 @@ export async function buyTime(purchase: {
   let refusal: Bought['refusal'];
   for (; held < wanted; held += 1) {
     asking(held + 1);
-    const granted = await reserve(run, ref, held + 1, price);
+    const granted = await reserve(run, ref, { slice: held + 1, price, ended });
     if (granted.ok || granted.error.code === 'state_conflict') continue;
     refusal = { error: granted.error, needMicros: (slicesFor(START_AHEAD_MS) - held) * price };
     break;
@@ -91,8 +93,13 @@ export async function settleTime(run: RunPort, ref: AttemptRef, meter: Workspace
 }
 
 /** A lost answer is asked for again under the same id, which the run grants only once. */
-async function reserve(run: RunPort, ref: AttemptRef, slice: number, price: Micros): Promise<Result<object>> {
-  const call = { callId: workspaceSliceId(ref.attemptId, slice), kind: 'compute' as const, worstMicros: price };
+async function reserve(
+  run: RunPort,
+  ref: AttemptRef,
+  { slice, price, ended }: { slice: number; price: Micros; ended: boolean },
+): Promise<Result<object>> {
+  const callId = workspaceSliceId(ref.attemptId, slice);
+  const call = { callId, kind: 'compute' as const, worstMicros: price, ended };
   for (let tries = 1; ; tries += 1) {
     try {
       return await run.beginCall(ref, call);

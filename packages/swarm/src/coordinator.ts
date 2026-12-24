@@ -660,10 +660,19 @@ export class SwarmCoordinator implements SwarmRuntime {
    * and slices follow each other without a gap, so that all time used falls into one of them. For a slice
    * the refusal of a repeated id means that it is already bought. {@link settleWorkspace} settles it, and
    * after the final meter there is no next slice.
+   *
+   * In the review time other work gets nothing more, except slices for which the agent says that it `ended`
+   * the work: they only pay for saving it, which is allowed until the review starts at the latest.
    */
   beginCall(
     ref: AttemptRef,
-    call: { callId: string; kind: 'model' | 'tool' | 'compute'; worstMicros: Micros; capability?: Capability },
+    call: {
+      callId: string;
+      kind: 'model' | 'tool' | 'compute';
+      worstMicros: Micros;
+      capability?: Capability;
+      ended?: boolean;
+    },
   ): Result<object> {
     return this.asWorker(ref, call.capability ?? null, (run, attempt) => {
       if (!isMicros(call.worstMicros)) return refuse('invalid_request', 'worstMicros must be whole micro-USD');
@@ -691,7 +700,8 @@ export class SwarmCoordinator implements SwarmRuntime {
         const message = 'Restarts cut off too many model requests, and each repeat may be paid twice';
         return refuse('outcome_unknown', message);
       }
-      if (this.isReviewTime(run, attempt.assignment_id)) return refuse('deadline_exceeded', REVIEW_TIME);
+      const isSave = call.kind === 'compute' && call.ended === true;
+      if (!isSave && this.isReviewTime(run, attempt.assignment_id)) return refuse('deadline_exceeded', REVIEW_TIME);
       const { free, returning } = this.allowance(run, attempt.assignment_id);
       if (call.worstMicros > free) {
         return call.worstMicros <= free + returning
