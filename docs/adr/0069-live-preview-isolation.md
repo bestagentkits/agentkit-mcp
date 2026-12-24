@@ -37,20 +37,24 @@ The numbers below are the planned values. Once code exists, it owns them.
    with a capability for it. Opening passes the check that decisions about a run pass today: the person, on
    the console's client, with a token no agent holds
    ([`service.ts`](../../packages/core/src/swarm/service.ts)). The agent is given neither an address nor a grant.
-4. **Signing in carries no gateway credential.** The gateway asks the runtime for a random grant, valid for
-   60 seconds and one use, and sends the browser to the frame page with it behind `#`. Browsers do not send
-   that part to servers. The grant is exchanged at the app's address for a random session in a `__Host-`
-   cookie with `HttpOnly`, `Secure` and `SameSite=Strict`. The run stores only hashes of both. At most two
-   sessions are open per preview. A session ends 10 minutes after the gateway last checked the person, and an
-   open run page renews it. The console's own cookie is `__Host-` too
-   ([`session.ts`](../../packages/core/src/console/session.ts)), so it stays on the gateway's host. No
-   gateway cookie or token is ever sent to the preview domain, and the gateway carries no preview traffic.
+4. **Signing in carries no gateway credential.** The gateway asks the runtime for a random grant, valid for 60
+   seconds and one use, and sends the browser to the frame page with it behind `#`. Browsers do not send that
+   part to servers. The grant is exchanged at the app's address for a random session in a `__Host-` cookie
+   with `HttpOnly`, `Secure` and `SameSite=Strict`. The run stores only hashes of both. At most two sessions
+   are open per preview. A session ends 10 minutes after its last renewal. An open run page renews it, and
+   each renewal passes the gateway's normal checks. Those are offline: a revoked grant, a removed scope or a
+   disabled account counts only once the access token has expired ([auth
+   contract](../auth-contract.md#revocation-rotation-and-lifetime)). The console's own cookie is `__Host-` too
+   ([`session.ts`](../../packages/core/src/console/session.ts)), so it stays on the gateway's host. No gateway
+   cookie or token is ever sent to the preview domain, and the gateway carries no preview traffic.
 5. **Every request is checked again.** The preview Worker has no route to commands, files or keys. It asks the
    runtime whether the session is valid for exactly this preview and whether the preview is live, and may
-   reuse a yes for 5 seconds. No answer means no. It refuses requests without `Sec-Fetch-Site`, from another
-   site or another preview (our frame page may only load the app), outside our frame, for service worker
-   scripts, and WebSockets whose `Origin` is not this address. The sandbox also demands a random value that belongs to
-   this preview, so a broken preview Worker reaches only previews that were opened through it.
+   reuse a yes for 5 seconds. No answer means no. It refuses ordinary requests without `Sec-Fetch-Site`, from
+   another site or another preview, outside our frame, and for service worker scripts. Our frame page may only
+   load the app, hand over the grant and ask whether the preview is still open. A WebSocket handshake is
+   decided by the session and an `Origin` that is exactly this address, not by `Sec-Fetch-Site`. The sandbox
+   also demands a random value that belongs to this preview, so a broken preview Worker reaches only previews
+   that were opened through it.
 6. **Cookies of an app are kept apart in the Worker.** Each cookie the app's server sets is renamed to
    `__Host-app-<name>` without a domain. Only cookies with that prefix go back to the server, under their old
    name. Another preview cannot plant such a cookie, and cookies from elsewhere on the domain do not reach the
@@ -58,9 +62,11 @@ The numbers below are the planned values. Once code exists, it owns them.
 7. **The page is limited in the browser.** It runs in an `iframe` that allows scripts, its own origin, forms
    and dialogs, but no pop-ups, downloads or navigation of the tab. Its content policy allows only its own
    address, inline code, `eval`, `data:` and `blob:`, which development servers need, forms only to itself,
-   and only our frame page as parent. The Worker sets that policy, passes on a fixed list of response headers,
-   and adds `no-store`, `noindex`, `no-referrer` and `nosniff`. A redirect to another site is refused. A bar
-   the app cannot cover says that this is an unreviewed preview.
+   and only our frame page as parent. The frame page itself refuses to be embedded anywhere
+   (`frame-ancestors 'none'`), and its `frame-src` allows only the address of this app. The Worker sets that
+   policy, passes on a fixed list of response headers, and adds `no-store`, `noindex`, `no-referrer` and
+   `nosniff`. A redirect to another site is refused. A bar the app cannot cover says that this is an
+   unreviewed preview.
 8. **Internet access stays off, and one port is reached from inside.** The sandbox object connects to the port
    that it recorded when the agent started the server, never to one a visitor names. The container gets no
    public address. `Host` and `Origin` become `localhost` with that port; `cf-*` and forwarding headers are
@@ -70,9 +76,12 @@ The numbers below are the planned values. Once code exists, it owns them.
 9. **It ends early and by itself.** The owner or the agent closes it, or it ends with the server, a pause, a
    cancel, a revoke, any stop of the person's agents, an agent that waits, ends or is replaced, 10 minutes
    without work, the paid time, or the deadline of the run. The run marks it closed before it asks the
-   sandbox. From then on pages stop within 5 seconds and WebSockets within 30. If the runtime cannot be reached, the gateway keeps
-   the stop, repeats it and shows "Stopping" until it arrives; sessions still run out within 10 minutes. The
-   operator can turn off all previews, or those of one owner or run.
+   sandbox. From then on new requests are refused within 5 seconds and WebSockets close within 30. That does
+   not stop a page the browser has already loaded. Our frame page therefore asks every few seconds whether the
+   preview is still open, and removes the app's frame when it is not or when no answer comes. If the runtime
+   cannot be reached, the gateway keeps the stop, repeats it and shows "Stopping" until it arrives. It renews
+   no session of a run with a kept stop, so sessions run out within 10 minutes of the stop. The operator can
+   turn off all previews, or those of one owner or run.
 10. **Watching costs no workspace time.** A visit never starts a container, buys time or counts as work for the
     idle limit. Preview is offered only for runs whose price list counts workspace time; the gateway does not
     submit such runs yet. Traffic is limited to 200 MB per preview, 20 requests at once and 4 WebSockets. It
@@ -99,6 +108,8 @@ in use for something else. Separate origins still keep storage and page content 
   and very many cookies can block previews in that browser.
 - Cookies that the former website set for the whole domain may still be in browsers. Where they lack `HttpOnly`,
   page scripts can read them. The frame page will delete those it can see before it loads an app.
+  It cannot tell whose they are, so it also deletes cookies that `api`, `api.beta` or `api.dev` set for the
+  whole domain without `HttpOnly`, which could sign the person out there.
 - `SameSite` does not protect the other names from a preview page. They must not rely on it, must keep their
   cookies on their own host, and must not trust the domain as an origin. Moving them away is better.
 
@@ -127,8 +138,10 @@ Not measured:
 - the idle stop of the shipped sandbox under visits;
 - the invoice. Only usage data was read;
 - whether a real message to the abuse address arrives. Forwarding is set up;
-- the frame, content policy and cookie rules in real browsers, Safari on iOS included, and whether a usual
-  development server fits in the container beside the agent's work.
+- the frame, its removal after a close, the content policy, the cookie rules and the request headers on
+  WebSocket handshakes in real browsers, Safari on iOS included;
+- whether the names in use set cookies for the whole domain that the frame page would delete;
+- whether a usual development server fits in the container beside the agent's work.
 
 Apart from the invoice, all of these and the exclusion of the names in use must be checked before release.
 
@@ -155,7 +168,14 @@ Apart from the invoice, all of these and the exclusion of the names in use must 
   text stays even when all browser tests pass.
 - A page can imitate a sign-in, and an owner can hand a fresh link to somebody else. The bar, the short grant,
   the two sessions and the block limit this; they do not prevent it.
-- A lost sign-in or a disabled account ends access only within 10 minutes. A stop is faster.
+- **Losing access to the gateway does not end a preview at once.** Sessions end up to 10 minutes after the
+  gateway stops accepting the person's token. After a disabled account, a revoked grant or a lost scope, that
+  can be as late as the token's expiry. A copied console cookie can work longer, up to the console's own limit
+  ([threat model](../threat-model.md#open-gaps)). Closing the preview or stopping the run is the fast way.
+- **A page that is already open can outlive a close.** Until the frame is removed, its script runs, it shows
+  what it has, and it can use the ways out named above. If the frame page cannot run its check, for example in
+  a suspended tab or because the app keeps the browser busy, that lasts until the check runs again or the tab
+  is closed. The console says after a close that open preview tabs should be closed too.
 - Apps that load code, fonts or data from other sites show without them. The agent has to bundle them.
 - Cookies written by page script do not reach the app's server.
 - The preview ends when the agent finishes or waits. Keeping it open for a while costs paid time and needs a
