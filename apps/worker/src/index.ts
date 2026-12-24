@@ -184,6 +184,8 @@ export interface Env {
   SWARM_RUNTIME?: ServiceBinding;
   /** `true` lets a person connect GitHub and coding runs name a repository (needs `SWARM_ENABLED` and the `SWARM_GITHUB` binding); off when unset. */
   SWARM_GITHUB_ENABLED?: string;
+  SWARM_GITHUB_TRIGGERS_ENABLED?: string;
+  SWARM_GITHUB_WEBHOOK_SECRET?: string;
   /** `false` stops the owner from watching the output of coding agents (within `SWARM_ENABLED`); on when unset. */
   SWARM_LIVE_OUTPUT_ENABLED?: string;
   /** Service binding to the `GitHubConnection` entrypoint of `apps/swarm-github`. */
@@ -343,6 +345,8 @@ function appFor(env: Env): Promise<App> {
     env.SWARM_RUNTIME_KEY,
     Boolean(env.SWARM_RUNTIME),
     env.SWARM_GITHUB_ENABLED,
+    env.SWARM_GITHUB_TRIGGERS_ENABLED,
+    env.SWARM_GITHUB_WEBHOOK_SECRET,
     Boolean(env.SWARM_GITHUB),
     env.SWARM_LIVE_OUTPUT_ENABLED,
     // Kept in memory only.

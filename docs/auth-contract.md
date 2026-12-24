@@ -918,6 +918,13 @@ is no tool, route or advertised scope.
   afterwards; the answer names a run that is still working.
 - **Deciding** takes a person signed in directly with `swarm:manage` on `CONSOLE_OAUTH_CLIENT_ID`,
   holding neither `swarm:run` nor `mcp:invoke`, so the client that asked cannot approve itself.
+- **GitHub triggers** (`SWARM_GITHUB_TRIGGERS_ENABLED`, [ADR 0070](adr/0070-github-events-start-swarm-runs.md)):
+  `GET` and `POST /swarm/triggers` and `POST /swarm/triggers/{id}/{pause,resume,revoke}` take the same
+  authority as deciding. `POST /webhooks/github/swarm` takes no token: GitHub's `X-Hub-Signature-256` over
+  the body is its only credential. A run it starts belongs to the rule's owner under the client id
+  `github-trigger:<ruleId>`, with the scopes to start and read, within every limit, and is never asked about.
+  Where `GATEWAY_OWNER_SUBJECT` is set, only that owner's rule starts anything, and a rule waits once its
+  owner was not seen on a verified token for 14 days.
 - **Stopping an app** (`POST /swarm/clients/{clientId}/revoke`) ends its runs, voids its approvals and
   refuses its starts with `403 app_stopped`, also while its token is still valid, until the owner allows
   it again (`…/allow`). `GET /swarm/controls` lists the stopped apps. The block names the client id, so an

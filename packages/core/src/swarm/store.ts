@@ -252,7 +252,9 @@ const notStopped = (owner: string) =>
 /** Whether an owner lets a client start or ask for anything, given as SQL expressions. */
 const allowed = (owner: string, client: string) =>
   `${notStopped(owner)}
-   AND NOT EXISTS (SELECT 1 FROM swarm_stopped_clients WHERE owner = ${owner} AND client_id = ${client})`;
+   AND NOT EXISTS (SELECT 1 FROM swarm_stopped_clients WHERE owner = ${owner} AND client_id = ${client})
+   AND NOT EXISTS (SELECT 1 FROM swarm_triggers WHERE owner = ${owner} AND client_id = ${client}
+     AND state <> 'active')`;
 
 /** The version of the limits of an owner, given as an SQL expression. 0 before the first limit. */
 const limitsVersion = (owner: string) =>
@@ -946,8 +948,11 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               now,
               clientId,
               SWARM_LIMITS.openApprovalsPerClient * SWARM_LIMITS.supersededApprovalsFactor,
+              // notStopped, then the stopped client and the trigger rule of this owner and client.
               owner,
               owner,
+              owner,
+              clientId,
               owner,
               clientId,
             ),

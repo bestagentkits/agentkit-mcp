@@ -2681,6 +2681,55 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'service_tenants', column: 'client_name', definition: 'TEXT' },
     ],
   },
+  {
+    id: '0078_swarm_triggers',
+    // Which GitHub events may start work (ADR 0070): one live rule per repository, the runs asked for
+    // each issue, and the digests of recent deliveries. No content of an issue is stored. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_triggers (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        repository_id INTEGER NOT NULL,
+        repository TEXT NOT NULL,
+        installation_id INTEGER NOT NULL,
+        github_user_id INTEGER NOT NULL,
+        triggers TEXT NOT NULL,
+        actors TEXT NOT NULL,
+        assignee TEXT NOT NULL,
+        per_run_micros INTEGER NOT NULL,
+        per_day_micros INTEGER NOT NULL,
+        model TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        owner_seen_at INTEGER NOT NULL,
+        quiet_audit_at INTEGER,
+        outcomes TEXT NOT NULL DEFAULT '[]'
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS swarm_triggers_repository ON swarm_triggers (repository_id)
+       WHERE state <> 'revoked'`,
+      'CREATE INDEX IF NOT EXISTS swarm_triggers_owner ON swarm_triggers (owner, client_id)',
+      `CREATE TABLE IF NOT EXISTS swarm_trigger_intents (
+        owner TEXT NOT NULL,
+        repository_id INTEGER NOT NULL,
+        issue INTEGER NOT NULL,
+        generation INTEGER NOT NULL,
+        rule_id TEXT NOT NULL,
+        run_id TEXT,
+        cap_micros INTEGER NOT NULL,
+        occurred_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, repository_id, issue, generation)
+      )`,
+      `CREATE TABLE IF NOT EXISTS swarm_trigger_deliveries (
+        body_digest TEXT PRIMARY KEY,
+        received_at INTEGER NOT NULL,
+        outcome TEXT
+      )`,
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

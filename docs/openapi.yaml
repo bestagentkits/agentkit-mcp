@@ -82,7 +82,7 @@ tags:
   - name: swarm
     description: "Swarm runs: agents that work in the background within the spending limits of the person (only with SWARM_ENABLED)"
   - name: swarm-owner
-    description: "The owner's side of Swarm: approvals to spend, the connected GitHub account, the emergency stop and stopping an app (swarm:manage of a person from the console), and raising a limit (mcp:manage of a person on the account page); only with SWARM_ENABLED"
+    description: "The owner's side of Swarm: approvals to spend, the connected GitHub account, the emergency stop and stopping an app (swarm:manage of a person from the console), and raising a limit (mcp:manage of a person on the account page); trigger rules for GitHub events; only with SWARM_ENABLED"
 paths:
   /capabilities:
     get:
@@ -28797,6 +28797,456 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /swarm/triggers:
+    get:
+      operationId: listSwarmTriggers
+      tags:
+        - swarm-owner
+      summary: "List the rules by which GitHub events start runs, newest first"
+      description: "Only with `SWARM_GITHUB_TRIGGERS_ENABLED`."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmTriggerList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `coding_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - coding_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+    post:
+      operationId: createSwarmTrigger
+      tags:
+        - swarm-owner
+      summary: "Estimate a trigger rule for one repository, and store it with `activate`"
+      description: "Only with `SWARM_GITHUB_TRIGGERS_ENABLED`. Without `activate` nothing is stored. A rule is not activated while its run would need approval or be refused; another run working now does not stop it, and `decision` names that. One rule of a repository is live at a time."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmTriggerRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmTriggerQuote"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `repository_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - repository_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `coding_unavailable`, `emergency_stopped`, `github_not_connected`, `private_unavailable`, `state_conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - coding_unavailable
+            - emergency_stopped
+            - github_not_connected
+            - private_unavailable
+            - state_conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          description: "Too many requests: `gateway_limit`, `limit_reached`, `rate_limited`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - gateway_limit
+            - limit_reached
+            - rate_limited
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - github_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /swarm/triggers/{triggerId}/pause:
+    post:
+      operationId: pauseSwarmTrigger
+      tags:
+        - swarm-owner
+      summary: "Stop new starts of a trigger rule"
+      description: "Only with `SWARM_GITHUB_TRIGGERS_ENABLED`. Never rate limited."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmTrigger"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `coding_unavailable`, `state_conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - coding_unavailable
+            - state_conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+  /swarm/triggers/{triggerId}/resume:
+    post:
+      operationId: resumeSwarmTrigger
+      tags:
+        - swarm-owner
+      summary: "Let a paused trigger rule start runs again"
+      description: "Only with `SWARM_GITHUB_TRIGGERS_ENABLED`."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmTrigger"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `coding_unavailable`, `state_conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - coding_unavailable
+            - state_conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /swarm/triggers/{triggerId}/revoke:
+    post:
+      operationId: revokeSwarmTrigger
+      tags:
+        - swarm-owner
+      summary: "End a trigger rule for good, and its runs"
+      description: "Only with `SWARM_GITHUB_TRIGGERS_ENABLED`. Never rate limited."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: triggerId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmEmptyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmTrigger"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `coding_unavailable`, `state_conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - coding_unavailable
+            - state_conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
 components:
   securitySchemes:
     bearerAuth:
@@ -31112,6 +31562,179 @@ components:
           description: "Runs being ended"
       required:
         - runs
+      additionalProperties: false
+    SwarmTrigger:
+      type: object
+      properties:
+        id:
+          type: string
+        repositoryId:
+          type: integer
+          minimum: 0
+        repository:
+          type: string
+        triggers:
+          type: array
+          items:
+            type: string
+            enum:
+              - assigned
+              - labeled
+              - comment
+        actors:
+          type: array
+          items:
+            type: string
+          description: "GitHub logins that may trigger besides the owner"
+        assignee:
+          type: string
+        perRunMicros:
+          type: integer
+          minimum: 0
+        perDayMicros:
+          type: integer
+          minimum: 0
+        model:
+          type: string
+        state:
+          type: string
+          enum:
+            - active
+            - paused
+            - revoked
+        createdAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+        expiresAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+        ownerSeenAt:
+          type: integer
+          minimum: 0
+          description: "Triggers stop 14 days after the owner was last seen signed in"
+        lastOutcomes:
+          type: array
+          items:
+            type: object
+            properties:
+              at:
+                type: integer
+                minimum: 0
+                description: "Milliseconds since the Unix epoch"
+              issue:
+                type: integer
+                minimum: 0
+              kind:
+                type: string
+                enum:
+                  - assigned
+                  - labeled
+                  - comment
+              result:
+                type: string
+                enum:
+                  - started
+                  - linked
+                  - refused
+              reason:
+                type: string
+            required:
+              - at
+              - issue
+              - kind
+              - result
+            additionalProperties: false
+          description: "What the last deliveries led to, newest first; no text of an issue"
+      required:
+        - id
+        - repositoryId
+        - repository
+        - triggers
+        - actors
+        - assignee
+        - perRunMicros
+        - perDayMicros
+        - model
+        - state
+        - createdAt
+        - expiresAt
+        - ownerSeenAt
+        - lastOutcomes
+      additionalProperties: false
+    SwarmTriggerQuote:
+      type: object
+      properties:
+        trigger:
+          anyOf:
+            - "$ref": "#/components/schemas/SwarmTrigger"
+            - type: "null"
+          description: "Null unless `activate` was sent"
+        estimate:
+          type: object
+          properties:
+            perRunMicros:
+              type: integer
+              minimum: 0
+            perDayMicros:
+              type: integer
+              minimum: 0
+            runsPerDay:
+              type: integer
+              minimum: 0
+            model:
+              type: string
+            simulated:
+              type: boolean
+              const: true
+              description: "Prices are simulated: AgentKit charges nothing"
+          required:
+            - perRunMicros
+            - perDayMicros
+            - runsPerDay
+            - model
+            - simulated
+          additionalProperties: false
+        decision:
+          type: object
+          properties:
+            wouldStart:
+              type: boolean
+            blockedBy:
+              type:
+                - string
+                - "null"
+          required:
+            - wouldStart
+            - blockedBy
+          additionalProperties: false
+      required:
+        - trigger
+        - estimate
+        - decision
+      additionalProperties: false
+    SwarmTriggerList:
+      type: object
+      properties:
+        triggers:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SwarmTrigger"
+        total:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 0
+        offset:
+          type: integer
+          minimum: 0
+      required:
+        - triggers
+        - total
+        - limit
+        - offset
       additionalProperties: false
     ErrorCode:
       type: string
@@ -49695,6 +50318,55 @@ components:
     SwarmEmptyRequest:
       type: object
       properties: {}
+      additionalProperties: false
+    SwarmTriggerRequest:
+      type: object
+      properties:
+        repository:
+          type: string
+          pattern: "^[A-Za-z0-9_.-]{1,100}\\/[A-Za-z0-9_.-]{1,100}$"
+        triggers:
+          default:
+            - labeled
+            - comment
+          minItems: 1
+          maxItems: 3
+          type: array
+          items:
+            type: string
+            enum:
+              - assigned
+              - labeled
+              - comment
+        actors:
+          maxItems: 20
+          type: array
+          items:
+            type: string
+            pattern: "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+        assignee:
+          type: string
+          pattern: "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$"
+        perRunMicros:
+          type: integer
+          minimum: 1
+          maximum: 1000000000000
+        perDayMicros:
+          type: integer
+          minimum: 1
+          maximum: 1000000000000
+        expiresInDays:
+          default: 30
+          type: integer
+          minimum: 1
+          maximum: 90
+        activate:
+          default: false
+          type: boolean
+      required:
+        - repository
+        - perRunMicros
+        - perDayMicros
       additionalProperties: false
     CredentialInput:
       oneOf:

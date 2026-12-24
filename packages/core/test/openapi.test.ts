@@ -175,6 +175,8 @@ const DEVICE_ON = () => ({
   API_VAULT_DEVICE_GRANT_KEY: b64url(crypto.getRandomValues(new Uint8Array(32))),
 });
 
+const TRIGGERS_ON = { SWARM_GITHUB_TRIGGERS_ENABLED: 'true', SWARM_GITHUB_WEBHOOK_SECRET: 'w'.repeat(32) };
+
 describe('OpenAPI contract', () => {
   const yaml = toYaml(buildOpenApiDocument());
 
@@ -220,6 +222,7 @@ describe('OpenAPI contract', () => {
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
       SWARM_GITHUB_ENABLED: 'true',
+      ...TRIGGERS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
   });
@@ -329,7 +332,7 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(23);
+    expect(swarm.length).toBe(28);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 
@@ -337,6 +340,19 @@ describe('OpenAPI contract', () => {
     const mounted = await mountedRoutes(SWARM_ON);
     expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(19);
     expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
+  });
+
+  it('mounts the trigger routes only with SWARM_GITHUB_TRIGGERS_ENABLED', async () => {
+    const github = { ...SWARM_ON, SWARM_GITHUB_ENABLED: 'true' };
+    const triggers = (mounted: Set<string>) => [...mounted].filter((op) => op.includes('/swarm/triggers'));
+    expect(triggers(await mountedRoutes(github))).toEqual([]);
+    const on = await mountedRoutes({
+      ...github,
+      SWARM_GITHUB_TRIGGERS_ENABLED: 'true',
+      SWARM_GITHUB_WEBHOOK_SECRET: 'w'.repeat(32),
+    });
+    expect(triggers(on).sort()).toEqual(triggers(new Set(documentedOperations())).sort());
+    expect(triggers(on)).toHaveLength(5);
   });
 
   it('mounts no live output route with SWARM_LIVE_OUTPUT_ENABLED off', async () => {
@@ -368,6 +384,7 @@ describe('OpenAPI contract', () => {
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
       SWARM_GITHUB_ENABLED: 'true',
+      ...TRIGGERS_ON,
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
     expect(enterprise.length).toBeGreaterThan(10);
@@ -523,6 +540,7 @@ describe('OpenAPI contract', () => {
       'post /swarm/quotes',
       'post /swarm/runs',
       'post /swarm/runs/{runId}/commands',
+      'post /swarm/triggers',
     ]);
   });
 

@@ -2,6 +2,18 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import type { SqlDatabase, SqlRunResult, SqlStatement, SqlValue } from './sql.js';
 
 /**
+ * How many values a statement takes, numbered as SQLite does: `?` is one more than the largest before
+ * it. Text in quotes and comments holds none.
+ */
+function parameterCount(sql: string): number {
+  let count = 0;
+  for (const [, number] of sql.matchAll(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\/|\?(\d*)/g)) {
+    if (number !== undefined) count = number ? Math.max(count, Number(number)) : count + 1;
+  }
+  return count;
+}
+
+/**
  * `SqlDatabase` over Node's built-in SQLite, for the Node/Docker adapter and tests. Not exported
  * from the package root, so Worker bundles never import `node:sqlite`.
  */
@@ -20,6 +32,11 @@ export function openNodeSqlite(path = ':memory:'): SqlDatabase & { close(): void
       return new Statement(this.sql, values);
     }
     private params(): SQLInputValue[] {
+      // node:sqlite reads a missing value as NULL, where D1 refuses the statement.
+      const wanted = parameterCount(this.sql);
+      if (wanted !== this.values.length) {
+        throw new Error(`The statement takes ${wanted} values, ${this.values.length} were bound`);
+      }
       return this.values as SQLInputValue[];
     }
     async first<T>(): Promise<T | null> {

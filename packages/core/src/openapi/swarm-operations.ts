@@ -36,6 +36,8 @@ import type {
 } from '../swarm/service.js';
 import { usd } from '../swarm/spend-limits.js';
 import { DOCUMENTED_INPUTS } from '../swarm/terms.js';
+import { TRIGGER_KINDS } from '../swarm/triggers/github-delivery.js';
+import { TriggerInput, type TriggerQuote, type TriggerView } from '../swarm/triggers/service.js';
 import type { Operation } from './document.js';
 
 /** The Swarm part of the management API document (`/api/v1/swarm`, only with SWARM_ENABLED). */
@@ -377,7 +379,47 @@ export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmSetLimitsRequest: SetLimitsBody,
   SwarmGitHubSignInRequest: GitHubSignInBody,
   SwarmEmptyRequest: EmptyBody,
+  SwarmTriggerRequest: TriggerInput,
 };
+const triggerKinds = z.enum(TRIGGER_KINDS);
+const SwarmTrigger = z.object({
+  id: z.string(),
+  repositoryId: count(),
+  repository: z.string(),
+  triggers: z.array(triggerKinds),
+  actors: z.array(z.string()).describe('GitHub logins that may trigger besides the owner'),
+  assignee: z.string(),
+  perRunMicros: count(),
+  perDayMicros: count(),
+  model: z.string(),
+  state: z.enum(['active', 'paused', 'revoked']),
+  createdAt: time(),
+  expiresAt: time(),
+  ownerSeenAt: time().describe('Triggers stop 14 days after the owner was last seen signed in'),
+  lastOutcomes: z
+    .array(
+      z.object({
+        at: time(),
+        issue: count(),
+        kind: triggerKinds,
+        result: z.enum(['started', 'linked', 'refused']),
+        reason: z.string().optional(),
+      }),
+    )
+    .describe('What the last deliveries led to, newest first; no text of an issue'),
+}) satisfies z.ZodType<TriggerView>;
+const SwarmTriggerQuote = z.object({
+  trigger: SwarmTrigger.nullable().describe('Null unless `activate` was sent'),
+  estimate: z.object({
+    perRunMicros: count(),
+    perDayMicros: count(),
+    runsPerDay: count(),
+    model: z.string(),
+    simulated,
+  }),
+  decision: z.object({ wouldStart: z.boolean(), blockedBy: z.string().nullable() }),
+}) satisfies z.ZodType<TriggerQuote>;
+
 export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmQuote,
   SwarmApproval,
@@ -400,6 +442,9 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmGitHubSignIn: z.object({ url: z.string().describe('The GitHub page the person signs in on') }),
   SwarmStopped: z.object({ stoppedAt, runs: count().describe('Runs being ended') }),
   SwarmClientRevoked: z.object({ runs: count().describe('Runs being ended') }),
+  SwarmTrigger,
+  SwarmTriggerQuote,
+  SwarmTriggerList: z.object({ triggers: z.array(SwarmTrigger), total: count(), limit: count(), offset: count() }),
 };
 
 const page = (max: number, preset: number) => ({
@@ -479,6 +524,7 @@ const person = {
 const OWNER_ALSO = `A person's \`${SCOPES.swarmManage}\` token from the console works too, for every run of that person.`;
 
 const ONLY_WITH_GITHUB = 'Only with `SWARM_GITHUB_ENABLED`.';
+const ONLY_WITH_TRIGGERS = 'Only with `SWARM_GITHUB_TRIGGERS_ENABLED`.';
 
 export const SWARM_OPERATIONS: readonly Operation[] = [
   {
@@ -762,6 +808,74 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     ok: { 200: 'SwarmControls' },
     buckets: ['api_mutation'],
   },
+  {
+    ...person,
+    method: 'get',
+    path: '/swarm/triggers',
+    operationId: 'listSwarmTriggers',
+    summary: 'List the rules by which GitHub events start runs, newest first',
+    description: ONLY_WITH_TRIGGERS,
+    query: ['swarmLimit', 'offset'],
+    ok: { 200: 'SwarmTriggerList' },
+    errors: errors('coding_unavailable'),
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/triggers',
+    operationId: 'createSwarmTrigger',
+    summary: 'Estimate a trigger rule for one repository, and store it with `activate`',
+    description: `${ONLY_WITH_TRIGGERS} Without \`activate\` nothing is stored. A rule is not activated while its run would need approval or be refused; another run working now does not stop it, and \`decision\` names that. One rule of a repository is live at a time.`,
+    body: 'SwarmTriggerRequest',
+    ok: { 200: 'SwarmTriggerQuote' },
+    buckets: ['api_mutation'],
+    errors: errors(
+      'github_not_connected',
+      'repository_not_allowed',
+      'state_conflict',
+      'emergency_stopped',
+      'gateway_limit',
+      'limit_reached',
+      'github_unavailable',
+      'private_unavailable',
+      'principal_not_allowed',
+      'coding_unavailable',
+    ),
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/triggers/{triggerId}/pause',
+    operationId: 'pauseSwarmTrigger',
+    summary: 'Stop new starts of a trigger rule',
+    description: `${ONLY_WITH_TRIGGERS} Never rate limited.`,
+    body: 'SwarmEmptyRequest',
+    ok: { 200: 'SwarmTrigger' },
+    errors: errors('not_found', 'state_conflict', 'coding_unavailable'),
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/triggers/{triggerId}/resume',
+    operationId: 'resumeSwarmTrigger',
+    summary: 'Let a paused trigger rule start runs again',
+    description: ONLY_WITH_TRIGGERS,
+    body: 'SwarmEmptyRequest',
+    ok: { 200: 'SwarmTrigger' },
+    buckets: ['api_mutation'],
+    errors: errors('not_found', 'state_conflict', 'coding_unavailable'),
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/triggers/{triggerId}/revoke',
+    operationId: 'revokeSwarmTrigger',
+    summary: 'End a trigger rule for good, and its runs',
+    description: `${ONLY_WITH_TRIGGERS} Never rate limited.`,
+    body: 'SwarmEmptyRequest',
+    ok: { 200: 'SwarmTrigger' },
+    errors: errors('not_found', 'state_conflict', 'coding_unavailable'),
+  },
 ];
 
 export const SWARM_TAGS = [
@@ -773,6 +887,6 @@ export const SWARM_TAGS = [
   {
     name: 'swarm-owner',
     description:
-      "The owner's side of Swarm: approvals to spend, the connected GitHub account, the emergency stop and stopping an app (swarm:manage of a person from the console), and raising a limit (mcp:manage of a person on the account page); only with SWARM_ENABLED",
+      "The owner's side of Swarm: approvals to spend, the connected GitHub account, the emergency stop and stopping an app (swarm:manage of a person from the console), and raising a limit (mcp:manage of a person on the account page); trigger rules for GitHub events; only with SWARM_ENABLED",
   },
 ];

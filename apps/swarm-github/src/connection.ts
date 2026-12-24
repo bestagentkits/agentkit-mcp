@@ -8,6 +8,7 @@ import {
   ConfirmRequestSchema,
   FAILURE_REASONS,
   Failure,
+  type FailureReason,
   type GitHubConnectionRpc,
   type IdentifyRequest,
   IdentifyRequestSchema,
@@ -52,18 +53,23 @@ export class GitHubConnection implements GitHubConnectionRpc {
   confirm(input: ConfirmRequest) {
     return answer(async () => {
       const { userId, installationId, repositoryId } = checked(ConfirmRequestSchema, input);
-      const found = await this.pusher(userId, async () => ({ installationId, repository: repositoryId }));
+      // These ids come from a stored choice of somebody who could push, so a failing App is named as such.
+      const found = await this.pusher(userId, async () => ({ installationId, repository: repositoryId }), [
+        'installation_suspended',
+        'permission_missing',
+      ]);
       return { repository: found.repository.name, login: found.person.login };
     }, false);
   }
 
   /**
    * Until the person is known to have push access, every refusal reads the same. A more exact one would
-   * tell whether a private repository exists and where the App is installed.
+   * tell whether a private repository exists and where the App is installed. `told` passes anyway.
    */
   private async pusher(
     userId: number,
     locate: () => Promise<{ installationId: number; repository: number | string }>,
+    told: FailureReason[] = [],
   ): Promise<{ installationId: number; repository: Repository; person: Person }> {
     try {
       const { installationId, repository: wanted } = await locate();
@@ -72,7 +78,8 @@ export class GitHubConnection implements GitHubConnectionRpc {
       if (person) return { installationId, repository, person };
     } catch (error) {
       if (!(error instanceof Failure)) throw error;
-      if (['rate_limited', 'unavailable', 'not_configured'].includes(error.reason)) throw error;
+      const passed: FailureReason[] = ['rate_limited', 'unavailable', 'not_configured', ...told];
+      if (passed.includes(error.reason)) throw error;
     }
     const { message } = FAILURE_REASONS.repository_unavailable;
     const install = await this.github.installUrl();

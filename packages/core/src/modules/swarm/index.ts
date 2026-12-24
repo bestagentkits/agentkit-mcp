@@ -6,6 +6,7 @@ import { ensureSchema, ensureSchemaCounted } from '../../store/sql.js';
 import type { GitHubConnector } from '../../swarm/github-connection.js';
 import type { ModelPreset } from '../../swarm/limits.js';
 import { createSwarmService, type SwarmService } from '../../swarm/service.js';
+import { createTriggerService, type TriggerService } from '../../swarm/triggers/service.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import { createRateLimiter, type RateLimiter } from '../gateway/rate-limit.js';
 import { createRunBudget, type RunCost, runBudgetFor } from '../gateway/run-budget.js';
@@ -41,6 +42,8 @@ export interface SwarmModule extends GatewayModule {
 /** What the tools and routes of one request work with. */
 export interface SwarmContext {
   service: SwarmService;
+  /** Present with SWARM_GITHUB_TRIGGERS_ENABLED and a GitHub App. */
+  triggers?: TriggerService;
   rateLimiter: RateLimiter;
   /** Longest a call waits for room in the rate limit; the gateway's preset by default. */
   callWaitMs?: number;
@@ -91,34 +94,50 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
     const { db, audit, config } = services;
     if (!db || !options.runtime || !config.consoleOAuthClientId) throw new Error('Swarm is not available');
     const { origin } = new URL(config.resourceUrl);
+    const service = createSwarmService({
+      db,
+      audit,
+      runtime: options.runtime,
+      now,
+      deciderClientId: config.consoleOAuthClientId,
+      limitsClientId: config.swarmLimitsClientId,
+      events: config.mcpEventsEnabled,
+      pages: {
+        console: `${origin}/console/swarm`,
+        // The account page belongs to the issuer that also shows the approvals; no other has one. It
+        // can only raise a limit where this gateway takes its client.
+        limits:
+          config.swarmLimitsClientId && config.approvalPageUrl === `${config.issuer}/account/mcp/approvals`
+            ? `${config.issuer}/account/mcp/spending`
+            : null,
+      },
+      artifacts: await artifactsOf(services),
+      ...(config.swarmGitHubEnabled ? { github: { connector: options.github ?? null, origin } } : {}),
+      openCodeOwner: config.swarmOpenCodeOwner,
+      ownerOnly: config.swarmOwnerOnly,
+      ...(options.preset ? { preset: options.preset } : {}),
+      ...(config.swarmRetention ? { retention: config.swarmRetention } : {}),
+      ...(config.swarmOperatorLimits ? { operatorLimits: config.swarmOperatorLimits } : {}),
+      ...(config.swarmIssuesPerRun ? { issuesPerRun: config.swarmIssuesPerRun } : {}),
+    });
+    const rateLimiter = createRateLimiter(db, { now });
+    const triggers =
+      config.swarmGitHubTriggersEnabled && options.github
+        ? createTriggerService({
+            db,
+            audit,
+            now,
+            deciderClientId: config.consoleOAuthClientId,
+            swarm: service,
+            github: options.github,
+            rateLimiter,
+            ownerSubject: config.ownerSubject,
+          })
+        : undefined;
     return {
-      service: createSwarmService({
-        db,
-        audit,
-        runtime: options.runtime,
-        now,
-        deciderClientId: config.consoleOAuthClientId,
-        limitsClientId: config.swarmLimitsClientId,
-        events: config.mcpEventsEnabled,
-        pages: {
-          console: `${origin}/console/swarm`,
-          // The account page belongs to the issuer that also shows the approvals; no other has one. It
-          // can only raise a limit where this gateway takes its client.
-          limits:
-            config.swarmLimitsClientId && config.approvalPageUrl === `${config.issuer}/account/mcp/approvals`
-              ? `${config.issuer}/account/mcp/spending`
-              : null,
-        },
-        artifacts: await artifactsOf(services),
-        ...(config.swarmGitHubEnabled ? { github: { connector: options.github ?? null, origin } } : {}),
-        openCodeOwner: config.swarmOpenCodeOwner,
-        ownerOnly: config.swarmOwnerOnly,
-        ...(options.preset ? { preset: options.preset } : {}),
-        ...(config.swarmRetention ? { retention: config.swarmRetention } : {}),
-        ...(config.swarmOperatorLimits ? { operatorLimits: config.swarmOperatorLimits } : {}),
-        ...(config.swarmIssuesPerRun ? { issuesPerRun: config.swarmIssuesPerRun } : {}),
-      }),
-      rateLimiter: createRateLimiter(db, { now }),
+      service,
+      ...(triggers ? { triggers } : {}),
+      rateLimiter,
       ...(options.callWaitMs === undefined ? {} : { callWaitMs: options.callWaitMs }),
     };
   }

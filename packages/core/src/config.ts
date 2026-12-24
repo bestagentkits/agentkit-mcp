@@ -299,6 +299,13 @@ export interface GatewayConfig {
    */
   swarmGitHubEnabled: boolean;
   /**
+   * `SWARM_GITHUB_TRIGGERS_ENABLED`: GitHub events may start work under a rule a person made (ADR
+   * 0070). Off by default: it needs a webhook set up on the GitHub App and is not proven on GitHub.
+   */
+  swarmGitHubTriggersEnabled: boolean;
+  /** `SWARM_GITHUB_WEBHOOK_SECRET`. Not enumerable, so it never appears in a dump of the settings. */
+  swarmGitHubWebhookSecret?: string;
+  /**
    * `SWARM_LIVE_OUTPUT_ENABLED`: the owner may watch in the console what the commands of a coding agent
    * print. On unless set to false; always false without `SWARM_ENABLED`.
    */
@@ -640,6 +647,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     subscriptionSchedulingEnabled: parseBoolean(env, 'SUBSCRIPTION_SCHEDULING_ENABLED'),
     swarmEnabled: parseBoolean(env, 'SWARM_ENABLED'),
     swarmGitHubEnabled: parseBoolean(env, 'SWARM_GITHUB_ENABLED'),
+    swarmGitHubTriggersEnabled: parseBoolean(env, 'SWARM_GITHUB_TRIGGERS_ENABLED'),
     swarmLiveOutputEnabled: parseBoolean(env, 'SWARM_LIVE_OUTPUT_ENABLED', true) && parseBoolean(env, 'SWARM_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
@@ -787,6 +795,16 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   }
   if (config.swarmEnabled) applySwarm(config, env);
   else if (config.swarmGitHubEnabled) throw new Error('SWARM_GITHUB_ENABLED needs SWARM_ENABLED=true');
+  if (config.swarmGitHubTriggersEnabled) {
+    if (!config.swarmGitHubEnabled) {
+      throw new Error('SWARM_GITHUB_TRIGGERS_ENABLED needs SWARM_GITHUB_ENABLED=true');
+    }
+    const secret = env.SWARM_GITHUB_WEBHOOK_SECRET ?? '';
+    if (secret.length < 32) {
+      throw new Error('SWARM_GITHUB_TRIGGERS_ENABLED needs SWARM_GITHUB_WEBHOOK_SECRET, at least 32 characters');
+    }
+    Object.defineProperty(config, 'swarmGitHubWebhookSecret', { value: secret, enumerable: false });
+  }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
   }

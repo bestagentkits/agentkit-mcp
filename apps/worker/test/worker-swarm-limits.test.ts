@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { getPlatformProxy } from 'wrangler';
 import type { SqlDatabase } from '../../../packages/core/src/store/sql.js';
 import { limitRaces } from '../../../packages/core/test/swarm/limit-races.js';
+import { triggerRaces } from '../../../packages/core/test/swarm/trigger-races.js';
 import { production, staging, wrangler } from './wrangler-config.js';
 
 describe('the Swarm limits of the hosted gateway', () => {
@@ -52,14 +53,16 @@ describe('the Swarm limits of the hosted gateway', () => {
 describe('starts at the same moment on D1', () => {
   let dispose = async () => {};
   afterEach(() => dispose());
-  const races = limitRaces(async () => {
+  const open = async () => {
     const proxy = await getPlatformProxy<{ DB: SqlDatabase }>({
       configPath: new URL('../wrangler.jsonc', import.meta.url).pathname,
       persist: false,
     });
     dispose = proxy.dispose;
     return proxy.env.DB;
-  });
+  };
+  const races = limitRaces(open);
+  const triggers = triggerRaces(open);
   it('never pass a limit with caps the callers named', races.namedCaps, 60_000);
   it('never pass a limit with caps the gateway offers', races.offeredCaps, 60_000);
   it('hold once for the same call', races.sameCall, 60_000);
@@ -67,4 +70,6 @@ describe('starts at the same moment on D1', () => {
   it('need a decision when a limit is lowered first', races.lowerAndStart, 60_000);
   it('never pass a limit when caps are raised', races.raises, 60_000);
   it('never make a limit larger when two callers lower it', races.lowerings, 60_000);
+  it('start one run when two GitHub triggers arrive together', triggers.twoDeliveries, 60_000);
+  it('start nothing past a pause or a revoke of the rule', triggers.againstPauseAndRevoke, 60_000);
 });

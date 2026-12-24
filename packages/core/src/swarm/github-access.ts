@@ -25,6 +25,9 @@ export interface GitHubView {
 /** Ends the working runs of an owner that act on GitHub. */
 const END_CODING = `UPDATE swarm_runs SET ending = 'revoke', updated_at = ?
   WHERE owner = ? AND phase IN ('starting', 'running') AND installation_id IS NOT NULL`;
+/** A trigger rule rests on the GitHub account it was made with, so it ends with that account. */
+const REVOKE_RULES = `UPDATE swarm_triggers SET state = 'revoked', updated_at = ?
+  WHERE owner = ? AND state <> 'revoked'`;
 /** What a run works on. Without a repository only the instructions count. */
 export interface ResolvedWork {
   instructions: string;
@@ -47,6 +50,8 @@ interface AccountRow {
 const REASONS: Record<string, GatewayFailureCode> = {
   not_configured: 'coding_unavailable',
   repository_unavailable: 'repository_not_allowed',
+  installation_suspended: 'repository_not_allowed',
+  permission_missing: 'repository_not_allowed',
   issue_missing: 'issue_not_usable',
   issue_closed: 'issue_not_usable',
   base_missing: 'branch_not_found',
@@ -155,6 +160,7 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
                connected_at = excluded.connected_at`,
           )
           .bind(owner, person.userId, person.login, now(), hash),
+        db.prepare(`${REVOKE_RULES} AND github_user_id <> ? AND ${open}`).bind(now(), owner, person.userId, hash),
         settled(),
       ];
       const results = await commit(statements, {
@@ -173,6 +179,7 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
     async disconnect(owner: string, commit: ChangeCommit): Promise<GitHubView> {
       await commit([
         db.prepare(END_CODING).bind(now(), owner),
+        db.prepare(REVOKE_RULES).bind(now(), owner),
         db.prepare('DELETE FROM swarm_github_accounts WHERE owner = ?').bind(owner),
         db.prepare('DELETE FROM swarm_github_states WHERE owner = ?').bind(owner),
       ]);
