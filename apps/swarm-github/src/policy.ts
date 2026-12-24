@@ -93,9 +93,14 @@ export function pullRequestText(request: DeliverRequest): { title: string; body:
     `## Cost\n\n$${(costMicros / MICROS_PER_USD).toFixed(costMicros < MICROS_PER_USD ? 4 : 2)}`,
     `<!-- ${marker(request)} -->`,
   ];
-  // A title is plain text, where an escaped character would be shown as such.
-  const title = clean(cut(oneLine(request.title), DELIVERY_LIMITS.titleChars)).trim() || 'Changes';
-  return { title, body: sections.join('\n\n') };
+  return { title: titleText(request.title), body: sections.join('\n\n') };
+}
+
+/** A title is plain text, where an escaped character would be shown as such. */
+export function titleText(title: string): string {
+  // Cleaning can make the text longer, and GitHub refuses a title that is too long.
+  const cleaned = clean(cut(oneLine(title), DELIVERY_LIMITS.titleChars));
+  return cut(cleaned, DELIVERY_LIMITS.titleChars).trim() || 'Changes';
 }
 
 function oneLine(text: string): string {

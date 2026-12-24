@@ -152,7 +152,7 @@ describe('deliver', () => {
     expect(github.show('-s', '--format=%P', BRANCH)).toBe(github.baseSha);
     expect(github.branches()).toEqual([BRANCH, 'main']);
     expect(github.pulls).toHaveLength(1);
-    expect(github.pulls[0]).toMatchObject({ draft: true, base: 'main', head: BRANCH, title: 'Add both numbers' });
+    expect(github.pulls[0]).toMatchObject({ draft: true, base: 'main', head: BRANCH, title: 'Total is wrong' });
     expect(github.pulls[0]?.body.replace(wanted.patchSha256, '<sha256>')).toMatchInlineSnapshot(`
       "AgentKit Swarm wrote this change. Review it before you merge it.
 
@@ -403,9 +403,10 @@ it('deletes text, binary, empty and linked files, also one that is too large to 
     'gone/empty.txt': '',
     'gone/link': '->../README.md',
     'gone/end.txt': 'no newline',
-    'gone/large.bin': randomBytes(20 * 1024 * 1024),
+    // Zeros, because Git needs seconds to pack as many random bytes.
+    'gone/large.bin': Buffer.alloc(20 * 1024 * 1024),
   });
-  // Without the reverse content, which would be over the limit of a patch.
+  // Without the reverse content, which for most files of this size would be over the limit of a patch.
   const wanted = request({}, (work) => rmSync(join(work, 'gone'), { recursive: true }));
   const text = Buffer.from(wanted.patch).toString('latin1');
   const patch = text.replace(/\nliteral 20971520\n[\s\S]*?\n\n/, '\n');
@@ -424,6 +425,16 @@ describe('repeating a delivery', () => {
     github.issues.set(12, { title: 'Done', body: null, state: 'closed' });
     expect(await delivery().deliver(wanted)).toMatchObject({ created: false, pullRequest: { state: 'merged' } });
     expect(github.pulls).toHaveLength(1);
+  });
+
+  it('is called like its issue, or as the caller says when it has none', async () => {
+    const { github, delivery, request } = start();
+    const wanted = deliverable(request(FIX));
+    github.issues.set(12, { title: 'Fix\nit @team, closes #1', body: null, state: 'open' });
+    expect(await delivery().deliver(wanted)).toMatchObject({ created: true });
+    const without = { ...wanted, assignmentId: 'issue-2', target: { ...wanted.target, issue: null } };
+    expect(await delivery().deliver(without)).toMatchObject({ created: true });
+    expect(github.pulls.map(({ title }) => title)).toEqual(['Fix it team, about #1', 'Add both numbers']);
   });
 
   it('leaves the branch alone when it holds something else', async () => {
