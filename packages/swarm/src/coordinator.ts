@@ -1836,7 +1836,11 @@ export class SwarmCoordinator implements SwarmRuntime {
     );
   }
   private liveAttempt(runId: string, assignmentId: string): AttemptRow | undefined {
-    return this.attempts(runId).find((a) => a.assignment_id === assignmentId);
+    return this.sql.all<AttemptRow>(
+      `SELECT * FROM swarm_attempt WHERE run_id = ? AND assignment_id = ? AND state <> 'ended' ORDER BY fence LIMIT 1`,
+      runId,
+      assignmentId,
+    )[0];
   }
   private ends(runId: string): EndRow[] {
     return this.sql.all('SELECT * FROM swarm_assignment_end WHERE run_id = ?', runId);
