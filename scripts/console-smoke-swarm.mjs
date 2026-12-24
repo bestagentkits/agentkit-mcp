@@ -551,11 +551,28 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     const resultOf = '**/console/api/v1/swarm/runs/*/result';
     const ended = await api(`/runs/${runId}/result`);
     const sample = await api(`/runs/${runId}`);
-    const settled = { ...ended, spend: { ...ended.spend, actualMicros: 1_230_000 } };
+    const settled = {
+      ...ended,
+      spendSettled: false,
+      spend: {
+        ...ended.spend,
+        actualMicros: 1_230_000,
+        modelMicros: 1_100_000,
+        workspaceMicros: 130_000,
+        heldMicros: 20_000,
+        unknownMicros: 0,
+      },
+    };
     await page.route(resultOf, (route) => route.fulfill({ json: settled }));
     await page.reload();
     await page.locator('.swarm-amounts').getByText('$1.23', { exact: true }).waitFor();
     check(true, 'the budget of a finished run shows the cost that settled after its end');
+    check(
+      (await page.getByText('AI model $1.10, workspace $0.13.').isVisible()) &&
+        (await page.getByText('up to $0.02 more may be counted', { exact: false }).isVisible()),
+      'the cost names the model and the workspace apart, and what is not counted yet',
+    );
+    await shoot('swarm-run-workspace');
     await page.unroute(resultOf);
     const unlimited = { ...ended.spend, capMicros: null, remainingMicros: null };
     await page.route(resultOf, (route) => route.fulfill({ json: { ...ended, spend: unlimited, spendSettled: false } }));

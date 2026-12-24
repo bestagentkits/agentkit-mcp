@@ -3,7 +3,15 @@ import { describe, expect, it } from 'vitest';
 import type { AttemptDispatch, AttemptExecutor, AttemptRef, RunAccess } from '../src/index.js';
 import { costMicros, SwarmCoordinator } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
-import { exampleRun, MemoryArtifactStore, MemorySandboxProvider, SimulatedBilling } from '../src/testing.js';
+import {
+  createFakeRuntime,
+  exampleAssignment,
+  exampleRun,
+  MemoryArtifactStore,
+  MemoryRunLive,
+  MemorySandboxProvider,
+  SimulatedBilling,
+} from '../src/testing.js';
 
 const START = 1_800_000_000_000;
 const RUN_ID = 'swr_0123456789abcdef';
@@ -188,6 +196,94 @@ describe('adapters', () => {
       null,
     );
     await expect(sandbox.exec({ argv: ['id'], timeoutMs: 1, maxOutputBytes: 1 })).rejects.toThrow(/may not run/);
+  });
+});
+
+describe('live output', () => {
+  function setup(script: Parameters<typeof createFakeRuntime>[0]['script']) {
+    const clock = { now: START };
+    const sql = openNodeSyncSql();
+    const fake = createFakeRuntime({ sql, script, now: () => clock.now });
+    const live = new MemoryRunLive({ runtime: fake.runtime, now: () => clock.now });
+    const read = (assignmentId = 'issue-1', by = OWNER) => live.output(by, RUN_ID, assignmentId, null);
+    const attempt = (at = -1) => fake.executor.dispatched.at(at) as AttemptDispatch;
+    const print = (content: string) => {
+      const workspace = live.workspace(attempt().attemptId);
+      workspace.begin(clock.now);
+      workspace.write(bytes(content), clock.now);
+    };
+    return { ...fake, sql, clock, live, read, attempt, print };
+  }
+
+  it('follows an assignment from its start to its end', async () => {
+    const { runtime, executor, settle, live, read, print } = setup(() => [
+      { do: 'hang' },
+      { do: 'approval', requestId: 'a-1', action: 'Go on' },
+      { do: 'hang' },
+      { do: 'finish', summary: 'Done' },
+    ]);
+    await runtime.submit(exampleRun({ createdAt: START }));
+    const nothing = (state: string) => ({ ok: true, state, output: null });
+    await settle();
+    expect(await read()).toEqual(nothing('running'));
+    print('hello\n');
+    expect(await read()).toMatchObject({ state: 'running', output: { text: 'hello\n' } });
+    executor.resume();
+    expect(await read()).toMatchObject({ state: 'waiting', output: { text: 'hello\n' } });
+    live.isAvailable = false;
+    expect(await read()).toEqual(nothing('unavailable'));
+    live.isAvailable = true;
+    await runtime.command(OWNER, RUN_ID, {
+      commandId: 'c',
+      kind: 'resolve_approval',
+      requestId: 'a-1',
+      decision: 'approved',
+    });
+    await settle();
+    executor.resume();
+    expect(await read()).toEqual(nothing('ended'));
+  });
+
+  it('reads the workspace of the attempt that replaced a lost one, and none in between', async () => {
+    const { runtime, clock, settle, read, attempt, print } = setup(() => [{ do: 'hang' }]);
+    await runtime.submit(exampleRun({ createdAt: START }));
+    await settle();
+    print('old\n');
+    const error = { code: 'sandbox_unavailable', message: 'Gone', retryable: true } as const;
+    runtime.finish(attempt(), { status: 'failed', error });
+    expect(await read()).toEqual({ ok: true, state: 'waiting', output: null });
+    clock.now += 60_000;
+    await settle();
+    expect(attempt().fence).toBe(2);
+    print('new\n');
+    expect(await read()).toMatchObject({ state: 'running', output: { text: 'new\n' } });
+  });
+
+  it('has ended for work that the owner stops, as soon as its workspace is being removed', async () => {
+    const { runtime, executor, settle, read, print } = setup(() => [{ do: 'hang' }]);
+    const assignments = [exampleAssignment('issue-1'), exampleAssignment('issue-2', ['issue-1'])];
+    await runtime.submit(exampleRun({ createdAt: START, assignments }));
+    await settle();
+    print('x\n');
+    executor.cooperative = false;
+    await runtime.command(OWNER, RUN_ID, { commandId: 'c', kind: 'revoke' });
+    expect(await read()).toEqual({ ok: true, state: 'ended', output: null });
+    expect(await read('issue-2')).toEqual({ ok: true, state: 'none', output: null });
+  });
+
+  it('refuses whoever may not read the run, and writes nothing', async () => {
+    const { runtime, settle, sql, read, print } = setup(() => [{ do: 'hang' }]);
+    await runtime.submit(exampleRun({ createdAt: START }));
+    await settle();
+    print('x\n');
+    const changes = () => sql.all<{ n: number }>('SELECT total_changes() AS n')[0]?.n;
+    const before = changes();
+    const other: RunAccess = { as: 'owner', owner: 'owner-2' };
+    expect(await read('issue-1', other)).toEqual(await runtime.inspect(other, RUN_ID));
+    expect(await read('issue-1', other)).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await read('issue-9')).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    expect(await read()).toMatchObject({ ok: true });
+    expect(changes()).toBe(before);
   });
 });
 

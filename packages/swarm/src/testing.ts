@@ -5,11 +5,13 @@ import type {
   PurgeEvidence,
   RunAccess,
   RunInput,
+  RunOutput,
   RunPrincipal,
   RunRequest,
 } from './contracts.js';
 import { SwarmCoordinator } from './coordinator.js';
 import { type Result, refuse, type SwarmErrorCode, swarmError } from './errors.js';
+import { OutputBuffer, type OutputCursor } from './live-output.js';
 import type { Micros } from './money.js';
 import type {
   ArtifactStore,
@@ -19,6 +21,7 @@ import type {
   BudgetHold,
   OwnerWord,
   RunFiles,
+  RunLive,
   Sandbox,
   SandboxCommand,
   SandboxCommandResult,
@@ -388,6 +391,42 @@ export class MemoryRunFiles implements RunFiles {
         },
       },
     };
+  }
+}
+
+/** The port for live output over a coordinator, with what a test printed. It does not limit how often one reads. */
+export class MemoryRunLive implements RunLive {
+  /** False for a sandbox that cannot be reached or has no output to show. */
+  isAvailable = true;
+  /** By attempt id. */
+  private readonly buffers = new Map<string, OutputBuffer>();
+  private readonly runtime: SwarmCoordinator;
+  private readonly now: () => number;
+
+  constructor(options: { runtime: SwarmCoordinator; now?: () => number }) {
+    this.runtime = options.runtime;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** The buffer of an attempt's workspace: `begin` a command, `write` what it prints, `finish` it. */
+  workspace(attemptId: string): OutputBuffer {
+    const buffer = this.buffers.get(attemptId) ?? new OutputBuffer();
+    this.buffers.set(attemptId, buffer);
+    return buffer;
+  }
+
+  async output(
+    access: RunAccess,
+    runId: string,
+    assignmentId: string,
+    cursor: OutputCursor | null,
+  ): Promise<Result<RunOutput>> {
+    const found = this.runtime.workspace(access, runId, assignmentId);
+    if (!found.ok) return found;
+    const { state, key } = found;
+    if (key === null) return { ok: true, state, output: null };
+    if (!this.isAvailable) return { ok: true, state: 'unavailable', output: null };
+    return { ok: true, state, output: this.buffers.get(key)?.read(cursor, this.now()) ?? null };
   }
 }
 

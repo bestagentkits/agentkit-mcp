@@ -2,6 +2,11 @@ import * as z from 'zod/v4';
 
 /** Workspace time is bought in slices of this length. */
 export const WORKSPACE_SLICE_MS = 5 * 60_000;
+/**
+ * What an agent buys before its container starts: up to 5 minutes of setup, and more than the 4 minutes
+ * before the paid end in which the sandbox starts no container.
+ */
+export const WORKSPACE_START_SLICES = 2;
 
 /** The call id of the `n`th slice of an attempt, from 1. The same id is never bought twice. */
 export function workspaceSliceId(attemptId: string, n: number): string {

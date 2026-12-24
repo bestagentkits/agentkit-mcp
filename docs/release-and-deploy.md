@@ -23,6 +23,22 @@
   `oauth` connection fails on use there until it is deleted and re-added with another credential
   type, or the gateway is upgraded again.
 
+## Swarm deployment order
+
+The gateway names the price version of each run, and a runtime refuses one it does not know. A release that
+adds a price version, such as the one that counts workspace time, is therefore deployed in this order:
+
+1. The sandbox Worker ([`apps/swarm-sandbox`](../apps/swarm-sandbox/README.md)), which counts the time.
+2. The runtime ([`apps/swarm-runtime`](../apps/swarm-runtime/README.md)), which knows the price version.
+3. The gateway, which starts to use it.
+
+- With the gateway first, each new run ends at once. Nothing runs and nothing is spent, and the person
+  reads that the operator has to update the service that runs the agents. With an old sandbox, coding agents get no workspace.
+- Requests approved under the earlier price version, but not started yet, have to be asked again. Runs that
+  already started keep their prices.
+- Roll back in reverse. Roll back the runtime and the sandbox only after the runs under the new version have
+  ended and their cost is settled.
+
 ## Swarm on staging
 
 Four Workers make up Swarm: the GitHub Worker, the sandbox, the runtime and the gateway.

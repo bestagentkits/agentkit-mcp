@@ -7,6 +7,7 @@ import {
   type SwarmError,
   type SwarmEvent,
   type SwarmRuntime,
+  workspaceSliceMicros,
 } from '@agentkit-mcp/swarm';
 import type { ArtifactService } from '../artifacts/artifact-service.js';
 import { type AuditEvent, type AuditSink, durableCommit, recordDurably } from '../audit/audit.js';
@@ -67,6 +68,7 @@ import {
   asSingle,
   draftLines,
   draftsOf,
+  leastMicros,
   type OutcomeView,
   outcomeOf,
   piecesOfRun,
@@ -182,7 +184,15 @@ export interface RunView {
   pausedByOwner: boolean;
   /** Only for the person, while the run works under a limit: the highest one they can raise it to now. */
   raisableToMicros?: number;
-  spend: RunSnapshot['spend'] & { chargedMicros: number; simulated: true; noticePercent: number };
+  spend: RunSnapshot['spend'] & {
+    chargedMicros: number;
+    simulated: true;
+    noticePercent: number;
+    /** What of `actualMicros` the AI model cost. Only when the time of workspaces counts too. */
+    modelMicros?: number;
+    /** What of `actualMicros` the running time of workspaces cost. */
+    workspaceMicros?: number;
+  };
   assignments: (Pick<
     RunSnapshot['assignments'][number],
     | 'id'
@@ -485,7 +495,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return { viewer, run };
   }
 
-  const handover = createHandover({ store, content, github, current, issuesPerRun });
+  const handover = createHandover({ store, content, github, current, issuesPerRun, priceVersion: preset.priceVersion });
 
   /** Cancel or revoke runs right away where the runtime answers; the scheduled pass does the rest. */
   async function endNow(runs: StoredRun[]): Promise<void> {
@@ -516,6 +526,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return ok({ terms: { ...terms, repository }, github: { installationId, userId } });
   }
 
+  const leastOf = ({ profile }: WorkInput) => leastMicros({ profile, priceVersion: preset.priceVersion });
   const goalOf = (goal: string) => (goal.length > MESSAGE_GOAL_CHARS ? `${goal.slice(0, MESSAGE_GOAL_CHARS)}…` : goal);
 
   /** The answer for a run that exists: what started, what it may cost and how to end it. */
@@ -525,11 +536,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     const cost =
       capMicros === null
         ? 'It has no spending limit'
-        : `It can spend up to ${usd(capMicros)} on the AI model, and stops for a decision there`;
+        : `It can spend up to ${usd(capMicros)} on the AI model${countsWorkspace(run) ? ' and the time its workspace runs' : ''}, and stops for a decision there`;
     const hours = (run.deadlineAt - run.createdAt) / 3_600_000;
     const message = view.finished
-      ? `This run already ended: "${goalOf(view.goal)}".`
-      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${cost}. Prices are simulated. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
+      ? `This run already ended: "${goalOf(view.goal)}".${view.reason ? ` ${view.reason.message}.` : ''}`
+      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${cost}. Prices are simulated and nothing is charged. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
     return { status: 'started', message, replayed, run: view };
   }
 
@@ -685,7 +696,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const stopped = await stoppedFor(viewer.owner, principal?.clientId ?? '');
       // Nothing can start, so GitHub is not asked about work that has to wait anyway.
       if (stopped && reads === SCOPES.swarmRun) return stopped;
-      const plan = planStart(await store.allowance(viewer.owner, now(), operator), input.capMicros);
+      const plan = planStart(await store.allowance(viewer.owner, now(), operator), input.capMicros, leastOf(input));
       if (!plan.ok) return stopped ?? plan;
       const self = principal && jobPrincipal(principal);
       const found = await handover.gather(
@@ -756,7 +767,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         const useless = asked && uselessReason(asked, allowance.owner.version);
         let ready: SwarmResult<Ready>;
         if (asked?.state === 'approved' && !useless) {
-          const cap = approvedCap(allowance, input.capMicros, asked.terms.capMicros ?? 0);
+          const cap = approvedCap(allowance, input.capMicros, asked.terms.capMicros ?? 0, leastMicros(asked.terms));
           if (!cap.ok) return cap;
           const confirmed = await confirmedTerms(owner, asked);
           if (!confirmed.ok) return confirmed.error.retryable ? confirmed : refused(principal, 'run.start', confirmed);
@@ -771,7 +782,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             approval: asked,
           });
         } else {
-          const plan = planStart(allowance, input.capMicros);
+          const plan = planStart(allowance, input.capMicros, leastOf(input));
           if (!plan.ok) return plan;
           if (plan.value.asks && asked) return useless ? useless : ok(askedView(asked, plan.value.why));
           ready = await freshTerms(principal, viewer, input, plan.value.capMicros);
@@ -1463,15 +1474,36 @@ function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'ter
   };
 }
 
+const countsWorkspace = (run: StoredRun) =>
+  run.request.profile === 'coding' && workspaceSliceMicros(run.priceVersion) !== null;
+
+/** Whether the runtime reported how the run ended. What it says about money then is all there is to know. */
+const isReported = ({ snapshot }: StoredRun) => snapshot !== null && isTerminalRunState(snapshot.state);
+
+/** The runtime refused the run and never had it, so it cost nothing. The sums of a day in spend-limits.ts agree. */
+const wasRefused = ({ snapshot, reason }: StoredRun) =>
+  snapshot === null && reason !== null && !reason.retryable && reason.code !== 'expired';
+
 function spendOf(run: StoredRun): RunView['spend'] {
   const cap = capOf(run);
-  const spend = run.snapshot?.spend ?? {
+  let spend = run.snapshot?.spend ?? {
     capMicros: cap,
     actualMicros: 0,
     heldMicros: 0,
     unknownMicros: 0,
     remainingMicros: cap,
   };
+  if (isFinished(run) && run.submittedAt !== null && !isReported(run) && !wasRefused(run)) {
+    // Lost: it may have spent everything it was allowed to since its last report.
+    const { actualMicros, heldMicros, unknownMicros } = spend;
+    spend = {
+      ...spend,
+      heldMicros: 0,
+      unknownMicros: cap === null ? heldMicros + unknownMicros : Math.max(0, cap - actualMicros),
+      remainingMicros: cap === null ? null : 0,
+    };
+  }
+  const usage = run.snapshot?.usage;
   const { actualMicros, heldMicros, unknownMicros } = spend;
   return {
     ...spend,
@@ -1482,18 +1514,20 @@ function spendOf(run: StoredRun): RunView['spend'] {
     chargedMicros: cap === null ? actualMicros : Math.min(actualMicros, cap),
     simulated: true,
     noticePercent: run.noticePercent,
+    ...(usage && {
+      modelMicros: usage.reduce((sum, { model }) => sum + model.actualMicros, 0),
+      workspaceMicros: usage.reduce((sum, { workspace }) => sum + workspace.actualMicros, 0),
+    }),
   };
 }
 
 /** Whether the charge is final. */
 function isSpendSettled(run: StoredRun): boolean {
   if (run.phase !== 'ended') return false;
-  const { capMicros, chargedMicros, unknownMicros } = spendOf(run);
-  // Without a cap nothing bounds what a run spent after its last report, so only a final report settles it.
-  const reported = run.snapshot !== null && isTerminalRunState(run.snapshot.state);
-  if (capMicros === null && run.submittedAt !== null && !reported) return false;
-  // Once the whole cap is charged, usage that is still unclear cannot change the charge.
-  return unknownMicros === 0 || chargedMicros === capMicros;
+  const { capMicros, heldMicros, unknownMicros } = spendOf(run);
+  // Without a cap nothing bounds what a run spent after its last report, so only a final report or a refusal settles it.
+  if (capMicros === null && run.submittedAt !== null && !isReported(run) && !wasRefused(run)) return false;
+  return heldMicros === 0 && unknownMicros === 0;
 }
 
 function viewOf(run: StoredRun): RunView {

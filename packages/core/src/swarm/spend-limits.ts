@@ -45,6 +45,9 @@ const REPORTED = ['actualMicros', 'heldMicros', 'unknownMicros']
   .map((field) => `json_extract(r.snapshot, '$.spend.${field}')`)
   .join(' + ');
 const NEVER_SENT = `r.phase = 'ended' AND r.submitted_at IS NULL`;
+/** The runtime refused the run and never had it: `wasRefused` in service.ts is the same rule. */
+const REFUSED = `r.phase = 'ended' AND r.snapshot IS NULL
+  AND json_extract(r.reason, '$.retryable') = 0 AND json_extract(r.reason, '$.code') <> 'expired'`;
 const CAPPED = `COALESCE(${ON_LEDGER}, CASE WHEN ${NEVER_SENT} THEN 0 ELSE r.cap_micros END)`;
 /**
  * The most a run can have cost, where `capped` is that of a run with a cap. A run without one (cap
@@ -54,6 +57,7 @@ const CAPPED = `COALESCE(${ON_LEDGER}, CASE WHEN ${NEVER_SENT} THEN 0 ELSE r.cap
 const runMicros = (capped: string) => `CASE
   WHEN r.cap_micros > 0 THEN ${capped}
   WHEN ${NEVER_SENT} THEN 0
+  WHEN ${REFUSED} THEN 0
   WHEN r.phase IN ('reconciling', 'ended')
     AND json_extract(r.snapshot, '$.state') IN (${TERMINAL_RUN_STATES.map((state) => `'${state}'`).join(', ')})
     THEN MAX(COALESCE(${ON_LEDGER}, 0), ${REPORTED})
@@ -94,6 +98,8 @@ export function smallest(...limits: (number | null)[]): number | null {
 const left = (limit: number | null, used: number | null) =>
   limit === null ? null : used === null ? 0 : Math.max(0, limit - used);
 export const usd = (micros: number) => `${(Math.floor(micros / 10_000) / 100).toFixed(2)} USD`;
+/** An amount somebody has to provide: rounded up, so that naming it is always enough. */
+export const usdNeeded = (micros: number) => `${(Math.ceil(micros / 10_000) / 100).toFixed(2)} USD`;
 
 /** What is left of the day for this owner; null without a limit. The use of others is not part of it. */
 export const leftToday = ({ owner, operator, ownerUsedMicros, ownerCostMicros }: Allowance): number | null =>
@@ -164,17 +170,17 @@ export type StartPlan =
   | { asks: true; capMicros: number; why: string };
 
 const refusedBy = (bound: Bound, needed: number) =>
-  fail(bound.code, `${bound.message}. This run needs ${usd(needed)}. Nothing was started or spent`);
+  fail(bound.code, `${bound.message}. This run needs ${usdNeeded(needed)}. Nothing was started or spent`);
 
 /**
  * Whether a run may start now, and with which cap. The operator's limits are never up for a decision.
  * Within them, the owner is asked when the amount the caller named passes a limit of theirs, or when
- * so little of the day is left that a run would hardly get anywhere.
+ * so little of the day is left that a run would hardly get anywhere. `least` is what it takes to begin.
  */
-export function planStart(allowance: Allowance, named: number | undefined): SwarmResult<StartPlan> {
+export function planStart(allowance: Allowance, named: number | undefined, least: number): SwarmResult<StartPlan> {
   const { owner, ownerUsedMicros } = allowance;
   const bounds = operatorBounds(allowance);
-  const needed = named ?? SWARM_LIMITS.smallestLimitMicros;
+  const needed = named ?? least;
   const bound = tooLittle(bounds, needed);
   if (bound) return refusedBy(bound, needed);
   const operatorLeft = bounds.map((each) => each.left);
@@ -196,9 +202,14 @@ export function planStart(allowance: Allowance, named: number | undefined): Swar
 }
 
 /** The cap of a run a person approved: that amount, or less when none was named and the operator leaves less. */
-export function approvedCap(allowance: Allowance, named: number | undefined, approved: number): SwarmResult<number> {
+export function approvedCap(
+  allowance: Allowance,
+  named: number | undefined,
+  approved: number,
+  least: number,
+): SwarmResult<number> {
   const bounds = operatorBounds(allowance);
-  const needed = named ?? Math.min(approved, SWARM_LIMITS.smallestLimitMicros);
+  const needed = named ?? Math.min(approved, least);
   const bound = tooLittle(bounds, needed);
   if (bound) return refusedBy(bound, needed);
   return { ok: true, value: named ?? smallest(approved, ...bounds.map((each) => each.left)) ?? approved };

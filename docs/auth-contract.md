@@ -888,7 +888,10 @@ is no tool, route or advertised scope.
 - **The limit of a run** (`capMicros`, null without one) is a total: the owner is charged at most that
   amount, also when a provider reports more (`actualMicros`). A raised one covers what the run already
   used and must be above that. A run without a limit is charged all it cost. The limit covers what the
-  model costs; sandbox time is not counted yet.
+  model and the running time of a workspace cost, by the price version in the approved terms. Workspace
+  time lost through a failure of the platform is paid by the platform and still counts toward the limit.
+  An approval given under another price version covers nothing any more, and a run keeps the version it
+  started with. `spendSettled` is true only when nothing is held and nothing is unknown.
 - **Limits.** An owner can limit what each run and what all runs started on one UTC day may cost, and
   the operator can limit the day for each owner and for everyone
   ([configuration](configuration.md)). A run counts for the day it started, also when it works past

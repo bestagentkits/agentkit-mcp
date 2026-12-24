@@ -5,10 +5,11 @@ import {
   type RunRequest,
   type RunSnapshot,
   reviewReserve,
+  workspaceStartMicros,
 } from '@agentkit-mcp/swarm';
 import type { RequestProblem } from './failure.js';
 import { SWARM_LIMITS } from './limits.js';
-import { usd } from './spend-limits.js';
+import { usd, usdNeeded } from './spend-limits.js';
 import { type SwarmTerms, type TeamTask, type WorkInput, workersOf } from './terms.js';
 
 /**
@@ -173,19 +174,34 @@ export function fitting(pieces: readonly Piece[], most: number): { kept: Piece[]
   };
 }
 
-/** The least a run with a closing review needs: what is kept for the review, and one first call. */
-const LEAST_TEAM_MICROS =
-  reviewReserve({ capMicros: 0, runMs: SWARM_LIMITS.team.runMs }).reserveMicros + SWARM_LIMITS.smallestLimitMicros;
-export const limitFinding = (count: number, capMicros: number | null): Finding[] =>
-  count < 2 || capMicros === null || capMicros >= LEAST_TEAM_MICROS
-    ? []
-    : [
-        {
-          code: 'limit_too_low',
-          message: `${usd(capMicros)} is not enough: several pieces of work with a closing review need at least ${usd(LEAST_TEAM_MICROS)}. Only the person can allow more`,
-          fix: null,
-        },
-      ];
+/** What a run is priced by: only coding has a workspace. */
+export type PricedAs = Pick<SwarmTerms, 'profile' | 'priceVersion'>;
+
+/** The least one agent needs to begin: a first model call and, where its time counts, its workspace. */
+export const leastMicros = ({ profile, priceVersion }: PricedAs): number =>
+  SWARM_LIMITS.smallestLimitMicros + (profile === 'coding' ? workspaceStartMicros(priceVersion) : 0);
+
+/**
+ * A limit that would end a run before it begins. A closing review needs what is kept for it, and a
+ * workspace is paid before it starts. One agent without either gets as far as its limit allows.
+ */
+export function limitFinding(count: number, capMicros: number | null, pricedAs: PricedAs): Finding[] {
+  const paysWorkspace = leastMicros(pricedAs) > SWARM_LIMITS.smallestLimitMicros;
+  const hasReview = count > 1;
+  if (capMicros === null || !(paysWorkspace || hasReview)) return [];
+  const { reserveMicros } = reviewReserve({ capMicros: 0, runMs: SWARM_LIMITS.team.runMs });
+  const least = leastMicros(pricedAs) + (hasReview ? reserveMicros : 0);
+  if (capMicros >= least) return [];
+  const who = hasReview ? 'several pieces of work with a closing review need' : 'this work needs';
+  const what = paysWorkspace ? ' to begin, for the AI model and the first minutes of a workspace' : '';
+  return [
+    {
+      code: 'limit_too_low',
+      message: `${usd(capMicros)} is not enough: ${who} at least ${usdNeeded(least)}${what}. Only the person can allow more`,
+      fix: null,
+    },
+  ];
+}
 
 /** The caller's own call with these pieces instead of its list. */
 export function correctedCall(input: WorkInput, kept: readonly Piece[]): Record<string, unknown> {
