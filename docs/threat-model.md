@@ -697,6 +697,12 @@ Residual risk: the gateway does not learn that a session was revoked at the auth
 running run then continues until the owner stops it or revokes the client here, at most to the
 two-hour ceiling. Results and events are written by models and must be treated as untrusted content.
 
+**Planned, not built: live preview of an agent's app.** Nothing serves such an app today.
+[ADR 0069](adr/0069-live-preview-isolation.md) decides that it will run on a separate domain, open only
+for the owner, and never receive a gateway cookie or token. Two risks will remain: a page may send
+workspace content out through the owner's browser, and all names on that domain are one site. The rows
+for this boundary come with the code.
+
 ### B5: upstream content to the model
 
 | Threat                                                                   | Mitigation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Status                                                                                                                                    |
