@@ -29,7 +29,7 @@ For several issues or research tasks, see [several-issues.md](several-issues.md)
 
 `profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
 
-When `capabilities` in the answer of `swarm_preview` has `repo.publish_draft`, a successful run also opens one draft pull request, or one for each issue. The person agreed to that when they connected GitHub, so do not ask again. Say it when you start the run: everyone who can read the repository sees the change, the start of the goal (with several issues only their numbers) and the agent's summary, checks, open points and cost. It is never merged. Without that entry there is only the patch: say so when the person expects a pull request.
+When `capabilities` in the answer of `swarm_preview` has `repo.publish_draft`, a successful run also opens one draft pull request, or one for each issue. The person agreed to that when they connected GitHub, so do not ask again. Say it when you start the run: everyone who can read the repository sees the change, the title of the issue (without an issue the start of the goal) and the agent's summary, checks, open points and cost. It is never merged. Without that entry there is only the patch: say so when the person expects a pull request.
 
 Look at the input of `swarm_preview`: gateways take `repository` in one of two forms.
 
