@@ -14,14 +14,30 @@ import {
 } from '@agentkit-mcp/swarm';
 import { PACKAGE_HOSTS, REPOSITORY_HOST, type RepositoryCredentials } from './egress.js';
 import { deleteSnapshot } from './native-snapshots.js';
+import { closedPreview, PREVIEW_LIMITS, PreviewServer } from './preview.js';
 import {
   type ExecRequest,
   type OpenRequest,
+  type PreviewCloseReason,
+  type PreviewRequest,
+  type PreviewState,
   SandboxError,
   type WorkspaceMeter,
   type WorkspaceRpc,
 } from './protocol.js';
-import { APPLY, CAPTURE, CHECKOUT, DIRECTORY, EXIT, READ, REAP, RUN, WRITE } from './scripts.js';
+import {
+  APPLY,
+  CAPTURE,
+  CHECKOUT,
+  DIRECTORY,
+  EXIT,
+  READ,
+  REAP,
+  REAP_SPARING,
+  RUN,
+  RUN_SPARING,
+  WRITE,
+} from './scripts.js';
 
 export interface SandboxEnv {
   /** Optional: without it only public repositories can be checked out. */
@@ -119,12 +135,21 @@ interface Finished {
   timedOut: boolean;
 }
 
+/** What the end of a container for one of these reasons means for its preview. */
+const ENDS: Record<string, PreviewCloseReason> = {
+  stopped: 'workspace_stopped',
+  'paid time ends': 'paid_time',
+  'workspace destroyed': 'destroyed',
+};
+
 /**
  * One workspace and its container. Operations run one at a time, so a saved change always contains
  * every write that was acknowledged before it.
  */
 export class SwarmSandbox extends DurableObject<SandboxEnv> implements WorkspaceRpc {
   protected readonly idleMs: number = 10 * 60_000;
+  /** How long the preview server is waited for. */
+  protected readonly previewLimits: typeof PREVIEW_LIMITS = PREVIEW_LIMITS;
   private tail: Promise<unknown> = Promise.resolve();
   private busy = 0;
   /** Grows with every `destroy`, which ends all operations accepted before it. */
@@ -145,9 +170,16 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private live: OutputBuffer | null | undefined;
   /** While the alarm saves, no other call may ask for the save again. */
   private savingAtPaidEnd = false;
+  private readonly preview: PreviewServer;
+  /** Grows with every `stopPreview`, which also ends a start that was asked for before it. */
+  private previewStops = 0;
+  private previewStopReason: 'stopped' | 'publishing' = 'stopped';
+  /** How many `startPreview` calls are queued or at work. */
+  private previewStarts = 0;
 
   constructor(ctx: DurableObjectState, env: SandboxEnv) {
     super(ctx, env);
+    this.preview = new PreviewServer(ctx, () => this.previewLimits);
     const { container } = ctx;
     if (!container?.running) return;
     // Without an answer this object goes on, because it may have been started to end the container.
@@ -156,6 +188,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         .then(async () => {
           await this.observe();
           this.seen();
+          // Continues a server that the last instance left stopped, before any operation and without keeping
+          // `destroy` or the output waiting.
+          if (await this.preview.unsettled()) void this.serial(() => this.preview.settle()).catch(() => {});
         })
         .catch(() => console.warn('the container did not take its idle limit')),
     );
@@ -241,7 +276,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       if (!(maxOutputBytes >= 0 && maxOutputBytes <= MAX_OUTPUT_BYTES)) {
         throw new SandboxError('invalid_request', `maxOutputBytes must be from 0 to ${MAX_OUTPUT_BYTES}`);
       }
-      const directory = cwd === undefined ? ROOT : new TextDecoder().decode(await this.files(DIRECTORY, cwd));
+      const directory = await this.directory(cwd);
       const live = (await this.liveOutput()) ?? new OutputBuffer();
       if (this.commands.get(commandId) === 'unpaid') throw paidTimeOver();
       if (this.commands.get(commandId) === 'cancelled') throw commandCancelled();
@@ -269,7 +304,11 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         });
       } catch (error) {
         // The container may have ended with the command, and then its end may never be reported.
-        throw (state ?? this.commands.get(commandId)) === 'unpaid' ? paidTimeOver() : error;
+        const why = state ?? this.commands.get(commandId);
+        if (why === 'unpaid') throw paidTimeOver();
+        // The cleanup of a cancel can end a command before the container has reported its start.
+        if (why === 'cancelled' && !(error instanceof SandboxError)) throw commandCancelled();
+        throw error;
       } finally {
         ended = true;
         live.finish(finished?.exitCode ?? null, Date.now());
@@ -324,7 +363,10 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   }
 
   diff() {
-    return this.operation(async () => ({ patch: await this.capture(await this.readyLedger()) }));
+    return this.operation(async () => {
+      const ledger = await this.readyLedger();
+      return { patch: await this.preview.atRest(() => this.capture(ledger)) };
+    });
   }
 
   snapshot(): Promise<Result<{ snapshotId: string | null }>> {
@@ -332,11 +374,17 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const ledger = await this.readyLedger();
       const { imageDigest } = ledger;
       if (!this.snapshotsEnabled() || !imageDigest) return { snapshotId: null };
-      let taken: Promise<{ id: string }> | undefined;
+      let taken = undefined as Promise<{ id: string }> | undefined;
       try {
-        // The name lets an operator find a snapshot whose id was lost in a crash before it is recorded.
-        taken = this.container().snapshotContainer({ name: `swarm-${this.ctx.id.toString()}` });
-        const { id } = await within(SETUP_MS, taken);
+        // Not repeated: a restore compares a snapshot with its patch anyway, so an inexact one is never used.
+        const { id } = await this.preview.atRest(
+          () => {
+            // The name lets an operator find a snapshot whose id was lost in a crash before it is recorded.
+            taken = this.container().snapshotContainer({ name: `swarm-${this.ctx.id.toString()}` });
+            return within(SETUP_MS, taken);
+          },
+          { repeat: false },
+        );
         ledger.snapshots.push({ id, imageDigest });
         await this.ctx.storage.put('ledger', ledger);
         return { snapshotId: id };
@@ -352,9 +400,77 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
 
   stop(): Promise<Result<object>> {
     return this.operation(async () => {
-      await this.park();
+      await this.park('workspace_stopped');
       return {};
     });
+  }
+
+  startPreview({ argv, cwd, port }: PreviewRequest) {
+    const stops = this.previewStops;
+    const { generation } = this;
+    this.previewStarts += 1;
+    return this.operation(async () => {
+      const { capabilities } = await this.readyLedger();
+      if (!capabilities.includes('sandbox.exec')) {
+        throw new SandboxError(
+          'capability_denied',
+          'This workspace may not run commands. Open it with sandbox.exec to run a preview server',
+        );
+      }
+      if (argv.length === 0 || argv.some((part) => part.includes('\0'))) {
+        throw new SandboxError('invalid_request', 'argv must name a command');
+      }
+      if (!(Number.isSafeInteger(port) && port >= 1024 && port <= 65_535)) {
+        throw new SandboxError('invalid_request', 'port must be from 1024 to 65535');
+      }
+      const interrupted = (): PreviewCloseReason | null => {
+        if (generation !== this.generation) return 'destroyed';
+        if (stops !== this.previewStops) return this.previewStopReason;
+        if (this.paidLeft() <= SAVE_BEFORE_MS) return 'paid_time';
+        return this.ctx.container?.running ? null : 'container_lost';
+      };
+      // A stop that was asked for meanwhile wins, before anything is started.
+      const early = interrupted();
+      if (early) return { preview: closedPreview(early, port) };
+      // First, because the old server can disturb whatever runs as its user.
+      await this.preview.clear();
+      const directory = await this.directory(cwd);
+      return {
+        preview: await this.preview.start({ argv, cwd: directory, env: COMMAND_ENV, port, interrupted }),
+      };
+    }).finally(() => {
+      this.previewStarts -= 1;
+    });
+  }
+
+  async stopPreview(reason: 'stopped' | 'publishing' = 'stopped'): Promise<Result<{ preview: PreviewState }>> {
+    this.previewStops += 1;
+    this.previewStopReason = reason === 'publishing' ? reason : 'stopped';
+    const asked = this.previewStopReason;
+    try {
+      // Not an `operation`: ending a server is no use of the workspace. Nothing here waits for one that runs.
+      await this.preview.close(asked);
+      if (this.busy === 0) await this.serial(() => this.preview.stop(asked));
+      else await this.preview.end();
+      const status = await this.previewStatus();
+      // A start that has not got far enough to have a record still hears of this stop.
+      if (status.ok && status.preview.state !== 'closed' && this.previewStarts > 0) {
+        return { ok: true, preview: closedPreview(asked, null) };
+      }
+      return status;
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  async previewStatus(): Promise<Result<{ preview: PreviewState }>> {
+    try {
+      const meter = this.meter === undefined ? await this.ctx.storage.get<StoredMeter>('meter') : this.meter;
+      const removed = meter?.final || (await this.ctx.storage.get('destroying'));
+      return { ok: true, preview: removed ? closedPreview('destroyed', null) : await this.preview.status() };
+    } catch (error) {
+      return failure(error);
+    }
   }
 
   async fund(paidMs: number): Promise<Result<{ meter: WorkspaceMeter }>> {
@@ -507,6 +623,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private async end(container: Container, reason: string, failedSetup = false): Promise<void> {
     await this.observe();
     const startedAt = this.meter?.startedAt ?? null;
+    await this.preview.close(ENDS[reason] ?? 'container_lost');
     this.changing += 1;
     try {
       await this.answered(container.destroy(reason), DESTROY_MS);
@@ -515,6 +632,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     }
     // Another call may have ended it first, and a new container may run by now.
     if (this.meter?.startedAt !== startedAt) return;
+    await this.preview.lost();
     this.ended = true;
     await this.stopCounting(failedSetup ? 'setup' : null);
   }
@@ -597,7 +715,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private async stopAtPaidEnd(): Promise<void> {
     if (this.paidLeft() > END_BEFORE_MS) {
       // Takes its place in the queue first, so no command that comes now gets before it.
-      const saved = this.serial(() => this.park());
+      await this.preview.close('paid_time');
+      const saved = this.serial(() => this.park('paid_time'));
       for (const commandId of [...this.commands.keys()]) void this.endCommand(commandId, 'unpaid');
       await this.untilPaidEnd(saved).catch(() => console.warn('the change was not saved before the paid time ended'));
     }
@@ -619,7 +738,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   /** `running` can lag behind a container that was lost. */
   private async responds(wait: Wait = briefly): Promise<boolean> {
     try {
-      const probe = await wait(this.container().exec(['true'], { cwd: '/', user: USER, env: {}, stderr: 'ignore' }));
+      // As root: a preview server could stop a probe of its own user, and the container would pass for lost.
+      const probe = await wait(this.container().exec(['true'], { cwd: '/', user: 'root', env: {}, stderr: 'ignore' }));
       const answers = (await within(GRACE_MS, probe.exitCode)) === 0;
       if (answers) this.seen();
       return answers;
@@ -662,6 +782,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         }
         await touch();
         try {
+          await this.preview.settle();
           return await work();
         } finally {
           await touch();
@@ -684,7 +805,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     const container = this.container();
     while (this.commands.has(commandId) && container.running) {
       const options = { cwd: '/', user: USER, env: {}, stderr: 'ignore' } as const;
-      const { exitCode } = await this.answered(container.exec(['sh', '-c', REAP], options));
+      const server = await this.preview.spared();
+      const argv = server ? ['sh', '-c', REAP_SPARING, 'sh', String(server.sid), server.since] : ['sh', '-c', REAP];
+      const { exitCode } = await this.answered(container.exec(argv, options));
       await within(GRACE_MS, exitCode);
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
@@ -768,6 +891,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       // The setup may last longer than the paid time, and this object may end during it.
       if (meter.paidMs > 0) await this.alarmBeforePaidEnd(now + this.idleMs);
       await this.ctx.storage.sync();
+      // What ran in an earlier container is gone with it.
+      await this.preview.close('container_lost');
+      await this.preview.lost();
       // A `destroy` that came meanwhile found no container to end. Nothing may wait between this and the start.
       if (generation !== this.generation) {
         Object.assign(meter, { startedAt: null, seenAt });
@@ -789,17 +915,20 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     if (attempts < SAVE_ATTEMPTS) {
       // Stored first, because an attempt that gets no answer ends this object.
       await this.ctx.storage.put('saveAttempts', attempts + 1);
-      return await this.park();
+      return await this.park('idle');
     }
     console.warn('idle workspace stopped without saving; the last checkpoint remains');
     // Nothing is asked of the container before this, because an unanswered call may block this one.
+    await this.preview.close('idle');
     await this.end(this.container(), 'stopped');
   }
 
   /** Saves the change in this object and stops the container. */
-  private async park(): Promise<void> {
+  private async park(reason: PreviewCloseReason): Promise<void> {
     const container = this.container();
     if (!container.running) return;
+    // For good, not paused: nothing of a preview outlives its container.
+    await this.preview.stop(reason);
     const ledger = await this.ctx.storage.get<Ledger>('ledger');
     if (ledger?.ready) {
       const patch = await this.capture(ledger);
@@ -910,10 +1039,16 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     throw new SandboxError('invalid_request', 'The file could not be read or written');
   }
 
+  private async directory(cwd: string | undefined): Promise<string> {
+    return cwd === undefined ? ROOT : new TextDecoder().decode(await this.files(DIRECTORY, cwd));
+  }
+
   private async run(argv: readonly string[], options: RunOptions): Promise<Finished> {
     const { cwd, timeoutMs, maxBytes, stderr, stdin } = options;
+    const server = await this.preview.spared();
+    const wrapper = server ? [RUN_SPARING, 'sh', String(server.sid), server.since] : [RUN, 'sh'];
     const started = Date.now();
-    const command = this.container().exec(['sh', '-c', RUN, 'sh', String(timeoutMs / 1000), ...argv], {
+    const command = this.container().exec(['sh', '-c', ...wrapper, String(timeoutMs / 1000), ...argv], {
       cwd,
       user: USER,
       env: COMMAND_ENV,

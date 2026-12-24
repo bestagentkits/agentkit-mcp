@@ -60,6 +60,51 @@ export interface WorkspaceMeter {
   complete: boolean;
 }
 
+/** Why a preview ended, or why it did not start. */
+export type PreviewCloseReason =
+  | 'stopped'
+  | 'publishing'
+  | 'exited'
+  | 'no_listener'
+  | 'loopback_only'
+  | 'no_http'
+  | 'left_session'
+  | 'capture'
+  | 'workspace_stopped'
+  | 'idle'
+  | 'paid_time'
+  | 'destroyed'
+  | 'container_lost'
+  | 'interrupted';
+
+export type PreviewState =
+  | { state: 'none' }
+  | {
+      state: 'starting' | 'ready';
+      port: number;
+      startedAt: number;
+      /** Set while a ready server is not listening; the preview is closed only if that lasts. */
+      hint?: string;
+    }
+  | {
+      state: 'closed';
+      /** Null once the workspace is removed, and when a start was stopped before it had begun. */
+      port: number | null;
+      reason: PreviewCloseReason;
+      /** What happened and what to do about it. */
+      message: string;
+      /** The end of the server's output, cleaned, when it did not start or ended by itself; else empty. */
+      output: string;
+    };
+
+export interface PreviewRequest {
+  argv: readonly string[];
+  /** A directory of the workspace; its root without one. */
+  cwd?: string;
+  /** From 1024 to 65535. The server has to answer plain HTTP on it, on all addresses. */
+  port: number;
+}
+
 /** One workspace. Failures are values, because an error class does not survive a service binding. */
 export interface WorkspaceRpc {
   open(request: OpenRequest): Promise<Result<Pick<Sandbox, 'origin' | 'imageDigest'>>>;
@@ -83,6 +128,24 @@ export interface WorkspaceRpc {
    * nor counts as use, and it never starts a container.
    */
   output(cursor: OutputCursor | null): Promise<Result<{ output: LiveOutput | null }>>;
+  /**
+   * Starts the one preview server of the workspace, in place of one that runs, and waits up to 60 seconds for any
+   * HTTP answer on its port. Then everything outside the server's session is ended and it has to answer once
+   * more. A server that does not is ended and the state says why.
+   */
+  startPreview(request: PreviewRequest): Promise<Result<{ preview: PreviewState }>>;
+  /**
+   * Closes the preview and ends its server, also one that is still starting. It does not wait for a running
+   * command or other operation: the close is recorded and the server's session ended at once, and what had left
+   * the session follows with the end of that operation. While a change is being captured the server stays
+   * paused and is ended right after. Use `publishing` before the final change of a run is saved.
+   */
+  stopPreview(reason: 'stopped' | 'publishing'): Promise<Result<{ preview: PreviewState }>>;
+  /**
+   * Like `output` it neither waits nor counts as use, and it never starts a container. A server that is found to
+   * have ended, or not to have listened for a minute, is closed.
+   */
+  previewStatus(): Promise<Result<{ preview: PreviewState }>>;
 }
 
 type Addressed<Rpc> = {
@@ -92,10 +155,15 @@ type Addressed<Rpc> = {
 };
 
 /** The same operations as the service binding offers them: addressed by workspace key. */
-export type SandboxServiceRpc = Addressed<Omit<WorkspaceRpc, 'fund' | 'output'>>;
+export type SandboxServiceRpc = Addressed<Omit<WorkspaceRpc, 'fund' | 'output' | keyof PreviewRpc>>;
+
+type PreviewRpc = Pick<WorkspaceRpc, 'startPreview' | 'stopPreview' | 'previewStatus'>;
 
 /** Apart from the rest, because a sandbox Worker of an earlier release does not offer it. */
 export type WorkspaceTimeRpc = Addressed<Pick<WorkspaceRpc, 'fund'>>;
 
 /** Apart from the rest for the same reason. */
 export type WorkspaceOutputRpc = Addressed<Pick<WorkspaceRpc, 'output'>>;
+
+/** Apart from the rest for the same reason. */
+export type WorkspacePreviewRpc = Addressed<PreviewRpc>;

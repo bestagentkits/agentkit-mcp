@@ -19,6 +19,8 @@ interface Container {
     ),
   ): void;
   destroy(reason?: string): Promise<void>;
+  /** Reaches a port in the container also without a public address or internet access. */
+  getTcpPort(port: number): { fetch(input: string, init?: RequestInit): Promise<Response> };
   exec(
     argv: string[],
     options: {

@@ -22,9 +22,88 @@ reap`;
 
 /**
  * Runs `$2…` for at most `$1` seconds. `timeout` signals the whole process group; the final reap
- * also ends what left the group, so nothing changes files after a command has returned.
+ * also ends what left the group, so no ordinary process changes files after a command has returned.
  */
 export const RUN = `${REAP}
+limit=$1
+shift
+timeout --kill-after=2 "$limit" "$@"
+code=$?
+reap
+exit $code`;
+
+/**
+ * `mine` is true for a live process of the workspace user, and `me` is that user. Whose a process is comes from
+ * its status, split at line ends only, because its name may hold anything else. The owner of its entry under
+ * `/proc` does not tell: it is root's for a process whose program the user may not read. A process whose main
+ * thread has ended reads as a zombie while its other threads run on, so only the thread count tells.
+ */
+const MINE = `me=$(id -u)
+[ "$me" != 0 ] || exit 126
+mine() {
+  state=
+  { while IFS= read -r line; do
+    case "$line" in
+      State:*) state=$line ;;
+      Uid:*) set -- $line; [ "$2" = "$me" ] || [ "$3" = "$me" ] || [ "$4" = "$me" ] || [ "$5" = "$me" ] || return 1 ;;
+      Threads:*)
+        set -- $line
+        case "$state" in *'(zombie)'* | *'(dead)'*) [ "$2" -gt 1 ]; return ;; esac
+        return 0 ;;
+    esac
+  done; } 2>/dev/null < "$1/status"
+  return 1
+}`;
+
+/**
+ * As `REAP`, but finds the user's processes with `mine` and leaves the session `$1` of the preview server alone,
+ * as long as its leader is the process that started at `$2`; both are dropped from the arguments. `stat` is read
+ * after the last closing bracket, because the process name before it is free text, and by the shell itself, so that
+ * no other cleanup can end a helper of this one and make it mistake the server for a stranger. A process that
+ * cannot be read is looked at again.
+ */
+export const REAP_SPARING = `${MINE}
+spare=$1
+since=$2
+shift 2
+look() {
+  line=
+  { while IFS= read -r part || [ -n "$part" ]; do line="$line $part"; done; } 2>/dev/null < "/proc/$1/stat"
+  [ -n "$line" ] || return 1
+  set -f
+  set -- \${line##*) }
+  set +f
+  session=$4
+  start=\${20}
+}
+reap() {
+  left=1
+  while [ -n "$left" ]; do
+    left=
+    kept=
+    if look "$spare"; then
+      if [ "$session" = "$spare" ] && [ "$start" = "$since" ]; then kept=$spare; fi
+    elif [ -e "/proc/$spare/stat" ]; then
+      left=1
+      continue
+    fi
+    for p in /proc/[0-9]*; do
+      [ "$p" != "/proc/$$" ] && mine "$p" || continue
+      if [ -n "$kept" ]; then
+        if ! look "\${p#/proc/}"; then
+          [ ! -e "$p/stat" ] || left=1
+          continue
+        fi
+        [ "$session" != "$kept" ] || continue
+      fi
+      kill -KILL "\${p#/proc/}" 2>/dev/null && left=1
+    done
+  done
+}
+reap`;
+
+/** `RUN` while a preview server runs: `$1` and `$2` name its session as for `REAP_SPARING`. */
+export const RUN_SPARING = `${REAP_SPARING}
 limit=$1
 shift
 timeout --kill-after=2 "$limit" "$@"

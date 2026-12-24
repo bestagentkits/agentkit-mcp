@@ -670,6 +670,27 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await content(sandbox, 'must-not-exist')).toBe('not_found');
   });
 
+  test('says that a command was cancelled when its start was cut off by the cleanup', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    let cut: () => void = () => {};
+    const waiting = new Promise<void>((asked) => {
+      container.before.exec = () => {
+        delete container.before.exec;
+        return new Promise<void>((_, reject) => {
+          cut = () => reject(new Error('the process ended before it started'));
+          asked();
+        });
+      };
+    });
+    const running = sandbox.exec(command(['sleep', '30']));
+    await waiting;
+    const cancelled = sandbox.cancel('command-1');
+    cut();
+    await cancelled;
+    expect(await running).toMatchObject({ error: { code: 'cancelled' } });
+  });
+
   test('starts nothing more to cancel a command that has ended', async () => {
     const sandbox = start();
     await sandbox.open(request());

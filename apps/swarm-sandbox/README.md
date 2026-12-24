@@ -31,7 +31,7 @@ const sandboxes = createSandboxProvider({
 
 Failures are thrown as `SandboxError`; its `error` has a code, a message and `retryable`. Only
 `sandbox_unavailable` leaves open whether an operation took effect. After any other code, `cancelled`
-included, nothing of the operation runs any more. With `attachOnly`, `open` never starts a container:
+included, nothing of the operation runs any more, except a program that hid or made itself root (see [Run a preview server](#run-a-preview-server)). With `attachOnly`, `open` never starts a container:
 use it to save work that may no longer be there. Whoever holds
 the binding can open any key, so the caller checks who owns a run, and checks the grant again before
 every `open`, including a restore.
@@ -97,6 +97,60 @@ live = await sandboxes.output(key, live && { epoch: live.epoch, after: live.next
 
 A sandbox Worker of an earlier release has no `output`; the call is refused as `sandbox_unavailable`.
 
+## Run a preview server
+
+A workspace can have one preview server, for an app somebody wants to try while the work goes on:
+
+```ts
+const preview = await sandboxes.startPreview(key, { argv: ['npm', 'run', 'dev'], port: 3000 });
+await sandboxes.previewStatus(key);
+await sandboxes.stopPreview(key); // or (key, 'publishing') before the final change of a run is saved
+```
+
+Nothing forwards visits to it yet; [ADR 0069](../../docs/adr/0069-live-preview-isolation.md) says how that
+will be kept apart.
+
+- **Start waits up to 60 seconds** for any HTTP answer on the port, which is from 1024 to 65535. The server has to
+  listen on all addresses; one that stays on the loopback address for about 5 seconds is refused then, without
+  waiting for the rest of the minute. Then everything outside its session is ended. If that ended anything, the
+  server has the rest of the 60 seconds, and at least 10, to answer again. It answers `ready`, or `closed` with a
+  reason, what to do about it and the end of the server's output, cleaned like
+  [watched output](#watch-the-output). Starting again replaces the server. It needs the capability `sandbox.exec`.
+- **The server has to stay in the session of its command:** no `setsid`, daemon mode or detached process. The
+  cleanup around each command spares that session and nothing else, so a server that leaves it later is ended
+  by the next cleanup. It runs as `node` with the environment of a command: no credential, and no more network
+  than any command.
+- **A diff is exact** unless a program made itself root (see below), and apart from direct asynchronous disk
+  writes that were already handed to the kernel. The server is paused while the change is read. If it cannot be
+  brought to rest within 2 seconds it is ended first. If it ran meanwhile, also when it woke and stopped itself
+  again, it is ended and the change is read again. Either way the preview closes as `capture`.
+- **A saved change** is taken after the server was ended: `stop`, the idle stop and the paid time end it first.
+- **A native snapshot can be inexact.** The server is paused while it is taken, but if it ran meanwhile the
+  snapshot is kept and the preview closes as `capture`. A restore does not trust it: it compares a snapshot
+  with its patch and uses the patch when they differ.
+- **Between those, it can change files** after a command has returned. Without a preview server the cleanup after
+  a command prevents that, except for a program that hides its entry under `/proc` or made itself root.
+- **It ends** with `stopPreview`, its own command, `stop`, `destroy`, the idle stop, the paid time and the
+  container. The state says which. `previewStatus` also closes a server on whose port nothing has listened for 60
+  seconds, in every look, of which it takes at least three. Until then, for example during a restart, it answers
+  `ready` with a `hint`. It never keeps a workspace alive: asking is no use of it, and the idle limit and paid
+  time stay as they are.
+- **Closing does not wait.** `stopPreview` records the close and ends the server's session while a command
+  runs, which goes on; what had left the session is ended with that command. While a change is being read the
+  server stays paused and is ended right after. A stop also wins over a start that was asked for before it.
+  Ending a server also continues processes that a running command had stopped on purpose.
+- **Its output** is in `/tmp/swarm-preview.log` in the container, at most 1 MiB, which starts over when full.
+  It is not cleaned there.
+- **The server is code of the workspace.** It runs as the same user as every command, so it can disturb them, for
+  example by stopping their processes; such a command waits until its time limit or until `stopPreview`, which
+  lets it go on. A diff, `previewStatus`, `open` and ending the server do not depend on any process the server can
+  stop. On Cloudflare the user `node` keeps the capabilities of the container. A program that sets out to do so
+  can therefore become root there, which no cleanup, pause or stop notices: it can outlive its command or the
+  preview, change files while a diff is read or a change is saved, and disturb the control program, without any
+  error. Only the end of the container surely ends it: destroy the workspace and open it again from a checkpoint.
+
+A sandbox Worker of an earlier release has no preview; the calls are refused as `sandbox_unavailable`.
+
 ## Set up
 
 1. Turn on Containers with the `durable_object` scheduling policy for the Cloudflare account.
@@ -128,7 +182,7 @@ The `origin` in the answer says what happened. Only `attached` and `parked` prov
 missing: `parked` means that the container was stopped after saving and that this is all of its work.
 
 A checkpoint of another base commit, or with a missing or damaged patch, is refused instead of guessed.
-Processes never survive: after a restore, start them again.
+Processes never survive: after a restore, start them again, also a preview server.
 
 A container can die at any moment, also in the middle of a call. When it leaves a call unanswered for 15
 seconds (5 minutes while it starts, 1 minute while it ends), the workspace object ends itself and the call
@@ -139,9 +193,9 @@ In `wrangler dev` a call that is sent at the very moment the container dies can 
 to 20 minutes even then, because of two defects of local workerd. The workspace is refused as unavailable
 for that time.
 
-**Not saved:** files that Git ignores (installed packages, build output) unless they were added with
-`git add -f`, and commits as such; their content is saved as uncommitted changes. A nested Git repository cannot be saved and is refused, so
-submodules and Git LFS are not supported.
+**Not saved:** files that Git ignores (installed packages, build output) unless they were added with `git add -f`,
+and commits as such; their content is saved as uncommitted changes. A nested Git repository cannot be saved and is
+refused, so submodules and Git LFS are not supported.
 
 ## Security
 
@@ -150,8 +204,12 @@ submodules and Git LFS are not supported.
   other address fails. Git may only read the approved repository. Pushes are refused.
 - The gateway adds the repository token to the request. It is never in the container's files,
   environment or processes.
-- File paths must stay inside the workspace, also through symbolic links. Commands run as the user
-  `node`, not root. In production the virtual machine around the container is the real boundary.
+- File paths must stay inside the workspace, also through symbolic links. Commands run as the user `node`, not
+  root. On Cloudflare they keep the container's capabilities and can become root inside it. In production the
+  virtual machine around the container is the real boundary.
+- A preview server is paused, continued and ended by a fixed program of the sandbox that runs as root, so that an
+  ordinary process of the workspace cannot interfere with it. To signal the processes of `node` all at once it
+  takes their user id as its effective id only, behind a real id that nothing else has.
 - An allowed address can still carry data out: a registry request can hold text in its URL. Grant
   `sandbox.packages` only when needed.
 - Patches are not searched for secrets. Do that before storing them.
@@ -166,6 +224,7 @@ submodules and Git LFS are not supported.
 | One command                            | 1 hour, 8 MiB of kept output                    |
 | Output to watch, per workspace         | 256 K characters, 64 K in one answer            |
 | Output to watch, stored                | The last 32 K characters                        |
+| Preview server                         | One, 60 s to answer, 1 MiB output file          |
 | One file, and one patch                | 16 MiB                                          |
 | Checkout, saving, or restoring a patch | 5 minutes per step                              |
 | Containers at once                     | None here; the coordinator has to limit them    |
@@ -207,10 +266,10 @@ work; the agent is told and they are not repeated.
 
 - **Snapshots misbehave:** set `NATIVE_SNAPSHOTS` to `off`. Restores use the patch. Keep the account id
   and token until old snapshots are deleted, or cleanup cannot finish.
-- **A release misbehaves:** go back with `npx wrangler rollback --env <environment>` from this folder.
-  An earlier release that does not count time ignores the paid end, and containers it starts are missing in
-  `usedMs`, which `complete` does not always show. So first end the runs that pay for their time. Whether a rollback also
-  restores the earlier image is untested.
+- **A release misbehaves:** go back with `npx wrangler rollback --env <environment>` from this folder. An earlier
+  release that does not count time ignores the paid end, and containers it starts are missing in `usedMs`, which
+  `complete` does not always show. So first end the runs that pay for their time. Whether a rollback also restores
+  the earlier image is untested.
 - **Stop using it:** remove the service binding from the caller. Idle workspaces stop after 10 minutes and
   remove themselves after 14 days, their receipts 14 days later. Delete the Worker only after that, because
   nothing else deletes its snapshots.
