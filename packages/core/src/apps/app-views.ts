@@ -2,6 +2,7 @@ import { hasScope, SCOPES } from '../auth/scopes.js';
 import type { Principal } from '../auth/verifier.js';
 import { OVERVIEW_ATTENTION } from '../observability/views.js';
 import type { AppDocumentSpec } from './app-document.js';
+import { SWARM_RUN_VIEW } from './swarm-run-view.js';
 
 /**
  * The gateway-owned MCP Apps views. Each is a read-only rendering of the `structuredContent` its
@@ -658,5 +659,12 @@ export const APP_VIEWS: readonly AppView[] = [
     allowed: (principal) => hasScope(principal, SCOPES.subscriptionsRead),
     summary: SUBSCRIPTIONS_SUMMARY,
     render: SUBSCRIPTIONS_RENDER,
+  },
+  {
+    ...SWARM_RUN_VIEW,
+    uri: `${APP_URI_PREFIX}swarm-run`,
+    name: 'app_swarm_run',
+    description: 'Read-only view of a Swarm run: its state, cost, tasks and result. It controls nothing.',
+    allowed: (principal) => hasScope(principal, SCOPES.swarmRead),
   },
 ];

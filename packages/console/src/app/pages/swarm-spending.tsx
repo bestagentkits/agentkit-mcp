@@ -10,6 +10,7 @@ import {
   LIMIT_RANGE,
   limitAmount,
   limitCovers,
+  monthEndLabel,
   parseLimit,
   suggestedLimit,
   titleOf,
@@ -18,30 +19,46 @@ import {
 import { ConfirmButton } from './swarm-parts.js';
 
 const FORMS = [
-  { kind: 'perRun', field: 'perRunMicros', name: 'Limit for each run' },
-  { kind: 'perDay', field: 'perDayMicros', name: 'Limit for each day' },
+  { kind: 'perRun', field: 'perRunMicros', name: 'Limit for each run', unit: 'a run' },
+  { kind: 'perDay', field: 'perDayMicros', name: 'Limit for each day', unit: 'a day' },
+  { kind: 'perMonth', field: 'perMonthMicros', name: 'Limit for each month', unit: 'a month' },
 ] as const;
 type Form = (typeof FORMS)[number];
+type AppLimits = SwarmLimitsView['apps'][number];
+
+/** The limits of one app, or without one the person's own, as rows of names and amounts. */
+const limitRows = (limits: Pick<SwarmLimitsView, Form['field']>): [string, string][] =>
+  FORMS.map(({ field, name }) => [name, limitAmount(limits[field])]);
 
 /** Sets a limit where there is none, or a smaller one. The amount already filled in works as it is. */
 function LowerLimit({
   form,
+  app,
   currentMicros,
   busy,
   onLower,
 }: {
   form: Form;
+  /** Set for the limit of one app. */
+  app?: string;
   currentMicros: number | null;
   busy: boolean;
   onLower: (micros: number) => void;
 }) {
   const [text, setText] = useState((suggestedLimit(form.kind, currentMicros) / 1_000_000).toFixed(2));
+  const name = app === undefined ? form.name : `${form.name} of app ${app}`;
   if (currentMicros !== null && currentMicros <= LIMIT_RANGE.smallest) {
-    return <p class="meta">Your {form.name.toLowerCase()} is already the smallest there is.</p>;
+    return (
+      <p class="meta">
+        {app === undefined ? 'Your ' : 'The '}
+        {form.name.toLowerCase()}
+        {app === undefined ? '' : ` of app ${app}`} is already the smallest there is.
+      </p>
+    );
   }
   const next = parseLimit(text, currentMicros);
   const verb = currentMicros === null ? 'Set' : 'Lower';
-  const hint = `swarm-limit-${form.kind}`;
+  const hint = `swarm-limit-${form.kind}${app === undefined ? '' : `-${app}`}`;
   return (
     <form
       class="swarm-raise"
@@ -51,7 +68,7 @@ function LowerLimit({
       }}
     >
       <label class="field">
-        <span class="field-label">{form.name}, in dollars</span>
+        <span class="field-label">{name}, in dollars</span>
         <input
           type="text"
           inputMode="decimal"
@@ -63,9 +80,8 @@ function LowerLimit({
         />
       </label>
       <button type="submit" disabled={busy || next === null}>
-        {next === null
-          ? `${verb} the limit`
-          : `${verb} to ${formatMoney(next)} ${form.kind === 'perRun' ? 'a run' : 'a day'}`}
+        {next === null ? `${verb} the limit` : `${verb} to ${formatMoney(next)} ${form.unit}`}
+        {app === undefined ? null : <span class="visually-hidden"> for app {app}</span>}
       </button>
       <p class="meta" id={hint}>
         At least {formatMoney(LIMIT_RANGE.smallest)}
@@ -76,26 +92,32 @@ function LowerLimit({
   );
 }
 
+function Meter({ used, limit, label }: { used: number; limit: number; label: string }) {
+  return (
+    <meter class="swarm-meter" min={0} max={limit} value={Math.min(used, limit)} aria-label={label}>
+      {formatMoney(used)} of {formatCap(limit)}
+    </meter>
+  );
+}
+
 function Today({ data }: { data: SwarmLimitsView }) {
   const { usedTodayMicros: used, leftTodayMicros: left, perDayMicros, gatewayPerDayMicros } = data;
+  const { usedThisMonthMicros: monthUsed, leftThisMonthMicros: monthLeft, perMonthMicros } = data;
   return (
     <>
       {perDayMicros !== null && typeof used === 'number' ? (
-        <meter
-          class="swarm-meter"
-          min={0}
-          max={perDayMicros}
-          value={Math.min(used, perDayMicros)}
-          aria-label="Today’s limit in use"
-        >
-          {formatMoney(used)} of {formatCap(perDayMicros)}
-        </meter>
+        <Meter used={used} limit={perDayMicros} label="Today’s limit in use" />
+      ) : null}
+      {perMonthMicros !== null && typeof monthUsed === 'number' ? (
+        <Meter used={monthUsed} limit={perMonthMicros} label="This month’s limit in use" />
       ) : null}
       <KeyValues
         items={[
           ['Today', usedTodayLabel(data)],
           ...(left === null ? [] : [['Left today', formatMoney(left)] as [string, string]]),
-          ...FORMS.map(({ field, name }): [string, string] => [name, limitAmount(data[field])]),
+          ['This month', usedTodayLabel({ usedTodayMicros: monthUsed })],
+          ...(monthLeft === null ? [] : [['Left this month', formatMoney(monthLeft)] as [string, string]]),
+          ...limitRows(data),
           ...(gatewayPerDayMicros === null
             ? []
             : [
@@ -108,12 +130,53 @@ function Today({ data }: { data: SwarmLimitsView }) {
             'A new day starts',
             <time dateTime={new Date(data.dayEndsAt).toISOString()}>{dayEndLabel(data.dayEndsAt)}</time>,
           ],
+          [
+            'A new month starts',
+            <time dateTime={new Date(data.monthEndsAt).toISOString()}>{monthEndLabel(data.monthEndsAt)}</time>,
+          ],
         ]}
       />
       <p class="meta">
-        A run counts toward the day it started, with what is still reserved for it.
+        A run counts toward the day and month it started, with what is still reserved for it.
         {data.simulated ? ` ${limitCovers(true)} These are test prices. AgentKit charges nothing.` : ''}
       </p>
+    </>
+  );
+}
+
+/** The limits set for single apps, which count only what that app started. */
+function AppLimitList({
+  apps,
+  busy,
+  onLower,
+}: {
+  apps: SwarmLimitsView['apps'];
+  busy: boolean;
+  onLower: (form: Form, micros: number, app: AppLimits) => void;
+}) {
+  if (apps.length === 0) return null;
+  return (
+    <>
+      <h3>Limits for single apps</h3>
+      {apps.map((app) => (
+        <section key={app.clientId} class="swarm-app-limits" aria-label={`Limits of app ${app.clientId}`}>
+          <h4>{app.clientId}</h4>
+          <KeyValues items={limitRows(app)} />
+          <details class="swarm-more">
+            <summary>Lower the limits of this app</summary>
+            {FORMS.map((form) => (
+              <LowerLimit
+                key={`${form.kind} ${app[form.field]}`}
+                form={form}
+                app={app.clientId}
+                currentMicros={app[form.field]}
+                busy={busy}
+                onLower={(micros) => onLower(form, micros, app)}
+              />
+            ))}
+          </details>
+        </section>
+      ))}
     </>
   );
 }
@@ -140,9 +203,11 @@ export function SpendingPanel({
   useEffect(() => {
     if (lowering.last) outcome.current?.focus();
   }, [lowering.last]);
-  const lower = async ({ field, name }: Form, micros: number) => {
+  const lower = async ({ field, name }: Form, micros: number, app?: AppLimits) => {
     stopping.clear();
-    await lowering.run(name, () => client.post('POST /swarm/limits/lower', {}, { [field]: micros }));
+    await lowering.run(app ? `${name} of app ${app.clientId}` : name, () =>
+      client.post('POST /swarm/limits/lower', {}, { [field]: micros, ...(app ? { clientId: app.clientId } : {}) }),
+    );
     onChanged();
   };
   const stop = async (runId: string) => {
@@ -190,7 +255,7 @@ export function SpendingPanel({
       <Resource state={limits} now={now} label="your spending and limits">
         {(data) => {
           const settings = safeExternalUrl(data.settingsUrl);
-          const limited = data.perRunMicros !== null || data.perDayMicros !== null;
+          const limited = FORMS.some(({ field }) => data[field] !== null) || data.apps.length > 0;
           return (
             <>
               <Today data={data} />
@@ -203,6 +268,7 @@ export function SpendingPanel({
                   onLower={(micros) => lower(form, micros)}
                 />
               ))}
+              <AppLimitList apps={data.apps} busy={busy} onLower={lower} />
               {limited ? (
                 settings ? (
                   <p class="swarm-controls">

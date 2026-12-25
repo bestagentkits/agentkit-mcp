@@ -265,11 +265,11 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // Swarm: control a run, answer it, raise its cap, decide a start, lower a limit, stop an app or
   // everything and lift that. The route itself refuses to raise or remove a limit, and the one that
   // can is left out on purpose.
-  // Starting and steering stay with the agent that asked, so neither is here.
+  // Starting stays with the agent that asked, so it is not here.
   {
     method: 'POST',
     path: /^\/api\/v1\/swarm\/runs\/[^/]+\/commands$/,
-    fields: ['action', 'requestId', 'decision', 'capMicros', 'issue', 'before'],
+    fields: ['action', 'requestId', 'decision', 'capMicros', 'issue', 'before', 'text'],
   },
   { method: 'POST', path: /^\/api\/v1\/swarm\/runs\/[^/]+\/preview$/, fields: ['action', 'assignmentId'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/approvals\/[^/]+\/decision$/, fields: ['decision'] },
@@ -278,7 +278,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'POST',
     path: /^\/api\/v1\/swarm\/limits\/lower$/,
-    fields: ['perRunMicros', 'perDayMicros'],
+    fields: ['perRunMicros', 'perDayMicros', 'perMonthMicros', 'clientId'],
   },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/(?:connect|disconnect)$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/complete$/, fields: ['code', 'state'] },

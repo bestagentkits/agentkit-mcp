@@ -1616,6 +1616,99 @@ button.danger:hover:not(:disabled) {
   color: var(--ak-color-text-muted);
 }
 
+.swarm-steer form {
+  margin-top: var(--ak-space-2);
+}
+
+.swarm-steer textarea {
+  min-height: 5rem;
+  margin-bottom: 0;
+}
+
+/* The dependency graph: scrolls in its own box, never the page. */
+.swarm-graph-tools {
+  align-items: center;
+  margin-bottom: var(--ak-space-3);
+}
+
+.swarm-graph {
+  max-height: 30rem;
+  overflow: auto;
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+}
+
+.swarm-graph svg {
+  display: block;
+}
+
+.swarm-graph-edge {
+  fill: none;
+  stroke: var(--ak-color-border-input);
+  stroke-width: 1.5;
+}
+
+.swarm-graph-edge.is-near {
+  stroke: var(--ak-color-accent);
+  stroke-width: 2.5;
+}
+
+.swarm-graph-head {
+  fill: var(--ak-color-text-muted);
+}
+
+.swarm-graph-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.swarm-graph-node rect {
+  fill: var(--ak-color-surface);
+  stroke: var(--ak-color-border-input);
+  stroke-width: 1.5;
+}
+
+.swarm-graph-node.tone-ok rect {
+  stroke: var(--ak-color-ok);
+}
+
+.swarm-graph-node.tone-warn rect {
+  stroke: var(--ak-color-warn);
+  stroke-width: 2.5;
+}
+
+.swarm-graph-node.tone-error rect {
+  stroke: var(--ak-color-error);
+  stroke-width: 2.5;
+}
+
+.swarm-graph-node.is-group rect {
+  stroke-dasharray: 5 3;
+}
+
+.swarm-graph-node:focus-visible rect {
+  stroke: var(--ak-color-focus);
+  stroke-width: 4;
+  fill: var(--ak-color-accent-soft);
+}
+
+.swarm-graph-node text {
+  fill: var(--ak-color-text);
+  font-size: 12px;
+}
+
+.swarm-graph-node .swarm-graph-name {
+  font-weight: var(--ak-weight-semibold);
+}
+
+.swarm-graph-node .swarm-graph-detail {
+  fill: var(--ak-color-text-muted);
+}
+
+.swarm-graph-node:focus-visible text {
+  fill: var(--ak-color-text);
+}
+
 .swarm-more > summary::before {
   content: "\25B8";
   margin-right: var(--ak-space-2);

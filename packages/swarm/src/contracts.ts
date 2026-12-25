@@ -641,6 +641,24 @@ export const EVENT_TYPES = [
   'steer.undelivered',
 ] as const;
 
+/** Which part of the work an `activity` event is about. */
+export const ACTIVITY_PHASES = ['tool', 'model', 'message', 'preview'] as const;
+/**
+ * What an `activity` event is about, carried in its `data` as `phase` and, for one call of a tool, `tool`.
+ * It names the tool only, never its arguments or output. It is in `data` so that a reader and a writer of
+ * different releases understand each other: either may leave it out, and an older reader passes it on.
+ */
+export const ActivityTagSchema = z
+  .object({
+    phase: z.enum(ACTIVITY_PHASES),
+    tool: z
+      .string()
+      .regex(/^[a-z][a-z0-9_]{0,63}$/)
+      .optional(),
+  })
+  .strict();
+export type ActivityTag = z.infer<typeof ActivityTagSchema>;
+
 /** One persisted step. `seq` starts at 1 and has no gaps, so a reader resumes from its last one. */
 export const SwarmEventSchema = z
   .object({

@@ -10,6 +10,7 @@ import {
   type SwarmEvent,
 } from '../src/app/swarm.js';
 import {
+  canSteer,
   costLabel,
   latestDiffs,
   moveOffers,
@@ -54,6 +55,12 @@ const said = (view: SwarmRunView, id: string) => {
 const reason = (code: string, message = 'raw') => ({ code, message, retryable: false }) as Assignment['reason'];
 
 describe('The tasks of a run in words', () => {
+  it('offers no directions to a task whose agent is lost or not started', () => {
+    const view = run([task('a', 'running'), task('b', 'recovering'), task('c', 'pending')]);
+    const tasks = tasksOf(view);
+    expect(tasks.map((task) => canSteer({ ...task, number: 1 }, tasks, view))).toEqual([true, false, false]);
+  });
+
   it('names the unfinished work a task waits for', () => {
     const view = run([
       task('a', 'succeeded'),

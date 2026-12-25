@@ -45,6 +45,7 @@ When they say that a preview is ready, the person opens the app from the run pag
 
 - Continue with `after` set to the `nextAfter` you got. You have everything so far when `nextAfter` equals `lastSeq`.
 - After a lost connection, go on from the last `nextAfter` you kept, or from 0. Reading again changes nothing.
+- `assignmentId` (an `id` from `assignments` in the status) and `types` narrow the answer. A page may then hold few events or none while more follow: go on until `nextAfter` equals `lastSeq`.
 - `activity` has the agent's own words in `text`. `approval.requested` says what a run in `waiting_approval` asks for.
 - `effect.applied` and `effect.unknown`: something outside the run was changed, or may have been.
 

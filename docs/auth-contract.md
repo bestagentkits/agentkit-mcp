@@ -885,7 +885,8 @@ is no tool, route or advertised scope.
   the run starts with the approved terms even when the gateway's presets changed since. The same call
   repeated starts the run once a person approved it, or without an approval once it fits because the
   person raised the limit. A repeat of a refused request answers `409 approval_denied`. An approval no
-  longer counts when a limit became smaller after it was asked for; raising one leaves it as it is.
+  longer counts when one of the person's limits, or a limit of the app that asked, became smaller after it was
+  asked for; raising one leaves it as it is.
 - **The limit of a run** (`capMicros`, null without one) is a total: the owner is charged at most that
   amount, also when a provider reports more (`actualMicros`). A raised one covers what the run already
   used and must be above that. A run without a limit is charged all it cost. The limit covers what the
@@ -904,11 +905,18 @@ is no tool, route or advertised scope.
   the run; those of the operator count what providers charged when that is more. No refusal names what
   is left for everyone, which would tell what others spent. An agent sees the limits and what is left of
   the day, and the person also what the day used (`usedTodayMicros`).
+- **Month and app limits.** Beside each run and each UTC day an owner can limit a UTC month, and set the
+  same three for the runs of one app (client id); none is set by default. They act like the day limit: a
+  start that would pass one asks the person, and the statement that creates the run checks them all. A
+  month also counts runs whose records were already deleted, from the ledger. `POST /swarm/limits/lower`,
+  `PUT /swarm/limits` and `swarm_limits` take `perMonthMicros` and `clientId`; an app can name only its
+  own client id, the person any. `PUT` leaves the month unchanged when `perMonthMicros` is left out, and
+  any change of any limit changes the one `version`. An app is listed only its own limits (`apps`).
 - **Lowering and raising a limit.** `POST /swarm/limits/lower` (`swarm:run`, or a console token with
   `swarm:manage`) and the `swarm_limits` tool set a new or smaller limit at once and refuse to raise or
   remove one (`403 limit_not_lowered`, with the link in `settingsUrl`). Raising and removing belongs to
   the person, on the authorization server's account page, by the mechanism of
-  [ADR 0051](adr/0051-permission-mode-in-chat-and-console.md): `PUT /swarm/limits` takes both limits and
+  [ADR 0051](adr/0051-permission-mode-in-chat-and-console.md): `PUT /swarm/limits` takes the limits and
   the `version` they were read with. It needs `mcp:manage` in a token of a person signed in directly
   on the page's own client (`SWARM_LIMITS_CLIENT_ID`), holding none of `mcp:invoke`, `swarm:run` and
   `swarm:manage`; the console never forwards it. Any other client gets `403 separation_of_duties`, also

@@ -23,8 +23,8 @@ untrusted content could start paid work that nobody looked at first.
 2. **A person is asked near their own limits only.** That is when the amount the caller named passes the
    limit for a run or what is left of the day, or when less is left of the day than 5 USD or the limit for
    a run, whichever is smaller. Once the person raises the limit, repeating the start continues without a
-   second approval. A repeat of a declined request stays declined. An approval no longer counts when a
-   limit became smaller after it was asked for.
+   second approval. A repeat of a declined request stays declined. An approval no longer counts when one of the person's limits, or a limit of the app that asked, became
+   smaller after it was asked for.
 3. **The permission mode plays no part.** It is about tool calls on connected servers; reading it here
    would ask people who never chose a mode.
 4. **Lowering is open, raising is the person's.** An agent the person told to, the console and the REST API
@@ -51,6 +51,18 @@ untrusted content could start paid work that nobody looked at first.
 10. **One range for every amount.** A named amount, an amount from the limits and a raised one follow the
     same rules: the owner's and the operator's limits, and otherwise the largest limit a person can set. No other
     fixed ceiling applies.
+
+## Month and app limits
+
+An owner can also limit a UTC month, and set limits for a run, a day and a month for the runs of one
+app. All are empty until set, and follow the rules above: they are asked about, not refused, and are
+checked in the statement that creates the run. Records can be deleted before a month is over, so a month
+is summed from the stored runs and, for deleted ones, from the ledger, whose first entry of a run names
+its app. A run without a cap whose cost is not known leaves nothing of the month's limit while it is
+stored. Where record retention (`SWARM_RECORD_RETENTION_DAYS`) is shorter than the month and the run is
+purged, only its ledger entries count, which for such a run is nothing. A smaller limit of one app ends the
+open approvals of that app only; a smaller limit of the person ends them all. An app sets limits only for itself; otherwise any app could hold up one other app unseen and
+fill the table with ids that do not exist. The operator's limits stay daily.
 
 ## Token and tool call limits
 

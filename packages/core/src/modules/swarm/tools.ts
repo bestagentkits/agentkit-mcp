@@ -39,7 +39,7 @@ function answer<T extends object>(result: SwarmResult<T>, more: Record<string, u
   });
 }
 
-/** What `swarm_start` already lists about each field. */
+/** What `swarm_start` already lists about each field, or the tool's own description says. */
 const SAID_ONCE = new Set(
   '$schema description minLength maxLength minItems maxItems minimum maximum exclusiveMinimum pattern'.split(' '),
 );
@@ -53,9 +53,12 @@ function listedBriefly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown,
     if (Array.isArray(value)) return value.map(brief);
     if (!value || typeof value !== 'object') return value;
     return Object.fromEntries(
-      Object.entries(value).flatMap(([key, inner]) =>
-        SAID_ONCE.has(key) ? [] : [[key, key === 'capMicros' ? saying(inner) : brief(inner)]],
-      ),
+      Object.entries(value).flatMap(([key, inner]) => {
+        if (SAID_ONCE.has(key)) return [];
+        // The event types are checked on each call, and a refusal names them.
+        if (key === 'types') return [[key, { ...(brief(inner) as object), items: { type: 'string' } }]];
+        return [[key, key === 'capMicros' ? saying(inner) : brief(inner)]];
+      }),
     );
   };
   const saying = (field: unknown) => {
@@ -167,8 +170,8 @@ export function registerSwarmTools(
       'swarm_events',
       {
         title: 'Read Swarm run events',
-        description: 'Read what a Swarm run did, in order.',
-        inputSchema: listedPlainly(EventsInput),
+        description: 'Read what a Swarm run did, in order. `assignmentId` and `types`, like `activity`, narrow it.',
+        inputSchema: listedBriefly(EventsInput),
         outputSchema: z.looseObject({ events: z.array(z.unknown()), nextAfter: z.number() }),
         annotations: READS,
       },
@@ -194,13 +197,13 @@ export function registerSwarmTools(
       {
         title: 'Spending limits',
         description:
-          'Read what Swarm runs may cost, each and per day, and what is left today. An amount lowers that limit at once, only when the person asks. Only they can raise it, at `settingsUrl`.',
-        inputSchema: LimitsToolInput,
+          'Read what Swarm runs may cost and what is left. An amount (1000000 = 1 USD) lowers that limit at once, only when the person asks, with your `clientId` for this app only. Only they can raise it, at `settingsUrl`.',
+        inputSchema: listedBriefly(LimitsToolInput),
         outputSchema: z.looseObject({ leftTodayMicros: z.number().nullable() }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
       (input, request) =>
-        input.perRunMicros === undefined && input.perDayMicros === undefined
+        [input.perRunMicros, input.perDayMicros, input.perMonthMicros].every((amount) => amount === undefined)
           ? guarded(async () => answer(await (await load()).service.limits(principal)))
           : change(request, async ({ service }) => answer(await service.lowerLimits(principal, input))),
     );

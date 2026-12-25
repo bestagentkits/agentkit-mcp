@@ -1,4 +1,6 @@
 import {
+  type ActivityTag,
+  ActivityTagSchema,
   type ArtifactRef,
   ArtifactRefSchema,
   type AssignmentRequest,
@@ -600,7 +602,8 @@ export class SwarmCoordinator implements SwarmRuntime {
       if (sent.isNew) {
         const { to } = sent;
         const reader = to === null ? 'all linked tasks' : `"${this.title(run, to)}"`;
-        this.emit(run.run_id, 'activity', { attempt, text: `Sent a ${kind} to ${reader}` });
+        const text = `Sent a ${kind} to ${reader}`;
+        this.emit(run.run_id, 'activity', { attempt, text, data: { phase: 'message' } });
       }
       return { ok: true, version: sent.version };
     });
@@ -673,9 +676,11 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
   }
 
-  activity(ref: AttemptRef, text: string): Result<object> {
+  activity(ref: AttemptRef, text: string, tag?: ActivityTag): Result<object> {
     return this.asWriter(ref, (run, attempt) => {
-      this.emit(run.run_id, 'activity', { attempt, text });
+      // A tag that does not fit is left out; the text still reaches the reader.
+      const data = ActivityTagSchema.safeParse(tag).data;
+      this.emit(run.run_id, 'activity', { attempt, text, ...(data && { data }) });
       return DONE;
     });
   }
@@ -726,7 +731,7 @@ export class SwarmCoordinator implements SwarmRuntime {
           : preview.state === 'closed' && seen?.state === 'ready'
             ? 'The preview was closed'
             : null;
-      if (text) this.emit(run.run_id, 'activity', { attempt, text });
+      if (text) this.emit(run.run_id, 'activity', { attempt, text, data: { phase: 'preview' } });
       else this.touch(run.run_id);
     });
   }
@@ -1467,7 +1472,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         ? swarmError('deadline_exceeded', 'The run reached its time limit')
         : run.ending === 'revoke'
           ? swarmError('access_revoked', 'Access to this run was revoked')
-          : swarmError('cancelled', 'The run was cancelled');
+          : swarmError('run_cancelled', 'The run was cancelled');
     for (const attempt of this.attempts(run.run_id)) {
       if (attempt.state === 'parked' || (run.ending === 'revoke' && attempt.state !== 'terminating')) {
         this.terminate(attempt);
@@ -1475,7 +1480,8 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
     for (const assignment of this.assignments(run.run_id)) {
       if (isTerminalAssignmentState(assignment.state) || this.liveAttempt(run.run_id, assignment.id)) continue;
-      const own = run.ending === 'deadline' ? this.endReason(run.run_id, assignment.id) : null;
+      // Work that had its own end keeps that reason: what a person stopped stays told apart from the rest.
+      const own = this.endReason(run.run_id, assignment.id);
       this.setAssignment(run.run_id, assignment.id, 'cancelled', own ?? reason);
     }
   }
@@ -1859,7 +1865,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       this.emit(run_id, 'activity', {
         attempt,
         text: `The agent was cut off during a paid tool call. It may have cost up to $${usd}, which stays set aside. It is not sent again by itself.`,
-        data: { possibleMicros: call.reserved },
+        data: { phase: 'tool', possibleMicros: call.reserved },
       });
     }
     if (call.kind !== 'model') return;
@@ -1884,7 +1890,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.emit(run_id, 'activity', {
       attempt,
       text: `The agent was ${what} during a model request. It may have cost up to $${usd}, which stays set aside. ${next}`,
-      data: { possibleMicros: call.reserved },
+      data: { phase: 'model', possibleMicros: call.reserved },
     });
   }
 

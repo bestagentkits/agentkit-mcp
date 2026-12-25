@@ -1,5 +1,6 @@
 import { SWARM_ERRORS, type SwarmError, type SwarmErrorCode } from '@agentkit-mcp/swarm';
 import { SWARM_LIMITS } from './limits.js';
+import type { LimitName } from './spend-limits.js';
 
 /** Refusals of the gateway itself, with their HTTP status and what to do next. */
 const GATEWAY_FAILURES = {
@@ -120,6 +121,8 @@ export interface SwarmFailure {
   message: string;
   retryable: boolean;
   remediation?: string;
+  /** Which of the owner's limits a start that may not ask ran into. */
+  limit?: LimitName;
   /** The scope an `insufficient_scope` refusal asks for. */
   scope?: string;
   /** Everything a `request_not_usable` refusal found, all at once. */

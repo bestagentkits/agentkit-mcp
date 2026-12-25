@@ -4,7 +4,8 @@ The Cloudflare Worker that shows the owner of a Swarm run the app an agent is bu
 own. Why it is built this way is in
 [ADR 0069](../../docs/adr/0069-live-preview-isolation.md).
 
-> **On staging only**, on `devpocket.app`. No preview of a real run has been observed yet. See
+> **On staging only**, on `devpocket.app`. The owner has seen the preview of a real coding run there working
+> in desktop Chrome, Chrome for iOS and Safari, and its closed page afterwards in Chrome for iOS only. See
 > [Not verified](#not-verified) and
 > [Previews on staging](../../docs/release-and-deploy.md#previews-on-staging).
 
@@ -61,12 +62,12 @@ is only staging for now.
 
 ## Not verified
 
-- Anything on Cloudflare: routes, the certificate, the service binding, WebSockets across it, timers in an
-  open response or socket, and the traffic of a real development server.
+- On Cloudflare: WebSockets across the service binding, timers in an open response or socket, and the traffic
+  of a real development server.
 - When `request.signal` fires on Cloudflare. A local `workerd` fires it for a reset connection, not for a
   plain close before the answer's headers; then the place is freed by the 30 second limit.
 - What the observability settings record on Cloudflare.
-- Safari, iOS included, and Firefox. The flow was tried once by hand in Chromium against a local `workerd`.
+- Firefox.
 - That the frame page deletes cookies of the former website, and that the reserved names keep answering.
 
 ## Test

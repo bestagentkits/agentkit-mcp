@@ -4682,6 +4682,7 @@ describe('the closing review', () => {
     expect(done.overlaps).toEqual([{ path: 'src/shared.ts', assignmentIds: ['issue-1', 'issue-2'] }]);
     const told = JSON.stringify(await events(run.runId));
     expect(told).toContain('Using read_result');
+    expect(told).toContain('"data":{"phase":"tool","tool":"read_result"}');
     expect(told).not.toContain('+new');
     expect(logged.join('\n')).not.toContain('+new');
   });

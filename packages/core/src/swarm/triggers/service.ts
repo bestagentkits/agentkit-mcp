@@ -68,7 +68,7 @@ export interface TriggerQuote {
   trigger: TriggerView | null;
   estimate: { perRunMicros: number; perDayMicros: number; runsPerDay: number; model: string; simulated: true };
   /** What the owner's limits say now. A trigger never asks: what would need a person is refused. */
-  decision: { wouldStart: boolean; blockedBy: string | null };
+  decision: { wouldStart: boolean; blockedBy: string | null; why?: string };
   /** Whether a status comment can be written on issues of this repository. */
   comments: CommentAbility;
 }
@@ -164,14 +164,21 @@ export function createTriggerService(deps: TriggerServiceDeps) {
         model,
         simulated: true,
       },
-      decision: { wouldStart: blockedBy === null, blockedBy },
+      decision: {
+        wouldStart: blockedBy === null,
+        blockedBy,
+        ...(preview.value.approvalReason ? { why: preview.value.approvalReason } : {}),
+      },
       comments: await comments.ability(found.installationId, found.target.repositoryId),
     };
     if (!input.activate) return { ok: true, value: quote };
     // Another run working now passes; refusing it would keep a rule from being replaced while it works.
     if (blockedBy && blockedBy !== 'run_limit') {
       return blockedBy === 'approval_required'
-        ? fail('limit_reached', 'Nothing was stored: a run with this limit would need your approval. Lower it')
+        ? fail(
+            'limit_reached',
+            `Nothing was stored: a run with this limit would need your approval. ${preview.value.approvalReason}`,
+          )
         : fail(blockedBy, `Nothing was stored: a run could not start now (${blockedBy})`);
     }
     const at = now();
@@ -337,9 +344,10 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       if (started.ok || started.error.code !== 'runtime_unavailable') {
         await comments.refused(rule, key, started.ok ? 'approval_required' : started.error.code);
       }
-      return started.ok
-        ? { outcome: 'refused', reason: 'approval_required', retryable: false }
-        : { outcome: 'refused', reason: started.error.code, retryable: started.error.retryable };
+      if (started.ok) return { outcome: 'refused', reason: 'approval_required', retryable: false };
+      const { code, limit, retryable } = started.error;
+      // The owner reads which of their limits it was.
+      return { outcome: 'refused', reason: limit ? `your_${limit}_limit` : code, retryable };
     }
     const { runId } = started.value.run;
     await store.recordRun(rule, key, runId, delivery.occurredAt, now());

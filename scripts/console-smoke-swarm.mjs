@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
+import { smokeSwarmGraph } from './console-smoke-swarm-graph.mjs';
 import { smokeSwarmTriggers } from './console-smoke-swarm-triggers.mjs';
 
 const WIDTHS = [390, 768, 1024, 1440];
@@ -323,11 +324,11 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // Without limits a run would start at once. A limit set here applies to the next one, by keyboard alone.
     const spending = page.getByRole('region', { name: 'Spending' });
     check(
-      (await spending.getByText('No limit', { exact: true }).count()) === 2 &&
+      (await spending.getByText('No limit', { exact: true }).count()) === 3 &&
         (await spending.locator('.swarm-meter').count()) === 0,
       'without limits the page says so and shows no meter',
     );
-    const dayEnds = spending.locator('time');
+    const dayEnds = spending.locator('time').first();
     const onClock = await dayEnds.evaluate(
       (time) =>
         new Date(time.dateTime).getUTCHours() === 0 &&
@@ -712,12 +713,25 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     check((await page.getByRole('button', { name: 'Pause' }).count()) === 0, 'a run its agent paused offers Resume');
     await page.getByRole('button', { name: 'Resume' }).click();
     await page.getByRole('button', { name: 'Pause' }).waitFor();
+    // New directions go through the console to the gateway, by keyboard alone.
+    await pressed('Send new directions');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('Leave out providers without a free plan.');
+    await pressed('Send');
+    await page.getByText('Sent. The agent reads it', { exact: false }).waitFor();
+    const { events: steered } = await api(`/runs/${second}/events?limit=100`);
+    check(
+      steered.some(({ type }) => type === 'steer.accepted'),
+      'the gateway took the directions from the console',
+    );
+    await shoot('swarm-run-steer');
     await pressed('Stop this run');
     check(await focused('Keep it running'), 'a confirmation puts the focus on the way out');
     await shoot('swarm-run-confirm', ['light']);
     await page.keyboard.press('Escape');
     check(await focused('Stop this run'), 'Escape closes the confirmation and returns the focus');
     // A limit set while a run works leaves that run alone and offers to end it.
+    await smokeSwarmGraph({ page, origin, check, shoot });
     await page.goto(`${origin}/console/swarm`);
     await spending.getByLabel('Limit for each day, in dollars').fill('15');
     await pressed('Set to $15.00 a day');
@@ -733,6 +747,23 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
         `${issuer}/account/mcp/spending`,
       'raising or removing a limit leads to the account page',
     );
+    await spending.getByLabel('Limit for each month, in dollars').fill('90');
+    await pressed('Set to $90.00 a month');
+    await spending.getByRole('button', { name: 'Lower to $45.00 a month' }).waitFor();
+    check(
+      (await spending.getByText('Left this month', { exact: true }).isVisible()) &&
+        (await spending.locator('.swarm-meter').count()) === 2,
+      'the month shows its limit, what is used of it and what is left',
+    );
+    await api('/limits/lower', { perMonthMicros: 30_000_000, clientId: 'smoke-agent' });
+    await page.reload();
+    const app = spending.getByRole('region', { name: 'Limits of app smoke-agent' });
+    await app.getByText('$30.00', { exact: true }).waitFor();
+    await app.locator('summary').click();
+    await app.getByLabel('Limit for each month of app smoke-agent, in dollars').fill('25');
+    await pressed('Lower to $25.00 a month for app smoke-agent');
+    await app.getByText('$25.00', { exact: true }).waitFor();
+    check((await api('/limits')).apps[0]?.perMonthMicros === 25_000_000, 'the person lowers the limit of one app');
     await shoot('swarm-spending');
     await page.reload();
     await pressed('Stop everything');

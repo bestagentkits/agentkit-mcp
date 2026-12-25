@@ -1,4 +1,4 @@
-import { CONTRACT_LIMITS, IdSchema, OutputCursorSchema } from '@agentkit-mcp/swarm';
+import { CONTRACT_LIMITS, EVENT_TYPES, IdSchema, OutputCursorSchema } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { SWARM_LIMITS } from '../../swarm/limits.js';
 import { RunId } from '../../swarm/terms.js';
@@ -20,7 +20,22 @@ const eventsPage = {
   after: z.number().int().min(0).default(0).describe('`nextAfter` of the previous page.'),
   limit: z.number().int().min(1).max(SWARM_LIMITS.eventsPageMax).default(SWARM_LIMITS.eventsPageDefault),
 };
-export const EventsQuery = z.object(eventsPage).strict();
+const eventTypes = z.array(z.enum(EVENT_TYPES)).min(1).max(EVENT_TYPES.length);
+const eventAssignment = IdSchema.describe('Only events of this assignment, by its `id` in the status.');
+/** In a query the types are one value, separated by commas. */
+export const EventsQuery = z
+  .object({
+    ...eventsPage,
+    assignmentId: eventAssignment.optional(),
+    types: z
+      .string()
+      .max(500)
+      .transform((value) => value.split(','))
+      .pipe(eventTypes)
+      .optional()
+      .describe('Only these event types, separated by commas.'),
+  })
+  .strict();
 /** Where to go on reading output: both values of the last answer, or neither for the latest text. */
 export const OutputQuery = z
   .object({
@@ -32,7 +47,14 @@ export const OutputQuery = z
     if ((epoch === undefined) === (after === undefined)) return;
     context.addIssue({ code: 'custom', path: [epoch === undefined ? 'epoch' : 'after'], message: 'Send both' });
   });
-export const EventsInput = z.object({ runId: RunId, ...eventsPage }).strict();
+export const EventsInput = z
+  .object({
+    runId: RunId,
+    ...eventsPage,
+    assignmentId: eventAssignment.optional(),
+    types: eventTypes.optional(),
+  })
+  .strict();
 export const RunInput = z.object({ runId: RunId }).strict();
 export const StatusInput = z.object({ runId: RunId.optional() }).strict();
 
@@ -117,6 +139,7 @@ export const CommandBody = z.discriminatedUnion('action', [
     .strict(),
 ]);
 export const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
+export const ClientId = z.string().regex(/^[\x21-\x7e]{1,255}$/);
 const limitAmount = z
   .number()
   .int()
@@ -130,20 +153,31 @@ export const LowerLimitsBody = z
   .object({
     perRunMicros: limit('What each run may cost at most'),
     perDayMicros: limit('What the runs started on one UTC day may cost together'),
+    perMonthMicros: limit('What the runs started in one UTC month may cost together'),
+    clientId: ClientId.optional().describe(
+      'The limits for the runs of this app alone; an app can name only itself. Left out: those for all runs',
+    ),
   })
   .strict()
-  .refine((input) => input.perRunMicros !== undefined || input.perDayMicros !== undefined, {
+  .refine(
+    (input) => [input.perRunMicros, input.perDayMicros, input.perMonthMicros].some((amount) => amount !== undefined),
     // A refused body is answered with paths only, so the path says what is missing.
-    path: ['at least one of perRunMicros, perDayMicros'],
-  })
+    { path: ['at least one of perRunMicros, perDayMicros, perMonthMicros'] },
+  )
   .meta({ minProperties: 1 });
-/** Both limits, always: a limit is removed by saying null, never by leaving it out. */
+/** The limit of a run and of a day, always: a limit is removed by saying null, never by leaving it out. */
 export const SetLimitsBody = z
   .object({
     perRunMicros: limitAmount.describe('What each run may cost at most, in micro-dollars; null is no limit'),
     perDayMicros: limitAmount.describe(
       'What the runs started on one UTC day may cost together, in micro-dollars; null is no limit',
     ),
+    perMonthMicros: limitAmount
+      .optional()
+      .describe(
+        'What the runs started in one UTC month may cost together, in micro-dollars; null is no limit. Left out, it stays',
+      ),
+    clientId: ClientId.optional().describe('Set these as the limits for the runs of this app alone'),
     version: z.number().int().min(0).describe('`version` of the limits the person saw'),
   })
   .strict();
@@ -152,7 +186,8 @@ export const LimitsToolInput = z
   .object({
     perRunMicros: limitAmount.optional().describe('New limit for each run, 1000000 = 1 USD.'),
     perDayMicros: limitAmount.optional().describe('New limit for one UTC day.'),
+    perMonthMicros: limitAmount.optional().describe('New limit for one UTC month.'),
+    clientId: ClientId.optional().describe('Only for this app: your `clientId`.'),
   })
   .strict();
 export const EmptyBody = z.object({}).strict();
-export const ClientId = z.string().regex(/^[\x21-\x7e]{1,255}$/);

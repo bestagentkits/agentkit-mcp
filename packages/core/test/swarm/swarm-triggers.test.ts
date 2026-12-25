@@ -269,6 +269,13 @@ describe('a trigger rule', () => {
     expect(await h.rows('SELECT * FROM swarm_trigger_intents')).toEqual([]);
   });
 
+  it('names the limit of the person that refused a run', async () => {
+    const h = await harness();
+    await h.rule();
+    value(await h.service.lowerLimits(owner(), { perMonthMicros: 1_000_000 }));
+    expect(await h.send()).toMatchObject({ outcome: 'refused', reason: 'your_month_limit' });
+  });
+
   it('holds its own limit for a day', async () => {
     const h = await harness();
     await h.rule({ perDayMicros: 5_000_000 });

@@ -208,24 +208,30 @@ balance there.
 
 1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The run
    starts and appears here, and your agent tells you its limit and how to end it.
-2. **Spending** shows what today's runs used, what is left, your limits, and when the next day starts on
-   your clock. Without a limit, runs have none. Set a limit for each run or each day, or lower one, and it
-   applies at once to runs that start afterwards; the page offers to stop one that is still working. To
-   raise or remove a limit, follow the button to your account page. The limit covers what the AI model
+2. **Spending** shows what today's and this month's runs used, what is left, your limits, the limits of
+   single apps by their ID, and when the next day and month start on your clock. Without a limit, runs have
+   none. Set a limit for each run, day or month, or lower one (also an app's), and it applies at once to runs
+   that start afterwards; the page offers to stop one that is still working. To raise or remove a limit, follow the button to your account page. The limit covers what the AI model
    costs and, for coding, the time the agent's workspace runs. The platform pays for workspace time lost
    through its own failure, but that time still counts toward the limit.
    When you ask your agent for a limit on model tokens or tool calls, the request and the run show it
    too, with how much is used. The agents of the run share it. When it is used up the work ends and what
    was saved is kept; to go on, ask for a new run with a higher limit.
-3. Your agent asks you first only when a run would pass a limit you set, or when little of the day is
-   left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
+3. Your agent asks you first only when a run would pass a limit you set, or when little of the day
+   or month is left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
    its time limit and its privacy. Choose **Approve** or **Decline**, then tell your agent to go ahead. The
-   approval is for exactly the terms shown and changes no limit. It ends when you lower a limit.
+   approval is for exactly the terms shown and changes no limit. It ends when you lower one of your limits, or one for the app that asked.
 4. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
    result. **What it needs from you** comes first: answer a request, or raise the limit of the run to
    continue. When a run has several tasks, **Tasks** counts them by state and shows for each what it does
    or waits for, its draft pull request and its cost. Work that waits for another task or is blocked by one
    links to it, and the timeline can show one task alone.
+   Where tasks depend on each other, or a run has very many, **Task graph** draws them top to bottom with
+   an arrow from each task to the ones that need it, and a waiting or blocked task names what holds it up.
+   In a large run, tasks that look and depend alike are drawn as one box; open it to see each. **Zoom in**,
+   **Zoom out** and **Fit all** change its size, the arrow keys move between tasks and Enter leads to one.
+   **Send new directions** corrects an agent that is at work or waiting. It reads them at its next step;
+   they cannot raise the limit, change the repository or give it new abilities.
    If you handed over several issues, **Plan** shows their order and what is kept for the closing review.
    **Stop issue** ends one of them for good, and the others go on. A draft that is already open stays open.
    **Move up** and **Move to the end** change the order of what has not started. Nothing passes work it

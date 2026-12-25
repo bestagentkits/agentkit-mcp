@@ -7,8 +7,8 @@ because its container scheduling policy cannot be changed back and the gateway d
 
 > **Hardly tested on Cloudflare.** Everything below was proven with `wrangler dev` and local Docker. One
 > trial on Cloudflare covered deploying, opening, commands, saving and restoring a patch, a killed
-> container, the idle stop and the time count. Native snapshots, private repositories and real agent work
-> are untested there.
+> container, the idle stop and the time count. Staging Swarm runs have since done real agent work in it.
+> Native snapshots and private repositories are untested there.
 
 ## Use it from another Worker
 

@@ -44,9 +44,14 @@ describe('the limits an owner sets', () => {
     expect(value(await h.service.limits(agent()))).toEqual({
       perRunMicros: null,
       perDayMicros: null,
+      perMonthMicros: null,
       gatewayPerDayMicros: null,
       leftTodayMicros: null,
+      leftThisMonthMicros: null,
       dayEndsAt: Date.parse('2026-12-21T00:00:00Z'),
+      monthEndsAt: Date.parse('2027-01-01T00:00:00Z'),
+      clientId: 'agent-client',
+      apps: [],
       version: 0,
       settingsUrl: null,
       simulated: true,
@@ -419,5 +424,6 @@ describe('starts at the same moment', () => {
   it('are named or refused when a limit is lowered', races.startAndLower);
   it('need a decision when a limit is lowered first', races.lowerAndStart);
   it('never pass a limit when caps are raised', races.raises);
+  it('keep the limits of a month and of an app', races.monthAndApp);
   it('never make a limit larger when two callers lower it', races.lowerings);
 });

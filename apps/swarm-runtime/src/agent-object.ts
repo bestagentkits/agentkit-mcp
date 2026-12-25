@@ -667,7 +667,7 @@ export class SwarmAgent extends DurableObject<Env> {
       // Before the run knows, as it may wake the attempt at once. A short wait is not worth a new start.
       const { park, short, refusal } = outcome;
       if (park.for === 'stop' || this.isDelivering() || (!short && isSaved)) await this.stopWorkspace(attempt);
-      if (refusal) await run.activity(refOf(attempt), refusal);
+      if (refusal) await run.activity(refOf(attempt), refusal, { phase: 'model' });
       if (refusal && ownEnd && park.for === 'timer') {
         // Finished work keeps its place: once parked it might not get one again before the deadline, and
         // would be lost with the attempt. `waitForModel` keeps this wait short.
@@ -972,7 +972,7 @@ export class SwarmAgent extends DurableObject<Env> {
       const allowed = await answered(ask);
       if (allowed !== 'stopped' && allowed.ok) {
         const attempt = current();
-        await this.run(attempt).activity(refOf(attempt), `Using ${tool}`);
+        await this.run(attempt).activity(refOf(attempt), `Using ${tool}`, { phase: 'tool', tool });
       }
       return allowed;
     };

@@ -326,11 +326,11 @@ in memory. It makes no provider call.
 | Part                                            | State                                                      |
 | ----------------------------------------------- | ---------------------------------------------------------- |
 | DeepSeek                                        | Untested live. Its adapter runs against scripted responses |
-| OpenCode Go                                     | Untested live. Tested against a scripted provider          |
+| OpenCode Go                                     | Staging runs completed, ten issues with draft PRs included |
 | Sandbox Worker                                  | A fake in `pnpm test`, real containers in the local demo   |
-| Containers on Cloudflare                        | The sandbox Worker ran there alone, not with this Worker   |
+| Containers on Cloudflare                        | Coding runs on staging used them through the sandbox       |
 | Web search and fetch                            | Untested live. Tested against a scripted provider and site |
-| A deployment, upgrade or rollback on Cloudflare | Untested. `pnpm bundle` checks only that the Worker builds |
+| A deployment, upgrade or rollback on Cloudflare | Deployed and upgraded on staging. Rollback is untested     |
 
 ### Local demo
 

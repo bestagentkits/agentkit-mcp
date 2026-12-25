@@ -2757,6 +2757,28 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
     columns: [{ table: 'swarm_triggers', column: 'comment_block', definition: 'TEXT' }],
   },
+  {
+    id: '0080_swarm_spend_limits',
+    // What an owner lets the runs of one UTC month cost, and the limits for the runs of one app; NULL
+    // is no limit. The first ledger entry of a run names its app, so that a month is counted right
+    // after records were deleted. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_client_limits (
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        run_limit INTEGER,
+        day_limit INTEGER,
+        month_limit INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, client_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_ledger_starts ON swarm_ledger (owner, created_at) WHERE seq = 0',
+    ],
+    columns: [
+      { table: 'swarm_controls', column: 'month_limit', definition: 'INTEGER' },
+      { table: 'swarm_ledger', column: 'client_id', definition: 'TEXT' },
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

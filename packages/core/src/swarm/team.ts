@@ -381,10 +381,13 @@ export interface OutcomeView {
   continueCall: Record<string, unknown> | null;
 }
 
-/** What the runtime says about work it ended because the whole run was cancelled. */
+/** Runtimes before `run_cancelled` told a cancel of the whole run only by this message, and stored runs still do. */
 const RUN_CANCELLED = 'The run was cancelled';
+const isRunCancel = (reason: AssignmentView['reason'] | undefined) =>
+  reason?.code === 'run_cancelled' || (reason?.code === 'cancelled' && reason.message === RUN_CANCELLED);
 /** The runtime ends work itself too, for money or time. Only what a person ended counts as stopped. */
-const isStopped = ({ state, reason }: AssignmentView) => state === 'cancelled' && reason?.code === 'cancelled';
+const isStopped = ({ state, reason }: AssignmentView) =>
+  state === 'cancelled' && (reason?.code === 'cancelled' || isRunCancel(reason));
 function stateOf(view: AssignmentView | undefined): OutcomeTask['state'] {
   if (!view) return 'not_started';
   if (view.state === 'succeeded') return 'finished';
@@ -467,7 +470,7 @@ export function outcomeOf(
     const state = stateOf(view);
     const drafts = draftsOf(view?.effects ?? []);
     // What the person stopped on its own is not started again by itself, also when they ended the rest later.
-    const stoppedAlone = state === 'stopped' && view?.reason?.message !== RUN_CANCELLED;
+    const stoppedAlone = state === 'stopped' && !isRunCancel(view?.reason);
     const continues = state !== 'finished' && !stoppedAlone && drafts.length === 0;
     if (continues) open.push(piece);
     return {

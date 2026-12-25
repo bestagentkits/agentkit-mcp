@@ -490,6 +490,8 @@ export function describeEvent(event: SwarmEvent): TimelineRow {
       return row(`You raised the limit to ${formatCap(Number(data.capMicros))}`);
     case 'steer.accepted':
       return row('The agent received new directions');
+    case 'steer.undelivered':
+      return row('New directions did not reach the agent', text, 'warn');
     default:
       return row(text ?? 'Update');
   }
@@ -546,9 +548,13 @@ export function parseCap(text: string, currentMicros: number, maxMicros: number)
   return micros > currentMicros && micros <= maxMicros ? micros : null;
 }
 
-type LimitKind = 'perRun' | 'perDay';
+type LimitKind = 'perRun' | 'perDay' | 'perMonth';
 /** What the form offers first where there is no limit yet. */
-const PRESET_LIMITS: Record<LimitKind, number> = { perRun: 5_000_000, perDay: 20_000_000 };
+const PRESET_LIMITS: Record<LimitKind, number> = {
+  perRun: 5_000_000,
+  perDay: 20_000_000,
+  perMonth: 100_000_000,
+};
 /** The smallest and largest limit the gateway takes; it refuses others, so this only guides the form. */
 export const LIMIT_RANGE = { smallest: 100_000, largest: 1_000_000_000_000 } as const;
 
@@ -579,6 +585,17 @@ export const usedTodayLabel = ({ usedTodayMicros }: Pick<SwarmLimitsView, 'usedT
 export const dayEndLabel = (at: number, locale?: string, timeZone?: string): string =>
   new Intl.DateTimeFormat(locale, {
     weekday: 'long',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+    ...(timeZone ? { timeZone } : {}),
+  }).format(at);
+
+/** When the month of the limits ends, on the clock of the person who reads it. */
+export const monthEndLabel = (at: number, locale?: string, timeZone?: string): string =>
+  new Intl.DateTimeFormat(locale, {
+    day: 'numeric',
+    month: 'long',
     hour: 'numeric',
     minute: '2-digit',
     timeZoneName: 'short',

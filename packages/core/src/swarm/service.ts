@@ -56,11 +56,16 @@ import {
   approvedCap,
   dayOf,
   highestCap,
+  leftThisMonth,
   leftToday,
+  monthOf,
   NO_OPERATOR_LIMITS,
+  NO_SPEND_LIMITS,
   type OperatorLimits,
+  type OwnerLimits,
   planStart,
   raiseRefusal,
+  type SpendLimits,
   usd,
 } from './spend-limits.js';
 import {
@@ -170,6 +175,8 @@ export interface QuoteView {
   simulated: true;
   /** Whether a person has to agree before the run starts, because of their own limits. */
   approvalRequired: boolean;
+  /** Which limit of theirs, when they are asked. */
+  approvalReason?: string;
   /** Why a start would be refused right now, if it would. */
   blockedBy: 'emergency_stopped' | 'app_stopped' | 'run_limit' | null;
   limits: {
@@ -316,11 +323,15 @@ export type OwnerInput =
 export interface LimitsInput {
   perRunMicros?: number | null | undefined;
   perDayMicros?: number | null | undefined;
+  perMonthMicros?: number | null | undefined;
+  /** The limits for the runs of this app alone. */
+  clientId?: string | undefined;
 }
 export interface LimitsView {
   /** The owner's limits; null is no limit. They apply to runs that start from now on. */
   perRunMicros: number | null;
   perDayMicros: number | null;
+  perMonthMicros: number | null;
   /** What the gateway allows each owner a day; null is no limit. */
   gatewayPerDayMicros: number | null;
   /** What is left of the day under both; null without a limit for the day. */
@@ -330,18 +341,30 @@ export interface LimitsView {
    * Null while a run without a limit works or when its cost is not known.
    */
   usedTodayMicros?: number | null;
-  /** When the UTC day ends and its limits start again. */
+  /** The same two for the month. */
+  leftThisMonthMicros: number | null;
+  usedThisMonthMicros?: number | null;
+  /** When the UTC day and month end and their limits start again. */
   dayEndsAt: number;
+  monthEndsAt: number;
+  /** The app that asks, so that it can name itself; absent for the person. */
+  clientId?: string;
+  /** Limits for single apps: all of them for the person, only its own for an app. */
+  apps: ({ clientId: string } & SpendLimits)[];
   /** Changes with every change of a limit. */
   version: number;
   /** The page where the person raises or removes a limit; null when this gateway has none. */
   settingsUrl: string | null;
   simulated: true;
 }
-/** Both limits as the person wants them, and the version they decided from. */
+/** The limits as the person wants them, and the version they decided from. */
 export interface LimitsChoice {
   perRunMicros: number | null;
   perDayMicros: number | null;
+  /** Left out it stays as it is. */
+  perMonthMicros?: number | null | undefined;
+  /** The limits for the runs of this app alone. */
+  clientId?: string | undefined;
   version: number;
 }
 export interface LimitsLoweredView extends LimitsView {
@@ -363,6 +386,12 @@ const fitsRule = (rule: Unattended, ready: { terms: SwarmTerms; installationId: 
 export interface PageInput {
   limit: number;
   offset: number;
+}
+export interface EventsPage {
+  after: number;
+  limit: number;
+  assignmentId?: string | undefined;
+  types?: readonly string[] | undefined;
 }
 
 /** What the runtime says it can reach on the web now; null for one that cannot say. */
@@ -736,6 +765,36 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     ];
   }
 
+  /**
+   * One page of events. With a filter, `nextAfter` is the last event looked at, so that going on from
+   * it skips nothing, also when a page holds fewer matches than asked for, or none.
+   */
+  async function readEvents(
+    access: RunAccess,
+    runId: string,
+    { after, limit, assignmentId, types }: EventsPage,
+  ): Promise<SwarmResult<Pick<EventsView, 'events' | 'nextAfter' | 'lastSeq'>>> {
+    const filtered = assignmentId !== undefined || types !== undefined;
+    const events: EventsView['events'] = [];
+    let nextAfter = after;
+    let lastSeq = 0;
+    for (let page = 0; page < (filtered ? SWARM_LIMITS.eventsFilterPages : 1); page += 1) {
+      const size = filtered ? SWARM_LIMITS.eventsPageMax : limit;
+      const answer = await runtime.events(access, runId, { after: nextAfter, limit: size });
+      if (!answer.ok) return failWith(answer.error);
+      lastSeq = answer.lastSeq;
+      for (const event of answer.events) {
+        nextAfter = event.seq;
+        if (assignmentId !== undefined && event.assignmentId !== assignmentId) continue;
+        if (types !== undefined && !types.includes(event.type)) continue;
+        events.push(event);
+        if (events.length === limit) break;
+      }
+      if (events.length === limit || nextAfter >= lastSeq || answer.events.length === 0) break;
+    }
+    return ok({ events, nextAfter, lastSeq });
+  }
+
   /** Why nothing starts for this caller at all, whatever it asks for. */
   async function stoppedFor(owner: string, clientId: string): Promise<Denied | null> {
     if (await store.mayNotStart(owner)) return fail('emergency_stopped', OWNER_STOPPED);
@@ -744,21 +803,50 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       : null;
   }
 
-  async function limitsOf({ owner, decides }: Viewer): Promise<LimitsView> {
+  async function limitsOf({ owner, decides, filter }: Viewer): Promise<LimitsView> {
     const at = now();
-    const allowance = await store.allowance(owner, at, operator);
+    const clientId = filter.client?.clientId;
+    const allowance = await store.allowance(owner, at, operator, '', clientId);
     return {
       perRunMicros: allowance.owner.perRunMicros,
       perDayMicros: allowance.owner.perDayMicros,
+      perMonthMicros: allowance.owner.perMonthMicros,
       gatewayPerDayMicros: operator.perOwnerDayMicros,
       leftTodayMicros: leftToday(allowance),
-      ...(decides ? { usedTodayMicros: allowance.ownerUsedMicros } : {}),
+      leftThisMonthMicros: leftThisMonth(allowance),
+      ...(decides
+        ? { usedTodayMicros: allowance.ownerUsedMicros, usedThisMonthMicros: allowance.monthUsedMicros }
+        : {}),
       dayEndsAt: dayOf(at).to,
+      monthEndsAt: monthOf(at).to,
+      ...(clientId ? { clientId } : {}),
+      apps: await store.clientLimits(owner, clientId),
       version: allowance.owner.version,
       settingsUrl,
       simulated: true,
     };
   }
+
+  /** The limits a change starts from: the owner's, or those of one app. The version is always the owner's. */
+  async function limitsFrom(owner: string, clientId: string | undefined): Promise<OwnerLimits> {
+    const { owner: own } = await store.allowance(owner, now(), operator);
+    if (!clientId) return own;
+    const [app] = await store.clientLimits(owner, clientId);
+    const { perRunMicros, perDayMicros, perMonthMicros } = app ?? NO_SPEND_LIMITS;
+    return { perRunMicros, perDayMicros, perMonthMicros, version: own.version };
+  }
+
+  /** What the audit keeps of a change. The month and the app are named where they play a part. */
+  const limitsDetail = (from: SpendLimits, to: SpendLimits, clientId: string | undefined) => ({
+    fromPerRunMicros: from.perRunMicros,
+    fromPerDayMicros: from.perDayMicros,
+    perRunMicros: to.perRunMicros,
+    perDayMicros: to.perDayMicros,
+    ...(from.perMonthMicros === null && to.perMonthMicros === null
+      ? {}
+      : { fromPerMonthMicros: from.perMonthMicros, perMonthMicros: to.perMonthMicros }),
+    ...(clientId ? { clientId } : {}),
+  });
 
   const controlsOf = async (owner: string): Promise<ControlsView> => ({
     stoppedAt: await store.stoppedAt(owner),
@@ -822,7 +910,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const stopped = await stoppedFor(viewer.owner, principal?.clientId ?? '');
       // Nothing can start, so GitHub is not asked about work that has to wait anyway.
       if (stopped && reads === SCOPES.swarmRun) return stopped;
-      const plan = planStart(await store.allowance(viewer.owner, now(), operator), input.capMicros, leastOf(input));
+      const allowance = await store.allowance(viewer.owner, now(), operator, '', principal?.clientId);
+      const plan = planStart(allowance, input.capMicros, leastOf(input));
       if (!plan.ok) return stopped ?? plan;
       const self = principal && jobPrincipal(principal);
       const found = await handover.gather(
@@ -845,6 +934,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         dataHandling: dataHandling(terms),
         simulated: true,
         approvalRequired: plan.value.asks,
+        ...(plan.value.asks ? { approvalReason: plan.value.why } : {}),
         blockedBy: stopped
           ? stopped.error.code === 'app_stopped'
             ? 'app_stopped'
@@ -894,14 +984,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
         const stopped = await stoppedFor(owner, self.clientId);
         if (stopped) return refused(principal, 'run.start', stopped);
-        const asked = await store.approvalByKey(self, key);
+        let asked = await store.approvalByKey(self, key);
         const unavailable = privateGate(input.privacy, owner, asked?.terms.model);
         if (unavailable) return unavailable;
         if (asked && !(await repeats(input, asked.termsDigest, asked.terms))) {
           return fail('approval_mismatch', 'This differs from what the approval was asked for');
         }
         if (asked?.state === 'denied') return fail('approval_denied', 'This request was refused or withdrawn');
-        const allowance = await store.allowance(owner, now(), operator);
+        const allowance = await store.allowance(owner, now(), operator, '', self.clientId);
+        // A limit of another app may have changed between the two reads, which moves this approval along.
+        if (asked && asked.limitsVersion !== allowance.owner.version) {
+          asked = (await store.approvalByKey(self, key)) ?? asked;
+        }
         const web = await webNow();
         // Without the answer nobody can tell whether the approved prices are still those of today.
         if (asked && web && !web.ok && now() < asked.expiresAt) return failWith(web.error);
@@ -926,7 +1020,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           const plan = planStart(allowance, input.capMicros, leastOf(input));
           if (!plan.ok) return plan;
           if (unattended && plan.value.asks) {
-            return fail('limit_reached', `Nothing was started: ${plan.value.why}. A trigger never asks`);
+            const { error } = fail('limit_reached', `Nothing was started: ${plan.value.why}. A trigger never asks`);
+            return { ok: false, error: { ...error, limit: plan.value.limit } };
           }
           if (plan.value.asks && asked) {
             if (useless) return useless;
@@ -1009,12 +1104,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       return ok({ runs: runs.map(({ plan: _, ...run }) => run) });
     },
 
-    /** Events after a cursor. Reading them again, or from any earlier cursor, is always possible. */
-    async events(
-      principal: Principal | undefined,
-      runId: string,
-      page: { after: number; limit: number },
-    ): Promise<SwarmResult<EventsView>> {
+    /**
+     * Events after a cursor, or only those of one assignment or of some types. Reading them again, or
+     * from any earlier cursor, is always possible.
+     */
+    async events(principal: Principal | undefined, runId: string, page: EventsPage): Promise<SwarmResult<EventsView>> {
       const found = await visible(principal, SCOPES.swarmRead, 'run.events', runId);
       if ('ok' in found) return found;
       const run = content.served(await current(found.run), found.viewer.decides);
@@ -1022,14 +1116,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (deleted) return fail('content_deleted', 'The events of this run were deleted');
       const view = { runId, state: run.state, finished: isFinished(run) };
       if (!run.snapshot) return ok({ ...view, events: [], nextAfter: page.after, lastSeq: 0 });
-      const answer = await runtime.events(found.viewer.access, runId, page);
-      if (!answer.ok) return failWith(answer.error);
-      return ok({
-        ...view,
-        events: answer.events,
-        nextAfter: answer.events.at(-1)?.seq ?? page.after,
-        lastSeq: answer.lastSeq,
-      });
+      const read = await readEvents(found.viewer.access, runId, page);
+      return read.ok ? ok({ ...view, ...read.value }) : read;
     },
 
     /**
@@ -1359,7 +1447,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     /**
      * Set a limit that is new or smaller, at once: for the person, and for an agent they told to. It
      * never makes one larger, also not when two callers change limits together. Runs that already work
-     * keep their terms, and approvals that were not used yet no longer count.
+     * keep their terms. Approvals that were not used yet no longer count: all of them for a limit of the
+     * person, only those of the app for a limit of one app.
      */
     async lowerLimits(principal: Principal | undefined, input: LimitsInput): Promise<SwarmResult<LimitsLoweredView>> {
       const viewer = viewerOf(principal, SCOPES.swarmRun);
@@ -1367,10 +1456,23 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return refused(principal, 'limits.lower', 'ok' in viewer ? viewer : notFound());
       }
       const { owner } = viewer;
+      const { clientId } = input;
+      if (clientId && !viewer.decides && clientId !== viewer.filter.client?.clientId) {
+        return refused(
+          principal,
+          'limits.lower',
+          fail('principal_not_allowed', 'An app can set a limit for itself only. Nothing changed'),
+        );
+      }
       for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
-        const { owner: from } = await store.allowance(owner, now(), operator);
-        const { perRunMicros = from.perRunMicros, perDayMicros = from.perDayMicros } = input;
-        if (loosens(from.perRunMicros, perRunMicros) || loosens(from.perDayMicros, perDayMicros)) {
+        const from = await limitsFrom(owner, clientId);
+        const {
+          perRunMicros = from.perRunMicros,
+          perDayMicros = from.perDayMicros,
+          perMonthMicros = from.perMonthMicros,
+        } = input;
+        const to = { perRunMicros, perDayMicros, perMonthMicros };
+        if (changesAny(from, to, loosens)) {
           return refused(
             principal,
             'limits.lower',
@@ -1381,22 +1483,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             ),
           );
         }
-        const same = perRunMicros === from.perRunMicros && perDayMicros === from.perDayMicros;
         const done =
-          same ||
+          !changesAny(from, to, differs) ||
           (await store.setLimits(
             owner,
-            { perRunMicros, perDayMicros, version: from.version, keepsApprovals: false },
+            { ...to, clientId, version: from.version, keepsApprovals: false },
             now(),
             committed(principal, {
               action: 'swarm.limits.lower',
               outcome: 'success',
-              detail: {
-                fromPerRunMicros: from.perRunMicros,
-                fromPerDayMicros: from.perDayMicros,
-                perRunMicros,
-                perDayMicros,
-              },
+              detail: limitsDetail(from, to, clientId),
             }),
           ));
         if (done) return ok({ ...(await limitsOf(viewer)), ...workingUnder(await store.working(owner), viewer) });
@@ -1405,7 +1501,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     },
 
     /**
-     * Set both limits as the person wants them, also higher or to none. The one way to allow more, for
+     * Set the limits as the person wants them, also higher or to none. The one way to allow more, for
      * {@link accountGate} alone. Based on the limits the person saw: if they changed since, nothing
      * happens. Requests that wait for a decision stay open unless a limit became smaller.
      */
@@ -1415,23 +1511,21 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         return refused(principal, 'limits.set', 'ok' in viewer ? viewer : notFound());
       }
       const { owner } = viewer;
-      const { perRunMicros, perDayMicros, version } = input;
-      const { owner: from } = await store.allowance(owner, now(), operator);
-      if (perRunMicros !== from.perRunMicros || perDayMicros !== from.perDayMicros) {
-        const lowers = loosens(perRunMicros, from.perRunMicros) || loosens(perDayMicros, from.perDayMicros);
+      const { perRunMicros, perDayMicros, version, clientId } = input;
+      const from = await limitsFrom(owner, clientId);
+      const { perMonthMicros = from.perMonthMicros } = input;
+      const to = { perRunMicros, perDayMicros, perMonthMicros };
+      if (changesAny(from, to, differs)) {
+        // Something got smaller when going back would allow more.
+        const lowers = changesAny(to, from, loosens);
         const done = await store.setLimits(
           owner,
-          { perRunMicros, perDayMicros, version, keepsApprovals: !lowers },
+          { ...to, clientId, version, keepsApprovals: !lowers },
           now(),
           committed(principal, {
             action: 'swarm.limits.set',
             outcome: 'success',
-            detail: {
-              fromPerRunMicros: from.perRunMicros,
-              fromPerDayMicros: from.perDayMicros,
-              perRunMicros,
-              perDayMicros,
-            },
+            detail: limitsDetail(from, to, clientId),
           }),
         );
         if (!done) return fail('limits_changed', 'The limits were changed since they were read. Nothing changed');
@@ -1631,6 +1725,12 @@ const missing = (scope: Scope): { ok: false; error: SwarmFailure } => {
 };
 /** Whether `to` allows more than `from`; null is no limit. */
 const loosens = (from: number | null, to: number | null) => from !== null && (to === null || to > from);
+const differs = (from: number | null, to: number | null) => from !== to;
+/** Whether `test` holds for any of the limits. */
+const changesAny = (from: SpendLimits, to: SpendLimits, test: typeof loosens) =>
+  test(from.perRunMicros, to.perRunMicros) ||
+  test(from.perDayMicros, to.perDayMicros) ||
+  test(from.perMonthMicros, to.perMonthMicros);
 const limitsChanged = () =>
   fail('approval_expired', 'The spending limits were changed since this was asked for. Nothing was started or spent');
 /** Longest part of a goal a message repeats. */

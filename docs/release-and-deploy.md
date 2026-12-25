@@ -39,6 +39,10 @@ adds a price version, such as the one that counts workspace time, is therefore d
 - Roll back in reverse. Roll back the runtime and the sandbox only after the runs under the new version have
   ended and their cost is settled.
 
+A release that lets the runtime send a new reason code is deployed the other way round, because a gateway that
+does not know the code cannot read the answer. The release that adds `run_cancelled` is one: deploy the
+gateway before the Swarm runtime, and roll the runtime back before the gateway.
+
 ## Swarm on staging
 
 Four Workers make up Swarm: the GitHub Worker, the sandbox, the runtime and the gateway.
@@ -91,7 +95,8 @@ off and deploy corrected code.
 
 Optional, and off until all of this is set. `pnpm deploy:swarm:staging` deploys the preview Worker last, and
 only once its variable and secret exist; `pnpm check:swarm:staging` names what is missing. On staging these
-steps were run for `devpocket.app`; no preview of a real run has been observed yet.
+steps were run for `devpocket.app`. The owner has seen the preview of a real coding run there working in
+desktop Chrome, Chrome for iOS and Safari, and its closed page afterwards in Chrome for iOS only.
 
 1. Deploy the sandbox and runtime (`pnpm deploy:swarm:staging`). Previews stay off.
 2. Store one random value of at least 32 characters as the secret `PREVIEW_LABEL_KEY` in both
