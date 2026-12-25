@@ -30,6 +30,28 @@ users see in the [console guide](console-guide.md#follow-swarm-runs), and why it
 Deploy in the [deployment order](release-and-deploy.md#swarm-deployment-order). What has and has not been
 tried on Cloudflare is listed in each Worker's README.
 
+## Several issues in one run
+
+`SWARM_ISSUES_PER_RUN` ([configuration](configuration.md)) opens it; why it works this way is in
+[ADR 0065](adr/0065-several-issues-in-one-swarm-request.md).
+
+- **Exact or at most:** a list runs whole or is refused. With `maxAssignments` the gateway takes what that
+  number, the setting and the spending limit allow, and the plan, the approval and the start answer name the
+  rest.
+- **Smallest limit:** the closing review, a first model call and, for coding, one start of a workspace for
+  each issue. A request below it is refused before anything is spent.
+- **Agents at once:** at most three, and at most the number of pieces minus the longest chain of `after`, plus
+  one. This is an upper bound: fewer may be able to work side by side. A single chain gets one.
+- **Warnings:** the plan names issues whose quoted text mentions the same file, or a file and its test. The
+  text is other people's and may be wrong or silent about files, so nothing is reordered.
+- **Loops:** when the newest calls go round (up to six in a round) with the same answers, the agent is told at
+  the sixth round and its work ends with `no_progress` at the twelfth. A change in the workspace, a command that
+  only sleeps, words of the owner and going on after a wait start the count again.
+- **Long waits:** after 30 minutes ready to start, or waiting for money, the activity of the run says once
+  what an assignment waits for. Nothing else changes.
+
+The runtime and the gateway can be updated in either order for these.
+
 ## Cost, simulated price and margin
 
 `node scripts/swarm-tariff.mjs --env staging` lists, for each run started in the last 7 days (`--days`), what

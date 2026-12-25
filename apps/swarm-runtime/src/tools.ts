@@ -70,6 +70,13 @@ export interface ToolHost {
    * that keeps happening, and whether the attempt now ends.
    */
   failed(callId: string, failure: string): Promise<{ text: string; end: boolean } | null>;
+  /**
+   * A call was answered, as `outcome` describes with what was asked. What the agent is told when it keeps
+   * getting the same answer, and whether the attempt now ends.
+   */
+  repeated(callId: string, outcome: string): Promise<{ text: string; end: boolean } | null>;
+  /** The work changed or waited, so an answer that was seen before may now mean something new. */
+  changed(): void;
   /** Text from outside the runtime, so that nothing in it passes for the word of the owner. */
   asData(text: string): string;
   /** Opens the workspace again after a failed call. False when that failed, which ends the attempt. */
@@ -121,6 +128,10 @@ const SHOW_A_SERVER = 'To let the person look at a server, use preview_start ins
 const PREVIEW_START_MS = 3 * 60_000;
 const IO_TIMEOUT_MS = 120_000;
 const NOTHING_RAN = 'The tool was stopped before it began. Nothing ran.';
+/** Calls whose same answer says nothing about getting nowhere. */
+const MAY_REPEAT = new Set(['send_message', 'read_messages', 'preview_start', 'preview_stop']);
+/** A command that only waits, for something that is expected to change meanwhile. */
+const ONLY_WAITS = /^\s*sleep\s+[\d.]+[smhd]?\s*$/;
 /** What a sandbox gets on top of a command's own limit to report that it timed out. */
 const SLACK_MS = 15_000;
 const STOPPED: Reply = { text: 'Stopped by the runtime', isError: true, end: true };
@@ -191,17 +202,23 @@ export function installTools(
         if (!isError && !end) host.completed(api.callId);
         if (open && !end) host.used();
         const isStopped = end || context.abortSignal?.aborted || host.stopped();
-        const stuck =
-          isError && !isStopped ? await host.failed(api.callId, JSON.stringify([spec.name, args, text])) : null;
+        const asked = JSON.stringify([spec.name, args, text]);
+        const stuck = isError && !isStopped ? await host.failed(api.callId, asked) : null;
+        const isWrite = spec.name === 'write_file' && !isError;
+        const isNewSince = isWrite || (spec.name === 'shell' && ONLY_WAITS.test(String(args.command)));
+        if (isNewSince) host.changed();
+        const counts = !isStopped && !stuck?.end && !isNewSince && !MAY_REPEAT.has(spec.name);
+        const same = counts ? await host.repeated(api.callId, asked) : null;
+        const ends = stuck?.end || same?.end;
         const data = host.asData(clip(text));
         const shown = messages?.length ? `${data}\n${host.delivered(messages)}` : data;
-        const told = stuck ? `${shown}\n${stuck.text}` : shown;
+        const told = [shown, stuck?.text, same?.text].filter(Boolean).join('\n');
         // An agent that ends here has no use for it, and it must not keep one at work.
-        const news = isStopped || stuck?.end ? null : host.news(told);
+        const news = isStopped || ends ? null : host.news(told);
         return {
           output: [{ type: 'text' as const, text: news ? `${told}\n\n${news}` : told }],
           ...(isError ? { isError } : {}),
-          ...(end || stuck?.end ? { control: { terminate: true } } : {}),
+          ...(end || ends ? { control: { terminate: true } } : {}),
         };
       },
     }) as unknown as Tool;

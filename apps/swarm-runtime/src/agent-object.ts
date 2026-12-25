@@ -92,6 +92,8 @@ interface Opening {
   /** The hash of each patch that a replacement would start from; null for the bare base. */
   patches: (string | null)[];
 }
+/** One answer of the newest calls: a hash of what was asked and answered, and the call. */
+type Answer = [hash: string, callId: string];
 /** The last failure when it was the same several times in a row, in the same call. */
 interface Failing {
   hash: string;
@@ -159,6 +161,13 @@ const FINISHED_WAIT_MS = 180_000;
 const USEFUL_MS = 60_000;
 /** How often the same call may fail the same way before the agent is told; the next time ends the work. */
 const SAME_FAILURES = 5;
+/** How often calls that go round may give the same answers before the agent is told and ended. */
+const SAME_ANSWERS_TOLD = 6;
+const SAME_ANSWERS_END = 12;
+/** The most different calls in one round. */
+const ROUND_CALLS = 6;
+/** The newest answers that are remembered: as many as it takes to see the longest round end the work. */
+const ANSWERS_KEPT = (SAME_ANSWERS_END - 1) * ROUND_CALLS + 1;
 /** Kept free in the summary for why there is no pull request. */
 const NOTE_CHARS = 1_000;
 /** So close to the end of the work, a stop does not pass any more. */
@@ -175,6 +184,8 @@ const OWNER_LIKE = /\[\s*owner(?:\s+[\w:-]+)?\s+(?=[a-z_:-]*\d)[\w:-]+\s*\]/i;
 const STOP: Outcome = { do: 'park', park: { for: 'stop' } };
 const NOT_ASKED =
   'The owner was not asked, because the work is stopping. No permission was given. Ask again before you do this.';
+
+const SAME_ANSWER = `This call has now answered the same ${SAME_ANSWERS_TOLD} times. Repeating it changes nothing: try another way, or finish and say what is missing. After ${SAME_ANSWERS_END} times the work ends.`;
 
 const NOT_SEEN =
   'The work is not over: a call before this one failed or was stopped. Read what it answered. Finish again when the work is done all the same.';
@@ -337,6 +348,8 @@ export class SwarmAgent extends DurableObject<Env> {
         kv.put('attempt', { ...attempt, fromOwner: [] });
         kv.put('operation', attempt.dispatchId);
         kv.delete('askAgainAt');
+        // Work that goes on after a wait may well ask again what it asked before.
+        this.forgetAnswers();
         this.hear(attempt.fromOwner);
         const checkpoint = attempt.checkpoint ?? attempt.assignment.checkpoint;
         if (checkpoint) kv.put('checkpoint', checkpoint);
@@ -1110,6 +1123,8 @@ export class SwarmAgent extends DurableObject<Env> {
         if (end) kv.put('ownEnd', { ...end, after: end.after.filter((id) => id !== callId) });
       },
       failed: (callId, failure) => this.noteFailure(callId, failure),
+      repeated: (callId, outcome) => this.noteAnswer(callId, outcome),
+      changed: () => this.forgetAnswers(),
       asData: (text) => this.asData(text),
       recover: async () => {
         this.sandbox = null;
@@ -1594,7 +1609,10 @@ export class SwarmAgent extends DurableObject<Env> {
         const stored = await run.saveCheckpoint(refOf(attempt), checkpoint);
         if (stored.ok) {
           // Also when a later save has begun: that one may fail, and a restored workspace needs this one.
-          if (createdAt > (kv.get<Checkpoint>('checkpoint')?.createdAt ?? 0)) kv.put('checkpoint', checkpoint);
+          if (createdAt > (kv.get<Checkpoint>('checkpoint')?.createdAt ?? 0)) {
+            this.notePatch(checkpoint.patch?.sha256 ?? null);
+            kv.put('checkpoint', checkpoint);
+          }
           if (isAutomatic) noteAutomatic();
           else if (kv.get('dirty') === written) kv.delete('dirty');
           // The workspace was compared with an earlier checkpoint, not with this one.
@@ -1744,6 +1762,50 @@ export class SwarmAgent extends DurableObject<Env> {
     }
     return times === SAME_FAILURES ? { text: STUCK, end: false } : null;
   }
+  /**
+   * Looks for calls that go round with the same answers, which the count of equal failures in a row does
+   * not see. Only an unbroken repetition of the newest calls counts, so an answer that merely comes back now
+   * and then between other work never adds up. A call that a restart repeats counts once.
+   */
+  private async noteAnswer(callId: string, outcome: string): Promise<{ text: string; end: boolean } | null> {
+    const hash = await sha256(new TextEncoder().encode(outcome));
+    if (this.terminated()) return null;
+    const { kv } = this.ctx.storage;
+    const known = kv.get<Answer[]>('answers') ?? [];
+    const last = known.at(-1);
+    const seen: Answer[] =
+      last?.[0] === hash && last[1] === callId ? known : [...known, [hash, callId] satisfies Answer];
+    kv.put('answers', seen.slice(-ANSWERS_KEPT));
+    const rounds = Array.from({ length: ROUND_CALLS }, (_, index) => {
+      const calls = index + 1;
+      let length = calls;
+      while (length < seen.length && seen.at(-1 - length)?.[0] === seen.at(-1 - length + calls)?.[0]) length += 1;
+      return { calls, length: Math.min(length, seen.length) };
+    });
+    // The length at which the last call of a round has been answered the same this often.
+    const reached = (times: number) => rounds.find(({ calls, length }) => length >= (times - 1) * calls + 1);
+    if (reached(SAME_ANSWERS_END)) {
+      this.end(failed(swarmError('no_progress', 'The agent repeated calls that kept answering the same')));
+      return { text: 'The work ends here.', end: true };
+    }
+    const told = reached(SAME_ANSWERS_TOLD);
+    return told && told.length === (SAME_ANSWERS_TOLD - 1) * told.calls + 1 ? { text: SAME_ANSWER, end: false } : null;
+  }
+
+  /** What was answered so far says nothing about what comes next. */
+  private forgetAnswers(): void {
+    this.ctx.storage.kv.delete('answers');
+  }
+
+  /** Forgets the answers seen so far when the change in the workspace is another one than before. */
+  private notePatch(hash: string | null): void {
+    const { kv } = this.ctx.storage;
+    const seen = kv.get<string | null>('patchSeen');
+    const last = seen === undefined ? (kv.get<Checkpoint>('checkpoint')?.patch?.sha256 ?? null) : seen;
+    if (hash !== last) this.forgetAnswers();
+    kv.put('patchSeen', hash);
+  }
+
   /** Part of the mark of the owner's words that nobody outside this conversation can know. */
   private ownerSecret(): string {
     const { kv } = this.ctx.storage;
@@ -1848,8 +1910,11 @@ export class SwarmAgent extends DurableObject<Env> {
   private async compare(sandbox: Sandbox, stop: AbortSignal): Promise<void> {
     const { kv } = this.ctx.storage;
     const dirty = kv.get<string>('dirty');
-    if (this.isWriting()) return;
+    // When it cannot be told whether the call changed the work, a repeated answer proves nothing.
+    if (this.isWriting()) return this.forgetAnswers();
     const patch = await cutOff(COMPARE_MS, stop, async () => ({ hash: await patchHash(sandbox) })).catch(() => null);
+    if (patch) this.notePatch(patch.hash);
+    else this.forgetAnswers();
     // Whatever began to write meanwhile changed the mark.
     if (!patch || !dirty || kv.get('dirty') !== dirty) return;
     if (patch.hash === (kv.get<Checkpoint>('checkpoint')?.patch?.sha256 ?? null)) kv.put('saved', dirty);
@@ -1872,7 +1937,10 @@ export class SwarmAgent extends DurableObject<Env> {
   private hear(said: readonly OwnerWord[]): void {
     const words = this.words();
     const known = new Set(words.map((word) => word.id));
-    this.ctx.storage.kv.put('words', [...words, ...said.filter((word) => !known.has(word.id))]);
+    const added = said.filter((word) => !known.has(word.id));
+    // The owner may ask for the very thing that was done before.
+    if (added.length > 0) this.forgetAnswers();
+    this.ctx.storage.kv.put('words', [...words, ...added]);
   }
   private handedOver(sent: Word[], operation: string): void {
     const ids = new Set(sent.map((word) => word.id));

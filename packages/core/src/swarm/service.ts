@@ -82,7 +82,9 @@ import {
   countLines,
   draftLines,
   draftsOf,
+  laterLines,
   leastMicros,
+  leftOutOf,
   type OutcomeView,
   outcomeOf,
   piecesOfRun,
@@ -682,7 +684,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     const view = approvalShown(approval, access);
     const web = webLines(approval.terms.profile, approval.terms.priceVersion, access);
     const raise = settingsUrl ? `, or change the limit (${settingsUrl})` : '';
-    const counted = [...countLines(approval.terms), ...web].join(' ');
+    const later = laterLines(approval.terms.later, approval.terms.repository !== null);
+    const counted = [...later, ...countLines(approval.terms), ...web].join(' ');
     const message = `Nothing has started. ${why}. Approve ${usd(approval.terms.capMicros ?? 0)} for this run on the Swarm page${consolePage}${raise}.${counted ? ` ${counted}` : ''} It uses ${modelInWords(approval.terms.model)}. Then repeat this request.`;
     return { status: 'approval_required', message, approval: view };
   }
@@ -998,7 +1001,14 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const existing = await store.runByKey(self, key);
       if (existing) {
         return (await repeats(input, existing.requestDigest, presetTermsOf(existing.request)))
-          ? ok(startedView(await current(existing), viewer, true))
+          ? ok(
+              startedView(
+                await current(existing),
+                viewer,
+                true,
+                laterLines(leftOutOf(input, existing.request), existing.request.profile === 'coding'),
+              ),
+            )
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
       }
       const closed = closedTo(owner);
@@ -1103,7 +1113,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         }
         if (run) {
           const lines = created ? webLines(run.request.profile, run.priceVersion, web) : [];
-          return ok(startedView(await current(run), viewer, !created, lines));
+          const left = laterLines(leftOutOf(input, run.request), run.request.profile === 'coding');
+          return ok(startedView(await current(run), viewer, !created, [...left, ...lines]));
         }
         if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
           return (await stoppedFor(owner, self.clientId)) ?? fail('run_limit', 'Another run is still running');
@@ -1872,7 +1883,10 @@ function moveRefused(error: SwarmError): SwarmResult<never> {
 /** Terms and plan of a request. Titles and quoted issues are text of other people. */
 function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'terms' | 'plan'> {
   const { tasks, drafts, ...rest } = terms;
-  if (!tasks) return { terms: rest, ...(drafts ? { plan: draftLines(drafts) } : {}) };
+  if (!tasks) {
+    const lines = [...laterLines(terms.later, terms.repository !== null), ...draftLines(drafts ?? [])];
+    return { terms: rest, ...(lines.length > 0 ? { plan: lines } : {}) };
+  }
   return {
     terms: { ...rest, tasks: forDecider ? tasks : tasks.map(({ instructions: _, ...task }) => task) },
     plan: planLines({ ...rest, tasks, ...(drafts ? { drafts } : {}) }),

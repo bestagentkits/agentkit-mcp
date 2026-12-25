@@ -10,6 +10,7 @@ import {
 } from '@agentkit-mcp/swarm';
 import type { RequestProblem } from './failure.js';
 import { SWARM_LIMITS } from './limits.js';
+import { sharedFileWarnings } from './shared-files.js';
 import { usd, usdNeeded } from './spend-limits.js';
 import { type SwarmTerms, type TeamTask, type WorkInput, workersOf } from './terms.js';
 
@@ -191,10 +192,13 @@ export function limitFinding(count: number, capMicros: number | null, pricedAs: 
   const hasReview = count > 1;
   if (capMicros === null || !(paysWorkspace || hasReview)) return [];
   const { reserveMicros } = reviewReserve({ capMicros: 0, runMs: SWARM_LIMITS.team.runMs });
-  const least = leastMicros(pricedAs) + (hasReview ? reserveMicros : 0);
+  // Each further agent with a workspace of its own pays for its start too. Research has no such floor.
+  const perAgent = leastMicros(pricedAs) - SWARM_LIMITS.smallestLimitMicros;
+  const least = leastMicros(pricedAs) + (hasReview ? reserveMicros + (count - 1) * perAgent : 0);
   if (capMicros >= least) return [];
   const who = hasReview ? 'several pieces of work with a closing review need' : 'this work needs';
-  const what = paysWorkspace ? ' to begin, for the AI model and the first minutes of a workspace' : '';
+  const workspaces = hasReview ? 'a workspace for each' : 'a workspace';
+  const what = paysWorkspace ? ` to begin, for the AI model and the first minutes of ${workspaces}` : '';
   return [
     {
       code: 'limit_too_low',
@@ -269,11 +273,20 @@ export const draftLines = (drafts: readonly EarlierDraft[]) =>
       `#${issue} ${certain ? 'already has' : 'may already have'} a pull request: ${url}. A second one costs again.`,
   );
 
+/** What `maxAssignments` leaves out of a run, by name, so that nothing is dropped without a word. */
+export const laterLines = (later: readonly number[] | undefined, isIssues: boolean): string[] =>
+  later?.length
+    ? [
+        `Not part of this run, left for a later one: ${later.map((number) => nameOf({ number, task: isIssues ? null : '' })).join(', ')}.`,
+      ]
+    : [];
+
 type PlanFacts = Pick<
   SwarmTerms,
-  'capMicros' | 'maxDurationMs' | 'capabilities' | 'drafts' | 'maxTokens' | 'maxToolCalls'
+  'capMicros' | 'maxDurationMs' | 'capabilities' | 'drafts' | 'later' | 'maxTokens' | 'maxToolCalls'
 > & {
-  tasks: Pick<TeamTask, 'id' | 'number' | 'issue' | 'title' | 'after' | 'saved'>[];
+  tasks: (Pick<TeamTask, 'id' | 'number' | 'issue' | 'title' | 'after' | 'saved'> &
+    Partial<Pick<TeamTask, 'instructions'>>)[];
 };
 /** The counted limits a person named, as they read them before and while the run works. */
 export function countLines({ maxTokens, maxToolCalls }: Pick<SwarmTerms, 'maxTokens' | 'maxToolCalls'>): string[] {
@@ -305,7 +318,18 @@ export function planLines(facts: PlanFacts): string[] {
     return `${name(task)} "${shorten(task.title, PLAN_TITLE_CHARS)}"${after ? `, after ${after}` : ''}${saved}`;
   });
   const workers = workersOf({ tasks });
-  lines.push(`Up to ${workers} agents work at once, in this order.`);
+  lines.push(
+    workers === 1
+      ? 'One agent works at a time, in this order.'
+      : `Up to ${workers} agents work at once, in this order.`,
+  );
+  lines.push(
+    ...laterLines(
+      facts.later,
+      tasks.some(({ issue }) => issue !== null),
+    ),
+  );
+  lines.push(...sharedFileWarnings(tasks));
   if (capabilities.includes('repo.publish_draft')) {
     lines.push(
       `Up to ${tasks.length} draft pull requests, one for each issue. Each opens when its issue is finished, before anyone reviewed it.`,
@@ -355,6 +379,23 @@ export function planOfRun(request: RunRequest, now: readonly { id: string }[] = 
     capabilities: request.capabilities,
     ...request.limits,
   });
+}
+
+/** What a list with `maxAssignments` named beyond what its run works on. */
+export function leftOutOf(input: WorkInput, request: RunRequest): number[] {
+  // A run whose content was deleted no longer says what it worked on.
+  if (input.maxAssignments === undefined || request.assignments.length === 0) return [];
+  return (piecesOf(input) ?? [])
+    .filter(
+      ({ number, task }) =>
+        !request.assignments.some((assignment) =>
+          task === null
+            ? assignment.target?.issue === number
+            : // A list of one without instructions is given the task alone.
+              assignment.instructions === task || assignment.instructions.endsWith(`\n${task}`),
+        ),
+    )
+    .map(({ number }) => number);
 }
 
 export interface OutcomeTask {

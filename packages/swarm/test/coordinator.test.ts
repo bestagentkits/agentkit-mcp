@@ -1453,8 +1453,13 @@ describe('deleting a run', () => {
     const sql = openNodeSyncSql();
     const t = setup([HANG], sql);
     await t.start({
-      assignments: [exampleAssignment('issue-1'), exampleAssignment('next', ['issue-1'])],
-      limits: { ...LIMITS, maxTokens: 1_000, maxToolCalls: 1 },
+      assignments: [
+        exampleAssignment('issue-1'),
+        exampleAssignment('next', ['issue-1']),
+        exampleAssignment('queued'),
+        exampleAssignment('last'),
+      ],
+      limits: { ...LIMITS, maxConcurrent: 1, maxTokens: 1_000, maxToolCalls: 1 },
     });
     const ref = t.ref();
     await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
@@ -1698,8 +1703,11 @@ describe('the closing review', () => {
       }),
     );
     expect(states(await t.run())).toMatchObject({ a: 'waiting_approval', b: 'waiting_budget', c: 'pending' });
+    // Work that waits for a place is looked at again when its owner is to be told of it.
+    expect(t.runtime.nextWakeAt()).toBe(START + 30 * MINUTE);
+    await t.pass(30 * MINUTE);
     expect(t.runtime.nextWakeAt()).toBe(REVIEW_STARTS);
-    await t.pass(REVIEW_STARTS - START - 1);
+    await t.pass(REVIEW_STARTS - START - 30 * MINUTE - 1);
     expect(states(await t.run())).toMatchObject({ a: 'waiting_approval', review: 'pending' });
     await t.pass(1);
     const run = await t.run();
@@ -3021,5 +3029,59 @@ describe('the messages the owner reads', () => {
     await t.pass(LIMITS.stopGraceMs);
     expect(t.runtime.forget(OWNER, RUN_ID)).toMatchObject({ ok: true });
     expect(code(await read(t, 'a'))).toBe('expired');
+  });
+});
+
+describe('work that waits long', () => {
+  const told = async (t: ReturnType<typeof setup>) =>
+    (await t.events()).filter(({ type, text }) => type === 'activity' && text?.startsWith('Has waited'));
+  const long = {
+    ...LIMITS,
+    maxConcurrent: 1,
+    attemptLeaseMs: 3_600_000,
+  };
+  const two = { assignments: [exampleAssignment('a'), exampleAssignment('b')], limits: long };
+
+  it('is reported once, with what it waits for, and nothing else changes', async () => {
+    const t = setup([HANG]);
+    await t.start({ ...two, authorityUntil: START + 7_200_000 });
+    await t.pass(30 * MINUTE - 1);
+    expect(await told(t)).toEqual([]);
+    await t.pass(1);
+    await t.pass(29 * MINUTE);
+    const events = await told(t);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ assignmentId: 'b' });
+    expect(events[0]?.text).toContain('a free worker');
+    expect(t.executor.dispatched).toHaveLength(1);
+  });
+
+  it('counts no time in which the run was paused', async () => {
+    const t = setup([HANG]);
+    await t.start({ ...two, authorityUntil: START + 7_200_000 });
+    await t.command({ kind: 'pause' });
+    await t.pass(40 * MINUTE);
+    await t.command({ kind: 'resume' });
+    expect(await told(t)).toEqual([]);
+  });
+
+  it('names the money it waits for', async () => {
+    const t = setup([{ do: 'model', worstMicros: 500, actualMicros: 400 }, HANG]);
+    await t.start({
+      budget: { capMicros: 100, priceVersion: 'p', approvalId: null },
+      authorityUntil: START + 7_200_000,
+    });
+    await t.pass(30 * MINUTE);
+    expect((await told(t)).map(({ text }) => text)).toEqual([expect.stringContaining('for money')]);
+  });
+
+  it('is never dispatched once the run is cancelled', async () => {
+    const t = setup([HANG]);
+    await t.start({ ...two, authorityUntil: START + 7_200_000 });
+    await t.command({ kind: 'cancel' });
+    await t.pass(59 * MINUTE);
+    expect(t.executor.dispatched).toHaveLength(1);
+    expect((await t.run()).state).toBe('cancelled');
+    expect(await told(t)).toEqual([]);
   });
 });

@@ -74,3 +74,22 @@ record owns the reasons.
 - The check for drafts knows only this gateway's runs whose content is not deleted yet. It does not search GitHub.
 - A continued issue cannot read the results of issues that finished in the earlier run.
 - Lowering the setting ends open approvals for more issues than it still allows.
+
+## Revision, 2026-12-25
+
+Made for [#250](https://github.com/bestagentkits/agentkit-mcp/issues/250). Points 1 to 10 stand for a request
+without `maxAssignments`, except where this says otherwise.
+
+- **A list can be a candidate set.** `maxAssignments` asks for at most so many. The gateway takes as many as
+  that number, its setting and the spending limit allow, keeping what others wait for, and records the rest in
+  `terms.later`. The plan, the approval and the start answer name them, so this is not a silent correction: the
+  caller asked for it. One left over after the cut is the ordinary request for one issue. Without the field the
+  list stays exact and an infeasible one is refused. The digest of a request without it is unchanged.
+- **The smallest limit counts every workspace.** Each coding agent pays for the start of its own, so the floor
+  is the review, a first call and one start for each issue. Research has no floor for each agent. The floor is
+  checked again when an approval is used, so it also applies to approvals that were pending before it rose.
+- **A chain takes one agent.** The number at once is at most three and at most the number of pieces minus the
+  longest chain of `after`, plus one.
+- **Files are a warning, not a plan.** Code reads path-like words from the quoted issues and warns about two
+  that do not wait for each other. It reorders nothing, because the text is other people's and often incomplete,
+  and no model plans the work.

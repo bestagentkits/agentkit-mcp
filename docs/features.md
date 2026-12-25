@@ -1047,6 +1047,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     [ADR 0065](adr/0065-several-issues-in-one-swarm-request.md)). The free preview shows the plan. One
     refusal lists every problem with a corrected call. Each issue gets its own agent and draft pull request,
     `after` sets the order, and a closing review reads all results. One spending limit covers everything.
+    With `maxAssignments` the list is only what may be worked on, and the plan names what is left for later.
+    The plan warns when two issues name the same file, or a file and its test.
     One issue can be stopped alone, and one that has not started can be moved in the order. The result says what came of each and how to continue the
     unfinished ones, without paying again for finished ones.
   - The limit covers what the AI model costs and, for coding, the time the agent's workspace runs.

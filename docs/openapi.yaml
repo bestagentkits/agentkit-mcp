@@ -29740,6 +29740,12 @@ components:
                   - title
                   - after
                 additionalProperties: false
+            later:
+              description: "Only with `maxAssignments`: the issues, or positions in the list of tasks, that are not part of this run"
+              type: array
+              items:
+                type: integer
+                minimum: 0
             capMicros:
               anyOf:
                 - type: integer
@@ -29774,7 +29780,7 @@ components:
             - maxDurationMs
           additionalProperties: false
         plan:
-          description: "With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats"
+          description: "With several issues or tasks: the order, what is left for later, files that two issues name, and what the run may do and cost, in plain words. For one issue only what is left for later and the draft it repeats"
           type: array
           items:
             type: string
@@ -30073,6 +30079,12 @@ components:
                   - title
                   - after
                 additionalProperties: false
+            later:
+              description: "Only with `maxAssignments`: the issues, or positions in the list of tasks, that are not part of this run"
+              type: array
+              items:
+                type: integer
+                minimum: 0
             capMicros:
               anyOf:
                 - type: integer
@@ -30107,7 +30119,7 @@ components:
             - maxDurationMs
           additionalProperties: false
         plan:
-          description: "With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats"
+          description: "With several issues or tasks: the order, what is left for later, files that two issues name, and what the run may do and cost, in plain words. For one issue only what is left for later and the draft it repeats"
           type: array
           items:
             type: string
@@ -30587,7 +30599,7 @@ components:
               - actualMicros
             additionalProperties: false
         plan:
-          description: "With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats"
+          description: "With several issues or tasks: the order, what is left for later, files that two issues name, and what the run may do and cost, in plain words. For one issue only what is left for later and the draft it repeats"
           type: array
           items:
             type: string
@@ -50487,6 +50499,11 @@ components:
           type: integer
           minimum: 1
           maximum: 100000
+        maxAssignments:
+          description: "List cap."
+          type: integer
+          minimum: 1
+          maximum: 49
       required:
         - goal
       additionalProperties: false
@@ -50649,6 +50666,11 @@ components:
           type: integer
           minimum: 1
           maximum: 100000
+        maxAssignments:
+          description: "List cap."
+          type: integer
+          minimum: 1
+          maximum: 49
       required:
         - idempotencyKey
         - goal

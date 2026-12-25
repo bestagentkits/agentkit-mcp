@@ -26,7 +26,8 @@ import { MAIN_ID, type SwarmTerms, type TeamTask, type TermsFile, type WorkInput
 
 /** What a request works on, checked and complete. */
 export interface Handover {
-  work: ResolvedWork;
+  /** `later` holds what `maxAssignments` leaves out of this run. */
+  work: ResolvedWork & { later?: number[] };
   files: TermsFile[];
 }
 interface HandoverDeps {
@@ -42,6 +43,29 @@ interface HandoverDeps {
 }
 
 const ok = <T>(value: T): { ok: true; value: T } => ({ ok: true, value });
+
+/** The request for one piece of a list; null when its texts are too long together. */
+function aloneOf(input: WorkInput, { number, task }: Piece): WorkInput | null {
+  if (task === null) {
+    const pick = input.repository && !('provider' in input.repository) ? input.repository : null;
+    if (!pick) return null;
+    const { issues: _, ...named } = pick;
+    return { ...input, repository: { ...named, issue: number } };
+  }
+  const instructions = `${input.instructions ?? input.goal}\n\n${task}`;
+  if (instructions.length > CONTRACT_LIMITS.instructionChars) return null;
+  const { tasks: _, ...rest } = input;
+  return { ...rest, instructions };
+}
+
+const renumbered = (pieces: readonly Piece[]): Piece[] => {
+  const places = new Map(pieces.map(({ number }, index) => [number, index + 1]));
+  return pieces.map((piece, index) => ({
+    ...piece,
+    number: index + 1,
+    after: piece.after.flatMap((number) => places.get(number) ?? []),
+  }));
+};
 
 /**
  * One refusal for everything that was found. Nothing was stored or spent. With `usable`, the pieces that
@@ -326,9 +350,33 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
       }
     }
     // Only now, so that no place goes to an issue that cannot be used.
-    const fit = fitting(kept, issuesPerRun);
-    findings.push(...fit.findings);
+    const usable = kept;
+    const max = input.maxAssignments;
+    let places = issuesPerRun;
+    if (max !== undefined) {
+      places = Math.min(issuesPerRun, max, usable.length);
+      // The list is only what may be worked on, so a limit that cannot pay them all takes fewer.
+      const pricedAs = { profile: input.profile, priceVersion };
+      while (places > 1 && limitFinding(fitting(usable, places).kept.length, capMicros, pricedAs).length > 0)
+        places -= 1;
+    }
+    const fit = fitting(usable, places);
+    if (max === undefined) findings.push(...fit.findings);
     kept = fit.kept;
+    const chosen = new Set(kept.map(({ number }) => number));
+    const later =
+      max === undefined ? [] : usable.filter(({ number }) => !chosen.has(number)).map(({ number }) => number);
+    if (later.length > 0) {
+      // One piece is the ordinary request for it, without a closing review.
+      const [only] = kept;
+      const alone = only && kept.length === 1 && findings.length === 0 ? aloneOf(input, only) : null;
+      if (alone) {
+        const answer = await single(filter, principal, alone, earlier, capMicros);
+        return answer.ok ? ok({ ...answer.value, work: { ...answer.value.work, later } }) : answer;
+      }
+      // Research tasks are numbered by their place in the run.
+      if (input.tasks) kept = renumbered(kept);
+    }
     const tasks = kept.map((piece): TeamTask => {
       const { number, task, after } = piece;
       const prefix = task === null ? 'issue' : 'task';
@@ -371,8 +419,11 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
       else findings.push({ code: attached.error.code, message: attached.error.message, fix: null });
     }
     findings.push(...limitFinding(kept.length, capMicros, { profile: input.profile, priceVersion }));
-    if (findings.length > 0) return refusal(findings, { input, kept });
-    return ok({ work: { ...shared, tasks, ...(drafts.length > 0 ? { drafts } : {}) }, files });
+    if (findings.length > 0) return refusal(findings, { input, kept: max === undefined ? kept : usable });
+    return ok({
+      work: { ...shared, tasks, ...(drafts.length > 0 ? { drafts } : {}), ...(later.length > 0 ? { later } : {}) },
+      files,
+    });
   }
 
   return {

@@ -3625,6 +3625,132 @@ describe('tools', () => {
     expect(world.opened).toEqual([]);
   });
 
+  describe('calls that keep answering the same in turns', () => {
+    const read = (path: string) => use('shell', { command: `cat ${path}`, timeoutSeconds: 1 });
+    const NOTICE = 'has now answered the same 6 times';
+    beforeEach(() => {
+      world.exec = async () => ({ exitCode: 0, output: 'same output', truncated: false, timedOut: false });
+    });
+
+    it('are pointed out at six and end the work at twelve', async () => {
+      world.model = () => read(world.requests.length % 2 ? 'a' : 'b');
+      const run = coding();
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({
+        state: 'failed',
+        reason: { code: 'no_progress' },
+      });
+      // The twelfth run of the first of the two ends it.
+      expect(world.commands).toHaveLength(23);
+      expect(transcript(world.requests.at(-1))).toContain(NOTICE);
+    });
+
+    it('are not counted across a change, so that editing and testing goes on', async () => {
+      world.model = () => {
+        const { length } = world.requests;
+        if (length > 30) return say('Done after many rounds');
+        return length % 2 ? use('write_file', { path: 'a.txt', content: String(length) }) : read('a');
+      };
+      const run = coding();
+      run.limits = { ...run.limits, maxTurns: 40 };
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded' });
+      expect(transcript(world.requests.at(-1))).not.toContain(NOTICE);
+    });
+
+    /** Answers with `next` for thirty turns, then ends; the run has to succeed without a notice. */
+    async function goesOn(next: (turn: number) => ReturnType<typeof use>, run = coding()) {
+      world.model = () => {
+        const { length } = world.requests;
+        return length > 30 ? say('Done after many rounds') : next(length);
+      };
+      run.limits = { ...run.limits, maxTurns: 40 };
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ state: 'succeeded' });
+      expect(transcript(world.requests.at(-1))).not.toContain(NOTICE);
+    }
+
+    it('are not counted across an edit by a command', async () => {
+      let edits = 0;
+      world.exec = async (command, files) => {
+        if (command.argv.join(' ').includes('edit')) files.set('a.txt', String(edits++));
+        return { exitCode: 0, output: 'same output', truncated: false, timedOut: false };
+      };
+      await goesOn((turn) => use('shell', { command: turn % 2 ? 'edit' : 'test', timeoutSeconds: 1 }));
+    });
+
+    it('are not counted while nobody can tell whether a command changed the work', async () => {
+      world.onDiff = async () => {
+        if (world.requests.length <= 30) throw new Error('The workspace is slow');
+      };
+      await goesOn(() => read('a'));
+    });
+
+    it('are not seen in an answer that only comes back between other work', async () => {
+      await goesOn((turn) => read(turn % 2 ? 'a' : `file-${turn}`));
+    });
+
+    it('are not seen in waiting and looking again', async () => {
+      await goesOn((turn) => (turn % 2 ? use('shell', { command: 'sleep 30', timeoutSeconds: 1 }) : read('log')));
+    });
+
+    it('are not seen in calls that may be repeated', async () => {
+      const run = coding({ capabilities: ['sandbox.exec', 'repo.read', 'sandbox.preview'] });
+      await goesOn(() => use('preview_stop', {}), run);
+    });
+
+    it('start over when the owner says something', async () => {
+      const answer = gate();
+      world.model = async () => {
+        if (world.requests.length === 9) await answer.wait();
+        return read('a');
+      };
+      const run = coding();
+      run.limits = { ...run.limits, maxTurns: 40 };
+      await submit(run);
+      await asked(9);
+      await command(run.runId, { kind: 'steer', text: 'Look once more', assignmentId: 'issue-1' });
+      await told(run.runId);
+      answer.open();
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ reason: { code: 'no_progress' } });
+      // Eight before the owner spoke, and twelve after.
+      expect(world.commands).toHaveLength(20);
+    });
+
+    it('start over after a wait for the owner', async () => {
+      world.model = () => (world.requests.length === 9 ? use('request_approval', { action: 'Go on?' }) : read('a'));
+      const run = coding();
+      run.limits = { ...run.limits, maxTurns: 40 };
+      await submit(run);
+      await inState(run.runId, 'waiting_approval');
+      const question = (await events(run.runId)).find((event) => event.type === 'approval.requested');
+      const requestId = String(question?.data.requestId);
+      await command(run.runId, { kind: 'resolve_approval', requestId, decision: 'approved' });
+      expect((await ended(run.runId)).assignments[0]).toMatchObject({ reason: { code: 'no_progress' } });
+      expect(world.commands).toHaveLength(20);
+    });
+
+    it('count a call that a restart repeats once', async () => {
+      world.model = never;
+      const run = coding();
+      await submit(run);
+      await asked(1);
+      const answers = await runInDurableObject(await agentStub(run.runId), async (agent) => {
+        const note = (callId: string) =>
+          (agent as unknown as { noteAnswer(callId: string, outcome: string): Promise<unknown> }).noteAnswer(
+            callId,
+            'same',
+          );
+        const seen = [];
+        for (let call = 0; call < 20; call += 1) seen.push(await note('one-call'));
+        for (let call = 2; call <= 6; call += 1) seen.push(await note(`call-${call}`));
+        return seen;
+      });
+      expect(answers.slice(0, -1).every((answer) => answer === null)).toBe(true);
+      expect(answers.at(-1)).toMatchObject({ end: false });
+    });
+  });
+
   describe('a call that fails the same way again and again', () => {
     const failing = use('shell', { command: 'test', timeoutSeconds: 1 });
     const NOTICE = 'failed the same way 5 times';

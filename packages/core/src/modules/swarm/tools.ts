@@ -69,7 +69,7 @@ function listedBriefly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown,
 }
 
 /** Their bounds are checked on each call, and a refusal names them. */
-const BOUNDLESS = new Set(['maxTokens', 'maxToolCalls']);
+const BOUNDLESS = new Set(['maxTokens', 'maxToolCalls', 'maxAssignments']);
 
 /**
  * The same input without what says nothing to a caller: the largest safe integer as a bound, the bounds of

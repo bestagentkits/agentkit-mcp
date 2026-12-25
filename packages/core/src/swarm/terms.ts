@@ -74,6 +74,7 @@ const work = {
     .optional()
     .describe('If asked.'),
   maxToolCalls: z.number().int().min(1).max(CONTRACT_LIMITS.runToolCalls).optional().describe('If asked.'),
+  maxAssignments: z.number().int().min(1).max(LISTED).optional().describe('List cap.'),
 };
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
   (input.profile === 'coding') === (input.repository !== undefined);
@@ -221,6 +222,8 @@ export interface SwarmTerms {
   repository: RepositoryTarget | null;
   /** Only with two or more; a closing review of their results follows. */
   tasks?: TeamTask[];
+  /** Only with `maxAssignments`: the issues, or positions in the list of tasks, that are not part of this run. */
+  later?: number[];
   /** Only when a second draft is asked for: the pull requests these issues have already. */
   drafts?: EarlierDraft[];
   /** Null for a run nothing limits. What a person approves always names an amount. */
@@ -253,12 +256,31 @@ const capabilitiesOf = (
 
 const ceilingOf = (tasks: readonly unknown[] | undefined) =>
   tasks ? SWARM_LIMITS.team.runMs : SWARM_LIMITS.runCeilingMs;
-export const workersOf = ({ tasks }: { tasks?: readonly unknown[] }): number =>
-  tasks ? Math.min(SWARM_LIMITS.team.workers, tasks.length) : SWARM_LIMITS.maxConcurrentWorkers;
+
+/** How many pieces wait for each other in a row, which no number of workers can do at once. */
+function longestChain(tasks: readonly Pick<TeamTask, 'id' | 'after'>[]): number {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const known = new Map<string, number>();
+  const length = (id: string): number => {
+    const found = known.get(id);
+    if (found !== undefined) return found;
+    const made = 1 + Math.max(0, ...(byId.get(id)?.after ?? []).map(length));
+    known.set(id, made);
+    return made;
+  };
+  return Math.max(0, ...tasks.map(({ id }) => length(id)));
+}
+/** A chain of pieces takes one agent; only what can happen beside it takes more. */
+export const workersOf = ({ tasks }: { tasks?: readonly Pick<TeamTask, 'id' | 'after'>[] }): number =>
+  tasks
+    ? Math.min(SWARM_LIMITS.team.workers, tasks.length - longestChain(tasks) + 1)
+    : SWARM_LIMITS.maxConcurrentWorkers;
 
 export function termsOf(
   input: WorkInput,
-  work: Pick<SwarmTerms, 'instructions' | 'repository' | 'tasks' | 'drafts'> & { installationId: number | null },
+  work: Pick<SwarmTerms, 'instructions' | 'repository' | 'tasks' | 'drafts' | 'later'> & {
+    installationId: number | null;
+  },
   files: TermsFile[],
   settings: RetentionSettings,
   preset: ModelPreset,
@@ -277,6 +299,7 @@ export function termsOf(
     repository: work.repository,
     ...(work.tasks ? { tasks: work.tasks } : {}),
     ...(work.drafts ? { drafts: work.drafts } : {}),
+    ...(work.later ? { later: work.later } : {}),
     capMicros,
     priceVersion: preset.priceVersion,
     maxDurationMs: ceilingOf(work.tasks),
@@ -360,6 +383,7 @@ const askedFor = (input: WorkInput, { capMicros, ...stored }: Pick<PresetTerms, 
   // Like the cap, one left out means the one the request already has.
   ...countLimitsOf({ ...stored, ...countLimitsOf(input) }),
   ...(input.tasks ? { tasks: input.tasks.map(({ task, after = [] }) => ({ task, after })) } : {}),
+  ...(input.maxAssignments !== undefined && { maxAssignments: input.maxAssignments }),
 });
 
 /**
