@@ -43,7 +43,7 @@ export function heroSection(v: PageValues): string {
 <div class="wrap hero-copy">
 <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>One MCP for all · Open source</span></p>
 <h1 id="hero-title" class="h1"><span class="h1-a">There are millions of MCP servers,</span> <span class="h1-b">but this one is yours.</span></h1>
-<p class="hero-sub">One MCP for all: your servers, your APIs, your skills and your rules behind a single endpoint. Sign in once with your AgentKit account, and Claude or any other MCP client reaches everything you connected.</p>
+<p class="hero-sub">Your servers, your APIs, your skills and your rules behind a single endpoint. Sign in once with your AgentKit account, and Claude or any other MCP client reaches everything you connected.</p>
 <div class="cta-row">
 <a class="btn btn-primary btn-lg" href="#connect">Connect a client${ICONS.arrow}</a>
 ${consoleButton(v, 'btn-ghost btn-lg')}

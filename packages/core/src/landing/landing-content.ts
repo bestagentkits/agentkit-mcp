@@ -66,8 +66,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       },
       {
         name: 'Decision layer',
-        description:
-          'Deterministic routing picks the right capability for a task, with an optional rerank that uses your own model key.',
+        description: 'Deterministic routing picks the right capability for a task.',
       },
       {
         name: 'Safe egress',
@@ -81,7 +80,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       {
         name: 'Your REST APIs as MCP tools',
         description:
-          'Import a REST API from OpenAPI, Postman, cURL or YAML, review it, and let agents discover and call its operations through the same policy, approvals and audit trail as any other tool.',
+          'Import a REST API from OpenAPI (JSON or YAML), Postman or cURL, review it, and let agents discover and call its operations through the same policy, approvals and audit trail as any other tool.',
       },
       {
         name: 'Keys never reach the model',
@@ -116,7 +115,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       {
         name: 'Calls that outlive the chat',
         description:
-          'A long tool call, workflow, script or function goes on in the background when the agent disconnects, and its result waits for 24 hours.',
+          'Long-running tool calls, workflows, scripts and functions can go on in the background after the agent disconnects; results wait for 24 hours.',
       },
       {
         name: 'Safe repeats',
@@ -190,10 +189,6 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
         name: 'Your AgentKit kits',
         description: 'The skills of the kits you own are served to your own sessions only.',
       },
-      {
-        name: 'SkillX packages',
-        description: 'Operators can add pinned public skill packages beside the built-in ones.',
-      },
     ],
   },
   {
@@ -206,8 +201,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       },
       {
         name: 'Artifacts',
-        description:
-          'Agents upload files, or pull them from allowlisted hosts, into short-lived, inspected artifacts. Optional support for the draft MCP file transfer extension.',
+        description: 'Agents upload files into short-lived, inspected artifacts.',
       },
       {
         name: 'Event webhooks',
@@ -250,7 +244,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       {
         name: 'Manage it in the browser',
         description:
-          'Add and import connections, finish upstream sign-in, approve fingerprints, pin tools, set profiles, review audit, traces, health and usage, and stop all agents.',
+          'Add and import connections, finish upstream sign-in, approve fingerprints, pin tools, set profiles, review audit, traces and health, and stop all agents.',
       },
       {
         name: 'Sign in with AgentKit',
@@ -264,11 +258,6 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       {
         name: 'Build with AK',
         description: 'Build with AK tools, prompts and resources, reached through the same sign-in.',
-      },
-      {
-        name: 'Account and contributor tools',
-        description:
-          'Optional modules a gateway operator can turn on to expose AgentKit account and contributor actions as MCP tools.',
       },
     ],
   },
@@ -320,7 +309,7 @@ export const USE_CASES: readonly UseCase[] = [
     audience: 'Every agent user',
     title: 'One MCP of your own, for every server',
     description:
-      'Pick the servers you need out of the millions out there and connect each one once. Claude Code, Claude Desktop and other clients then reach all of them through your single endpoint instead of one config per server per machine.',
+      'Pick the remote MCP servers you need out of the millions out there and connect each one once. Claude Code, Claude Desktop and other clients then reach all of them through your single endpoint instead of one config per server per machine.',
     snippet: 'mcp_search_tools → mcp_call_tool',
   },
   {
@@ -344,7 +333,7 @@ export const USE_CASES: readonly UseCase[] = [
     audience: 'Builders with their own APIs',
     title: 'Your APIs become your tools',
     description:
-      'Import a REST API from OpenAPI, Postman, cURL or YAML. Agents call it like any MCP tool, and its key never reaches the model.',
+      'Import a REST API from OpenAPI (JSON or YAML), Postman or cURL. Agents call it like any MCP tool, and its key never reaches the model.',
     snippet: 'import → review → mcp_call_tool',
   },
   {
@@ -395,7 +384,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'What does “this one is yours” mean?',
     answer:
-      'There is no shared toolbox to scroll through. Your AgentKit account gets its own connections, credentials, skills, rules and history, and your agents see only what you connected. You can also run the whole gateway yourself.',
+      'Your AgentKit account gets its own connections, credentials, skill library, rules and history. Beside the gateway’s built-in tools and skills, your agents reach what you connected or what was shared with you. You can also run the whole gateway yourself.',
   },
   {
     question: 'Which MCP clients can connect?',
@@ -435,7 +424,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'What is API over MCP?',
     answer:
-      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers. Import an API from OpenAPI, Postman, cURL or YAML; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. Each part is switched on by its own gateway setting.',
+      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers. Import an API from OpenAPI (JSON or YAML), Postman or cURL; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. Each part is switched on by its own gateway setting.',
   },
   {
     question: 'What does “incoming” mean on this page?',

@@ -62,8 +62,7 @@ Các tính năng này tắt mặc định trên instance tự host. Hai cột ho
 | Module Account và Contributor                                            | `MODULES=account,contributor` |   tắt   |    tắt     |
 | Enterprise-Managed Authorization (chưa kiểm chứng với IdP thật)          | `EMA_ENABLED`                 |   tắt   |    tắt     |
 
-**Đang phát triển, chưa phát hành:** API over MCP (workflow), giám sát kết nối và bộ nhớ đệm phản
-hồi ([PR #177](https://github.com/bestagentkits/agentkit-mcp/pull/177)). Lộ trình nằm ở
+Lộ trình nằm ở
 [epic v1.0 (#1)](https://github.com/bestagentkits/agentkit-mcp/issues/1) và
 [MCP over MCP (#2)](https://github.com/bestagentkits/agentkit-mcp/issues/2).
 
