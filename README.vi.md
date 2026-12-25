@@ -2,6 +2,8 @@
 
 [English](README.md) | **Tiếng Việt**
 
+**There are millions of MCP servers, but this one is yours.** Một MCP cho tất cả.
+
 **Cổng năng lực (capability gateway) cho AI agent**, mã nguồn mở và tự host được. Gateway phục vụ
 Skills qua MCP và cho mỗi người dùng đặt các MCP server upstream của riêng mình sau một endpoint duy
 nhất có kiểm soát chính sách, đăng nhập bằng AgentKit OAuth. Giấy phép Apache-2.0.

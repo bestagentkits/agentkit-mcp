@@ -2,6 +2,8 @@
 
 **English** | [Tiếng Việt](README.vi.md)
 
+**There are millions of MCP servers, but this one is yours.** One MCP for all.
+
 An open-source, self-hostable **capability gateway for AI agents**. It serves Skills over MCP and
 lets each user put their own upstream MCP servers behind one policy-aware endpoint, with AgentKit
 OAuth sign-in. Apache-2.0.

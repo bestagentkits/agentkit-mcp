@@ -86,8 +86,11 @@ export function renderLandingPage(urls: LandingPageUrls): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentKit MCP: one MCP endpoint for every tool your agents use</title>
-<meta name="description" content="AgentKit MCP is an open-source MCP gateway: one OAuth-protected endpoint that federates upstream MCP servers, skills, artifacts and approvals for Claude and other MCP clients.">
+<title>AgentKit MCP: one MCP for all, and this one is yours</title>
+<meta name="description" content="There are millions of MCP servers, but this one is yours. AgentKit MCP is an open-source gateway: one endpoint for your MCP servers, APIs, skills and rules.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="There are millions of MCP servers, but this one is yours">
+<meta property="og:description" content="AgentKit MCP: one MCP for all. Your servers, APIs, skills and rules behind a single endpoint.">
 <meta name="color-scheme" content="dark light">
 <style>${LANDING_CSS}</style>
 </head>
@@ -124,7 +127,7 @@ ${ctaSection(v)}
 </main>
 <footer class="foot"><div class="wrap foot-row">
 <a class="brand" href="/" aria-label="AgentKit MCP home">${BRAND_MARK}<span class="brand-word">AgentKit</span><span class="brand-chip">MCP</span></a>
-<p class="fine">Open-source MCP gateway under Apache-2.0.</p>
+<p class="fine">One MCP for all. Open-source gateway under Apache-2.0.</p>
 <nav aria-label="Footer">
 <a href="${REPOSITORY}">GitHub</a>
 <a href="${v.issuer}">AgentKit</a>
