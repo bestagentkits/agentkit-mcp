@@ -1,5 +1,6 @@
 import {
   type AssignmentView,
+  CI_FIX_ROUNDS,
   CONTRACT_LIMITS,
   isTerminalAssignmentState,
   type RunRequest,
@@ -308,6 +309,11 @@ export function planLines(facts: PlanFacts): string[] {
   if (capabilities.includes('repo.publish_draft')) {
     lines.push(
       `Up to ${tasks.length} draft pull requests, one for each issue. Each opens when its issue is finished, before anyone reviewed it.`,
+    );
+  }
+  if (capabilities.includes('repo.update_draft')) {
+    lines.push(
+      `When checks of a draft fail, its agent may push further commits to it, ${CI_FIX_ROUNDS} times at most and within the same limit.`,
     );
   }
   const counted = countLines(facts);

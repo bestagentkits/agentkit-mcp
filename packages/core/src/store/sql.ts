@@ -2779,6 +2779,13 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'swarm_ledger', column: 'client_id', definition: 'TEXT' },
     ],
   },
+  {
+    id: '0081_swarm_trigger_updates',
+    // Whether the person saved a trigger rule while its text said that runs push fixes for failing
+    // checks to their draft. NULL for a rule saved before: its runs open drafts only. Additive.
+    statements: [],
+    columns: [{ table: 'swarm_triggers', column: 'updates_draft', definition: 'INTEGER' }],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

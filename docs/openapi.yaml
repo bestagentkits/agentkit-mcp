@@ -29593,6 +29593,7 @@ components:
                   - sandbox.packages
                   - repo.read
                   - repo.publish_draft
+                  - repo.update_draft
                   - sandbox.preview
             model:
               type: object
@@ -29925,6 +29926,7 @@ components:
                   - sandbox.packages
                   - repo.read
                   - repo.publish_draft
+                  - repo.update_draft
                   - sandbox.preview
             model:
               type: object
@@ -32034,6 +32036,10 @@ components:
               additionalProperties: false
             - type: "null"
           description: "The connected GitHub account; null while there is none"
+        fixesChecks:
+          description: "Draft pull requests may get further commits for failing checks"
+          type: boolean
+          const: true
       required:
         - available
         - account
@@ -32165,6 +32171,9 @@ components:
         commentsBlocked:
           type: boolean
           description: "The GitHub App lacks Issues write, so no status comment is written"
+        updatesDraft:
+          description: "Its runs may push fixes for failing checks to their draft"
+          type: boolean
       required:
         - id
         - repositoryId
@@ -32231,6 +32240,9 @@ components:
             - wouldStart
             - blockedBy
           additionalProperties: false
+        updatesDraft:
+          type: boolean
+          description: "Runs may push fixes for failing checks to their draft, if the request to activate says `updatesDraft`"
         comments:
           type: string
           enum:
@@ -32242,6 +32254,7 @@ components:
         - trigger
         - estimate
         - decision
+        - updatesDraft
         - comments
       additionalProperties: false
     SwarmTriggerList:
@@ -50931,6 +50944,9 @@ components:
           type: integer
           minimum: 1
           maximum: 90
+        updatesDraft:
+          default: false
+          type: boolean
         activate:
           default: false
           type: boolean

@@ -31,7 +31,7 @@ import { destroyWorkspace, type Env, fundWorkspace, readOutput } from './env.js'
 import { InputStore } from './inputs.js';
 import { resolveModel } from './models.js';
 import { type PreviewOwner, Previews } from './previews.js';
-import { PUBLISH_WAIT_MS, Publisher } from './publisher.js';
+import { CI_TIMING, type CiTiming, PUBLISH_WAIT_MS, Publisher } from './publisher.js';
 import { type Findings, type Register, SourceRegister } from './web/sources.js';
 
 const EXPIRES_KEY = 'expiresAt';
@@ -95,6 +95,7 @@ export class SwarmRun extends DurableObject<Env> {
       this.content,
       () => this.env.GITHUB,
       () => this.publishWaitMs(),
+      () => this.ciTiming(),
     );
     this.previews = new Previews(ctx.storage, env, this.coordinator);
   }
@@ -415,6 +416,11 @@ export class SwarmRun extends DurableObject<Env> {
   /** How long to wait before a pull request is tried again. Tests make it short. */
   protected publishWaitMs(): number {
     return PUBLISH_WAIT_MS;
+  }
+
+  /** How long the checks of a draft are waited for. Tests make it short. */
+  protected ciTiming(): CiTiming {
+    return CI_TIMING;
   }
 
   publish(...args: Parameters<Publisher['publish']>) {

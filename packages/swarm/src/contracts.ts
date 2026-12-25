@@ -67,10 +67,15 @@ export const CAPABILITIES = [
   'sandbox.packages',
   'repo.read',
   'repo.publish_draft',
+  /** After the draft is open: read its checks and push fixes for failing ones to that same draft. */
+  'repo.update_draft',
   /** Show a server of the agent's workspace to the person who started the run, at a private address. */
   'sandbox.preview',
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
+
+/** How often a run may push a fix for failing checks to its own draft. */
+export const CI_FIX_ROUNDS = 2;
 
 /** What each profile may ever hold. A research grant cannot reach a shell or an external write. */
 export const PROFILE_CAPABILITIES = {
@@ -569,6 +574,8 @@ export const AssignmentViewSchema = z
     unknownMicros: summedMicros.optional(),
     /** Its finished work is being published. */
     delivering: z.literal(true).optional(),
+    /** Its draft pull request is open: its checks are waited for, or the agent is fixing them. */
+    checks: z.enum(['waiting', 'fixing']).optional(),
     /** When a waiting agent goes on. */
     retryAt: time.optional(),
     /** Only once an assignment with `sandbox.preview` started one. */

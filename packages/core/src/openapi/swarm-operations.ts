@@ -159,6 +159,7 @@ const { shape: assignment } = AssignmentViewSchema.extend({
   actualMicros: AssignmentViewSchema.shape.actualMicros.describe('What this assignment alone cost so far'),
   unknownMicros: AssignmentViewSchema.shape.unknownMicros.describe('What calls without a known cost may add'),
   delivering: AssignmentViewSchema.shape.delivering.describe('Its finished work is being published'),
+  checks: AssignmentViewSchema.shape.checks.describe('Its draft is open: checks are waited for or being fixed'),
   retryAt: AssignmentViewSchema.shape.retryAt.describe('When a waiting agent goes on'),
   preview: AssignmentViewSchema.shape.preview.describe(
     'Once a coding agent started a server for the person to look at: whether it can be opened. Never its address',
@@ -397,6 +398,7 @@ const SwarmGitHub = z.object({
     .object({ login: z.string(), connectedAt: time() })
     .nullable()
     .describe('The connected GitHub account; null while there is none'),
+  fixesChecks: z.literal(true).optional().describe('Draft pull requests may get further commits for failing checks'),
 }) satisfies z.ZodType<GitHubView>;
 
 export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
@@ -439,6 +441,7 @@ const SwarmTrigger = z.object({
     )
     .describe('What the last deliveries led to, newest first; no text of an issue'),
   commentsBlocked: z.boolean().describe('The GitHub App lacks Issues write, so no status comment is written'),
+  updatesDraft: z.boolean().optional().describe('Its runs may push fixes for failing checks to their draft'),
 }) satisfies z.ZodType<TriggerView>;
 const SwarmTriggerQuote = z.object({
   trigger: SwarmTrigger.nullable().describe('Null unless `activate` was sent'),
@@ -454,6 +457,9 @@ const SwarmTriggerQuote = z.object({
     blockedBy: z.string().nullable(),
     why: z.string().optional().describe('Which limit of the person a run would pass'),
   }),
+  updatesDraft: z
+    .boolean()
+    .describe('Runs may push fixes for failing checks to their draft, if the request to activate says `updatesDraft`'),
   comments: z
     .enum(['on', 'permission_missing', 'unavailable'])
     .describe('Whether a status comment can be written on issues of this repository'),

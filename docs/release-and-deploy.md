@@ -43,6 +43,10 @@ A release that lets the runtime send a new reason code is deployed the other way
 does not know the code cannot read the answer. The release that adds `run_cancelled` is one: deploy the
 gateway before the Swarm runtime, and roll the runtime back before the gateway.
 
+`SWARM_CI_FIX_ENABLED` ([ADR 0072](adr/0072-swarm-fixes-failing-checks-of-its-draft.md)) is set only after the
+GitHub Worker and the runtime that understand it are deployed. To roll back, unset it, let started runs end,
+then roll the Workers back.
+
 ## Swarm on staging
 
 Four Workers make up Swarm: the GitHub Worker, the sandbox, the runtime and the gateway.

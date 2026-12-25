@@ -21,6 +21,8 @@ export interface GitHubView {
   /** Whether this gateway can connect GitHub at all. */
   available: boolean;
   account: { login: string; connectedAt: number } | null;
+  /** Draft pull requests may get further commits when their checks fail (`SWARM_CI_FIX_ENABLED`). */
+  fixesChecks?: true;
 }
 /** Ends the working runs of an owner that act on GitHub. */
 const END_CODING = `UPDATE swarm_runs SET ending = 'revoke', updated_at = ?

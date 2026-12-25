@@ -4,6 +4,8 @@ import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
 
+const FIXES = 'When the checks of such a draft fail, your agents may push up to two further commits to it.';
+
 /**
  * Connect, see and disconnect the GitHub account coding runs use. `back` is what GitHub added to the
  * address: its code and state are used once and leave the address at once; anything else, like an
@@ -76,7 +78,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
           <p role="status">GitHub was not connected. You can try again whenever you like.</p>
         ) : null}
         <Resource state={github} now={now} label="your GitHub connection">
-          {({ available, account }) => {
+          {({ available, account, fixesChecks }) => {
             if (account) {
               return (
                 <>
@@ -84,6 +86,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                     Connected as <strong>{account.login}</strong>, <Ago value={account.connectedAt} now={now} />. Your
                     agents can only work on repositories this account can push to, and open draft pull requests there
                     without asking you again: one for each issue you name, up to ten in one request.
+                    {fixesChecks ? ` ${FIXES}` : ''}
                   </p>
                   <p class="meta">Switching to another account also stops the runs that work with this one.</p>
                   <div class="actions">
@@ -111,7 +114,8 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                 <p>
                   By connecting, you allow them to open draft pull requests in those repositories without asking you
                   again: one for each issue you name, so one request may open up to ten. Everyone who can read a
-                  repository sees its drafts. Nothing is merged, and you can disconnect at any time.
+                  repository sees its drafts.{fixesChecks ? ` ${FIXES}` : ''} Nothing is merged, and you can disconnect
+                  at any time.
                 </p>
                 <button type="button" class="primary" disabled={busy} onClick={connect}>
                   Connect GitHub

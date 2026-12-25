@@ -238,6 +238,13 @@ times; if it stays so, the run fails.
 
 - **GitHub limits requests or does not answer:** the runtime waits and tries again, five times at most
   and never past the run's deadline. After an unclear answer it looks for the pull request first.
+- **Failing checks** (terms with `repo.update_draft`,
+  [ADR 0072](../../docs/adr/0072-swarm-fixes-failing-checks-of-its-draft.md)): the runtime waits for the
+  checks of the draft, hands failures back to the same agent and adds its fix to the draft, twice at most.
+  It never forces, merges or marks a pull request ready, and leaves one alone that a person marked ready or
+  pushed to. From the open draft on, the work counts as done: it succeeds also when the run is cancelled or
+  runs out of time meanwhile. Following ends when a closing review's time begins, and work that other work
+  depends on is not followed.
 - **A run with a closing review:** the draft opens before the review and says so. It names the files that an
   earlier finished change of the run touches too. Publishing that began goes on in the review time.
 - **No pull request:** the run still succeeds. The result says why, and the patch can be downloaded. That is

@@ -98,7 +98,9 @@ function NewRule({
     const label = activate ? 'Turn on' : 'Check what it would do';
     setMade(null);
     await change.run(label, async () => {
-      const answer = await client.post('POST /swarm/triggers', {}, { ...rule, activate });
+      // The rule may push fixes only if the text the person just read said so.
+      const agreed = activate && quote?.updatesDraft ? { updatesDraft: true } : {};
+      const answer = await client.post('POST /swarm/triggers', {}, { ...rule, ...agreed, activate });
       if (!answer.ok) return answer;
       if (activate) {
         setRepository('');
@@ -237,7 +239,10 @@ function NewRule({
             ]}
           />
           <p class="meta">
-            It opens draft pull requests only; nothing is merged. These are test prices. AgentKit charges nothing.
+            {quote.updatesDraft
+              ? 'It opens draft pull requests and, when their checks fail, may push up to two further commits to them. Nothing is merged or marked ready.'
+              : 'It opens draft pull requests only; nothing is merged.'}{' '}
+            These are test prices. AgentKit charges nothing.
           </p>
           <p class="meta">{COMMENT_NOTES[quote.comments]}</p>
           {found.canActivate ? (

@@ -243,9 +243,11 @@ export async function createSwarmHarness(
     issuesPerRun?: number,
     openCodeOwner?: string,
     ownerOnly?: boolean,
+    ciFix?: boolean,
   ): SwarmService =>
     createSwarmService({
       github,
+      ciFix,
       db: over,
       audit: sqlAuditSink(over),
       runtime: link.runtime,

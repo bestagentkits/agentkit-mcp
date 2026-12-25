@@ -41,6 +41,11 @@ export const TriggerInput = z
     perRunMicros: amount,
     perDayMicros: amount,
     expiresInDays: z.number().int().min(1).max(90).default(30),
+    /**
+     * Send what the estimate answered in `updatesDraft`, once the person read what that means. Without it
+     * the rule's runs open drafts and push nothing more to them.
+     */
+    updatesDraft: z.boolean().default(false),
     /** Left out, only an estimate is given and nothing is stored. */
     activate: z.boolean().default(false),
   })
@@ -69,6 +74,8 @@ export interface TriggerQuote {
   estimate: { perRunMicros: number; perDayMicros: number; runsPerDay: number; model: string; simulated: true };
   /** What the owner's limits say now. A trigger never asks: what would need a person is refused. */
   decision: { wouldStart: boolean; blockedBy: string | null; why?: string };
+  /** Runs of a rule may push fixes for failing checks to their draft, if the person agrees to that. */
+  updatesDraft: boolean;
   /** Whether a status comment can be written on issues of this repository. */
   comments: CommentAbility;
 }
@@ -169,6 +176,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
         blockedBy,
         ...(preview.value.approvalReason ? { why: preview.value.approvalReason } : {}),
       },
+      updatesDraft: preview.value.terms.capabilities.includes('repo.update_draft'),
       comments: await comments.ability(found.installationId, found.target.repositoryId),
     };
     if (!input.activate) return { ok: true, value: quote };
@@ -199,6 +207,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       createdAt: at,
       expiresAt: at + input.expiresInDays * DAY_MS,
       ownerSeenAt: at,
+      updatesDraft: input.updatesDraft && quote.updatesDraft,
     };
     const insert = () => store.insertRule(rule, committed(who.value, 'create', id));
     if (!(await insert()) && !((await releaseDeadRule(who.value, rule)) && (await insert()))) {
@@ -337,6 +346,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       repositoryId: rule.repositoryId,
       installationId: rule.installationId,
       model: rule.model,
+      updatesDraft: rule.updatesDraft === true,
     });
     if (!started.ok || started.value.status !== 'started') {
       await store.dropIntent(key);

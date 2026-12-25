@@ -92,6 +92,7 @@ import {
 import {
   digestOf,
   modelInWords,
+  type Offered,
   presetTermsOf,
   repeats,
   runRequest,
@@ -149,6 +150,8 @@ export interface SwarmServiceDeps {
   ownerOnly?: boolean | undefined;
   /** Set with SWARM_PREVIEW_DOMAIN: coding runs may then show the person a preview at this domain. */
   previewDomain?: string | undefined;
+  /** SWARM_CI_FIX_ENABLED: runs may push fixes for failing checks to their own draft. */
+  ciFix?: boolean | undefined;
   /** Set with SWARM_GITHUB_ENABLED: repositories are then named, and checked against GitHub. */
   github?: GitHubAccessOptions | undefined;
 }
@@ -241,6 +244,7 @@ export interface RunView {
     | 'actualMicros'
     | 'unknownMicros'
     | 'delivering'
+    | 'checks'
     | 'retryAt'
     | 'preview'
   > & {
@@ -379,6 +383,8 @@ export interface Unattended {
   repositoryId: number;
   installationId: number;
   model: string;
+  /** The person agreed to runs of this rule pushing fixes to their draft. */
+  updatesDraft: boolean;
 }
 const fitsRule = (rule: Unattended, ready: { terms: SwarmTerms; installationId: number | null }) =>
   ready.installationId === rule.installationId &&
@@ -444,6 +450,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   };
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const hasPreviews = deps.previewDomain !== undefined;
+  const offered = { previews: hasPreviews, ciFix: deps.ciFix === true };
   const issuesPerRun = deps.issuesPerRun ?? SWARM_LIMITS.issuesPerRun;
   const settingsUrl = deps.pages?.limits ?? null;
   const consolePage = deps.pages ? ` (${deps.pages.console})` : '';
@@ -695,13 +702,14 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     input: WorkStart,
     capMicros: number | null,
     web: WebNow,
+    allowed: Offered,
   ): Promise<SwarmResult<Ready>> {
     const found = await handover.gather(viewer.filter, jobPrincipal(principal), input, capMicros);
     if (!found.ok) return found;
     const { work, files } = found.value;
     const { installationId, userId } = work;
     return ok({
-      terms: termsOf(input, work, files, retention, presetsNow(viewer.owner, web)[0] ?? preset, capMicros, hasPreviews),
+      terms: termsOf(input, work, files, retention, presetsNow(viewer.owner, web)[0] ?? preset, capMicros, allowed),
       ...(installationId !== null && userId !== null ? { github: { installationId, userId } } : {}),
       installationId,
       approval: null,
@@ -865,9 +873,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     }
     // The runtime would refuse the run, and the approval would be used up for nothing.
     if (
-      !presetsNow(approval.owner, web).some((preset) =>
-        stillRunnable(approval.terms, preset, issuesPerRun, hasPreviews),
-      )
+      !presetsNow(approval.owner, web).some((preset) => stillRunnable(approval.terms, preset, issuesPerRun, offered))
     ) {
       return fail(
         'approval_expired',
@@ -925,7 +931,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const { work, files } = found.value;
       const web = await webNow();
       const today = presetsNow(viewer.owner, web)[0] ?? preset;
-      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros, hasPreviews);
+      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros, offered);
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       const shownTerms = termsView(terms, false);
       const lines = [...(shownTerms.plan ?? []), ...webLines(input.profile, terms.priceVersion, web)];
@@ -1030,7 +1036,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           }
           // New terms would name the price list without search, and the run would pay a model that cannot search.
           if (web && !web.ok) return failWith(web.error);
-          ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web);
+          const allowed = unattended && !unattended.updatesDraft ? { ...offered, ciFix: false } : offered;
+          ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web, allowed);
           if (!ready.ok) return ready;
           if (unattended && !fitsRule(unattended, ready.value)) {
             return fail(
@@ -1570,7 +1577,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     async github(principal: Principal | undefined): Promise<SwarmResult<GitHubView>> {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'github.read', viewer);
-      return github ? ok(await github.view(viewer.owner)) : notFound('connection');
+      if (!github) return notFound('connection');
+      // So that the page says what a connection allows on this gateway.
+      return ok({ ...(await github.view(viewer.owner)), ...(offered.ciFix && { fixesChecks: true as const }) });
     },
 
     async connectGitHub(principal: Principal | undefined): Promise<SwarmResult<{ url: string }>> {
@@ -1942,6 +1951,7 @@ function viewOf(run: StoredRun): RunView {
         actualMicros,
         unknownMicros,
         delivering,
+        checks,
         retryAt,
         preview,
       }) => ({
@@ -1955,6 +1965,7 @@ function viewOf(run: StoredRun): RunView {
         actualMicros,
         ...(unknownMicros === undefined ? {} : { unknownMicros }),
         ...(delivering ? { delivering } : {}),
+        ...(checks ? { checks } : {}),
         ...(retryAt === undefined ? {} : { retryAt }),
         ...(preview ? { preview } : {}),
         ...(pieces.has(id) ? { number: pieces.get(id)?.number } : {}),

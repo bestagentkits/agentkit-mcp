@@ -12,6 +12,7 @@ export type {
   PullRequest,
   ReconcileRequest,
   ResolveRequest,
+  UpdateRequest,
 } from './protocol.js';
 export { DELIVERY_LIMITS } from './protocol.js';
 
@@ -24,6 +25,7 @@ export function createGitHubDelivery(service: GitHubDeliveryRpc): GitHubDelivery
   return {
     resolve: (request) => service.resolve(request).catch(lost),
     deliver: (request, mayPublish) => service.deliver(request, mayPublish).catch(() => failed('outcome_unknown')),
+    update: (request, mayPublish) => service.update(request, mayPublish).catch(() => failed('outcome_unknown')),
     reconcile: (request) => service.reconcile(request).catch(lost),
     inspect: (request) => service.inspect(request).catch(lost),
   };

@@ -1,3 +1,4 @@
+import { holdsSecret } from '@agentkit-mcp/swarm';
 import { answer, checked } from './answer.js';
 import { decodeUtf8, hexDigest, toByteString } from './bytes.js';
 import { blobSha, changedTree, type TreeEntry } from './git-objects.js';
@@ -31,6 +32,8 @@ import {
   ReconcileRequestSchema,
   type ResolveRequest,
   ResolveRequestSchema,
+  type UpdateRequest,
+  UpdateRequestSchema,
 } from './protocol.js';
 
 const AUTHOR = { name: 'AgentKit Swarm', email: 'noreply@agentkit.best' };
@@ -65,10 +68,7 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
     return answer(async () => {
       const request = checked(DeliverRequestSchema, input);
       const { target, installationId, patch } = request;
-      if (patch.byteLength > DELIVERY_LIMITS.patchBytes) throw tooLarge();
-      if ((await hexDigest('SHA-256', patch)) !== request.patchSha256) throw invalid();
-      const changes = parsePatch(patch);
-      for (const change of changes) checkChange(change);
+      const changes = await checkedChanges(patch, request.patchSha256);
       const text = pullRequestText(request);
       const branch = branchName(request);
 
@@ -98,6 +98,43 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
     });
   }
 
+  update(input: UpdateRequest, mayPublish: MayPublish) {
+    return answer(async () => {
+      const request = checked(UpdateRequestSchema, input);
+      const { target, installationId, patch, previousHead } = request;
+      const changes = await checkedChanges(patch, request.patchSha256);
+      const message = commitMessage('Fix failing checks', request);
+      const branch = branchName(request);
+
+      const access = await Access.open(this.github, installationId, target.repositoryId);
+      const opened = await access.findPullRequest(branch, { ...request, patchSha256: request.openedPatchSha256 });
+      if (!opened) throw new Failure('pull_request_missing');
+      const head = await access.branchHead(branch);
+      if (!head) throw new Failure('pull_request_closed');
+      const base = await access.read(`/git/commits/${target.baseSha}`, { 404: 'base_moved' });
+      const plan = await planTree(access, base.tree.sha, changes);
+      if (head !== previousHead) {
+        // Either this very update landed already, or someone else pushed, whose work stays untouched.
+        const commit = await access.read(`/git/commits/${head}`);
+        const own =
+          isOnly(commit, previousHead) && isCommitOf(commit.message, request) && commit.tree.sha === plan.tree;
+        if (!own) throw new Failure('delivery_conflict');
+        return { headSha: head, changed: true };
+      }
+      await access.checkDraft(opened.number);
+      const previous = await access.read(`/git/commits/${previousHead}`);
+      if (!isCommitOf(previous.message, { ...request, patchSha256: request.previousPatchSha256 })) {
+        throw new Failure('delivery_conflict');
+      }
+      if (previous.tree.sha === plan.tree) return { headSha: previousHead, changed: false };
+      const commit = await writeCommit(access, base, plan, { parent: previousHead, message });
+      await access.confirmPublishing(request.userId, mayPublish);
+      await access.checkDraft(opened.number);
+      await access.advanceBranch(branch, commit);
+      return { headSha: commit, changed: true };
+    });
+  }
+
   reconcile(input: ReconcileRequest) {
     return answer(async () => {
       const request = checked(ReconcileRequestSchema, input);
@@ -113,8 +150,10 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
 
   inspect(input: InspectRequest) {
     return answer(async () => {
-      const { installationId, repositoryId, pullRequest: number } = checked(InspectRequestSchema, input);
+      const request = checked(InspectRequestSchema, input);
+      const { installationId, repositoryId, pullRequest: number, userId, baseSha } = request;
       const access = await Access.open(this.github, installationId, repositoryId);
+      if (userId !== undefined) await access.checkPerson(userId);
       const found = await access.read(`/pulls/${number}`, { 404: 'pull_request_missing' });
       if (found.head?.repo?.id !== repositoryId || !found.head.ref.startsWith(BRANCH_PREFIX)) {
         throw new Failure('pull_request_missing');
@@ -126,16 +165,24 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
         access.read(`${commit}/check-runs?${page}`, {}, 'status'),
         access.read(`${commit}/status?${page}`, {}, 'status'),
       ]);
-      const all: CheckResult[] = [
-        ...runs.check_runs.map((run: { name: string; status: string; conclusion: string | null }) => ({
+      const all: (CheckResult & { run?: CheckRun })[] = [
+        ...runs.check_runs.map((run: CheckRun) => ({
           name: run.name,
           outcome: outcomeOf(run.status === 'completed' ? run.conclusion : 'pending'),
+          run,
         })),
         ...statuses.statuses.map((status: { context: string; state: string }) => ({
           name: status.context,
           outcome: outcomeOf(status.state),
         })),
-      ].map(({ name, outcome }) => ({ name: String(name).slice(0, 200), outcome }));
+      ].map(({ name, outcome, run }: { name: string; outcome: CheckResult['outcome']; run?: CheckRun }) => ({
+        name: String(name),
+        outcome,
+        ...(run && outcome === 'failed' ? { run } : {}),
+      }));
+      const isMoot = (run: CheckRun | undefined) => MOOT.includes(run?.conclusion ?? '');
+      const mayFix = all.some((check) => check.outcome === 'failed' && !isMoot(check.run));
+      const onBase = mayFix && baseSha ? await access.failedOn(baseSha) : new Set<string>();
       const has = (outcome: CheckResult['outcome']) => all.some((check) => check.outcome === outcome);
       const total = runs.total_count + statuses.total_count;
       const ci = has('failed')
@@ -150,9 +197,50 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       // Failures first, so that the cut never hides one.
       const order = ['failed', 'pending', 'passed'];
       all.sort((a, b) => order.indexOf(a.outcome) - order.indexOf(b.outcome));
-      return { pullRequest, ci: ci as typeof ci, checks: all.slice(0, DELIVERY_LIMITS.checks) };
+      let described = 0;
+      const checks = await Promise.all(
+        all.slice(0, DELIVERY_LIMITS.checks).map(async ({ run, ...found }: CheckResult & { run?: CheckRun }) => {
+          const unfixable = found.outcome === 'failed' && (isMoot(run) || onBase.has(found.name));
+          // Looked for in the whole name, because a cut could leave half a secret that is not recognised.
+          const name = holdsSecret(found.name) ? HIDDEN_NAME : found.name.slice(0, 200);
+          const check: CheckResult = { name, outcome: found.outcome, ...(unfixable && { unfixable }) };
+          if (!run || unfixable || described >= DESCRIBED_CHECKS) return check;
+          described += 1;
+          const detail = await access.checkDetail(run);
+          return detail ? { ...check, detail } : check;
+        }),
+      );
+      return { pullRequest, ci: ci as typeof ci, checks };
     });
   }
+}
+
+/** Failed checks that are described, and how many notes of each are read. */
+const DESCRIBED_CHECKS = 5;
+const ANNOTATIONS = 10;
+/** Conclusions that say nothing about the change. */
+const MOOT = ['cancelled', 'action_required', 'stale'];
+const HIDDEN_NAME = 'a check with a hidden name';
+
+interface CheckRun {
+  id?: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  output?: { title?: string | null; summary?: string | null; annotations_count?: number };
+}
+
+/** The changes of a patch that is the reviewed one and may be published. */
+async function checkedChanges(patch: Uint8Array, sha256: string): Promise<FileChange[]> {
+  if (patch.byteLength > DELIVERY_LIMITS.patchBytes) throw tooLarge();
+  if ((await hexDigest('SHA-256', patch)) !== sha256) throw invalid();
+  const changes = parsePatch(patch);
+  for (const change of changes) checkChange(change);
+  return changes;
+}
+
+function isOnly(commit: { parents: { sha: string }[] }, parent: string): boolean {
+  return commit.parents.length === 1 && commit.parents[0]?.sha === parent;
 }
 
 /** Every request of one delivery to one repository. */
@@ -177,15 +265,19 @@ class Access {
     this.repository = await this.github.access(this.installationId, this.repository.id);
   }
 
+  async checkPerson(userId: number): Promise<void> {
+    if (!(await this.github.collaborator(this.installationId, this.repository, userId))) {
+      throw new Failure('person_not_allowed');
+    }
+  }
+
   /**
    * Asks as well whether the person may still push here and whether the caller still wants this. Comes
    * before every write that others can see, because storing the objects of a large change takes minutes.
    */
   async confirmPublishing(userId: number, mayPublish: MayPublish): Promise<void> {
     await this.confirm();
-    if (!(await this.github.collaborator(this.installationId, this.repository, userId))) {
-      throw new Failure('person_not_allowed');
-    }
+    await this.checkPerson(userId);
     // A caller that cannot be asked any more may have been stopped.
     const wanted = await (async () => mayPublish())().catch(() => false);
     if (wanted !== true) throw new Failure('stopped');
@@ -197,7 +289,7 @@ class Access {
     return this.request('push', 'POST', path, { body });
   }
 
-  request(scope: Scope, method: 'GET' | 'POST', path: string, options: CallOptions) {
+  request(scope: Scope, method: 'GET' | 'POST' | 'PATCH', path: string, options: CallOptions) {
     const name = this.repository.name.split('/').map(encodeURIComponent).join('/');
     return this.github.call(this.installationId, this.repository.id, scope, method, `/repos/${name}${path}`, options);
   }
@@ -232,6 +324,57 @@ class Access {
     // The second page leaves out the list of files.
     const comparison = await this.read(`/compare/${sha}...${head}?per_page=1&page=2`, { 404: 'base_moved' });
     if (comparison.status !== 'ahead') throw new Failure('base_moved');
+  }
+
+  /** Only an open draft takes further commits: once a person took it over, it is theirs. */
+  async checkDraft(number: number): Promise<void> {
+    const pull = await this.read(`/pulls/${number}`, { 404: 'pull_request_missing' });
+    if (pull.state !== 'open' || pull.draft !== true) throw new Failure('pull_request_closed');
+  }
+
+  /** Moves the branch forward. Without `force` GitHub refuses when anything else got there first. */
+  async advanceBranch(branch: string, sha: string): Promise<void> {
+    if (branch === this.repository.defaultBranch) throw new Failure('refused');
+    const path = `/git/refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`;
+    try {
+      await this.request('push', 'PATCH', path, { body: { sha, force: false } });
+    } catch (error) {
+      const found = await this.landed(error, async () => ((await this.branchHead(branch)) === sha ? sha : null));
+      if (!found) throw error;
+    }
+  }
+
+  /** What CI said about a failed check. Best effort: without it the name alone is told. */
+  async checkDetail({ id, output }: CheckRun): Promise<string | undefined> {
+    const said = [output?.title, output?.summary];
+    if (id && output?.annotations_count) {
+      const found = await this.read(`/check-runs/${id}/annotations?per_page=${ANNOTATIONS}`, {}, 'status').catch(
+        () => [],
+      );
+      for (const note of found) said.push(`${note.path}:${note.start_line} ${note.message}`);
+    }
+    const text = said.filter(Boolean).join('\n');
+    // Before the cut, which could leave half a secret that is not recognised.
+    return text && !holdsSecret(text) ? text.slice(0, DELIVERY_LIMITS.itemChars * 4) : undefined;
+  }
+
+  /** The names of what fails on a commit, as far as it can be read. */
+  async failedOn(sha: string): Promise<Set<string>> {
+    const page = `per_page=100`;
+    const [runs, statuses] = await Promise.all([
+      this.read(`/commits/${sha}/check-runs?${page}`, {}, 'status').catch(() => null),
+      this.read(`/commits/${sha}/status?${page}`, {}, 'status').catch(() => null),
+    ]);
+    const failed = [
+      ...(runs?.check_runs ?? [])
+        .filter((run: CheckRun) => run.status === 'completed' && !MOOT.includes(run.conclusion ?? ''))
+        .map((run: CheckRun) => ({ name: run.name, outcome: outcomeOf(run.conclusion) })),
+      ...(statuses?.statuses ?? []).map((status: { context: string; state: string }) => ({
+        name: status.context,
+        outcome: outcomeOf(status.state),
+      })),
+    ].filter(({ outcome }) => outcome === 'failed');
+    return new Set(failed.map(({ name }) => String(name)));
   }
 
   /** The pull request an earlier call opened. One for another change is a conflict, not a success. */

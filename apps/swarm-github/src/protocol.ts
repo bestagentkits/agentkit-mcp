@@ -105,6 +105,11 @@ export const FAILURE_REASONS = {
   },
   change_refused: { code: 'invalid_request', message: 'The change is not allowed', offerPatch: true },
   secret_found: { code: 'invalid_request', message: 'The change seems to contain a secret', offerPatch: false },
+  pull_request_closed: {
+    code: 'state_conflict',
+    message: 'The pull request is closed, merged or marked ready, so nothing more is pushed to it',
+    offerPatch: true,
+  },
   delivery_conflict: {
     code: 'idempotency_conflict',
     message: 'The branch of this assignment already holds something else; it was left as it is',
@@ -205,8 +210,34 @@ export const DeliverRequestSchema = z
   .strict();
 export type DeliverRequest = z.infer<typeof DeliverRequestSchema>;
 
+const commitSha = z.string().regex(/^[0-9a-f]{40}$/);
+
+/**
+ * A further commit on the branch of an open draft. `patch` and `patchSha256` are the whole change against
+ * the base commit, as for `deliver`, not only what is new.
+ */
+export const UpdateRequestSchema = DeliverRequestSchema.extend({
+  /** The patch with which the draft was opened, which its text names. */
+  openedPatchSha256: identity.patchSha256,
+  /** The head that the caller last put there, and the patch that made it. Nothing else is built upon. */
+  previousHead: commitSha,
+  previousPatchSha256: identity.patchSha256,
+});
+export type UpdateRequest = z.infer<typeof UpdateRequestSchema>;
+
 export const InspectRequestSchema = z
-  .object({ installationId, repositoryId: z.number().int().positive(), pullRequest: z.number().int().positive() })
+  .object({
+    installationId,
+    repositoryId: z.number().int().positive(),
+    pullRequest: z.number().int().positive(),
+    /** When given, nothing is read for a person who may no longer push there. */
+    userId: z.number().int().positive().optional(),
+    /** The commit the change starts from: a check that fails there too is not the change's to fix. */
+    baseSha: z
+      .string()
+      .regex(/^[0-9a-f]{40}$/)
+      .optional(),
+  })
   .strict();
 export type InspectRequest = z.infer<typeof InspectRequestSchema>;
 
@@ -223,6 +254,10 @@ export interface CheckResult {
   /** Written by the repository's CI, so untrusted. */
   name: string;
   outcome: 'pending' | 'passed' | 'failed';
+  /** For a failed check: what CI reported about it, cut. Also untrusted. */
+  detail?: string;
+  /** Failed in a way no change would fix: cancelled, stale, held for an approval, or failing on the base. */
+  unfixable?: true;
 }
 
 /** Whether the caller still wants what it asked for. */
@@ -245,6 +280,11 @@ export interface GitHubDeliveryRpc {
     request: DeliverRequest,
     mayPublish: MayPublish,
   ): Promise<Delivered<{ pullRequest: PullRequest; created: boolean }>>;
+  /**
+   * Adds one commit to the branch of an open draft, never by force. Safe to repeat: a commit that is there
+   * already is reported. `changed` is false when the patch changes nothing on top of `previousHead`.
+   */
+  update(request: UpdateRequest, mayPublish: MayPublish): Promise<Delivered<{ headSha: string; changed: boolean }>>;
   /** Only looks. `branch` without a pull request means that `deliver` can finish the work. */
   reconcile(
     request: ReconcileRequest,

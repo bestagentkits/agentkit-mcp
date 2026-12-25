@@ -31,6 +31,8 @@ export interface TriggerRule {
   expiresAt: number;
   /** The last time the owner was seen on the console. */
   ownerSeenAt: number;
+  /** The person saved the rule while it said that runs push fixes for failing checks to their draft. */
+  updatesDraft?: boolean;
 }
 
 /** The last run that was asked for this issue. */

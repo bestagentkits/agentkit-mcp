@@ -120,7 +120,7 @@ describe('secrecy', () => {
 describe('the client', () => {
   it('turns a lost binding into a failure, unknown only for a delivery', async () => {
     const lost = () => Promise.reject(new Error('Network connection lost'));
-    const service: GitHubDeliveryRpc = { resolve: lost, deliver: lost, reconcile: lost, inspect: lost };
+    const service: GitHubDeliveryRpc = { resolve: lost, deliver: lost, update: lost, reconcile: lost, inspect: lost };
     const client = createGitHubDelivery(service);
     const { request } = start();
     const wanted = deliverable(request({ 'a.txt': 'a\n' }));

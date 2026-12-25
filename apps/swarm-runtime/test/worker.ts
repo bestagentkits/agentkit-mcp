@@ -12,11 +12,14 @@ import type {
 } from '@agentkit-mcp/swarm';
 import { refuse, swarmError, WORKSPACE_SLICE_MS } from '@agentkit-mcp/swarm';
 import type {
+  CheckResult,
   DeliverRequest,
   DeliveryFailure,
   FailureReason,
   GitHubDeliveryRpc,
+  InspectRequest,
   ReconcileRequest,
+  UpdateRequest,
 } from '@agentkit-mcp/swarm-github/client';
 import {
   type WorkspaceMeter as Counted,
@@ -118,6 +121,17 @@ export interface World {
     /** Run once the pull request is there, before the run hears of it. */
     onPublished: () => Promise<void>;
     onLook: () => Promise<DeliveryFailure | undefined>;
+    /** The commits added to drafts, and every look at their checks. */
+    updates: UpdateRequest[];
+    inspections: number;
+    /** What CI says about the current head of a draft. `head` moves as commits are added. */
+    head: string;
+    draft: boolean;
+    checks: () => CheckResult[];
+    /** Run before a commit is added. An answer is a refusal. */
+    onUpdate: () => Promise<DeliveryFailure | undefined>;
+    /** Run once the commit is there, before the run hears of it. */
+    onUpdated: () => Promise<void>;
   };
   preview: {
     /** The preview server of each workspace, while it runs. */
@@ -129,6 +143,7 @@ export interface World {
     visits: { url: string; headers: [string, string][] }[];
   };
   publishWaitMs: number;
+  ciTiming: { pollMs: number; graceMs: number; waitMs: number };
   /** The run does not take the result of any paid call. */
   settlementsFail: boolean;
   /** Run before the run takes the end of an attempt. */
@@ -247,8 +262,16 @@ export function freshWorld(): World {
       onDeliver: async () => undefined,
       onPublished: async () => {},
       onLook: async () => undefined,
+      updates: [],
+      inspections: 0,
+      head: 'b'.repeat(40),
+      draft: true,
+      checks: () => [],
+      onUpdate: async () => undefined,
+      onUpdated: async () => {},
     },
     publishWaitMs: 50,
+    ciTiming: { pollMs: 50, graceMs: 100, waitMs: 3_000 },
     preview: { servers: new Map(), log: [], fails: false, visits: [] },
     settlementsFail: false,
     onFinish: async () => {},
@@ -307,6 +330,9 @@ export class TestRun extends SwarmRun {
   }
   override finish(...args: Parameters<SwarmRun['finish']>): ReturnType<SwarmRun['finish']> {
     return world.onFinish().then(() => super.finish(...args)) as unknown as ReturnType<SwarmRun['finish']>;
+  }
+  protected override ciTiming() {
+    return world.ciTiming;
   }
   protected override publishWaitMs(): number {
     return world.publishWaitMs;
@@ -587,14 +613,43 @@ export class FakeGitHubDelivery extends WorkerEntrypoint implements GitHubDelive
   async resolve() {
     return noDelivery('unavailable', 'Not part of the script');
   }
-  async inspect() {
-    return noDelivery('unavailable', 'Not part of the script');
+  async update(request: UpdateRequest, mayPublish: Parameters<GitHubDeliveryRpc['update']>[1]) {
+    const { github } = world;
+    const refusal = await github.onUpdate();
+    if (refusal) return refusal;
+    if (!(await mayPublish())) return noDelivery('stopped', 'The run no longer allows publishing');
+    // Like the real one, the same commit is not added twice.
+    const headSha = request.patchSha256.slice(0, 40);
+    if (github.head !== headSha) {
+      if (github.head !== request.previousHead) return noDelivery('delivery_conflict', 'Someone else pushed');
+      github.updates.push(request);
+      github.head = headSha;
+    }
+    await github.onUpdated();
+    return { ok: true as const, headSha, changed: true };
+  }
+  async inspect(request: InspectRequest) {
+    const { github } = world;
+    github.inspections += 1;
+    const checks = github.checks();
+    const has = (outcome: CheckResult['outcome']) => checks.some((check) => check.outcome === outcome);
+    const ci = has('failed') ? 'failed' : has('pending') ? 'pending' : has('passed') ? 'passed' : 'none';
+    const url = `https://github.com/example/fixture/pull/${request.pullRequest}`;
+    const found = { ...pullRequest(url), headSha: github.head, draft: github.draft };
+    return { ok: true as const, pullRequest: found, ci: ci as 'none' | 'pending' | 'passed' | 'failed', checks };
   }
 }
 
 function pullRequest(url: string) {
   const state = 'open' as const;
-  return { number: Number(url.split('/').at(-1)), url, state, draft: true, branch: 'swarm/x', headSha: 'b'.repeat(40) };
+  return {
+    number: Number(url.split('/').at(-1)),
+    url,
+    state,
+    draft: true,
+    branch: 'swarm/x',
+    headSha: world.github.head,
+  };
 }
 
 /** Failures of the sandbox travel as values, as an error class does not survive a service binding. */

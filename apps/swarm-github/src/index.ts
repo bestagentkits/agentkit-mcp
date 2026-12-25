@@ -20,6 +20,7 @@ import {
   type ReconcileRequest,
   type ResolveForRequest,
   type ResolveRequest,
+  type UpdateRequest,
 } from './protocol.js';
 import { GitHubStatus as Status } from './status.js';
 
@@ -43,6 +44,9 @@ function github(env: GitHubEnv): GitHub {
 export class GitHubDelivery extends WorkerEntrypoint<GitHubEnv> implements GitHubDeliveryRpc {
   resolve(request: ResolveRequest) {
     return new Delivery(github(this.env)).resolve(request);
+  }
+  update(request: UpdateRequest, mayPublish: MayPublish) {
+    return new Delivery(github(this.env)).update(request, mayPublish);
   }
   deliver(request: DeliverRequest, mayPublish: MayPublish) {
     return new Delivery(github(this.env)).deliver(request, mayPublish);

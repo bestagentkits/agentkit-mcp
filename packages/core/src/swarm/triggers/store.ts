@@ -49,6 +49,7 @@ interface RuleRow {
   owner_seen_at: number;
   outcomes: string;
   comment_block: string | null;
+  updates_draft: number | null;
 }
 const toRule = (row: RuleRow): TriggerRule => ({
   id: row.id,
@@ -67,6 +68,7 @@ const toRule = (row: RuleRow): TriggerRule => ({
   createdAt: row.created_at,
   expiresAt: row.expires_at,
   ownerSeenAt: row.owner_seen_at,
+  updatesDraft: row.updates_draft === 1,
 });
 export type StoredRule = TriggerRule & { lastOutcomes: TriggerOutcome[]; commentsBlocked: boolean };
 const toStored = (row: RuleRow): StoredRule => ({
@@ -187,8 +189,8 @@ export function createTriggerStore(db: SqlDatabase) {
             .prepare(
               `INSERT INTO swarm_triggers (id, owner, client_id, repository_id, repository, installation_id,
                  github_user_id, triggers, actors, assignee, per_run_micros, per_day_micros, model, state,
-                 created_at, updated_at, expires_at, owner_seen_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+                 created_at, updated_at, expires_at, owner_seen_at, updates_draft)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
             )
             .bind(
               rule.id,
@@ -209,6 +211,7 @@ export function createTriggerStore(db: SqlDatabase) {
               rule.createdAt,
               rule.expiresAt,
               rule.ownerSeenAt,
+              rule.updatesDraft ? 1 : null,
             ),
         ],
         {

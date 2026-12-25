@@ -33,7 +33,7 @@ import {
 } from '../swarm.js';
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
 import { hasGraph } from '../swarm-graph.js';
-import { canSteer, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
+import { canSteer, checksNote, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
 import { AgentExtras } from './swarm-detail.js';
 import { FilesPanel } from './swarm-files.js';
 import { TaskGraph } from './swarm-graph.js';
@@ -132,7 +132,8 @@ function Agents({
   return (
     <ul class="swarm-list">
       {run.assignments.map((agent) => {
-        const { label, tone } = agentStatus(agent.state, run);
+        const checks = run.finished || run.cancelRequested ? null : checksNote(agent);
+        const { label, tone } = checks ? { label: checks.label, tone: 'ok' as const } : agentStatus(agent.state, run);
         const activity = lastActivity(events, agent.id);
         const output = outputOf(events, agent.id);
         return (
@@ -141,6 +142,7 @@ function Agents({
               <strong>{titleOf(agent.title)}</strong>
               <Status tone={tone}>{label}</Status>
             </div>
+            {checks ? <p class="meta">{checks.note}</p> : null}
             <p class="meta">
               {activity ? (
                 <>

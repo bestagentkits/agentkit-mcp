@@ -1,5 +1,6 @@
 import {
   type ArtifactRef,
+  CI_FIX_ROUNDS,
   CONTRACT_LIMITS,
   isPurged,
   PURGE_AREAS,
@@ -806,6 +807,8 @@ function lasting(ms: number): string {
   return `${amount} ${unit}${amount === 1 ? '' : 's'}`;
 }
 
+const CI_FIX_SENTENCE = `When checks of a draft fail, the agent reads what they report and may push further commits to that draft, ${CI_FIX_ROUNDS} times at most and within the same spending limit; nothing is merged or marked ready`;
+
 /** The GitHub Worker names a draft after its issue, and only without one after the goal. */
 const draftOf = ({ tasks, repository }: SwarmTerms) =>
   tasks
@@ -834,7 +837,7 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
             {
               name: 'GitHub',
               sees: publishes
-                ? `The finished change and ${draftOf(terms)} and the agent's summary, checks, open points and cost. Everyone who can read ${repository} can read them`
+                ? `The finished change and ${draftOf(terms)} and the agent's summary, checks, open points and cost. Everyone who can read ${repository} can read them${terms.capabilities.includes('repo.update_draft') ? `. ${CI_FIX_SENTENCE}` : ''}`
                 : `Access to ${repository}`,
             },
           ]

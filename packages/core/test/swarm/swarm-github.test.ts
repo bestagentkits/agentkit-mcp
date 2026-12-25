@@ -232,6 +232,27 @@ describe('runs on a named repository', () => {
     expect((await h.ask(task('research-1'))).terms.capabilities).toEqual(SWARM_CAPABILITIES.research);
   });
 
+  it('takes the right to push fixes for failing checks only while that is switched on, and says so', async () => {
+    const h = await createHarness();
+    await h.connect();
+    const fixing = h.serviceOver(
+      h.db,
+      undefined,
+      { connector: h.github.connector, origin: ORIGIN },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    const shown = value(await fixing.preview(agent(), coding()));
+    expect(shown.terms.capabilities).toContain('repo.update_draft');
+    expect(JSON.stringify(shown.dataHandling)).toContain('may push further commits to that draft, 2 times at most');
+    const plain = value(await h.service.preview(agent(), coding()));
+    expect(plain.terms.capabilities).not.toContain('repo.update_draft');
+    expect(JSON.stringify(plain.dataHandling)).not.toContain('further commits');
+  });
+
   it('says before the approval what everyone who reads the repository will see', async () => {
     const h = await createHarness();
     await h.connect();
