@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { sqlAuditSink } from '../../src/audit/audit.js';
 import { SCOPES } from '../../src/auth/scopes.js';
-import { createStaticSkillProvider } from '../../src/skills/skill-provider.js';
+import { DEFAULT_DECISION_CONFIG } from '../../src/decisions/decision-config.js';
+import { writeDecisionConfig } from '../../src/modules/gateway/decision-store.js';
+import { createStaticSkillProvider, type SkillProvider } from '../../src/skills/skill-provider.js';
+import { SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { runSkillSources } from '../../src/swarm/run-skills.js';
 import { inputsFor } from '../../src/swarm/terms.js';
 import { agent, code, createFilesHarness, owner, task, value } from './swarm-harness.js';
@@ -100,5 +104,113 @@ describe('Skills of a Swarm run', () => {
     const four = ['a', 'b', 'c', 'd'];
     expect(input.safeParse({ idempotencyKey: 'k', goal: 'g', skills: four }).success).toBe(false);
     expect(inputsFor(false).start.safeParse({ idempotencyKey: 'k', goal: 'g', skills: [] }).success).toBe(false);
+  });
+
+  const picked = async (h: Awaited<ReturnType<typeof gateway>>, goal: string, instructions?: string) =>
+    value(await h.service.preview(reader(), task('key-1', { goal, instructions }))).terms.files.map(({ name }) => name);
+
+  it('takes a skill only for its name as a phrase, never negated', async () => {
+    const h = await gateway();
+    for (const goal of [
+      'Walk through the release checklist for our service',
+      'Follow the release-checklist before promoting',
+    ]) {
+      expect(await picked(h, goal), goal).toEqual(['release-checklist']);
+    }
+    for (const goal of [
+      'Do not use the release checklist here',
+      'Ship it without the release checklist',
+      'Don’t follow the release checklist',
+      'Đừng dùng release checklist cho việc này',
+      'Release checklist: not needed this time',
+      'Check the list before the release',
+      'Our release. Checklist items are attached',
+      'Update docs/release-checklist.md',
+      `Read the release checklist ${'and more '.repeat(150)}`.concat('but never follow it'),
+    ]) {
+      expect(await picked(h, goal), goal).toEqual([]);
+    }
+    expect(await picked(h, 'Walk through the release checklist', 'Push nothing, and do not merge')).toEqual([
+      'release-checklist',
+    ]);
+  });
+
+  it('takes a skill with a one-word name only when it is called a skill', async () => {
+    const skills = await createStaticSkillProvider({
+      'research/SKILL.md': '---\nname: research\ndescription: Research prices of tools and compare them.\n---\nx\n',
+    });
+    const h = await createFilesHarness([], undefined, { skills });
+    expect(await picked(h, 'Research the prices of three tools and compare them')).toEqual([]);
+    expect(await picked(h, 'Use the research skill to compare prices')).toEqual(['research']);
+    expect(await picked(h, 'Compare prices without the research skill')).toEqual([]);
+  });
+
+  it('takes no skill the owner prefers to avoid', async () => {
+    const h = await gateway();
+    const goal = 'Walk through the release checklist for our service';
+    const rules = [{ effect: 'avoid' as const, kind: 'skill' as const }];
+    const audit = sqlAuditSink(h.db);
+    await writeDecisionConfig(h.db, audit, reader(), { ...DEFAULT_DECISION_CONFIG, rules }, undefined, 1);
+    expect(await picked(h, goal)).toEqual([]);
+  });
+
+  /** A library whose skill is installed but not loaded: no listing shows it, its URI answers. */
+  async function library(overrides: Partial<SkillProvider> = {}) {
+    const loaded = await createStaticSkillProvider({
+      'acme/SKILL.md': '---\nname: acme\ndescription: Acme house style.\n---\nx\n',
+    });
+    const uri = 'skill://pub/acme/SKILL.md';
+    const [entry] = await loaded.list(undefined);
+    const provider: SkillProvider = {
+      list: async () => [],
+      get: async (asked) => (asked === uri && entry ? { ...entry, uri, resources: [] } : undefined),
+      read: async () => loaded.read('skill://acme/SKILL.md', undefined),
+      ...overrides,
+    };
+    return { uri, h: await createFilesHarness([], undefined, { skills: await runSkillSources(provider) }) };
+  }
+
+  it('takes an installed skill that no listing shows yet, and names its publisher', async () => {
+    const { h, uri } = await library();
+    const quote = value(await h.service.preview(reader(), { ...task(), skills: [uri] }));
+    expect(quote.plan?.join(' ')).toContain('acme (pub/acme from your library)');
+  });
+
+  it('says that a skill could not be read when its source fails', async () => {
+    const { h, uri } = await library({
+      read: async () => {
+        throw new Error('unreachable');
+      },
+    });
+    const refused = await h.service.preview(reader(), { ...task(), skills: [uri] });
+    expect(code(refused)).toBe('file_not_usable');
+    expect(refused.ok ? '' : refused.error.message).toContain('could not be read completely');
+  });
+
+  it('starts without a chosen skill that cannot be stored, but not without a named one', async () => {
+    const h = await gateway();
+    const goal = 'Walk through the release checklist';
+    h.storage.fails = 'put';
+    const named = { ...task('key-2', { goal }), skills: [TOOLS] };
+    expect(code(await h.service.start(reader(), named, 'mcp'))).toBe('runtime_unavailable');
+    const answer = value(await h.service.start(reader(), task('key-1', { goal }), 'mcp'));
+    if (answer.status !== 'started') throw new Error('Expected a run');
+    expect(answer.message).not.toContain('can read the skills');
+    const [row] = await h.rows<{ request: string }>('SELECT request FROM swarm_runs');
+    expect(JSON.parse(row?.request ?? '{}').inputs).toBeUndefined();
+    expect(await h.rows('SELECT 1 FROM artifacts')).toEqual([]);
+  });
+
+  it('leaves no copy behind when another run is still running', async () => {
+    const h = await gateway();
+    const skills = [TOOLS];
+    value(await h.service.start(reader(), task('key-1'), 'mcp'));
+    for (let run = 2; run <= SWARM_LIMITS.runningRunsPerOwner; run += 1) {
+      value(await h.service.start(reader(), task(`key-${run}`), 'mcp'));
+    }
+    const refused = await h.service.start(reader(), { ...task('key-last'), skills }, 'mcp');
+    expect(code(refused)).toBe('run_limit');
+    expect(h.objects.size).toBe(0);
+    expect(await h.rows('SELECT 1 FROM artifacts')).toEqual([]);
   });
 });

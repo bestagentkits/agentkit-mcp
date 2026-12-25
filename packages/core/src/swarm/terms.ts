@@ -285,15 +285,18 @@ export interface Offered {
 
 /** What a person reads about the skills of a run before it starts, and nothing without any. */
 export function skillLines({ files, model }: Pick<SwarmTerms, 'files' | 'model'>): string[] {
-  const names = skillNames(files);
+  // A library skill is named with its publisher: its own name alone does not say whose text it is.
+  const names = files.flatMap(({ kind, name, uri }) => {
+    if (kind !== 'skill') return [];
+    const source = /^skill:\/\/([^/]+\/[^/]+)\/SKILL\.md$/.exec(uri ?? '')?.[1];
+    return [source ? `${name} (${source} from your library)` : name];
+  });
   return names.length === 0
     ? []
     : [
         `Skills for the agent: ${names.join(', ')}. They are guidance and add no rights; their text goes to the AI model, ${modelInWords(model)}.`,
       ];
 }
-export const skillNames = (files: readonly TermsFile[]) =>
-  files.flatMap(({ kind, name }) => (kind === 'skill' ? [name] : []));
 
 /** What a person reads about connected tools before a run starts, and nothing without any. */
 export function toolLines({ tools, model }: Pick<SwarmTerms, 'tools' | 'model'>): string[] {

@@ -67,8 +67,9 @@ could be read as a bill.
 ## Skills
 
 With `SWARM_SKILLS_ENABLED`, `swarm_preview` and `swarm_start` take `skills`, at most three skill URIs from the
-gateway's own skills or the caller's library. Left out, a skill the request clearly names is added and shown in
-the plan; `[]` adds none. Paid kit skills cannot be used. Their text goes to the model provider and gives the
+general skills that come with the gateway (not the `swarm` skill) or the caller's library. Left out, up to three
+skills the request names by their full name, and does not negate, are added and shown in the plan; `[]` adds
+none. Paid kit skills cannot be used. Their text goes to the model provider and gives the
 agent no right it does not have ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)).
 
 ## Connected tools

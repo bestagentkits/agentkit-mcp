@@ -645,6 +645,17 @@ export function createRunContent(deps: RunContentDeps) {
     }
   }
 
+  /** Delete skill copies nothing names. One that stays for now ends with its own expiry. */
+  async function dropSkills(owner: string, ids: readonly string[]): Promise<void> {
+    for (const id of ids) {
+      try {
+        await artifacts?.erase(owner, id);
+      } catch (error) {
+        logFailure('gateway.swarm', 'skill_drop_failed', error);
+      }
+    }
+  }
+
   return {
     advance,
 
@@ -770,6 +781,8 @@ export function createRunContent(deps: RunContentDeps) {
     /** Whether files, and so the snapshots of skills, can go to a run here. */
     canMove,
 
+    dropSkills,
+
     /** Store the snapshot of a skill for a run, as a file of the caller's that ends by `expiresAt`. */
     async keepSkill(principal: JobPrincipal, bundle: SkillBundle, expiresAt: number): Promise<SwarmResult<string>> {
       if (!artifacts) return fail('files_unavailable', 'Skills cannot go into a run here');
@@ -792,9 +805,11 @@ export function createRunContent(deps: RunContentDeps) {
           },
         });
         if (kept.status === 'ready') return { ok: true, value: id };
+        await dropSkills(principal.owner, [id]);
         return fail('file_not_usable', `The skill ${bundle.name} could not be stored`);
       } catch (error) {
         logFailure('gateway.swarm', 'skill_store_failed', error);
+        await dropSkills(principal.owner, [id]);
         return fail('runtime_unavailable', 'File storage did not answer');
       }
     },

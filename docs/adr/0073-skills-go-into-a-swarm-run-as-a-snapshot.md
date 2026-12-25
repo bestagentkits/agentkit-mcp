@@ -15,17 +15,21 @@ that receives an authorized request, and it has to stay that way.
    `kind: "skill"`, with its digest in the terms. A person who approves reads their names and that their text
    goes to the model provider; the run gets exactly those bytes, whatever changes in the library meanwhile.
    Skills and attached files share the limits on inputs.
-2. **Which skills.** Those that come with the gateway and those installed in the owner's library. Paid kit
-   skills are refused: their source is never asked. Commercial content must not reach a model provider or the
-   files of a run. SkillX packages the operator pins are not offered either.
+2. **Which skills.** The general skills that come with the gateway (`BUILTIN_SKILL_FILES`; not the built-in
+   `swarm` skill) and those installed in the owner's library, which the plan names with their publisher. Paid
+   kit skills are refused: their source is never asked. Commercial content must not reach a model provider or
+   the files of a run. SkillX packages the operator pins are not offered either.
 3. **Guidance only.** The prompt lists name and description, `skill_read(name, path)` reads a file. A skill
    adds no capability, tool, scope or budget.
-4. **Chosen for the person only when clear.** With `skills` left out, the deterministic routing of the
-   Decision Layer ([ADR 0025](0025-unified-discovery-and-decision-layer.md)) ranks the skills under the
-   owner's preferences, and one is taken only when every word of its name is in the goal or instructions (a
-   one-word name also has to match three words of its text). No model is asked. The preview, the request for
-   approval and the start name what was taken; `skills: []` takes none. A trigger rule takes none: the text
-   of an issue must not choose what an agent reads.
+4. **Chosen for the person only when clear.** A run within the owner's limits starts before anyone reads the
+   plan, so with `skills` left out a skill is taken only when the goal or instructions name it: the words of its
+   name as a phrase, in no sentence that also holds a negation. A one-word name counts only next to the word
+   "skill". None is taken that the owner's preference rules hold down, nor one of two skills with the same name.
+   Up to three are taken, in the order of the deterministic routing of the Decision Layer
+   ([ADR 0025](0025-unified-discovery-and-decision-layer.md)); no model is asked. A library skill that is not
+   loaded yet may be missed, and one that cannot be read or stored is left out. The preview, the request for
+   approval and the start name what was taken; `skills: []` takes none. A trigger rule takes none: the text of
+   an issue must not choose what an agent reads.
 5. **An older runtime refuses.** `kind` is a new field of a strict contract, so a runtime from before it
    refuses such a run instead of working without the skills. Deploy the runtime first, then set the flag.
 
@@ -37,5 +41,5 @@ that receives an authorized request, and it has to stay that way.
   shown among the input files of the result.
 - Terms and request digests of runs without skills are unchanged. With the flag off, an approved request with
   skills has to be asked for again.
-- The strong-match rule is narrow and in practice finds skills named in English. Widening it needs evidence
-  that it does not surprise.
+- The rule is narrow: it misses paraphrases and finds skills by their English names. A negation in another
+  sentence is not seen. Widening it needs evidence that it does not surprise.

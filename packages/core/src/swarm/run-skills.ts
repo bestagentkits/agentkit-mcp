@@ -26,13 +26,21 @@ export interface SkillBundle {
   sha256: string;
 }
 
-/** How much of the request a skill with a one-word name has to match to count as named. */
-const SINGLE_WORD_TERMS = 3;
-
-/** The sources a run may copy skills from; the gateway's own skills win a shared URI. */
+/**
+ * The sources a run may copy skills from; the gateway's own skills win a shared URI. A skill asked for
+ * by URI is read from its source directly: a listing leaves out library skills that are not loaded yet.
+ */
 export async function runSkillSources(library: SkillProvider | undefined): Promise<SkillProvider> {
   const builtin = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
-  return library ? createCompositeSkillProvider({ providers: [builtin, library] }) : builtin;
+  if (!library) return builtin;
+  const listing = createCompositeSkillProvider({ providers: [builtin, library] });
+  const bases = (await builtin.list(undefined)).map((entry) => entry.uri.slice(0, -'SKILL.md'.length));
+  const sourceOf = (uri: string) => (bases.some((base) => uri.startsWith(base)) ? builtin : library);
+  return {
+    list: (principal) => listing.list(principal),
+    get: (uri, principal) => sourceOf(uri).get(uri, principal),
+    read: (uri, principal) => sourceOf(uri).read(uri, principal),
+  };
 }
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -58,11 +66,17 @@ export async function bundleSkill(
   principal: Principal,
   uri: string,
 ): Promise<SwarmResult<SkillBundle>> {
-  const entry = await skills.get(uri, principal);
+  let entry: SkillEntry | undefined;
+  try {
+    entry = await skills.get(uri, principal);
+  } catch (error) {
+    logFailure('gateway.swarm', 'skill_read_failed', error);
+    return fail('file_not_usable', `The skill ${uri} could not be read completely`);
+  }
   if (!entry) {
     return fail(
       'file_not_usable',
-      `No skill ${uri} can go into a run. Only skills that come with this gateway and skills installed in your library can; paid kit skills cannot`,
+      `No skill ${uri} can go into a run. Only skills that come with this gateway and skills installed in your library can; paid kit skills cannot. An installed skill that cannot be loaded just now is refused too: try again later`,
     );
   }
   const { name } = entry.frontmatter;
@@ -73,7 +87,12 @@ export async function bundleSkill(
   let size = 0;
   for (const resource of new Set([entry.uri, ...listed])) {
     const path = pathIn(base, resource);
-    const content = path === null ? undefined : await skills.read(resource, principal);
+    let content: Awaited<ReturnType<SkillProvider['read']>>;
+    try {
+      content = path === null ? undefined : await skills.read(resource, principal);
+    } catch (error) {
+      logFailure('gateway.swarm', 'skill_read_failed', error);
+    }
     if (path === null || !content) return refused('could not be read completely');
     size += content.bytes.byteLength;
     if (size > CONTRACT_LIMITS.inputBytes) return refused('is too large for a run');
@@ -94,16 +113,30 @@ export async function bundleSkill(
   return { ok: true, value: { uri: entry.uri, name, description, bytes, sha256: await sha256Of(bytes) } };
 }
 
+/** Words that can turn a mention into its opposite, in English and Vietnamese. */
+const NEGATION =
+  /(?<![\p{L}\p{N}])(?:no|not|nor|neither|never|without|avoid|skip|ignore|except|exclude|excluding|instead|rather than|stop|cannot|dont|doesnt|isnt|wont|cant|không|đừng|chớ|chẳng|chả|chưa|khỏi|tránh|bỏ qua|ngoại trừ|trừ)(?![\p{L}\p{N}])|n't(?!\p{L})/u;
+
 /**
- * Whether the request names the skill: every word of its name is in the request. A name of one word
- * also needs more of the request in the skill's text. Deliberately narrow, so that no run gets a skill
- * nobody would expect.
+ * Whether the request names the skill: the words of its name stand together as a phrase, and no
+ * sentence that holds them also holds a negation. A name of one word is an ordinary word, so it counts
+ * only next to the word "skill". Deliberately narrow: a missed skill can be asked for by URI, while
+ * one nobody expects reaches the model before its owner sees it.
  */
-function named(name: string, task: ReadonlySet<string>, matchedTerms: number): boolean {
+function named(name: string, task: string): boolean {
   const words = tokenize(name);
-  return (
-    words.length > 0 && words.every((word) => task.has(word)) && (words.length > 1 || matchedTerms >= SINGLE_WORD_TERMS)
-  );
+  if (words.length === 0) return false;
+  const joined = words.join('[\\s_-]+');
+  const phrase = words.length > 1 ? joined : `(?:${joined}[\\s-]+skill|(?:skill|kỹ năng)[\\s-]+${joined})`;
+  // Not as a part of a longer name, a path or a file name.
+  const mention = new RegExp(`(?<![\\p{L}\\p{N}_/.-])${phrase}(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}])`, 'gu');
+  const sentences = task
+    .normalize('NFC')
+    .toLowerCase()
+    .replaceAll('’', "'")
+    .split(/[.!?;](?=\s|$)|\n[ \t\r]*\n/);
+  const mentioning = sentences.filter((sentence) => sentence.search(mention) >= 0);
+  return mentioning.length > 0 && mentioning.every((sentence) => !NEGATION.test(sentence.replace(mention, ' ')));
 }
 
 const candidateOf = (entry: SkillEntry) => ({
@@ -125,9 +158,10 @@ const candidateOf = (entry: SkillEntry) => ({
 });
 
 /**
- * The skills a request names, by the deterministic routing of the Decision Layer under the owner's
- * preferences: no model is asked. Best first. Empty when nothing is clearly meant, and when the
- * caller may not read skills or the sources cannot be read: a run then works without.
+ * The skills a request names, at most as many as a run takes, in the order of the deterministic routing
+ * of the Decision Layer: no model is asked. A skill the owner's rules hold down is never taken, nor is
+ * one of two skills with the same name. Empty when nothing is clearly meant, and when the caller may
+ * not read skills or the sources cannot be read: a run then works without.
  */
 export async function pickSkills(
   skills: SkillProvider,
@@ -139,9 +173,13 @@ export async function pickSkills(
   try {
     const text = task.slice(0, MAX_TASK_CHARS);
     const candidates = (await skills.list(principal)).map(candidateOf);
-    const words = new Set(tokenize(text));
+    const shared = (name: string) => candidates.filter((other) => other.name === name).length > 1;
     const picked = rankCandidates(text, candidates, config, ['skill']).eligible.filter(
-      ({ capability, score, matchedTerms }) => score > 0 && named(capability.name, words, matchedTerms.length),
+      ({ capability, rules }) =>
+        rules.reduce((sum, rule) => sum + rule.adjustment, 0) >= 0 &&
+        !shared(capability.name) &&
+        // The whole request: a negation past the length that is ranked still counts.
+        named(capability.name, task),
     );
     const bundles: SkillBundle[] = [];
     for (const { capability } of picked) {
