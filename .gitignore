@@ -167,3 +167,6 @@ data/
 
 # Keyring file for the compose Docker secret example
 agentkit-mcp-keys.json
+
+# Written by scripts/deploy-swarm.mjs for one deploy
+wrangler.generated.jsonc

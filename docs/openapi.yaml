@@ -29595,6 +29595,7 @@ components:
                   - repo.publish_draft
                   - repo.update_draft
                   - sandbox.preview
+                  - tools.read
             model:
               type: object
               properties:
@@ -29700,6 +29701,23 @@ components:
                     - baseSha
                   additionalProperties: false
                 - type: "null"
+            tools:
+              description: "Only with SWARM_TOOLS_ENABLED: read-only connected tools of the run, which then has no web access"
+              type: array
+              items:
+                type: object
+                properties:
+                  alias:
+                    type: string
+                  connection:
+                    type: string
+                  tool:
+                    type: string
+                required:
+                  - alias
+                  - connection
+                  - tool
+                additionalProperties: false
             tasks:
               description: "Only with two or more issues or tasks: one agent each, and a closing review after them"
               type: array
@@ -29934,6 +29952,7 @@ components:
                   - repo.publish_draft
                   - repo.update_draft
                   - sandbox.preview
+                  - tools.read
             model:
               type: object
               properties:
@@ -30039,6 +30058,23 @@ components:
                     - baseSha
                   additionalProperties: false
                 - type: "null"
+            tools:
+              description: "Only with SWARM_TOOLS_ENABLED: read-only connected tools of the run, which then has no web access"
+              type: array
+              items:
+                type: object
+                properties:
+                  alias:
+                    type: string
+                  connection:
+                    type: string
+                  tool:
+                    type: string
+                required:
+                  - alias
+                  - connection
+                  - tool
+                additionalProperties: false
             tasks:
               description: "Only with two or more issues or tasks: one agent each, and a closing review after them"
               type: array
@@ -32527,6 +32563,8 @@ components:
         - too_many_pending
         - tool_call_limit_reached
         - tool_error
+        - tool_not_usable
+        - tools_unavailable
         - transfer_failed
         - transfer_host_not_allowed
         - transport_error
@@ -50504,6 +50542,26 @@ components:
           type: integer
           minimum: 1
           maximum: 49
+        skills:
+          description: "Skill URIs for the agent; their text goes to the model. Left out: those the request names. []: none."
+          maxItems: 3
+          type: array
+          items:
+            type: string
+            maxLength: 512
+        tools:
+          description: "[{connection,tool}], read-only"
+          type: array
+          items:
+            type: object
+            properties:
+              connection:
+                type: string
+              tool:
+                type: string
+            required:
+              - connection
+              - tool
       required:
         - goal
       additionalProperties: false
@@ -50671,6 +50729,26 @@ components:
           type: integer
           minimum: 1
           maximum: 49
+        skills:
+          description: "Skill URIs for the agent; their text goes to the model. Left out: those the request names. []: none."
+          maxItems: 3
+          type: array
+          items:
+            type: string
+            maxLength: 512
+        tools:
+          description: "[{connection,tool}], read-only"
+          type: array
+          items:
+            type: object
+            properties:
+              connection:
+                type: string
+              tool:
+                type: string
+            required:
+              - connection
+              - tool
       required:
         - idempotencyKey
         - goal

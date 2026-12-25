@@ -1,4 +1,4 @@
-import type { LiveOutput, OutputCursor } from '@agentkit-mcp/swarm';
+import type { LiveOutput, OutputCursor, ToolAnswer, ToolCall } from '@agentkit-mcp/swarm';
 import type { GitHubDeliveryRpc } from '@agentkit-mcp/swarm-github/client';
 import {
   createSandboxProvider,
@@ -45,6 +45,11 @@ export interface Env {
   PREVIEW_LABEL_KEY?: string;
   /** The `GitHubDelivery` entrypoint of the GitHub Worker. Without it no run may open a pull request. */
   GITHUB?: GitHubDeliveryRpc;
+  /**
+   * The `SwarmGatewayTools` entrypoint of the gateway, which calls the connected tools of a run with the
+   * owner's credentials. Without it a run that names tools is refused.
+   */
+  GATEWAY?: { call(call: ToolCall): Promise<ToolAnswer> };
 }
 
 /** Remove a workspace for good. Throws when that failed, so that the caller asks again. */

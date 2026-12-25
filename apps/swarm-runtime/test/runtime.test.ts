@@ -6200,6 +6200,85 @@ describe('files', () => {
     }
   });
 
+  it('lists a skill in the prompt and reads its files with skill_read only', async () => {
+    const run = request();
+    const content = encode(
+      JSON.stringify({ uri: 'skill://notes/SKILL.md', files: { 'SKILL.md': 'Read more.', 'more.md': 'The rule.' } }),
+    );
+    const input = {
+      id: 'in-1',
+      name: 'notes',
+      mediaType: 'application/json',
+      bytes: content.byteLength,
+      sha256: await sha256Of(content),
+      kind: 'skill' as const,
+      description: 'How we take notes',
+    };
+    must(await files.putInput(principal, run.runId, input, content));
+    const calls = [{ name: 'notes' }, { name: 'notes', path: 'more.md' }, { name: 'notes', path: 'gone.md' }];
+    const results: string[] = [];
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (result) results.push(result);
+      const next = calls[results.length];
+      return next ? use('skill_read', next) : say('Done');
+    };
+    await submit({ ...run, inputs: [input] });
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(transcript(world.requests[0])).toContain('notes: How we take notes');
+    expect(JSON.stringify(world.requests[0])).not.toContain('read_input');
+    expect(results[0]).toContain('adds no permission');
+    expect(results[0]).toContain('Read more.');
+    expect(results[1]).toContain('The rule.');
+    expect(results[2]).toContain('has no file gone.md');
+  });
+
+  const connected = () =>
+    request({
+      capabilities: ['tools.read'],
+      tools: [{ alias: 'hub_search', description: 'Search pull requests', inputSchema: { type: 'object' } }],
+    });
+
+  it('offers connected tools by alias only and asks the gateway for each call', async () => {
+    const run = connected();
+    const calls = [
+      use('tool_describe', { alias: 'hub_search' }),
+      use('tool_call', { alias: 'hub_search', arguments: '{"q":"open"}' }),
+      use('tool_call', { alias: 'hub_delete', arguments: '{}' }),
+      use('tool_call', { alias: 'hub_search', arguments: '[1]' }),
+    ];
+    const results: string[] = [];
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (result) results.push(result);
+      return calls[results.length] ?? say('Done');
+    };
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(transcript(world.requests[0])).toContain('hub_search');
+    expect(toolsOf(world.requests[0])).toEqual(expect.arrayContaining(['tool_describe', 'tool_call']));
+    expect(toolsOf(world.requests[0])).not.toContain('web_search');
+    expect(results[0]).toContain('Search pull requests');
+    expect(results[1]).toContain('answer of hub_search');
+    expect(results[2]).toContain('no tool of that alias');
+    expect(results[3]).toContain('must be a JSON object');
+    expect(world.gateway.calls).toEqual([
+      {
+        runId: run.runId,
+        assignmentId: 'issue-1',
+        callId: expect.any(String),
+        alias: 'hub_search',
+        arguments: { q: 'open' },
+      },
+    ]);
+  });
+
+  it('refuses a run with connected tools when it is not bound to the gateway', async () => {
+    world.gateway.bound = false;
+    const answer = await client.submit(connected());
+    expect(answer).toMatchObject({ ok: false, error: { code: 'runtime_unavailable' } });
+  });
+
   it('refuses to show an input that is no text', async () => {
     const run = request();
     const content = new Uint8Array([...encode('%PDF-1.7\n%'), 0xe2, 0xe3, 0xcf, 0xd3]);

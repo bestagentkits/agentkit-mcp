@@ -963,6 +963,17 @@ is no tool, route or advertised scope.
   its runs through status, the list and a repeated start, without the goal, the assignment texts or any
   other content; their results, events and controls answer `403 access_revoked`. The owner still sees
   the texts.
+- **Skills of a run** (`SWARM_SKILLS_ENABLED`, off). Naming `skills` also needs `skills:read`; without it
+  nothing is read and none is chosen. Skills are read as the caller, only from the gateway's own and the
+  caller's library ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)), and give the run no
+  further right.
+- **Connected tools of a run** (`SWARM_TOOLS_ENABLED`, off;
+  [ADR 0074](adr/0074-swarm-runs-use-read-only-connected-tools.md)). Naming `tools` also needs
+  `mcp:discover` and `mcp:invoke`, only the caller's own connections and only tools whose risk and effect are
+  `read` and whose policy allows the call. The owner is always asked. The runtime reaches them only through
+  the `SwarmGatewayTools` entrypoint over a service binding: no route or token reaches it, it takes owner,
+  client, connection and tool from the run row, and it calls as a principal that holds `mcp:invoke` for those
+  tools only. Permission modes, held approvals, elicitation and background calls do not apply.
 - **Deleting content** (`purge`) takes `swarm:run` for the client that asked or the owner's
   `swarm:manage`, and only a finished run.
 - **Private work** needs a model approved for it. The shipped preset is not, so a private preview or

@@ -341,6 +341,9 @@ export class SwarmRun extends DurableObject<Env> {
     if (request.profile === 'coding' && !this.env.SANDBOX) {
       return refuse('sandbox_unavailable', 'This runtime has no sandbox for coding runs').error;
     }
+    if (request.tools && !this.env.GATEWAY) {
+      return refuse('runtime_unavailable', 'This Swarm runtime cannot use connected tools yet').error;
+    }
     if (request.capabilities.includes('repo.publish_draft') && !(this.env.GITHUB && request.github)) {
       const message = 'This Swarm runtime cannot open pull requests yet. Ask its operator to connect the GitHub Worker';
       // Not `capability_denied`, which people read as something the agent did.

@@ -1,3 +1,4 @@
+export type { ToolAnswer, ToolCall } from '@agentkit-mcp/swarm';
 export {
   ARTIFACT_MIME_TYPES,
   type ArtifactMimeType,
@@ -131,6 +132,7 @@ export {
   createContributorModule,
 } from './modules/contributor/index.js';
 export type { CallBackground } from './modules/gateway/context.js';
+export { contextLoader as gatewayContextLoader } from './modules/gateway/context.js';
 export {
   affordableUnits,
   BUILTIN_DEFAULT_PROFILE,

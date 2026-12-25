@@ -7,7 +7,8 @@
   // Cloudflare account that owns the staging and production Workers, D1 and R2. An identifier, not a
   // secret; pinning it stops wrangler asking which account to use on machines signed in to several.
   "account_id": "009dc0fcd0da3e503fbf38eb2b586e4b", // gitleaks:allow (account id, not a secret)
-  "main": "src/index.ts",
+  // src/entry.ts adds the class that other Workers bind to the app of src/index.ts.
+  "main": "src/entry.ts",
   "compatibility_date": "2026-11-01",
   // `enable_request_signal` delivers client disconnects on `request.signal`, so cancelling a JSON-mode
   // `mcp_call_tool` response aborts the upstream call too (not only a cancelled SSE body). Environments

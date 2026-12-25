@@ -2797,6 +2797,16 @@ export const MIGRATIONS: readonly Migration[] = [
       { table: 'swarm_github_accounts', column: 'updates_draft', definition: 'INTEGER' },
     ],
   },
+  {
+    id: '0083_swarm_connected_tools',
+    // The connected tools of a run (ADR 0074): the pinned tools with the sealed caller, and how many
+    // calls the run made. Null for every other run. Additive.
+    statements: [],
+    columns: [
+      { table: 'swarm_runs', column: 'connected_tools', definition: 'TEXT' },
+      { table: 'swarm_runs', column: 'tool_calls', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

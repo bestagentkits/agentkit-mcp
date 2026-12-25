@@ -25,8 +25,17 @@ import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import { type JobPrincipal, jobError } from '../tasks/job-store.js';
 import { fail, notFound, type SwarmResult } from './failure.js';
 import { type RetentionSettings, SWARM_LIMITS } from './limits.js';
+import type { SkillBundle } from './run-skills.js';
 import { bareReason, type ContentState, type RunRow, type StoredRun, toRun } from './store.js';
-import { artifactIdOf, MAIN_ID, modelInWords, retentionOf, type SwarmTerms, type TermsFile } from './terms.js';
+import {
+  artifactIdOf,
+  MAIN_ID,
+  modelInWords,
+  retentionOf,
+  type SwarmTerms,
+  skillLines,
+  type TermsFile,
+} from './terms.js';
 
 export interface RunContentDeps {
   db: SqlDatabase;
@@ -170,8 +179,9 @@ function scan(bytes: Uint8Array): 'holds_secret' | 'scan_failed' | null {
 }
 
 /** The request without what the run was about; the rest of the gateway still reads its shape. */
-const bareRequest = ({ inputs: _, github: __, ...request }: RunRequest): RunRequest => ({
+const bareRequest = ({ inputs: _, github: __, tools, ...request }: RunRequest): RunRequest => ({
   ...request,
+  ...(tools ? { capabilities: request.capabilities.filter((capability) => capability !== 'tools.read') } : {}),
   goal: 'Deleted',
   assignments: request.assignments.map((assignment) => ({
     ...assignment,
@@ -458,7 +468,7 @@ export function createRunContent(deps: RunContentDeps) {
         .prepare(
           `UPDATE swarm_runs SET content_state = 'purging', content_until = ?, content_tries = 0,
              content_next_at = CASE content_state WHEN 'kept' THEN ? ELSE MIN(COALESCE(content_next_at, ?), ?) END,
-             request = ?, reason = ?, installation_id = NULL,
+             request = ?, reason = ?, installation_id = NULL, connected_tools = NULL,
              snapshot = CASE WHEN snapshot IS NULL THEN NULL
                ELSE json_set(snapshot, '$.assignments', json('[]'), '$.reason', json(?)) END
            WHERE owner = ? AND id = ? AND content_state IN ('open', 'kept') AND phase IN ('reconciling', 'ended')`,
@@ -477,7 +487,7 @@ export function createRunContent(deps: RunContentDeps) {
       db
         .prepare(
           `UPDATE swarm_approvals SET terms = json_remove(json_set(terms, '$.goal', 'Deleted', '$.instructions',
-             'Deleted', '$.repository', NULL, '$.files', json('[]')), '$.tasks', '$.drafts'), installation_id = NULL WHERE owner = ? AND id = ? AND ${over}`,
+             'Deleted', '$.repository', NULL, '$.files', json('[]')), '$.tasks', '$.drafts', '$.tools'), installation_id = NULL WHERE owner = ? AND id = ? AND ${over}`,
         )
         .bind(run.owner, run.approvalId, ...purging),
       db
@@ -757,6 +767,38 @@ export function createRunContent(deps: RunContentDeps) {
       return { ok: true, value: files };
     },
 
+    /** Whether files, and so the snapshots of skills, can go to a run here. */
+    canMove,
+
+    /** Store the snapshot of a skill for a run, as a file of the caller's that ends by `expiresAt`. */
+    async keepSkill(principal: JobPrincipal, bundle: SkillBundle, expiresAt: number): Promise<SwarmResult<string>> {
+      if (!artifacts) return fail('files_unavailable', 'Skills cannot go into a run here');
+      const id = newArtifactId();
+      try {
+        const kept = await artifacts.keepRunFile({
+          id,
+          principal,
+          filename: bundle.name,
+          mimeType: 'application/json',
+          sha256: bundle.sha256,
+          bytes: bundle.bytes,
+          expiresAt,
+          quota: SWARM_LIMITS.fileQuota,
+          hold: {
+            guard: { sql: '1', params: [] },
+            until: now() + SWARM_LIMITS.contentLeaseMs,
+            watchMs: SWARM_LIMITS.contentWriteWatchMs,
+            settled: () => [],
+          },
+        });
+        if (kept.status === 'ready') return { ok: true, value: id };
+        return fail('file_not_usable', `The skill ${bundle.name} could not be stored`);
+      } catch (error) {
+        logFailure('gateway.swarm', 'skill_store_failed', error);
+        return fail('runtime_unavailable', 'File storage did not answer');
+      }
+    },
+
     /** Hand the attached files to the runtime, each checked again: approval may have taken a while. */
     async send(run: StoredRun): Promise<SwarmError | null> {
       const inputs = run.request.inputs ?? [];
@@ -831,7 +873,14 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
         sees: 'Goal, instructions, files and everything the agent reads (model)',
       },
       { name: 'Swarm runtime and its sandbox host', sees: 'Goal, instructions, files and all work on them' },
-      { name: 'Web search and visited sites', sees: 'Search terms and requested addresses' },
+      ...(terms.tools
+        ? [
+            {
+              name: `Connected tools (${[...new Set(terms.tools.map(({ connection }) => connection))].join(', ')})`,
+              sees: 'What the agent sends as arguments of the tools named in the plan',
+            },
+          ]
+        : [{ name: 'Web search and visited sites', sees: 'Search terms and requested addresses' }]),
       ...(repository
         ? [
             {
@@ -845,6 +894,9 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
     ],
     notes: [
       `The AI model is ${modelInWords(terms.model)}. No other model or provider takes over when it cannot be used.`,
+      ...(terms.tools
+        ? ['What the connected tools answer goes to that model and stays with the run like its results.']
+        : []),
       ...(terms.model.provider === 'opencode-go'
         ? [
             "The run uses the allowance of your OpenCode Go subscription, or your paid balance there when you allow that. So that every limit still holds, its use is counted at DeepSeek's peak price; OpenCode's usage page shows what it really took.",
@@ -859,6 +911,7 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
       `State, cost, approval and audit records without content stay ${lasting(retention.recordsMs)} or as long as the ledger and the audit log do.`,
       'Deleted content cannot be restored by request, but backups the operator keeps of the database can hold it until they expire.',
       'The gateway cannot check copies at the runtime, the sandbox host or the providers: it shows what the runtime reports, and their own retention applies.',
+      ...skillLines(terms),
       ...(terms.repository ? ['Whatever is published to GitHub stays there.'] : []),
     ],
   };

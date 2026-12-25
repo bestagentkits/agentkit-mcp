@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,8 +19,11 @@ type Worker = Pick<State, 'entrypoints' | 'services'> & {
 
 const file = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 const script = file('scripts/deploy-swarm.mjs');
-const { PREVIEW, WORKERS, configProblems, mask, parseArgs, readVersion, readiness } = (await import(script)) as {
+const { PREVIEW, TOOLS_BINDING, WORKERS, configProblems, mask, parseArgs, readVersion, readiness } = (await import(
+  script
+)) as {
   PREVIEW: Worker;
+  TOOLS_BINDING: Service;
   WORKERS: Worker[];
   configProblems: (configs: Record<string, Config>) => string[];
   mask: (text: string) => string;
@@ -233,7 +236,7 @@ describe('a deploy, with stand-ins for wrangler and Docker', () => {
   /** Runs the script with `npx` and `docker` replaced: `npx` logs each call and fails where `failing` matches. */
   const run = (
     args: string[],
-    { failing = 'nothing', docker = 0, token = 'synthetic', account = '', preview = false } = {},
+    { failing = 'nothing', docker = 0, token = 'synthetic', account = '', preview = false, answers = '' } = {},
   ) => {
     const dir = mkdtempSync(join(tmpdir(), 'swarm-staging-'));
     dirs.push(dir);
@@ -248,6 +251,7 @@ case "$call" in
   *'${failing}'*) echo 'refused' >&2; exit 1;;
   *' deploy '*) echo "pushed registry/$CLOUDFLARE_ACCOUNT_ID/image";;
 ${preview ? previewIsSet : ''}
+${answers}
   *) echo 'This Worker does not exist [code: 10007]' >&2; exit 1;;
 esac
 `,
@@ -284,6 +288,33 @@ esac
     expect(deploys.at(-1)).toBe('swarm-preview wrangler deploy --env staging');
     expect(deploys).toHaveLength(4);
     expect(run([]).output).toContain('previews are optional');
+  });
+
+  it('binds the runtime to the gateway only once the gateway has the entrypoint', () => {
+    const gatewayIsNew = `  *'deployments status --name agentkit-mcp-staging'*) echo '{"versions":[{"version_id":"gw","percentage":100}]}';;
+  *'versions view gw --name agentkit-mcp-staging'*) echo '{"resources":{"script":{"named_handlers":[{"name":"SwarmGatewayTools"}]},"bindings":[]}}';;`;
+    const { status, deploys } = run([], { answers: gatewayIsNew });
+    expect(status).toBe(0);
+    expect(deploys[2]).toBe('swarm-runtime wrangler deploy --env staging --config wrangler.generated.jsonc');
+    expect(existsSync(file('apps/swarm-runtime/wrangler.generated.jsonc'))).toBe(false);
+    expect(run([]).output).toContain('Without connected tools');
+  });
+
+  it('asks for the gateway binding only while connected tools are on', () => {
+    const states = Object.fromEntries(
+      WORKERS.map(({ name, entrypoints, services, variables, secrets }) => [
+        name,
+        { entrypoints, services, variables: Object.keys(variables), secrets: Object.keys(secrets), on: [] },
+      ]),
+    ) as Record<string, State>;
+    (states['agentkit-mcp-staging'] as State).on = ['SWARM_TOOLS_ENABLED'];
+    expect(readiness(states).missing).toHaveLength(2);
+    (states['agentkit-mcp-staging'] as State).entrypoints = ['SwarmGatewayTools'];
+    const runtime = states['agentkit-swarm-runtime-staging'] as State;
+    runtime.services = [...runtime.services, TOOLS_BINDING];
+    expect(readiness(states).missing).toEqual([]);
+    const entry = readFileSync(file('apps/worker/src/entry.ts'), 'utf8');
+    expect(entry).toMatch(new RegExp(`export class ${TOOLS_BINDING.entrypoint}\\b`));
   });
 
   it('stops at the first failure and says what was deployed', () => {

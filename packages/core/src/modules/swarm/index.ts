@@ -1,14 +1,18 @@
-import type { SwarmRuntime } from '@agentkit-mcp/swarm';
+import type { SwarmRuntime, ToolAnswer } from '@agentkit-mcp/swarm';
 import { type ArtifactService, createArtifactService } from '../../artifacts/artifact-service.js';
 import { hasScope, SCOPES, SWARM_SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ensureSchema, ensureSchemaCounted } from '../../store/sql.js';
+import { callConnectedTool, connectedTools } from '../../swarm/connected-tools.js';
 import type { GitHubConnector, GitHubStatusConnector } from '../../swarm/github-connection.js';
 import type { ModelPreset } from '../../swarm/limits.js';
+import { runSkillSources } from '../../swarm/run-skills.js';
 import { createSwarmService, type SwarmService } from '../../swarm/service.js';
+import { createSwarmStore } from '../../swarm/store.js';
 import { createStatusComments, type StatusComments } from '../../swarm/triggers/comments.js';
 import { createTriggerService, type TriggerService } from '../../swarm/triggers/service.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
+import type { GatewayContext } from '../gateway/context.js';
 import { createRateLimiter, type RateLimiter } from '../gateway/rate-limit.js';
 import { createRunBudget, type RunCost, runBudgetFor } from '../gateway/run-budget.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
@@ -25,6 +29,11 @@ export interface SwarmModuleOptions {
   preset?: ModelPreset;
   /** The service with the GitHub App, for SWARM_GITHUB_ENABLED. Without it coding runs are refused. */
   github?: GitHubConnector | undefined;
+  /**
+   * The gateway's own call path, where the runtime can call back into this instance. Without it no run
+   * gets connected tools, whatever SWARM_TOOLS_ENABLED says.
+   */
+  gatewayContext?: ((services: ModuleServices) => Promise<GatewayContext>) | undefined;
   /** The entrypoint that writes status comments. Without it triggered work leaves none. */
   githubStatus?: GitHubStatusConnector | undefined;
 }
@@ -40,6 +49,8 @@ export interface SwarmMaintenanceResult {
 export interface SwarmModule extends GatewayModule {
   /** Pick up runs nobody reads and delete old records. Null, without any query, while Swarm is off. */
   runScheduled(services: ModuleServices, options?: { runBudget?: RunCost }): Promise<SwarmMaintenanceResult | null>;
+  /** One call of a connected tool for a run of this gateway (ADR 0074). The answer is for the agent. */
+  callTool(services: ModuleServices, call: unknown): Promise<ToolAnswer>;
 }
 
 /** What the tools and routes of one request work with. */
@@ -121,6 +132,10 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       },
       artifacts: await artifactsOf(services),
       ...(config.swarmGitHubEnabled ? { github: { connector: options.github ?? null, origin } } : {}),
+      ...(config.swarmSkillsEnabled ? { skills: await runSkillSources(services.skillLibrary?.provider) } : {}),
+      ...(config.swarmToolsEnabled && options.gatewayContext
+        ? { tools: connectedTools(await options.gatewayContext(services)) }
+        : {}),
       previewDomain: config.swarmPreviewDomain,
       ciFix: config.swarmCiFixEnabled,
       openCodeOwner: config.swarmOpenCodeOwner,
@@ -178,12 +193,23 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         reads: hasScope(principal, SCOPES.swarmRead),
         runs: hasScope(principal, SCOPES.swarmRun),
         github: services.config.swarmGitHubEnabled,
+        skills: services.config.swarmSkillsEnabled,
+        tools: services.config.swarmToolsEnabled,
       });
     },
     scopeChallenge: swarmScopeChallenge,
     registerRoutes: (app, services) => registerSwarmRoutes(app, services, () => load(services)),
     async endStoppedWork(services, owner) {
       await (await load(services)).service.endStopped(owner);
+    },
+    async callTool(services, call) {
+      const { db, config } = services;
+      if (!db || !config.swarmToolsEnabled || !options.gatewayContext || !available(services).ok) {
+        return { text: 'This gateway gives runs no connected tools', isError: true };
+      }
+      await ensureSchema(db);
+      const gateway = await options.gatewayContext(services);
+      return callConnectedTool(gateway, createSwarmStore(db), gateway.audit, call);
     },
     async runScheduled(services, { runBudget } = {}) {
       const { db, config } = services;

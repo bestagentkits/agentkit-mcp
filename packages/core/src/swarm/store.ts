@@ -82,6 +82,8 @@ export interface StoredRun {
   withheld: boolean;
   /** The GitHub App installation that reaches the repository. Never part of an answer. */
   installationId: number | null;
+  /** What the calls of connected tools are made from. Never part of an answer. */
+  connectedTools: string | null;
 }
 
 export interface RunRow {
@@ -120,6 +122,7 @@ export interface RunRow {
   runtime_purge: string | null;
   withheld: number;
   installation_id: number | null;
+  connected_tools: string | null;
 }
 
 export function toRun(row: RunRow): StoredRun {
@@ -160,6 +163,7 @@ export function toRun(row: RunRow): StoredRun {
     runtimePurge: row.runtime_purge ? (JSON.parse(row.runtime_purge) as PurgeEvidence) : null,
     withheld: row.withheld === 1,
     installationId: row.installation_id,
+    connectedTools: row.connected_tools ?? null,
   };
 }
 
@@ -365,6 +369,32 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       return row ? toRun(row) : null;
     },
 
+    /** A run by its id alone, for the calls the runtime makes for it: who it belongs to is read here. */
+    async runForTools(id: string): Promise<StoredRun | null> {
+      const row = await db.prepare('SELECT * FROM swarm_runs WHERE id = ?').bind(id).first<RunRow>();
+      return row ? toRun(row) : null;
+    },
+
+    /** Count one tool call of a run. False when the run has none left. */
+    async countToolCall(owner: string, id: string, most: number): Promise<boolean> {
+      const row = await db
+        .prepare(
+          'UPDATE swarm_runs SET tool_calls = tool_calls + 1 WHERE owner = ? AND id = ? AND tool_calls < ? RETURNING tool_calls',
+        )
+        .bind(owner, id, most)
+        .first();
+      return row !== null;
+    },
+
+    /** Whether the owner lets this client's work go on: no stop of the owner or of the client. */
+    async mayWork(owner: string, clientId: string): Promise<boolean> {
+      const row = await db
+        .prepare(`SELECT 1 AS open WHERE ${allowed('?1', '?2')}`)
+        .bind(owner, clientId)
+        .first<{ open: number }>();
+      return row !== null;
+    },
+
     async runByKey(principal: JobPrincipal, key: string): Promise<StoredRun | null> {
       const row = await db
         .prepare('SELECT * FROM swarm_runs WHERE owner = ? AND client_id = ? AND grant_id = ? AND idempotency_key = ?')
@@ -452,6 +482,8 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         /** The files of the request, as its terms describe them. */
         files: readonly TermsFile[];
         installationId: number | null;
+        /** Only of a run with connected tools. */
+        connectedTools?: string | undefined;
         allowance: Pick<Allowance, 'owner' | 'client' | 'operator'>;
       },
       now: number,
@@ -542,6 +574,13 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                  AND EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ?2 AND id = ?1)`,
             )
             .bind(request.runId, owner, run.askedId ?? ''),
+          ...(run.connectedTools
+            ? [
+                db
+                  .prepare('UPDATE swarm_runs SET connected_tools = ? WHERE owner = ? AND id = ?')
+                  .bind(run.connectedTools, request.principal.owner, request.runId),
+              ]
+            : []),
           ...(request.inputs ?? []).map((input) =>
             db
               .prepare(

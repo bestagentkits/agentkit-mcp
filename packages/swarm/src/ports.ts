@@ -205,6 +205,8 @@ export interface AttemptDispatch extends AttemptRef {
   owner?: string;
   /** For the workspace only: never tell the agent. Null when the repository is read without a credential. */
   installationId: number | null;
+  /** The connected tools of the run; present only with the capability `tools.read`. */
+  tools?: RunRequest['tools'];
   /** What the attempt may read of the owner's files. It asks the coordinator before each reading. */
   inputs: readonly RunInput[];
   /**

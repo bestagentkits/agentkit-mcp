@@ -93,6 +93,10 @@ const SwarmTerms = z.object({
   ),
   retention,
   repository: RepositoryTargetSchema.nullable(),
+  tools: z
+    .array(z.object({ alias: z.string(), connection: z.string(), tool: z.string() }))
+    .optional()
+    .describe('Only with SWARM_TOOLS_ENABLED: read-only connected tools of the run, which then has no web access'),
   tasks: z
     .array(
       z.object({

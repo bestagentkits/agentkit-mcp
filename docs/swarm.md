@@ -64,6 +64,29 @@ the database of `wrangler dev` (`--persist-to` names its state directory). It ne
 staging and only reads. Nobody is charged, and no page or tool shows a price or margin to an owner, because it
 could be read as a bill.
 
+## Skills
+
+With `SWARM_SKILLS_ENABLED`, `swarm_preview` and `swarm_start` take `skills`, at most three skill URIs from the
+gateway's own skills or the caller's library. Left out, a skill the request clearly names is added and shown in
+the plan; `[]` adds none. Paid kit skills cannot be used. Their text goes to the model provider and gives the
+agent no right it does not have ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)).
+
+## Connected tools
+
+With `SWARM_TOOLS_ENABLED`, `swarm_preview` and `swarm_start` take `tools`, at most ten `{connection, tool}`
+of the caller's own connected servers that only read, for example "check the open pull requests with the
+`search_pull_requests` tool of my GitHub connection". The caller also needs `mcp:discover` and `mcp:invoke`.
+
+- The owner is always asked. The request names the tools and says that what they answer goes to the model
+  provider and is kept with the run.
+- Such a run is research only and has no web access.
+- The gateway makes every call itself, with the owner's credential, at most 100 for a run. It stops with
+  **Stop everything**, a revoked client, a disabled connection, a changed tool, or the run's end.
+- Tools that can write, shared connections, device routes, built-in modules and trigger rules are refused,
+  and a self-hosted Node gateway takes no `tools`.
+
+[ADR 0074](adr/0074-swarm-runs-use-read-only-connected-tools.md) holds the decision.
+
 ## What is kept, and how long
 
 - The gateway keeps goal, results, files and logs of an ended run for a limited time, then state, cost and

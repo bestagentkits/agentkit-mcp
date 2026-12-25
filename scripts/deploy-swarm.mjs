@@ -7,6 +7,11 @@
 // holds for the first deploy. The gateway binds the runtime and the GitHub Worker and comes after them,
 // with its own `pnpm deploy:staging`. Nothing here turns Swarm on.
 //
+// Connected tools need the one binding that points back, from the runtime to the gateway, which the
+// committed configuration cannot hold: a first deploy would refer to a Worker that does not exist. The
+// runtime gets it here, from a generated configuration, only while the gateway version that serves has the
+// entrypoint. So deploy the gateway first, then run this again.
+//
 // The preview Worker is optional. It comes last, because it binds the runtime, and it is deployed only when
 // its domain (the variable PREVIEW_DOMAIN) and its secret are already set on it. Nothing here adds a route.
 //
@@ -16,7 +21,7 @@
 // Secrets and variables are checked by name. A value is never printed, and account ids are masked in the
 // output of wrangler. Needs CLOUDFLARE_API_TOKEN, and Docker to deploy, which builds the sandbox image.
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -84,6 +89,11 @@ export const WORKERS = [
   },
 ];
 const GATEWAY = WORKERS[3];
+const RUNTIME_WORKER = WORKERS[2];
+/** Lets the runtime ask the gateway to call the connected tools of a run. */
+export const TOOLS_BINDING = { binding: 'GATEWAY', service: 'agentkit-mcp-staging', entrypoint: 'SwarmGatewayTools' };
+/** Written for one deploy of the runtime, beside its committed configuration, and removed after it. */
+const GENERATED = 'wrangler.generated.jsonc';
 const LABEL_KEY = 'at least 32 random characters, the same value in the runtime and the preview Worker';
 /** Shows people the app an agent is building. Optional, so that Swarm works without a second domain. */
 export const PREVIEW = {
@@ -244,8 +254,19 @@ export function readiness(states) {
     lines.push(`Previews: not set up, which is allowed (${DOCS})`);
   }
   const on = states[GATEWAY.name]?.on ?? [];
+  const tools = on.includes('SWARM_TOOLS_ENABLED');
+  if (tools) {
+    lines.push('Connected tools');
+    const { binding, entrypoint } = TOOLS_BINDING;
+    const gateway = states[GATEWAY.name]?.entrypoints.includes(entrypoint);
+    report(Boolean(gateway), `entrypoint ${entrypoint}`, 'The Gateway is too old: pnpm deploy:staging');
+    const bound = states[RUNTIME]?.services.some((service) => sameService(service, TOOLS_BINDING));
+    const todo = `Connect ${binding} to the gateway: pnpm deploy:swarm:staging`;
+    report(Boolean(bound), `service binding ${describe(TOOLS_BINDING)}`, todo);
+  }
   const flag = (name) => `${name} is ${on.includes(name) ? 'on' : 'off'}`;
-  lines.push(`Gateway settings: ${flag('SWARM_ENABLED')}, ${flag('SWARM_GITHUB_ENABLED')}`);
+  const extra = tools ? `, ${flag('SWARM_TOOLS_ENABLED')}` : '';
+  lines.push(`Gateway settings: ${flag('SWARM_ENABLED')}, ${flag('SWARM_GITHUB_ENABLED')}${extra}`);
   return { lines, missing: [...new Set(missing)] };
 }
 
@@ -304,9 +325,10 @@ function check(env) {
 }
 
 /** Runs one deploy and prints its output with ids masked: it names the image registry of the account. */
-function deployWorker(worker, env) {
+function deployWorker(worker, env, config) {
   return new Promise((done) => {
-    const child = spawn('npx', ['wrangler', 'deploy', '--env', 'staging'], {
+    const args = ['wrangler', 'deploy', '--env', 'staging', ...(config ? ['--config', config] : [])];
+    const child = spawn('npx', args, {
       cwd: join(root, worker.dir),
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -316,6 +338,35 @@ function deployWorker(worker, env) {
     child.on('error', () => done(false));
     child.on('close', (code) => done(code === 0));
   });
+}
+
+/** Whether the gateway that serves staging has the entrypoint the runtime would bind. */
+function gatewayHasTools(env) {
+  try {
+    return Boolean(readWorker(GATEWAY.name, env)?.entrypoints.includes(TOOLS_BINDING.entrypoint));
+  } catch (error) {
+    console.error(mask(error instanceof Error ? error.message : String(error)));
+    return false;
+  }
+}
+
+/** Deploys the runtime, bound to the gateway for connected tools when the gateway can take those calls. */
+async function deployRuntime(config, env) {
+  if (!gatewayHasTools(env)) {
+    console.log(
+      `Without connected tools: the gateway has no ${TOOLS_BINDING.entrypoint} yet, or it could not be read.`,
+    );
+    return deployWorker(RUNTIME_WORKER, env);
+  }
+  const generated = structuredClone(config);
+  generated.env.staging.services = [...generated.env.staging.services, TOOLS_BINDING];
+  const file = join(root, RUNTIME_WORKER.dir, GENERATED);
+  writeFileSync(file, JSON.stringify(generated, null, 2));
+  try {
+    return await deployWorker(RUNTIME_WORKER, env, GENERATED);
+  } finally {
+    rmSync(file, { force: true });
+  }
 }
 
 /** Deploys the preview Worker once it is set up; a failure to deploy it is a failure, not being set up is not. */
@@ -350,6 +401,7 @@ async function main(argv) {
     for (const { title, name, dir } of DEPLOYED) {
       console.log(`plan: ${title} (${name}): in ${dir}: wrangler deploy --env staging`);
     }
+    console.log(`plan: ${RUNTIME_WORKER.title}: bound to the gateway only when it has ${TOOLS_BINDING.entrypoint}`);
     console.log(`plan: ${PREVIEW.title} (${PREVIEW.name}): only when its domain and secret are set`);
     console.log('plan: check what is still missing\nDry run: nothing was executed.');
     return true;
@@ -371,7 +423,8 @@ async function main(argv) {
   }
   for (const [index, worker] of DEPLOYED.entries()) {
     console.log(`\n== ${worker.title} (${worker.name})`);
-    if (await deployWorker(worker, env)) continue;
+    const deployed = worker === RUNTIME_WORKER ? deployRuntime(configs[worker.dir], env) : deployWorker(worker, env);
+    if (await deployed) continue;
     const before = DEPLOYED.slice(0, index).map(({ title }) => title);
     throw new Error(
       `${worker.title} failed, and later Workers were skipped. Deployed before it: ${before.join(', ') || 'nothing'}. Fix the error above and run the same command again; repeating it is safe.`,

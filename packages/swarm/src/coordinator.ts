@@ -2747,6 +2747,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
       owner: request.principal.owner,
       installationId: request.github?.installationId ?? null,
+      ...(request.tools ? { tools: request.tools } : {}),
       inputs: request.inputs ?? [],
       ...(sources.length > 0 && { results: this.results(run, sources) }),
       ...(isReview && { overlaps: this.overlaps(run) }),
