@@ -1,10 +1,21 @@
-import type { ArtifactRef, AttemptRef, PublishTerms, Result, SwarmCoordinator, SwarmError } from '@agentkit-mcp/swarm';
 import {
+  type ArtifactRef,
+  type AttemptRef,
+  CI_FIX_ROUNDS,
+  CONTRACT_LIMITS,
+  type PublishTerms,
+  type Result,
+  type SwarmCoordinator,
+  type SwarmError,
+} from '@agentkit-mcp/swarm';
+import {
+  type CheckResult,
   createGitHubDelivery,
   DELIVERY_LIMITS,
   type DeliverRequest,
   type DeliveryFailure,
   type GitHubDeliveryRpc,
+  type PullRequest,
 } from '@agentkit-mcp/swarm-github/client';
 import type { ContentStore } from './artifacts.js';
 
@@ -15,10 +26,49 @@ export interface PublishWork {
   summary: string;
   evidence: string[];
   gaps: string[];
+  /** Set when the agent ended a fix for failing checks: which one. Only such work is pushed again. */
+  fixedRound?: number;
+  /** The agent could not end its fix, and why. Nothing of it is pushed. */
+  unfixed?: string;
 }
+/** How long the checks of a draft are waited for. */
+export interface CiTiming {
+  pollMs: number;
+  /** For checks to appear after a push. A repository without CI ends after this. */
+  graceMs: number;
+  /** For the checks of one push to finish. */
+  waitMs: number;
+}
+export const CI_TIMING: CiTiming = { pollMs: 60_000, graceMs: 120_000, waitMs: 30 * 60_000 };
+
 /** How the publishing ended for good. */
 type Final = { state: 'published'; url: string } | { state: 'none'; message: string; unclear: boolean };
-export type Published = Final | { state: 'later'; until: number };
+export type Published =
+  | Final
+  /** Something about the checks of the draft that the result should say. */
+  | { state: 'published'; url: string; note: string }
+  | { state: 'later'; until: number }
+  /** Checks of the draft failed: the agent may change the work and end it again. */
+  | { state: 'fix'; url: string; round: number; checks: CheckResult[] };
+
+/** What became of the checks of an open draft. */
+interface Follow {
+  number: number;
+  url: string;
+  /** The last commit that this run put on the branch, and the patch it was made of. */
+  head: string;
+  patchSha256: string;
+  rounds: number;
+  /** Since when the checks of `head` are waited for, and when they are looked at next. */
+  since: number;
+  until: number;
+  /** A fix is asked of the agent, for these checks. */
+  failing: CheckResult[] | null;
+  /** A push that may have left, so that a repeat sends exactly the same. */
+  push: { patch: ArtifactRef; by: AttemptRef; tries: number; unclear?: boolean } | null;
+  /** Set once nothing more happens; `note` is what the result says about it. */
+  done: { note: string | null } | null;
+}
 
 /**
  * The delivery of one assignment, stored before the first request leaves. Every try sends the same
@@ -37,10 +87,13 @@ interface StoredDelivery {
   /** The branch that a failed try left on GitHub. */
   branch: string | null;
   final: Final | null;
+  /** Only for a run whose terms cover pushing fixes. Records of earlier releases have none. */
+  ci?: Follow;
 }
 
 const PREFIX = 'delivery:';
 const CAPABILITY = 'repo.publish_draft';
+const UPDATE = 'repo.update_draft';
 /** Longer than one request of the GitHub Worker, so a write whose answer was lost has ended by then. */
 export const PUBLISH_WAIT_MS = 60_000;
 const WAITS = 5;
@@ -55,6 +108,12 @@ const ITEM_CHARS = 2_000;
 const OVERLAP_PATHS = 5;
 
 const DOWNLOAD = 'The saved patch can still be downloaded.';
+const NOT_FOLLOWED = 'The checks of the draft pull request were not followed to the end.';
+const NEVER_FOLLOWED = 'The checks of the draft pull request were not followed.';
+const AWAITED = 'The checks of the draft pull request were not followed, because other tasks wait for this result.';
+const UNCLEAR_PUSH = 'It is unclear whether the fix for the failing checks was pushed. Look at the draft.';
+/** Kept free in the summary for what became of the checks. */
+const NOTE_CHARS = 1_000;
 
 /**
  * Publishes finished work as one draft pull request. The effect of the coordinator says whether it
@@ -66,6 +125,7 @@ export class Publisher {
   private readonly content: ContentStore;
   private readonly service: () => GitHubDeliveryRpc | undefined;
   private readonly waitMs: () => number;
+  private readonly timing: () => CiTiming;
   /** Deliveries under way in this process, by assignment. */
   private readonly running = new Map<string, { attemptId: string; answer: Promise<Result<Published>> }>();
 
@@ -75,12 +135,14 @@ export class Publisher {
     content: ContentStore,
     service: () => GitHubDeliveryRpc | undefined,
     waitMs: () => number,
+    timing: () => CiTiming,
   ) {
     this.storage = storage;
     this.coordinator = coordinator;
     this.content = content;
     this.service = service;
     this.waitMs = waitMs;
+    this.timing = timing;
   }
 
   /** Safe to repeat: a call that is under way is joined, and one that ended gives the same answer. */
@@ -149,6 +211,11 @@ export class Publisher {
     const { assignmentId } = terms;
     const begun = this.storage.transactionSync(() => {
       const stored = this.stored(assignmentId);
+      if (stored?.final?.state === 'published' && terms.mayUpdate) {
+        if (terms.isAwaited) return { answer: { ...stored.final, note: AWAITED } };
+        if (stored.ci) return { follow: stored };
+        return { adopt: stored };
+      }
       if (stored?.final) return { answer: stored.final };
       if (stored && stored.until > Date.now()) return { answer: { state: 'later' as const, until: stored.until } };
       if (!stored && !work.patch) {
@@ -171,10 +238,17 @@ export class Publisher {
       this.coordinator.markDelivering(ref);
       return { grant, delivery: kept };
     });
-    if (begun.refusal) return this.refused(assignmentId, begun.refusal);
+    if (begun.follow) return this.follow(ref, terms, begun.follow, work);
+    if (begun.adopt) return this.adopt(ref, terms, begun.adopt, work);
+    if (begun.refusal) return this.refused(terms, begun.refusal);
     if (begun.answer) return { ok: true, ...begun.answer };
     const { grant, delivery } = begun;
-    if (grant.effect === 'applied') return this.applied(delivery, grant.receipt ?? '');
+    // Publishing again from here goes on with the checks, so the answer is asked for once more.
+    const opened = (pull: PullRequest) => this.opened(ref, terms, delivery, pull, work);
+    if (grant.effect === 'applied') {
+      const known = this.applied(delivery, grant.receipt ?? '');
+      return terms.mayUpdate ? this.adopt(ref, terms, delivery, work) : known;
+    }
 
     // Only the call that began the effect can say that it did not happen.
     const isFirst = grant.effect === 'proceed';
@@ -185,7 +259,7 @@ export class Publisher {
     if (!isFirst) {
       const seen = await github.reconcile(identityOf(delivery));
       if (!seen.ok) return this.failed(ref, terms, delivery, isFirst, seen);
-      if (seen.pullRequest) return this.applied(delivery, seen.pullRequest.url);
+      if (seen.pullRequest) return opened(seen.pullRequest);
     }
     const patch = await this.content.get(delivery.patch.id, delivery.patch.sha256);
     if (!patch) return this.none(delivery, isFirst, 'The saved change is missing or damaged.');
@@ -193,21 +267,307 @@ export class Publisher {
     const allowed = this.coordinator.authorize(ref, CAPABILITY);
     if (!allowed.ok) {
       this.settle(delivery, isFirst);
-      return this.refused(assignmentId, allowed.error);
+      return this.refused(terms, allowed.error);
     }
     const mayPublish = () => this.coordinator.authorize(ref, CAPABILITY).ok;
     const sent = await github.deliver({ ...delivery.request, patch }, mayPublish);
-    if (sent.ok) return this.applied(delivery, sent.pullRequest.url);
+    if (sent.ok) return opened(sent.pullRequest);
     return this.failed(ref, terms, delivery, isFirst, sent);
   }
 
+  /**
+   * A draft that was recorded without its checks, as when its attempt was removed just after it opened.
+   * They are followed from here, or the result says that they were not.
+   */
+  private async adopt(
+    ref: AttemptRef,
+    terms: PublishTerms,
+    delivery: StoredDelivery,
+    work: PublishWork,
+  ): Promise<Result<Published>> {
+    const final = this.stored(terms.assignmentId)?.final;
+    const service = this.service();
+    const seen = service && (await createGitHubDelivery(service).reconcile(identityOf(delivery)));
+    if (seen?.ok && seen.pullRequest) return this.opened(ref, terms, delivery, seen.pullRequest, work);
+    return { ok: true, state: 'published', url: final?.state === 'published' ? final.url : '', note: NEVER_FOLLOWED };
+  }
+
+  /** Record the draft and, when its checks are followed, start to do so. */
+  private opened(
+    ref: AttemptRef,
+    terms: PublishTerms,
+    delivery: StoredDelivery,
+    pull: PullRequest,
+    work: PublishWork,
+  ): Result<Published> | Promise<Result<Published>> {
+    if (!terms.mayUpdate) return this.applied(delivery, pull.url);
+    if (terms.isAwaited) {
+      this.applied(delivery, pull.url);
+      return { ok: true, state: 'published', url: pull.url, note: AWAITED };
+    }
+    const now = Date.now();
+    this.storage.transactionSync(() => {
+      this.applied(delivery, pull.url);
+      this.update(terms.assignmentId, {
+        ci: {
+          number: pull.number,
+          url: pull.url,
+          head: pull.headSha,
+          patchSha256: delivery.request.patchSha256,
+          rounds: 0,
+          since: now,
+          until: 0,
+          failing: null,
+          push: null,
+          done: null,
+        },
+      });
+      this.record(ref, delivery, pull.url, 'waiting', NOT_FOLLOWED);
+    });
+    const stored = this.stored(terms.assignmentId);
+    return stored ? this.follow(ref, terms, stored, work) : this.applied(delivery, pull.url);
+  }
+
+  /**
+   * One step of following the checks of an open draft: look at them, ask the agent for a fix, or push
+   * the one it made. Bounded in pushes and time, and it never fails the finished work.
+   */
+  private async follow(
+    ref: AttemptRef,
+    terms: PublishTerms,
+    delivery: StoredDelivery,
+    work: PublishWork,
+  ): Promise<Result<Published>> {
+    const ci = delivery.ci as Follow;
+    const { assignmentId } = terms;
+    const answer = (note: string | null): Result<Published> =>
+      note ? { ok: true, state: 'published', url: ci.url, note } : { ok: true, state: 'published', url: ci.url };
+    const later = (until: number): Result<Published> => ({ ok: true, state: 'later', until });
+    const end = (note: string | null): Result<Published> => {
+      this.storage.transactionSync(() => {
+        this.follows(assignmentId, { done: { note }, failing: null, push: null });
+        this.record(ref, delivery, ci.url, 'done', note);
+      });
+      return answer(note);
+    };
+    if (ci.done) return answer(ci.done.note);
+    const stopBy = terms.workEndsAt - RESERVE_MS;
+    const allowed = this.coordinator.authorize(ref, UPDATE);
+    if (!allowed.ok) {
+      const { code } = allowed.error;
+      // A stop for good or the end of the time leaves the draft as it is. A pause waits.
+      if (code !== 'cancelled' && code !== 'deadline_exceeded') return allowed;
+      return end(NOT_FOLLOWED);
+    }
+    // Written on every step: an attempt that was replaced while GitHub answered could not tell the run that
+    // it follows these checks, and without that a cancel or the time would take the finished work along.
+    const under = ci.push?.unclear
+      ? UNCLEAR_PUSH
+      : ci.failing
+        ? `Checks of the draft fail (${named(ci.failing)}) and were not fixed.`
+        : NOT_FOLLOWED;
+    this.record(ref, delivery, ci.url, ci.push || ci.failing ? 'fixing' : 'waiting', under);
+    if (ci.push) return this.push(ref, terms, delivery, ci.push, end);
+    if (ci.failing) {
+      const failed = named(ci.failing);
+      if (work.unfixed) return end(`Checks of the draft fail (${failed}) and were not fixed: ${work.unfixed}`);
+      if (Date.now() >= stopBy) return end(`Checks of the draft fail (${failed}). There was no time left to fix them.`);
+      // Anything but the end of this very fix gets the agent the task again, so half a change is never pushed.
+      if (work.fixedRound !== ci.rounds) {
+        // Handed to the agent again, perhaps much later, so the person's access is asked about again.
+        const seen = await this.inspect(delivery, ci);
+        if (seen && !seen.ok && seen.reason === 'person_not_allowed') {
+          return end(`Checks of the draft fail (${failed}) and were not fixed: ${seen.error.message}.`);
+        }
+        return { ok: true, state: 'fix', url: ci.url, round: ci.rounds, checks: ci.failing };
+      }
+      if (!work.patch || work.patch.sha256 === ci.patchSha256) {
+        return end(`Checks of the draft still fail (${failed}). The agent changed nothing further.`);
+      }
+      const push = { patch: work.patch, by: refOf(ref), tries: 0 };
+      this.follows(assignmentId, { push, until: 0 });
+      return this.push(ref, terms, delivery, push, end);
+    }
+    if (ci.until > Date.now() && ci.until < stopBy) return later(ci.until);
+    const seen = await this.inspect(delivery, ci);
+    if (!seen) return end(null);
+    const { pollMs, graceMs, waitMs } = this.timing();
+    const waited = Date.now() - ci.since;
+    const again = (note: string): Result<Published> => {
+      const until = Date.now() + pollMs;
+      if (waited >= waitMs || until >= stopBy) return end(note);
+      this.follows(assignmentId, { until });
+      return later(until);
+    };
+    if (!seen.ok) {
+      const note = `The checks of the draft could not be read: ${seen.error.message}.`;
+      const isPassing = ['rate_limited', 'unavailable', 'outcome_unknown'].includes(seen.reason);
+      return isPassing ? again(note) : end(note);
+    }
+    const { pullRequest, ci: state, checks } = seen;
+    if (pullRequest.state !== 'open' || !pullRequest.draft) {
+      return end('The pull request is not an open draft any more, so its checks were left to you.');
+    }
+    if (pullRequest.headSha !== ci.head) {
+      return again('The branch of the draft holds a commit that this run did not put there, so it was left alone.');
+    }
+    const failed = checks.filter(({ outcome }) => outcome === 'failed');
+    const failing = failed.filter(({ unfixable }) => !unfixable);
+    const isRunning = checks.some(({ outcome }) => outcome === 'pending');
+    if (state === 'failed' && !(isRunning && waited < waitMs)) {
+      if (failing.length === 0 && failed.length > 0) {
+        const why = 'they were cancelled, wait for an approval, or failed before this change too';
+        const note = `Checks of the draft fail (${named(failed)}), which no change here would fix: ${why}.`;
+        return waited < graceMs ? again(note) : end(note);
+      }
+      if (ci.rounds >= CI_FIX_ROUNDS) {
+        return end(
+          `Checks of the draft still fail (${named(failing)}) after ${ci.rounds} fixes. Look at them yourself.`,
+        );
+      }
+      if (Date.now() >= stopBy) return end(`Checks of the draft fail (${named(failing)}). There was no time left.`);
+      const round = ci.rounds + 1;
+      this.storage.transactionSync(() => {
+        this.follows(assignmentId, { rounds: round, failing, until: 0 });
+        this.record(
+          ref,
+          delivery,
+          ci.url,
+          'fixing',
+          `Checks of the draft fail (${named(failing)}) and were not fixed.`,
+        );
+      });
+      return { ok: true, state: 'fix', url: ci.url, round, checks: failing };
+    }
+    // Checks take a moment to appear, and more may follow the first ones.
+    if (waited < graceMs && (state === 'none' || state === 'passed')) return again('');
+    if (state === 'none') return end(null);
+    if (state === 'passed') return end('The checks of the draft pull request passed.');
+    return again('The checks of the draft pull request had not finished in time.');
+  }
+
+  private async push(
+    ref: AttemptRef,
+    terms: PublishTerms,
+    delivery: StoredDelivery,
+    push: NonNullable<Follow['push']>,
+    end: (note: string) => Result<Published>,
+  ): Promise<Result<Published>> {
+    const ci = delivery.ci as Follow;
+    const { assignmentId } = terms;
+    const stopBy = terms.workEndsAt - RESERVE_MS;
+    // A call that was never answered may have put the fix on the branch, whatever is found out later.
+    const wasUnclear = push.unclear === true;
+    const giveUp = (note: string) => end(wasUnclear ? UNCLEAR_PUSH : note);
+    const service = this.service();
+    if (!service) return giveUp('This Swarm runtime is no longer connected to GitHub, so the fix was not pushed.');
+    const content = await this.content.get(push.patch.id, push.patch.sha256);
+    if (!content) return giveUp('The saved fix is missing or damaged, so it was not pushed.');
+    const key = `${assignmentId}:ci-push:${ci.rounds}`;
+    const grant = this.coordinator.beginEffect(ref, {
+      key,
+      capability: UPDATE,
+      kind: 'branch_push',
+      target: `${ci.url}/commits`,
+      digest: push.patch.sha256,
+    });
+    if (!grant.ok) {
+      if (grant.error.code === 'limit_reached') {
+        const until = Date.now() + this.waitMs();
+        if (until >= stopBy) return giveUp('There was no time left to push the fix for the failing checks.');
+        return { ok: true, state: 'later', until };
+      }
+      return { ok: false, error: grant.error };
+    }
+    // Only the attempt that began the effect can say that it did not happen.
+    const by = grant.effect === 'proceed' ? refOf(ref) : push.by;
+    this.storage.transactionSync(() => {
+      this.follows(assignmentId, { push: { ...push, by, unclear: true } });
+      this.record(ref, delivery, ci.url, 'fixing', UNCLEAR_PUSH);
+    });
+    const { request } = delivery;
+    const sent = await createGitHubDelivery(service).update(
+      {
+        ...request,
+        patch: content,
+        patchSha256: push.patch.sha256,
+        openedPatchSha256: request.patchSha256,
+        previousHead: ci.head,
+        previousPatchSha256: ci.patchSha256,
+      },
+      () => this.coordinator.authorize(ref, UPDATE).ok,
+    );
+    if (sent.ok) {
+      this.storage.transactionSync(() => {
+        const receipt = `https://github.com/${request.target.repository}/commit/${sent.headSha}`;
+        const outcome = sent.changed ? ({ status: 'applied', receipt } as const) : ({ status: 'absent' } as const);
+        this.coordinator.settleEffect(by, key, outcome);
+        if (sent.changed) {
+          const next = { head: sent.headSha, patchSha256: push.patch.sha256, since: Date.now() };
+          this.follows(assignmentId, { ...next, failing: null, push: null, until: Date.now() + this.timing().pollMs });
+          this.record(ref, delivery, ci.url, 'waiting', NOT_FOLLOWED);
+        }
+      });
+      if (!sent.changed) return end('Checks of the draft still fail. The fix changed nothing in the draft.');
+      const until = Date.now() + this.timing().pollMs;
+      if (until >= stopBy) return end('The fix was pushed to the draft. There was no time left to see its checks.');
+      return { ok: true, state: 'later', until };
+    }
+    const tries = push.tries + 1;
+    const isPassing = ['rate_limited', 'unavailable', 'outcome_unknown', 'stopped'].includes(sent.reason);
+    const until = Math.max(sent.retryAt ?? 0, Date.now() + this.waitMs() * 2 ** push.tries);
+    const isUnclear = wasUnclear || sent.reason === 'outcome_unknown';
+    if (isPassing && tries <= WAITS && until < stopBy) {
+      this.coordinator.settleEffect(by, key, { status: 'unknown' });
+      this.follows(assignmentId, { push: { ...push, by, tries, unclear: isUnclear } });
+      return { ok: true, state: 'later', until };
+    }
+    this.coordinator.settleEffect(by, key, { status: isUnclear ? 'unknown' : 'absent' });
+    return end(isUnclear ? UNCLEAR_PUSH : `The fix for the failing checks was not pushed: ${sent.error.message}.`);
+  }
+
+  /** What GitHub says about the draft, or null when this runtime cannot ask. */
+  private inspect({ request }: StoredDelivery, { number }: Follow) {
+    const service = this.service();
+    if (!service) return null;
+    const { installationId, userId, target } = request;
+    return createGitHubDelivery(service).inspect({
+      installationId,
+      repositoryId: target.repositoryId,
+      pullRequest: number,
+      userId,
+      baseSha: target.baseSha,
+    });
+  }
+
+  /** Tell the run what of the checks is under way, and what the result says if nothing more happens. */
+  private record(
+    ref: AttemptRef,
+    { request }: StoredDelivery,
+    url: string,
+    phase: 'waiting' | 'fixing' | 'done',
+    note: string | null,
+  ): void {
+    const open = `The draft pull request is open at ${url}.`;
+    const summary = request.summary.slice(0, CONTRACT_LIMITS.summaryChars - NOTE_CHARS);
+    const said = note ? `${open} ${note}`.slice(0, NOTE_CHARS - 2) : open;
+    this.coordinator.followDraft(ref, phase, `${summary}\n\n${said}`);
+  }
+
+  private follows(assignmentId: string, change: Partial<Follow>): void {
+    const ci = this.stored(assignmentId)?.ci;
+    if (ci) this.update(assignmentId, { ci: { ...ci, ...change } });
+  }
+
   /** What a refusal of the run means. Work that is over keeps its finished work, without a pull request. */
-  private async refused(assignmentId: string, error: SwarmError): Promise<Result<Published>> {
+  private async refused({ assignmentId, mayUpdate }: PublishTerms, error: SwarmError): Promise<Result<Published>> {
     switch (error.code) {
       case 'cancelled':
       case 'deadline_exceeded': {
         const message = `The work was stopped before the pull request was opened. ${DOWNLOAD}${this.leftover(assignmentId)}`;
-        return (await this.look(assignmentId)) ?? { ok: true, state: 'none', message, unclear: false };
+        const found = await this.look(assignmentId);
+        if (found?.ok && found.state === 'published' && mayUpdate) return { ...found, note: NEVER_FOLLOWED };
+        return found ?? { ok: true, state: 'none', message, unclear: false };
       }
       case 'limit_reached':
         return { ok: true, state: 'later', until: Date.now() + this.waitMs() };
@@ -235,7 +595,7 @@ export class Publisher {
     if (reason === 'stopped') {
       const isAbsent = this.settle(delivery, isFirst);
       const allowed = this.coordinator.authorize(ref, CAPABILITY);
-      return allowed.ok ? this.wait(terms, isAbsent, message, null) : this.refused(terms.assignmentId, allowed.error);
+      return allowed.ok ? this.wait(terms, isAbsent, message, null) : this.refused(terms, allowed.error);
     }
     if (reason === 'rate_limited' || reason === 'unavailable') {
       return this.wait(terms, this.settle(delivery, isFirst), message, retryAt);
@@ -364,6 +724,13 @@ function overlapText({ title, paths }: PublishTerms['overlaps'][number]): string
   const shown = paths.slice(0, OVERLAP_PATHS).join(', ');
   const rest = paths.length > OVERLAP_PATHS ? ` and ${paths.length - OVERLAP_PATHS} more` : '';
   return `"${title}" in the same run also changes ${shown}${rest}. The two changes were made apart, so check them together.`;
+}
+
+/** Names of checks come from the repository, so they are cut. */
+function named(checks: CheckResult[]): string {
+  const names = checks.slice(0, 3).map(({ name }) => name.slice(0, 60));
+  const more = checks.length - names.length;
+  return `${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
 }
 
 function identityOf({ request }: StoredDelivery) {

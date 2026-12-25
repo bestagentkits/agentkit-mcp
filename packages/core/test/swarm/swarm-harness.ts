@@ -2,6 +2,7 @@ import type {
   ArtifactRef,
   RunFiles,
   RunLive,
+  RunMail,
   RunPreviews,
   RunRequest,
   RunState,
@@ -92,7 +93,15 @@ export function flaky(inner: SwarmRuntime) {
     events: (access, runId, page) => through(() => inner.events(access, runId, page)),
     command: (access, runId, command) => through(() => inner.command(access, runId, command)),
   };
-  const { files, live, previews } = inner;
+  const { files, live, mail, previews } = inner;
+  if (mail) {
+    Object.assign(runtime, {
+      mail: {
+        messages: (access, runId, assignmentId, after) =>
+          through(() => mail.messages(access, runId, assignmentId, after)),
+      } satisfies RunMail,
+    });
+  }
   if (previews) {
     Object.assign(runtime, {
       previews: {
@@ -234,9 +243,11 @@ export async function createSwarmHarness(
     issuesPerRun?: number,
     openCodeOwner?: string,
     ownerOnly?: boolean,
+    ciFix?: boolean,
   ): SwarmService =>
     createSwarmService({
       github,
+      ciFix,
       db: over,
       audit: sqlAuditSink(over),
       runtime: link.runtime,

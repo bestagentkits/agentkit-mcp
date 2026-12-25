@@ -115,6 +115,7 @@ export interface Endpoints {
   'GET /swarm/runs/{runId}': T.SwarmRunView;
   'GET /swarm/runs/{runId}/events': T.SwarmEventsView;
   'GET /swarm/runs/{runId}/assignments/{assignmentId}/output': T.SwarmOutputView;
+  'GET /swarm/runs/{runId}/assignments/{assignmentId}/messages': T.SwarmMessagesView;
   'GET /swarm/runs/{runId}/result': T.SwarmResultView;
   'GET /swarm/runs/{runId}/files/{artifactId}': ArrayBuffer;
   'POST /swarm/runs/{runId}/commands': T.SwarmRunView;
@@ -248,6 +249,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /swarm/runs/{runId}',
   'GET /swarm/runs/{runId}/events',
   'GET /swarm/runs/{runId}/assignments/{assignmentId}/output',
+  'GET /swarm/runs/{runId}/assignments/{assignmentId}/messages',
   'GET /swarm/runs/{runId}/result',
   'GET /swarm/runs/{runId}/files/{artifactId}',
   'POST /swarm/runs/{runId}/commands',

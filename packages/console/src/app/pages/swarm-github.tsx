@@ -4,6 +4,10 @@ import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
 
+const FIXES = 'When the checks of such a draft fail, your agents may push up to two further commits to it.';
+/** For a connection made while the page did not say that yet. */
+const NOT_YET = `Connect again to allow one more thing. ${FIXES} Until then they do that only in a run you approve after reading so, or for a trigger rule saved with it.`;
+
 /**
  * Connect, see and disconnect the GitHub account coding runs use. `back` is what GitHub added to the
  * address: its code and state are used once and leave the address at once; anything else, like an
@@ -46,7 +50,9 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
   const connect = async () => {
     let url = '';
     await change.run('Connect GitHub', async () => {
-      const answer = await client.post('POST /swarm/github/connect');
+      // Every page that offers this button says what the fixes are, while the gateway makes them.
+      const fixes = github.result?.ok && github.result.data.fixesChecks;
+      const answer = await client.post('POST /swarm/github/connect', {}, fixes ? { updatesDraft: true } : {});
       if (!answer.ok) return answer;
       url = answer.data.url;
       return { ...answer, data: 'Opening GitHub…' };
@@ -76,7 +82,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
           <p role="status">GitHub was not connected. You can try again whenever you like.</p>
         ) : null}
         <Resource state={github} now={now} label="your GitHub connection">
-          {({ available, account }) => {
+          {({ available, account, fixesChecks }) => {
             if (account) {
               return (
                 <>
@@ -84,9 +90,16 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                     Connected as <strong>{account.login}</strong>, <Ago value={account.connectedAt} now={now} />. Your
                     agents can only work on repositories this account can push to, and open draft pull requests there
                     without asking you again: one for each issue you name, up to ten in one request.
+                    {fixesChecks && account.updatesDraft ? ` ${FIXES}` : ''}
                   </p>
+                  {fixesChecks && !account.updatesDraft ? <p>{NOT_YET}</p> : null}
                   <p class="meta">Switching to another account also stops the runs that work with this one.</p>
                   <div class="actions">
+                    {fixesChecks && !account.updatesDraft ? (
+                      <button type="button" class="primary" disabled={busy || !available} onClick={connect}>
+                        Connect again and allow fixes
+                      </button>
+                    ) : null}
                     <button type="button" disabled={busy || !available} onClick={connect}>
                       Use another account
                     </button>
@@ -111,7 +124,8 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
                 <p>
                   By connecting, you allow them to open draft pull requests in those repositories without asking you
                   again: one for each issue you name, so one request may open up to ten. Everyone who can read a
-                  repository sees its drafts. Nothing is merged, and you can disconnect at any time.
+                  repository sees its drafts.{fixesChecks ? ` ${FIXES}` : ''} Nothing is merged, and you can disconnect
+                  at any time.
                 </p>
                 <button type="button" class="primary" disabled={busy} onClick={connect}>
                   Connect GitHub

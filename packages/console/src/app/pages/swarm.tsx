@@ -141,6 +141,9 @@ function StartRequest({
               ? 'The draft pull request shows the change, the start of the goal'
               : 'The draft pull request has the title of the issue, links to it and shows the change'}{' '}
           and the agent’s summary, checks, open points and cost to everyone who can read {repository.repository}.
+          {terms.capabilities.includes('repo.update_draft')
+            ? ' When its checks fail, the agent may push further commits to that draft, within the same limit. Nothing is merged or marked ready.'
+            : ''}
         </p>
       ) : null}
       <p class="meta">{limitCovers(terms.capabilities.includes('sandbox.exec'))}</p>

@@ -70,7 +70,16 @@ export class FakeGitHub {
   pulls: Pull[] = [];
   /** Comments on issues; `app` is the App that wrote one, null for a person. */
   comments: { id: number; issue: number; body: string; app: number | null }[] = [];
-  checkRuns: { name: string; status: string; conclusion: string | null }[] = [];
+  checkRuns: {
+    id?: number;
+    name: string;
+    status: string;
+    conclusion: string | null;
+    output?: { title?: string | null; summary?: string | null; annotations_count?: number };
+  }[] = [];
+  annotations: { path: string; start_line: number; message: string }[] = [];
+  /** The check runs of the base commit. */
+  baseCheckRuns: FakeGitHub['checkRuns'] = [];
   statuses: { context: string; state: string }[] = [];
   /** `POST /repos/{owner}/{repo}/git/refs` and so on, in order. */
   requests: string[] = [];
@@ -293,10 +302,16 @@ export class FakeGitHub {
       if (!found) throw new HttpError(404, 'Not Found');
       return { ...found };
     }
+    const annotated = match(/^GET \/check-runs\/(\d+)\/annotations$/);
+    if (annotated) {
+      need('checks', 'read');
+      return this.annotations;
+    }
     const checks = match(/^GET \/commits\/(\w+)\/check-runs$/);
     if (checks) {
       need('checks', 'read');
-      return { total_count: this.checkRuns.length, check_runs: this.checkRuns.slice(0, 100) };
+      const runs = checks === this.baseSha ? this.baseCheckRuns : this.checkRuns;
+      return { total_count: runs.length, check_runs: runs.slice(0, 100) };
     }
     if (match(/^GET \/commits\/(\w+)\/status$/)) {
       need('statuses', 'read');
@@ -319,7 +334,7 @@ export class FakeGitHub {
       return this.createPull(body);
     }
 
-    need('contents', method === 'POST' ? 'write' : 'read');
+    need('contents', method === 'GET' ? 'read' : 'write');
     const object = (type: string, sha: string) => {
       if (!/^[0-9a-f]{40}$/.test(sha) || this.type(sha) !== type) throw new HttpError(404, 'Not Found');
       return sha;
@@ -349,6 +364,17 @@ export class FakeGitHub {
     }
     if (route === 'POST /git/trees') return { sha: this.createTree(body) };
     if (route === 'POST /git/commits') return { sha: this.createCommit(body) };
+    const moved = match(/^PATCH \/git\/refs\/heads\/(.+)$/);
+    if (moved) {
+      need('contents', 'write');
+      if (!this.branches().includes(moved)) throw new HttpError(422, 'Reference does not exist');
+      const sha = object('commit', String(body.sha));
+      const head = this.store(['rev-parse', `refs/heads/${moved}`]);
+      if (body.force !== false) throw new Error('A push must never be forced');
+      if (this.compare(head, sha) !== 'ahead') throw new HttpError(422, 'Update is not a fast forward');
+      this.store(['update-ref', `refs/heads/${moved}`, sha]);
+      return { ref: `refs/heads/${moved}`, object: { sha } };
+    }
     if (route === 'POST /git/refs') {
       const name = String(body.ref).replace('refs/heads/', '');
       if (this.branches().includes(name)) throw new HttpError(422, 'Reference already exists');

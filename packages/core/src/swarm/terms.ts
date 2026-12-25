@@ -232,15 +232,23 @@ export interface SwarmTerms {
   maxToolCalls?: number;
 }
 
+/** What this deployment has switched on beside the basics. */
+export interface Offered {
+  previews?: boolean;
+  /** Fixes for failing checks may be pushed to the own draft. */
+  ciFix?: boolean;
+}
+
 /** Without the installation of the GitHub App there is nobody to publish as. */
 const capabilitiesOf = (
   profile: SwarmTerms['profile'],
   hasInstallation: boolean,
-  hasPreviews: boolean,
+  { previews, ciFix }: Offered,
 ): Capability[] => [
   ...SWARM_CAPABILITIES[profile],
   ...(profile === 'coding' && hasInstallation ? (['repo.publish_draft'] as const) : []),
-  ...(profile === 'coding' && hasPreviews ? (['sandbox.preview'] as const) : []),
+  ...(profile === 'coding' && hasInstallation && ciFix ? (['repo.update_draft'] as const) : []),
+  ...(profile === 'coding' && previews ? (['sandbox.preview'] as const) : []),
 ];
 
 const ceilingOf = (tasks: readonly unknown[] | undefined) =>
@@ -255,13 +263,13 @@ export function termsOf(
   settings: RetentionSettings,
   preset: ModelPreset,
   capMicros: number | null,
-  hasPreviews = false,
+  offered: Offered = {},
 ): SwarmTerms {
   return {
     goal: input.goal,
     instructions: work.instructions,
     profile: input.profile,
-    capabilities: capabilitiesOf(input.profile, work.installationId !== null, hasPreviews),
+    capabilities: capabilitiesOf(input.profile, work.installationId !== null, offered),
     model: preset.model,
     privacy: input.privacy,
     files,
@@ -310,12 +318,12 @@ export const stillRunnable = (
   terms: Omit<SwarmTerms, 'tasks'> & { tasks?: readonly unknown[] },
   preset: ModelPreset,
   issuesPerRun: number,
-  hasPreviews = false,
+  offered: Offered = {},
 ): boolean =>
   terms.model.provider === preset.model.provider &&
   terms.model.model === preset.model.model &&
   terms.priceVersion === preset.priceVersion &&
-  terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true, hasPreviews).includes(capability)) &&
+  terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true, offered).includes(capability)) &&
   terms.maxDurationMs <= ceilingOf(terms.tasks) &&
   (terms.tasks?.length ?? 1) <= issuesPerRun &&
   terms.capMicros !== null &&

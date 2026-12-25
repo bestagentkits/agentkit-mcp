@@ -1242,3 +1242,73 @@ describe('continuing what is unfinished', () => {
     expect(code(await h.service.start(agent(), next('c', h.runId), 'mcp'))).toBe('content_deleted');
   });
 });
+
+describe('the messages between the agents of a run', () => {
+  const SECRET = `ghp_${'a1B2'.repeat(9)}`;
+  const script: Script = ({ assignment }) =>
+    assignment.id === 'issue-12'
+      ? [
+          {
+            do: 'send',
+            message: { id: 'found', kind: 'finding', to: 'issue-13', text: `<b>Look</b> ${SECRET}` },
+          },
+          { do: 'hang' },
+        ]
+      : [{ do: 'hang' }];
+
+  it('reads them for the owner on the console only, and audits without the text', async () => {
+    const h = await harness(script);
+    const run = await h.run(issues('mail', [12, { issue: 13, after: [12] }]));
+    await h.later();
+    const read = value(await h.service.messages(owner(), run.runId, 'issue-13', 0));
+    expect(read).toMatchObject({ more: false, messages: [{ id: 'found', from: 'issue-12', to: 'issue-13' }] });
+    expect(read.messages[0]?.text).toContain('<b>Look</b>');
+    expect(read.messages[0]?.text).not.toContain(SECRET);
+    expect((await h.service.messages(agent(), run.runId, 'issue-13', 0)).ok).toBe(false);
+    const reads = async () =>
+      (await h.rows<{ outcome: string }>(`SELECT * FROM audit_events WHERE action = 'swarm.run.messages'`)).filter(
+        ({ outcome }) => outcome === 'success',
+      ).length;
+    expect(await reads()).toBe(1);
+    // A later place is audited too: places count over the whole run, so this one holds nearly everything.
+    const later = (after: number) => h.service.messages(owner(), run.runId, 'issue-13', after);
+    expect(value(await later((read.messages[0]?.seq ?? 1) - 1)).messages).toHaveLength(1);
+    expect(await reads()).toBe(2);
+    expect(value(await later(read.messages[0]?.seq ?? 0)).messages).toEqual([]);
+    expect(await reads()).toBe(2);
+    expect(JSON.stringify(await h.rows('SELECT * FROM audit_events'))).not.toContain('Look');
+    const stranger = owner({ subject: 'other-person' });
+    expect(code(await h.service.messages(stranger, run.runId, 'issue-13', 0))).toBe('not_found');
+  });
+
+  it('refuses the console without the scope to decide', async () => {
+    const h = await harness(script);
+    const run = await h.run(issues('mail-scope', [12, { issue: 13, after: [12] }]));
+    await h.later();
+    const reader = owner({ scopes: ['swarm:read', 'swarm:run'] });
+    expect(code(await h.service.messages(reader, run.runId, 'issue-13', 0))).toBe('insufficient_scope');
+  });
+
+  it('gives none once the content window of the run is over', async () => {
+    const h = await harness(script);
+    const run = await h.run(issues('mail-old', [12, { issue: 13, after: [12] }]));
+    await h.later();
+    value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
+    await h.later();
+    expect(value(await h.service.messages(owner(), run.runId, 'issue-13', 0)).messages).toHaveLength(1);
+    const { availableUntil } = value(await h.service.status(agent(), run.runId)).content;
+    // Nothing runs that would delete it: the time alone closes it.
+    h.clock.now = availableUntil ?? Number.NaN;
+    expect(code(await h.service.messages(owner(), run.runId, 'issue-13', 0))).toBe('content_deleted');
+  });
+
+  it('gives none once the run was deleted', async () => {
+    const h = await harness(script);
+    const run = await h.run(issues('mail-gone', [12, { issue: 13, after: [12] }]));
+    await h.later();
+    value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
+    await h.later();
+    value(await h.service.control(agent(), run.runId, { action: 'purge' }));
+    expect(code(await h.service.messages(owner(), run.runId, 'issue-13', 0))).toBe('content_deleted');
+  });
+});

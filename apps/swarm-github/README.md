@@ -53,6 +53,7 @@ if (!resolved.ok) return resolved.error; // Give resolved.target to the run.
 | ----------- | ---------------------------------------------------------------------------------------- |
 | `resolve`   | Confirms access and returns the full target with the text of the issue                   |
 | `deliver`   | Publishes the patch as one commit, one branch and one draft pull request. Safe to repeat |
+| `update`    | Adds one commit to the branch of an open draft, without force. Safe to repeat            |
 | `reconcile` | Only looks: is there `nothing`, a `branch`, or a `delivered` pull request?               |
 | `inspect`   | State of a delivered pull request and its checks                                         |
 
@@ -171,12 +172,19 @@ draft, GitHub is also asked whether the person of the request may still push. Wh
 Worker looks for the branch or for the hidden marker in the pull request before it reports a result. If
 the branch holds something else, it is left alone and the delivery fails.
 
+A further commit (`update`, [ADR 0072](../../docs/adr/0072-swarm-fixes-failing-checks-of-its-draft.md)) gets
+the whole change against the base again, with the head and patch that the caller put there last. The same
+rules apply. It goes on top of that head only while the pull request is an open draft, and a head that
+holds anything else is left alone. `inspect` given the person and the base commit reads nothing for someone
+who may no longer push, and marks checks that no change would fix.
+
 ## Security
 
 These rules hold whatever the caller asks:
 
-- Only new `agentkit/*` branches and draft pull requests. There is no code that updates or deletes a
-  branch, forces a push, writes to the default branch, or merges.
+- Only new `agentkit/*` branches and draft pull requests, and further commits on the branch of such an
+  open draft. There is no code that deletes a branch, forces a push, writes to the default branch, marks a
+  pull request ready or merges.
 - No change to `.github/workflows`, `.github/actions`, `CODEOWNERS` or submodules, and no path that
   leaves the repository. A new or changed symbolic link may not lead out of it either, and may not use
   `..` after the name of a folder. Links that the repository already has are not checked.

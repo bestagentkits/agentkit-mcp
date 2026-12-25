@@ -50,7 +50,8 @@ credential from one agent to the next, and two agents that answer each other can
    Messages change no permission, limit or order. Credentials of known shape are removed before a message is
    stored, with the same patterns that guard pull requests.
 8. **Messages belong to the run.** They are deleted with it, and nothing goes from one run to another. The owner
-   sees in the timeline that a message was sent and to whom, not its text.
+   sees in the timeline that a message was sent and to whom, not its text; the text is read only as the
+   [addendum](#addendum-the-owner-reads-the-messages) says.
 9. **A question has an end, and waiting for it costs nothing.** A question goes to one task and can be answered
    until a time that is fixed when it is sent, always before the asker's own work has to end and so before the
    closing review. The asker may go on, or sleep: its work is saved, its workspace stops and other work gets its
@@ -92,3 +93,16 @@ credential from one agent to the next, and two agents that answer each other can
   the gateway second.
 - An older runtime does not know the wait for a reply. After a rollback, such work sleeps until it is stopped or its
   run or review time comes, so let waits end first.
+
+## Addendum: the owner reads the messages
+
+The owner could see that agents told each other something, but not what, so a wrong finding that steered
+other work could not be found. The console now reads the messages of one task from the run, in bounded pages.
+
+- Only the person on the console reads them. No agent token and no MCP tool does, so a message still reaches
+  another agent only through the run.
+- The gateway stores none of the text. It stays with the run and is deleted with it, and it is in no audit
+  entry, log or trace. Every read that returns messages is audited, from whatever place it starts.
+- The text is untrusted data and is shown only as plain text.
+- The runtime and the gateway can be deployed in either order. An older runtime answers that it shows no
+  messages.

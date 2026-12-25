@@ -332,3 +332,27 @@ describe('live output over HTTP', () => {
     });
   });
 });
+
+describe('messages over HTTP', () => {
+  it('reads them, and says so when the runtime predates them', async () => {
+    const { client, fake } = setup();
+    await client().submit(exampleRun({ createdAt: NOW }));
+    await fake.settle();
+    expect(await client().mail?.messages(access, RUN_ID, 'issue-1', 0)).toEqual({
+      ok: true,
+      messages: [],
+      more: false,
+    });
+    const old = client({
+      fetch: async () =>
+        Response.json(
+          { ok: false, error: { code: 'not_found', message: 'Unknown operation', retryable: false } },
+          { status: 404 },
+        ),
+    });
+    expect(await old.mail?.messages(access, RUN_ID, 'issue-1', 0)).toMatchObject({
+      ok: false,
+      error: { code: 'capability_denied' },
+    });
+  });
+});

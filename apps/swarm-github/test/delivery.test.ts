@@ -677,8 +677,8 @@ describe('inspect', () => {
   async function delivered() {
     const { github, delivery, request } = start();
     await delivery().deliver(deliverable(request(FIX)));
-    const inspect = (pullRequest = 100) =>
-      delivery().inspect({ installationId: INSTALLATION, repositoryId: REPOSITORY_ID, pullRequest });
+    const inspect = (pullRequest = 100, more: { userId?: number; baseSha?: string } = {}) =>
+      delivery().inspect({ installationId: INSTALLATION, repositoryId: REPOSITORY_ID, pullRequest, ...more });
     return { github, inspect };
   }
   const run = (name: string, conclusion: string | null) => ({
@@ -698,6 +698,41 @@ describe('inspect', () => {
     expect(await inspect()).toMatchObject({ ci: 'failed', checks: [{ name: 'lint', outcome: 'failed' }, {}, {}, {}] });
   });
 
+  it('marks what no change would fix: cancelled, held, stale, or failing on the base too', async () => {
+    const { github, inspect } = await delivered();
+    github.checkRuns = [
+      run('test', 'failure'),
+      run('lint', 'failure'),
+      run('gone', 'cancelled'),
+      run('held', 'action_required'),
+      run('old', 'stale'),
+    ];
+    github.baseCheckRuns = [run('lint', 'failure'), run('test', 'success')];
+    const seen = await inspect(100, { baseSha: github.baseSha });
+    const unfixable = seen.ok && seen.checks.filter((check) => check.unfixable).map(({ name }) => name);
+    expect(unfixable).toEqual(['lint', 'gone', 'held', 'old']);
+  });
+
+  it('reads no reports for a person who may no longer push', async () => {
+    const { github, inspect } = await delivered();
+    github.checkRuns = [run('test', 'failure')];
+    github.roles.set(501, 'read');
+    const before = github.requests.length;
+    expect(await inspect(100, { userId: 501 })).toMatchObject({ ok: false, reason: 'person_not_allowed' });
+    expect(github.requests.slice(before).join()).not.toContain('check-runs');
+  });
+
+  it('passes on no secret of a name or a report, also one that a cut would break', async () => {
+    const { github, inspect } = await delivered();
+    const secret = ['ghp', '_', 'a'.repeat(36)].join('');
+    github.checkRuns = [
+      { ...run(`${'n'.repeat(190)} ${secret}`, 'failure'), output: { summary: `${'x '.repeat(3990)}${secret}` } },
+    ];
+    const seen = await inspect();
+    expect(seen.ok && seen.checks).toEqual([{ name: 'a check with a hidden name', outcome: 'failed' }]);
+    expect(JSON.stringify(seen)).not.toContain('ghp');
+  });
+
   it('never calls a list passed that it did not read completely', async () => {
     const { github, inspect } = await delivered();
     github.checkRuns = Array.from({ length: 150 }, (_, i) => run(`test ${i}`, 'success'));
@@ -711,5 +746,102 @@ describe('inspect', () => {
     github.pulls.push({ ...(github.pulls[0] ?? expect.fail()), number: 200, head: 'main' });
     expect(await inspect(200)).toMatchObject({ ok: false, reason: 'pull_request_missing' });
     expect(await inspect(300)).toMatchObject({ ok: false, reason: 'pull_request_missing' });
+  });
+});
+
+describe('update', () => {
+  async function opened() {
+    const { github, delivery, request } = start();
+    const first = request(FIX);
+    const sent = await delivery().deliver(deliverable(first));
+    if (!sent.ok) throw new Error(sent.error.message);
+    const next = (files: Record<string, string>, previous = first, head = sent.pullRequest.headSha) => {
+      const fixed = request({ ...FIX, ...files });
+      return {
+        wanted: fixed,
+        update: {
+          ...deliverable(fixed),
+          openedPatchSha256: first.patchSha256,
+          previousHead: head,
+          previousPatchSha256: previous.patchSha256,
+        },
+      };
+    };
+    return { github, delivery, next, head: sent.pullRequest.headSha };
+  }
+
+  it('adds one commit with exactly the new change on the head of the draft, also when repeated', async () => {
+    const { github, delivery, next, head } = await opened();
+    const { wanted, update } = next({ 'test/total.test.ts': 'ok\n' });
+    const result = await delivery().update(update);
+    expect(result).toMatchObject({ ok: true, changed: true });
+    expect(github.tree(BRANCH)).toBe(wanted.tree);
+    expect(github.show('-s', '--format=%P', BRANCH)).toBe(head);
+    expect(await delivery().update(update)).toEqual(result);
+    expect(github.requests.filter((label) => label.startsWith('PATCH '))).toHaveLength(1);
+    expect(github.pulls).toHaveLength(1);
+    expect(github.pulls[0]?.draft).toBe(true);
+  });
+
+  it.each(['dropped', 'lost'] as const)('finds out what became of a %s answer to the push', async (fault) => {
+    const { github, delivery, next } = await opened();
+    const { wanted, update } = next({ 'a.txt': 'a\n' });
+    github.fault = (label) => (label.startsWith('PATCH ') ? fault : undefined);
+    const first = await delivery().update(update);
+    expect(first).toMatchObject(fault === 'lost' ? { ok: true } : { ok: false, reason: 'outcome_unknown' });
+    github.fault = () => undefined;
+    expect(await delivery().update(update)).toMatchObject({ ok: true, changed: true });
+    expect(github.tree(BRANCH)).toBe(wanted.tree);
+  });
+
+  it('reports a patch that changes nothing on top of the head', async () => {
+    const { delivery, next, head } = await opened();
+    expect(await delivery().update(next({}).update)).toEqual({ ok: true, headSha: head, changed: false });
+  });
+
+  it('leaves a branch alone that holds a commit of someone else', async () => {
+    const { github, delivery, next } = await opened();
+    const { update } = next({ 'a.txt': 'a\n' });
+    const theirs = github.git(['-C', github.remote, 'commit-tree', github.tree(BRANCH), '-p', BRANCH, '-m', 'Theirs']);
+    github.git(['-C', github.remote, 'update-ref', `refs/heads/${BRANCH}`, theirs]);
+    expect(await delivery().update(update)).toMatchObject({ ok: false, reason: 'delivery_conflict' });
+    // Also when the caller takes their commit for the head.
+    const over = { ...update, previousHead: theirs };
+    expect(await delivery().update(over)).toMatchObject({ ok: false, reason: 'delivery_conflict' });
+    expect(github.git(['-C', github.remote, 'rev-parse', BRANCH])).toBe(theirs);
+  });
+
+  it.each([{ draft: false }, { state: 'closed' }])('pushes nothing to a pull request that is %o', async (change) => {
+    const { github, delivery, next, head } = await opened();
+    Object.assign(github.pulls[0] as object, change);
+    expect(await delivery().update(next({ 'a.txt': 'a\n' }).update)).toMatchObject({
+      ok: false,
+      reason: 'pull_request_closed',
+    });
+    expect(github.git(['-C', github.remote, 'rev-parse', BRANCH])).toBe(head);
+  });
+
+  it('refuses a change to CI files and stops when the caller no longer wants it', async () => {
+    const { github, delivery, next, head } = await opened();
+    const automation = next({ '.github/workflows/ci.yml': 'on: push\n' }).update;
+    expect(await delivery().update(automation)).toMatchObject({ ok: false, reason: 'change_refused' });
+    const { update } = next({ 'a.txt': 'a\n' });
+    expect(await delivery().update(update, () => false)).toMatchObject({ ok: false, reason: 'stopped' });
+    expect(github.git(['-C', github.remote, 'rev-parse', BRANCH])).toBe(head);
+  });
+
+  it('tells what CI reported about a failed check, but no secret', async () => {
+    const { github, delivery } = await opened();
+    const failure = { id: 5, name: 'test', status: 'completed', conclusion: 'failure' };
+    github.checkRuns = [{ ...failure, output: { title: '1 test failed', annotations_count: 1 } }];
+    github.annotations = [{ path: 'src/total.ts', start_line: 1, message: 'expected 3' }];
+    const inspect = () =>
+      delivery().inspect({ installationId: INSTALLATION, repositoryId: REPOSITORY_ID, pullRequest: 100 });
+    expect(await inspect()).toMatchObject({
+      checks: [{ name: 'test', outcome: 'failed', detail: '1 test failed\nsrc/total.ts:1 expected 3' }],
+    });
+    github.annotations = [{ path: 'a', start_line: 1, message: `token ghp_${'a1B2'.repeat(9)}` }];
+    expect((await inspect()) as object).toMatchObject({ checks: [{ name: 'test', outcome: 'failed' }] });
+    expect(JSON.stringify(await inspect())).not.toContain('ghp_');
   });
 });

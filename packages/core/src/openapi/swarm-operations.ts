@@ -6,6 +6,7 @@ import {
   PurgeEvidenceSchema,
   RepositoryTargetSchema,
   RUN_STATES,
+  RunMessagesSchema,
   RunOutputSchema,
   RunSnapshotSchema,
   SwarmEventSchema,
@@ -16,6 +17,7 @@ import {
   CommandBody,
   DecisionBody,
   EmptyBody,
+  GitHubConnectBody,
   GitHubSignInBody,
   LowerLimitsBody,
   PreviewBody,
@@ -158,6 +160,7 @@ const { shape: assignment } = AssignmentViewSchema.extend({
   actualMicros: AssignmentViewSchema.shape.actualMicros.describe('What this assignment alone cost so far'),
   unknownMicros: AssignmentViewSchema.shape.unknownMicros.describe('What calls without a known cost may add'),
   delivering: AssignmentViewSchema.shape.delivering.describe('Its finished work is being published'),
+  checks: AssignmentViewSchema.shape.checks.describe('Its draft is open: checks are waited for or being fixed'),
   retryAt: AssignmentViewSchema.shape.retryAt.describe('When a waiting agent goes on'),
   preview: AssignmentViewSchema.shape.preview.describe(
     'Once a coding agent started a server for the person to look at: whether it can be opened. Never its address',
@@ -393,9 +396,17 @@ const SwarmLimitsLowered = SwarmLimits.extend({
 const SwarmGitHub = z.object({
   available: z.boolean().describe('Whether this gateway can reach its GitHub App'),
   account: z
-    .object({ login: z.string(), connectedAt: time() })
+    .object({
+      login: z.string(),
+      connectedAt: time(),
+      updatesDraft: z
+        .literal(true)
+        .optional()
+        .describe('Connected while the page said that agents may push further commits to their drafts'),
+    })
     .nullable()
     .describe('The connected GitHub account; null while there is none'),
+  fixesChecks: z.literal(true).optional().describe('Draft pull requests may get further commits for failing checks'),
 }) satisfies z.ZodType<GitHubView>;
 
 export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
@@ -406,6 +417,7 @@ export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmDecisionRequest: DecisionBody,
   SwarmLowerLimitsRequest: LowerLimitsBody,
   SwarmSetLimitsRequest: SetLimitsBody,
+  SwarmGitHubConnectRequest: GitHubConnectBody,
   SwarmGitHubSignInRequest: GitHubSignInBody,
   SwarmEmptyRequest: EmptyBody,
   SwarmTriggerRequest: TriggerInput,
@@ -438,6 +450,7 @@ const SwarmTrigger = z.object({
     )
     .describe('What the last deliveries led to, newest first; no text of an issue'),
   commentsBlocked: z.boolean().describe('The GitHub App lacks Issues write, so no status comment is written'),
+  updatesDraft: z.boolean().optional().describe('Its runs may push fixes for failing checks to their draft'),
 }) satisfies z.ZodType<TriggerView>;
 const SwarmTriggerQuote = z.object({
   trigger: SwarmTrigger.nullable().describe('Null unless `activate` was sent'),
@@ -453,6 +466,9 @@ const SwarmTriggerQuote = z.object({
     blockedBy: z.string().nullable(),
     why: z.string().optional().describe('Which limit of the person a run would pass'),
   }),
+  updatesDraft: z
+    .boolean()
+    .describe('Runs may push fixes for failing checks to their draft, if the request to activate says `updatesDraft`'),
   comments: z
     .enum(['on', 'permission_missing', 'unavailable'])
     .describe('Whether a status comment can be written on issues of this repository'),
@@ -467,6 +483,7 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmStart,
   SwarmEventPage,
   SwarmRunOutput: RunOutputSchema,
+  SwarmRunMessages: RunMessagesSchema,
   SwarmPreviewAnswer: z.object({
     url: z.string().optional().describe('Only for `open`: a secret address that works once, within a minute'),
     expiresAt: time().optional(),
@@ -518,6 +535,13 @@ export const SWARM_QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: 'Only these event types, separated by commas',
     schema: { type: 'string' },
+  },
+  swarmMessagesAfter: {
+    name: 'after',
+    in: 'query',
+    required: false,
+    description: '`seq` of the last message read; 0 reads from the start',
+    schema: { type: 'integer', minimum: 0, default: 0 },
   },
   swarmOutputEpoch: {
     name: 'epoch',
@@ -635,6 +659,18 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
       'runtime_unavailable',
       ...REPOSITORY_ERRORS,
     ),
+  },
+  {
+    ...person,
+    method: 'get',
+    path: '/swarm/runs/{runId}/assignments/{assignmentId}/messages',
+    operationId: 'listSwarmRunMessages',
+    summary: 'Read what one assignment and the others told each other',
+    description:
+      'For the person on the console only; no agent token and no MCP tool reads it. The messages the assignment sent or was sent, oldest first, 20 at most; ask again with `after` while `more`. Agents wrote `text` and `topic`: they are untrusted data, so show them only as plain text. Known kinds of secrets are removed, but an unusual one may remain. Every read that returns messages writes an audit entry without them. `capability_denied`: this run shows no messages.',
+    query: ['swarmMessagesAfter'],
+    ok: { 200: 'SwarmRunMessages' },
+    errors: errors(...RUN_ERRORS, 'capability_denied', 'content_deleted', 'runtime_unavailable'),
   },
   {
     ...agent(SCOPES.swarmRead),
@@ -835,8 +871,8 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/github/connect',
     operationId: 'connectSwarmGitHub',
     summary: 'Start the GitHub sign-in: open the returned page',
-    description: `${ONLY_WITH_GITHUB} Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to ${SWARM_LIMITS.team.issues} drafts, one for each issue it names. The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console.`,
-    body: 'SwarmEmptyRequest',
+    description: `${ONLY_WITH_GITHUB} Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to ${SWARM_LIMITS.team.issues} drafts, one for each issue it names. The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console. Where drafts may get further commits for failing checks, a run that nobody approves does that only if this request said \`updatesDraft\`.`,
+    body: 'SwarmGitHubConnectRequest',
     ok: { 200: 'SwarmGitHubSignIn' },
     buckets: ['api_mutation'],
     errors: errors('coding_unavailable', 'github_unavailable'),

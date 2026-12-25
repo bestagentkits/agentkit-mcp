@@ -278,6 +278,7 @@ const CAPABILITIES: Record<SwarmApprovalView['terms']['capabilities'][number], s
   'sandbox.exec': 'run commands in its own workspace',
   'sandbox.packages': 'install packages in its own workspace',
   'repo.publish_draft': 'open a draft pull request',
+  'repo.update_draft': 'push fixes for failing checks to that draft',
   'sandbox.preview': 'open a private preview for you',
 };
 export const abilitiesLabel = (capabilities: SwarmApprovalView['terms']['capabilities']): string =>
@@ -653,6 +654,11 @@ export function diffLineKind(line: string): DiffLineKind {
   if (line.startsWith('@@')) return 'hunk';
   if (line.startsWith('+')) return 'add';
   return line.startsWith('-') ? 'remove' : 'same';
+}
+
+/** How many messages the run says were sent; when it grows there is something new to read. */
+export function messagesSent(events: readonly SwarmEvent[]): number {
+  return events.filter((event) => event.type === 'activity' && event.data.phase === 'message').length;
 }
 
 /** The first line of a goal, short enough for a heading. */

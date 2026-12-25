@@ -213,6 +213,9 @@ không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn v�
    nhiều việc, **Tasks** đếm số việc theo trạng thái và cho biết mỗi việc đang làm hay đang chờ gì, draft
    pull request và chi phí của nó. Việc đang chờ hoặc bị chặn có link tới việc liên quan, và timeline có thể
    chỉ hiện một việc.
+   Khi các việc phụ thuộc nhau, **Messages** ở mỗi việc cho thấy việc đó và các việc khác đã nhắn gì cho nhau;
+   với run nghiên cứu, **Sources** liệt kê những nơi run đã xong từng tra cứu. Cả hai do agent viết, nên hãy tự
+   kiểm tra điều quan trọng.
    Nếu bạn giao nhiều issue, **Plan** cho thấy thứ tự làm và phần dành cho bước xem lại cuối cùng. **Stop
    issue** dừng hẳn một issue, các issue khác vẫn chạy; draft đã mở vẫn mở.
    **Move up** và **Move to the end** đổi thứ tự những việc chưa bắt đầu. Không việc nào vượt lên trước việc
@@ -239,7 +242,9 @@ kiểm tra, điểm còn mở và chi phí. Bạn có thể đổi tên trên Gi
 phần kết quả của run; nếu không có, phần đó nói rõ lý do và thay đổi vẫn nằm trong **Files**. Không
 có gì được merge thay bạn. Khi agent báo chưa kết nối GitHub, hãy mở đường link agent gửi. **Disconnect
 GitHub** ngừng quyền này ngay: các run đang sửa code sẽ dừng, còn draft đã mở vẫn nằm trên GitHub. Kết nối
-tài khoản khác cũng vậy.
+tài khoản khác cũng vậy. Khi trang nói rằng agent có thể đẩy thêm commit lên draft có check bị lỗi, một kết nối
+tạo trước khi trang nói vậy chưa cho phép điều đó: chọn **Connect again and allow fixes**. Run bạn tự phê duyệt,
+và trigger rule được lưu khi hộp thoại đã nói vậy, mang sự đồng ý riêng của chúng.
 
 Trang tự cập nhật khi đang mở. **Reconnecting** nghĩa là trang đang hiển thị trạng thái cuối cùng đã
 biết và sẽ tiếp tục từ chỗ dừng. Danh sách bắt đầu bằng các run mới nhất; **Show older runs** hiện thêm.

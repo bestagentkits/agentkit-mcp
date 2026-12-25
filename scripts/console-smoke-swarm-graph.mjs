@@ -112,10 +112,25 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
   await shoot('swarm-graph-open');
   const width = () => graph.locator('svg').evaluate((svg) => svg.getBoundingClientRect().width);
   const full = await width();
+  // The picture is drawn again after the click, so its width is waited for.
+  const widthBecomes = (larger) =>
+    page
+      .waitForFunction(
+        ([before, more]) => {
+          const now = document.querySelector('.swarm-graph svg').getBoundingClientRect().width;
+          return more ? now > before : now < before;
+        },
+        [full, larger],
+        { timeout: 3_000 },
+      )
+      .then(
+        () => true,
+        () => false,
+      );
   await page.getByRole('button', { name: 'Zoom in' }).click();
-  check((await width()) > full, 'zooming in enlarges the graph');
+  check(await widthBecomes(true), 'zooming in enlarges the graph');
   await page.getByRole('button', { name: 'Fit all' }).click();
-  check((await width()) < full, 'fitting all makes a tall graph smaller');
+  check(await widthBecomes(false), 'fitting all makes a tall graph smaller');
   check(
     await graph.evaluate((box) => {
       const picture = box.querySelector('svg').getBoundingClientRect();
@@ -138,7 +153,10 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
     sent.length === 1 && sent[0].action === 'steer' && sent[0].issue === 4 && sent[0].requestId,
     'new directions name the task they are for',
   );
-  check((await page.locator('#task-t31 summary').count()) === 0, 'a task nobody works on takes no directions');
+  check(
+    (await page.locator('#task-t31 summary', { hasText: 'Send new directions' }).count()) === 0,
+    'a task nobody works on takes no directions',
+  );
   check((await page.evaluate(() => window.__violations.length)) === 0, 'the graph breaks no content security policy');
 
   await page.unroute(base);

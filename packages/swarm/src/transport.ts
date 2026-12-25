@@ -11,6 +11,7 @@ import {
   RunCommandSchema,
   RunIdSchema,
   RunInputSchema,
+  RunMessagesSchema,
   RunOutputSchema,
   RunPrincipalSchema,
   RunRequestSchema,
@@ -70,6 +71,14 @@ const OPERATIONS = {
       cursor: OutputCursorSchema.nullable(),
     })
     .strict(),
+  messages: z
+    .object({
+      access: RunAccessSchema,
+      runId: RunIdSchema,
+      assignmentId: IdSchema,
+      after: z.number().int().nonnegative(),
+    })
+    .strict(),
   preview: z
     .object({ access: RunAccessSchema, runId: RunIdSchema, assignmentId: IdSchema, command: PreviewCommandSchema })
     .strict(),
@@ -90,11 +99,14 @@ const RESPONSES = {
   file: z.union([z.object({ ok: z.literal(true), content: base64Of(CONTRACT_LIMITS.outputBytes) }), failure]),
   purge: z.union([z.object({ ok: z.literal(true), evidence: PurgeEvidenceSchema }), failure]),
   output: z.union([RunOutputSchema.extend({ ok: z.literal(true) }), failure]),
+  messages: z.union([RunMessagesSchema.extend({ ok: z.literal(true) }), failure]),
   web: z.union([z.object({ ok: z.literal(true), search: z.string().min(1).max(64).nullable() }), failure]),
   preview: z.union([z.object({ ok: z.literal(true), entry: PreviewEntrySchema.nullable() }), failure]),
 };
 
 const UNKNOWN_OPERATION = 'Unknown operation';
+/** Also the answer of a runtime whose run still works with the code of a release that shows no messages. */
+export const NO_MESSAGES = refuse('capability_denied', 'This runtime does not show messages');
 const NO_FILES = refuse('capability_denied', 'This runtime does not move or purge files');
 /** Also the answer of a runtime whose run still works with the code of a release without previews. */
 export const NO_PREVIEWS = refuse('capability_denied', 'This runtime does not show previews');
@@ -238,6 +250,10 @@ async function call(
       const { access, runId, assignmentId, cursor } = OPERATIONS.output.parse(json);
       return (await runtime(runId).live?.output(access, runId, assignmentId, cursor)) ?? NO_LIVE_OUTPUT;
     }
+    case 'messages': {
+      const { access, runId, assignmentId, after } = OPERATIONS.messages.parse(json);
+      return (await runtime(runId).mail?.messages(access, runId, assignmentId, after)) ?? NO_MESSAGES;
+    }
     case 'preview': {
       const { access, runId, assignmentId, command } = OPERATIONS.preview.parse(json);
       return (await runtime(runId).previews?.act(access, runId, assignmentId, command)) ?? NO_PREVIEWS;
@@ -304,6 +320,10 @@ export function createRuntimeClient(options: {
     live: {
       output: (access, runId, assignmentId, cursor) =>
         send('output', { access, runId, assignmentId, cursor }, RESPONSES.output).then(knownOr(NO_LIVE_OUTPUT)),
+    },
+    mail: {
+      messages: (access, runId, assignmentId, after) =>
+        send('messages', { access, runId, assignmentId, after }, RESPONSES.messages).then(knownOr(NO_MESSAGES)),
     },
     previews: {
       act: (access, runId, assignmentId, command) =>

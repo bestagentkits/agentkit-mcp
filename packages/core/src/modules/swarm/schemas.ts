@@ -47,6 +47,7 @@ export const OutputQuery = z
     if ((epoch === undefined) === (after === undefined)) return;
     context.addIssue({ code: 'custom', path: [epoch === undefined ? 'epoch' : 'after'], message: 'Send both' });
   });
+export const MessagesQuery = z.object({ after: eventsPage.after }).strict();
 export const EventsInput = z
   .object({
     runId: RunId,
@@ -61,6 +62,17 @@ export const StatusInput = z.object({ runId: RunId.optional() }).strict();
 const steerText = z.string().trim().min(1).max(CONTRACT_LIMITS.summaryChars);
 const issue = z.number().int().positive();
 const requestId = RequestId.optional().describe('Your id, to repeat this safely.');
+
+export const GitHubConnectBody = z
+  .object({
+    updatesDraft: z
+      .boolean()
+      .optional()
+      .describe(
+        'Send true only if the person read that agents may push further commits to their drafts when checks fail',
+      ),
+  })
+  .strict();
 
 /** What GitHub sent the person back with. The console passes on nothing else of that address. */
 export const GitHubSignInBody = z

@@ -27,9 +27,11 @@ import {
   DecisionBody,
   EmptyBody,
   EventsQuery,
+  GitHubConnectBody,
   GitHubSignInBody,
   ListQuery,
   LowerLimitsBody,
+  MessagesQuery,
   OutputQuery,
   PreviewBody,
   RunId,
@@ -243,6 +245,19 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     });
   }
 
+  // Never an MCP tool: only the person on the console reads what the agents told each other.
+  api.get('/runs/:runId/assignments/:assignmentId/messages', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const query = parseQuery(c, MessagesQuery);
+    if (query instanceof Response) return query;
+    const id = RunId.safeParse(c.req.param('runId'));
+    if (!id.success) return reply(c, notFound());
+    const assignment = IdSchema.safeParse(c.req.param('assignmentId'));
+    if (!assignment.success) return reply(c, notFound('assignment'));
+    const { service } = c.var.swarm;
+    return reply(c, await service.messages(c.var.principal, id.data, assignment.data, query.after));
+  });
+
   api.get('/runs/:runId/result', async (c) => {
     const id = RunId.safeParse(c.req.param('runId'));
     return reply(c, id.success ? await c.var.swarm.service.result(c.var.principal, id.data) : notFound());
@@ -328,9 +343,9 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     api.get('/github', async (c) => reply(c, await c.var.swarm.service.github(c.var.principal)));
 
     api.post('/github/connect', async (c) => {
-      const body = await change(c, EmptyBody);
+      const body = await change(c, GitHubConnectBody);
       if (body instanceof Response) return body;
-      return reply(c, await c.var.swarm.service.connectGitHub(c.var.principal));
+      return reply(c, await c.var.swarm.service.connectGitHub(c.var.principal, body));
     });
 
     api.post('/github/complete', async (c) => {

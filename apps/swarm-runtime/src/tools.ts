@@ -423,6 +423,7 @@ export function installTools(
       ),
     ],
     'repo.publish_draft': [],
+    'repo.update_draft': [],
   };
 
   // Only for a run with attached files. The run decides at every call which of them may be read.

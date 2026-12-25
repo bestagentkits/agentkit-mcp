@@ -11,6 +11,7 @@ import {
 } from '../src/app/swarm.js';
 import {
   canSteer,
+  checksNote,
   costLabel,
   latestDiffs,
   moveOffers,
@@ -351,5 +352,14 @@ describe('The tasks of a run in words', () => {
       ['a', '+three'],
       ['b', '+two'],
     ]);
+  });
+});
+
+describe('the checks of an open draft', () => {
+  it('are named honestly, and not while the task waits for something else', () => {
+    expect(checksNote({ state: 'sleeping', checks: 'waiting' })?.label).toBe('Waiting for checks');
+    expect(checksNote({ state: 'running', checks: 'fixing' })?.label).toBe('Fixing checks');
+    expect(checksNote({ state: 'waiting_approval', checks: 'fixing' })).toBeNull();
+    expect(checksNote({ state: 'running' })).toBeNull();
   });
 });

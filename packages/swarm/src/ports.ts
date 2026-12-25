@@ -12,6 +12,7 @@ import type {
   RunAccess,
   RunCommand,
   RunInput,
+  RunMessages,
   RunOutput,
   RunPrincipal,
   RunRequest,
@@ -37,6 +38,8 @@ export interface SwarmRuntime {
   readonly files?: RunFiles;
   /** Absent in a runtime that shows no output. Over HTTP every call then answers `capability_denied`. */
   readonly live?: RunLive;
+  /** Absent in a runtime that shows no messages. Over HTTP every call then answers `capability_denied`. */
+  readonly mail?: RunMail;
   /** What this runtime can reach on the public web. Absent in a runtime that cannot say. */
   web?(): Promise<Result<WebAccess>>;
   /** Absent in a runtime that shows no previews. Over HTTP every call then answers `capability_denied`. */
@@ -77,6 +80,16 @@ export interface RunLive {
     assignmentId: string,
     cursor: OutputCursor | null,
   ): Promise<Result<RunOutput>>;
+}
+
+/** What the agents of a run told each other. */
+export interface RunMail {
+  /**
+   * The messages that an assignment sent or was sent, after `after` (a `seq`, 0 for the start). It only reads.
+   * Refused like {@link SwarmRuntime.inspect}, with `not_found` for an unknown assignment. The text is
+   * untrusted: show it only to the owner, only as text, and keep it nowhere.
+   */
+  messages(access: RunAccess, runId: string, assignmentId: string, after: number): Promise<Result<RunMessages>>;
 }
 
 /** The files of a run, in both directions, and the end of everything the runtime keeps for it. */

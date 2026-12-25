@@ -69,8 +69,8 @@ const RULE: TriggerInput = {
   activate: true,
 };
 
-async function harness(more: { ownerSubject?: string; script?: ScriptStep[] } = {}) {
-  const { script, ...options } = more;
+async function harness(more: { ownerSubject?: string; script?: ScriptStep[]; ciFix?: boolean } = {}) {
+  const { script, ciFix, ...options } = more;
   const h = await createSwarmHarness(script);
   const status = statusFake();
   const comments = createStatusComments({
@@ -80,7 +80,10 @@ async function harness(more: { ownerSubject?: string; script?: ScriptStep[] } = 
     consoleUrl: 'https://gw.test/console/swarm',
   });
   const github = createGitHubFake();
-  const service = h.serviceOver(h.db, undefined, { connector: github.connector, origin: 'https://gw.test' });
+  const access = { connector: github.connector, origin: 'https://gw.test' };
+  const service = ciFix
+    ? h.serviceOver(h.db, undefined, access, undefined, undefined, undefined, undefined, true)
+    : h.serviceOver(h.db, undefined, access);
   const { url } = value(await service.connectGitHub(owner()));
   value(await service.completeGitHub(owner(), github.signIn(url, 101)));
   const triggers = createTriggerService({
@@ -170,6 +173,36 @@ describe('the delivery', () => {
 });
 
 describe('a trigger rule', () => {
+  const capabilities = async (h: Awaited<ReturnType<typeof harness>>) => {
+    const [row] = await h.rows<{ request: string }>('SELECT request FROM swarm_runs');
+    return (JSON.parse(row?.request ?? '{}') as { capabilities: string[] }).capabilities;
+  };
+
+  it('pushes fixes only when it was saved by someone who was told so', async () => {
+    const h = await harness({ ciFix: true });
+    const quote = value(await h.triggers.create(owner(), { ...RULE, activate: false }));
+    expect(quote.updatesDraft).toBe(true);
+    expect(value(await h.service.github(owner())).fixesChecks).toBe(true);
+    // As a rule of an earlier release, or one saved on a page that did not say it.
+    expect((await h.rule()).updatesDraft).toBe(false);
+    await h.send();
+    expect(await capabilities(h)).toContain('repo.publish_draft');
+    expect(await capabilities(h)).not.toContain('repo.update_draft');
+  });
+
+  it('that was told so starts runs which may push them', async () => {
+    const h = await harness({ ciFix: true });
+    expect((await h.rule({ updatesDraft: true })).updatesDraft).toBe(true);
+    await h.send();
+    expect(await capabilities(h)).toContain('repo.update_draft');
+  });
+
+  it('takes no such right while the gateway does not offer it', async () => {
+    const h = await harness();
+    expect((await h.rule({ updatesDraft: true })).updatesDraft).toBe(false);
+    expect(value(await h.service.github(owner())).fixesChecks).toBeUndefined();
+  });
+
   it('is estimated first, made by the person only, and one to a repository', async () => {
     const h = await harness();
     const dry = value(await h.triggers.create(owner(), { ...RULE, activate: false }));

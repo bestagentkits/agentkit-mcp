@@ -1,9 +1,11 @@
 import {
   createRuntimeHandler,
   NO_LIVE_OUTPUT,
+  NO_MESSAGES,
   NO_PREVIEWS,
   type RunFiles,
   type RunLive,
+  type RunMail,
   type RunPreviews,
   type SwarmRuntime,
   swarmError,
@@ -17,7 +19,10 @@ export { SwarmRun } from './run-object.js';
 
 /** The run's object as the runtime port. */
 function runtimeOf(env: Env, runId: string): SwarmRuntime {
-  const run = env.SWARM_RUN.getByName(runId) as unknown as SwarmRuntime & RunFiles & RunLive & RunPreviews;
+  const run = env.SWARM_RUN.getByName(runId) as unknown as SwarmRuntime &
+    RunFiles &
+    RunLive &
+    RunPreviews & { messagesOf: RunMail['messages'] };
   return {
     submit: (request) => run.submit(request),
     inspect: (access, id) => run.inspect(access, id),
@@ -31,6 +36,10 @@ function runtimeOf(env: Env, runId: string): SwarmRuntime {
     live: {
       output: (access, id, assignmentId, cursor) =>
         run.output(access, id, assignmentId, cursor).catch(ofOlderRun(NO_LIVE_OUTPUT)),
+    },
+    mail: {
+      messages: (access, id, assignmentId, after) =>
+        run.messagesOf(access, id, assignmentId, after).catch(ofOlderRun(NO_MESSAGES)),
     },
     previews: {
       act: (access, id, assignmentId, command) =>

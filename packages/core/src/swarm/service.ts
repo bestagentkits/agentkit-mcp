@@ -4,6 +4,7 @@ import {
   type Result,
   type RunAccess,
   type RunCommand,
+  type RunMessages,
   type RunOutput,
   type RunRequest,
   type RunSnapshot,
@@ -91,6 +92,7 @@ import {
 import {
   digestOf,
   modelInWords,
+  type Offered,
   presetTermsOf,
   repeats,
   runRequest,
@@ -148,6 +150,8 @@ export interface SwarmServiceDeps {
   ownerOnly?: boolean | undefined;
   /** Set with SWARM_PREVIEW_DOMAIN: coding runs may then show the person a preview at this domain. */
   previewDomain?: string | undefined;
+  /** SWARM_CI_FIX_ENABLED: runs may push fixes for failing checks to their own draft. */
+  ciFix?: boolean | undefined;
   /** Set with SWARM_GITHUB_ENABLED: repositories are then named, and checked against GitHub. */
   github?: GitHubAccessOptions | undefined;
 }
@@ -240,6 +244,7 @@ export interface RunView {
     | 'actualMicros'
     | 'unknownMicros'
     | 'delivering'
+    | 'checks'
     | 'retryAt'
     | 'preview'
   > & {
@@ -378,6 +383,8 @@ export interface Unattended {
   repositoryId: number;
   installationId: number;
   model: string;
+  /** The person agreed to runs of this rule pushing fixes to their draft. */
+  updatesDraft: boolean;
 }
 const fitsRule = (rule: Unattended, ready: { terms: SwarmTerms; installationId: number | null }) =>
   ready.installationId === rule.installationId &&
@@ -443,6 +450,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   };
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const hasPreviews = deps.previewDomain !== undefined;
+  const offered = { previews: hasPreviews, ciFix: deps.ciFix === true };
   const issuesPerRun = deps.issuesPerRun ?? SWARM_LIMITS.issuesPerRun;
   const settingsUrl = deps.pages?.limits ?? null;
   const consolePage = deps.pages ? ` (${deps.pages.console})` : '';
@@ -688,19 +696,29 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   /** The terms of the presets, files and repository of this moment. */
+  /**
+   * What a run that nobody approves may hold: further commits to its draft only when GitHub was connected
+   * while the page said so.
+   */
+  async function offeredUnasked(owner: string): Promise<Offered> {
+    if (!offered.ciFix || !github) return offered;
+    return { ...offered, ciFix: await github.consentsToUpdates(owner) };
+  }
+
   async function freshTerms(
     principal: Principal,
     viewer: Viewer,
     input: WorkStart,
     capMicros: number | null,
     web: WebNow,
+    allowed: Offered,
   ): Promise<SwarmResult<Ready>> {
     const found = await handover.gather(viewer.filter, jobPrincipal(principal), input, capMicros);
     if (!found.ok) return found;
     const { work, files } = found.value;
     const { installationId, userId } = work;
     return ok({
-      terms: termsOf(input, work, files, retention, presetsNow(viewer.owner, web)[0] ?? preset, capMicros, hasPreviews),
+      terms: termsOf(input, work, files, retention, presetsNow(viewer.owner, web)[0] ?? preset, capMicros, allowed),
       ...(installationId !== null && userId !== null ? { github: { installationId, userId } } : {}),
       installationId,
       approval: null,
@@ -864,9 +882,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     }
     // The runtime would refuse the run, and the approval would be used up for nothing.
     if (
-      !presetsNow(approval.owner, web).some((preset) =>
-        stillRunnable(approval.terms, preset, issuesPerRun, hasPreviews),
-      )
+      !presetsNow(approval.owner, web).some((preset) => stillRunnable(approval.terms, preset, issuesPerRun, offered))
     ) {
       return fail(
         'approval_expired',
@@ -897,7 +913,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
   return {
     /** What a run would do, and its cap. Stores nothing and spends nothing. */
-    async preview(principal: Principal | undefined, asked: WorkInput): Promise<SwarmResult<QuoteView>> {
+    async preview(
+      principal: Principal | undefined,
+      asked: WorkInput,
+      /** A trigger rule records its own consent, so its estimate shows all that such a rule may allow. */
+      forRule = false,
+    ): Promise<SwarmResult<QuoteView>> {
       const input = asSingle(asked);
       // With GitHub connected the answer quotes the repository, so it takes the right to work on it.
       const reads = github && input.repository ? SCOPES.swarmRun : SCOPES.swarmRead;
@@ -924,7 +945,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const { work, files } = found.value;
       const web = await webNow();
       const today = presetsNow(viewer.owner, web)[0] ?? preset;
-      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros, hasPreviews);
+      const allowed = plan.value.asks || forRule ? offered : await offeredUnasked(viewer.owner);
+      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros, allowed);
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       const shownTerms = termsView(terms, false);
       const lines = [...(shownTerms.plan ?? []), ...webLines(input.profile, terms.priceVersion, web)];
@@ -1029,7 +1051,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           }
           // New terms would name the price list without search, and the run would pay a model that cannot search.
           if (web && !web.ok) return failWith(web.error);
-          ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web);
+          // A person who is asked reads the terms. Without that, only what the rule or the connection recorded.
+          const allowed = unattended
+            ? { ...offered, ciFix: offered.ciFix && unattended.updatesDraft }
+            : plan.value.asks
+              ? offered
+              : await offeredUnasked(owner);
+          ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web, allowed);
           if (!ready.ok) return ready;
           if (unattended && !fitsRule(unattended, ready.value)) {
             return fail(
@@ -1190,6 +1218,38 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (action !== 'open' || !entry || !domain) return ok({});
       const fragment = new URLSearchParams({ app: entry.label, grant: entry.grant });
       return ok({ url: `https://open.${domain}/#${fragment}`, expiresAt: entry.expiresAt });
+    },
+
+    /**
+     * What one assignment sent and was sent, after `after`, for the person on the console only. Agents
+     * wrote the text: it is passed on and kept nowhere.
+     */
+    async messages(
+      principal: Principal | undefined,
+      runId: string,
+      assignmentId: string,
+      after: number,
+    ): Promise<SwarmResult<RunMessages>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer) return refused(principal, 'run.messages', viewer);
+      const stored = await store.run(viewer.filter, runId);
+      if (!stored) return notFound();
+      const run = content.served(stored, viewer.decides);
+      if (run.contentState === 'purging' || run.contentState === 'purged' || run.runtimePurge) {
+        return fail('content_deleted', 'The messages of this run were deleted');
+      }
+      if (!run.snapshot) return ok({ messages: [], more: false });
+      const answer = await runtime.mail?.messages(viewer.access, runId, assignmentId, after);
+      // A runtime, or a run object, of an earlier release shows none.
+      if (!answer || (!answer.ok && answer.error.code === 'capability_denied')) {
+        return fail('capability_denied', 'Messages are not available for this run');
+      }
+      if (!answer.ok) return failWith(answer.error);
+      // Every read that hands out text: places count over the whole run, so a later one can reach nearly all.
+      if (answer.messages.length > 0) {
+        await audit.record(principal, { action: 'swarm.run.messages', outcome: 'success', target: runId });
+      }
+      return ok({ messages: answer.messages, more: answer.more });
     },
 
     async result(principal: Principal | undefined, runId: string): Promise<SwarmResult<ResultView>> {
@@ -1537,13 +1597,19 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     async github(principal: Principal | undefined): Promise<SwarmResult<GitHubView>> {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'github.read', viewer);
-      return github ? ok(await github.view(viewer.owner)) : notFound('connection');
+      if (!github) return notFound('connection');
+      // So that the page says what a connection allows on this gateway.
+      return ok({ ...(await github.view(viewer.owner)), ...(offered.ciFix && { fixesChecks: true as const }) });
     },
 
-    async connectGitHub(principal: Principal | undefined): Promise<SwarmResult<{ url: string }>> {
+    async connectGitHub(
+      principal: Principal | undefined,
+      /** Sent by a page that says further commits may be pushed to drafts. */
+      input: { updatesDraft?: boolean | undefined } = {},
+    ): Promise<SwarmResult<{ url: string }>> {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'github.connect', viewer);
-      return github ? github.begin(viewer.owner) : notFound('connection');
+      return github ? github.begin(viewer.owner, offered.ciFix && input.updatesDraft === true) : notFound('connection');
     },
 
     async completeGitHub(
@@ -1909,6 +1975,7 @@ function viewOf(run: StoredRun): RunView {
         actualMicros,
         unknownMicros,
         delivering,
+        checks,
         retryAt,
         preview,
       }) => ({
@@ -1922,6 +1989,7 @@ function viewOf(run: StoredRun): RunView {
         actualMicros,
         ...(unknownMicros === undefined ? {} : { unknownMicros }),
         ...(delivering ? { delivering } : {}),
+        ...(checks ? { checks } : {}),
         ...(retryAt === undefined ? {} : { retryAt }),
         ...(preview ? { preview } : {}),
         ...(pieces.has(id) ? { number: pieces.get(id)?.number } : {}),

@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { afterEach } from 'vitest';
 import { GitHubDelivery } from '../../src/delivery.js';
 import { GitHub } from '../../src/github.js';
-import type { DeliverRequest, MayPublish } from '../../src/protocol.js';
+import type { DeliverRequest, MayPublish, UpdateRequest } from '../../src/protocol.js';
 import { APP_ID, FakeGitHub, INSTALLATION, REPOSITORY_ID, write } from './fake-github.js';
 
 /** The two formats a person may paste: PKCS#1 is what GitHub offers for download. */
@@ -37,6 +37,7 @@ export function start(files: Record<string, string | Buffer> = {}) {
       reconcile: made.reconcile.bind(made),
       inspect: made.inspect.bind(made),
       deliver: (request: DeliverRequest, mayPublish: MayPublish = () => true) => made.deliver(request, mayPublish),
+      update: (request: UpdateRequest, mayPublish: MayPublish = () => true) => made.update(request, mayPublish),
     };
   };
   const request = (files: Record<string, string | Buffer> = {}, edit: (work: string) => void = () => {}) => {

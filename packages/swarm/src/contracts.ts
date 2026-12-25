@@ -30,6 +30,8 @@ export const CONTRACT_LIMITS = {
   outputBytes: 10 * 1024 * 1024,
   /** Messages between linked assignments. They are counted for the whole run, over all attempts. */
   messageChars: 2_000,
+  /** Messages that one answer to the owner holds at most. */
+  messagesPerPage: 20,
   messageTopicChars: 100,
   messageFiles: 5,
   messagesPerSender: 20,
@@ -65,10 +67,15 @@ export const CAPABILITIES = [
   'sandbox.packages',
   'repo.read',
   'repo.publish_draft',
+  /** After the draft is open: read its checks and push fixes for failing ones to that same draft. */
+  'repo.update_draft',
   /** Show a server of the agent's workspace to the person who started the run, at a private address. */
   'sandbox.preview',
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
+
+/** How often a run may push a fix for failing checks to its own draft. */
+export const CI_FIX_ROUNDS = 2;
 
 /** What each profile may ever hold. A research grant cannot reach a shell or an external write. */
 export const PROFILE_CAPABILITIES = {
@@ -160,6 +167,37 @@ export const MessageDraftSchema = z
     if (draft.kind === 'reply' && draft.to !== null) issue('to', 'a reply always goes to the task that asked');
   });
 export type MessageDraft = z.infer<typeof MessageDraftSchema>;
+
+/**
+ * One message that an assignment sent or was sent, as the owner reads it. An agent wrote `text` and
+ * `topic`: they are data, never instructions.
+ */
+export const RunMessageSchema = z.object({
+  id,
+  /** Grows with every message of a run. */
+  seq: z.number().int().positive(),
+  at: time,
+  from: id,
+  /** Null when it went to all linked assignments. */
+  to: id.nullable(),
+  kind: z.enum(MESSAGE_KINDS),
+  text: z.string(),
+  /** Ids of files of the run that the message names. */
+  files: z.array(id),
+  corrects: id.nullable(),
+  topic: z.string().nullable(),
+  version: z.number().int().positive().nullable(),
+  /** Whether a later decision on the topic had replaced this one when it was read. */
+  replaced: z.boolean(),
+});
+export type RunMessage = z.infer<typeof RunMessageSchema>;
+
+/** One page of messages, oldest first. Ask again after the last `seq` while `more`. */
+export const RunMessagesSchema = z.object({
+  messages: z.array(RunMessageSchema).max(CONTRACT_LIMITS.messagesPerPage),
+  more: z.boolean(),
+});
+export type RunMessages = z.infer<typeof RunMessagesSchema>;
 
 /**
  * What the runtime did with each place that held a run's content. `deleted` means it was removed and
@@ -536,6 +574,8 @@ export const AssignmentViewSchema = z
     unknownMicros: summedMicros.optional(),
     /** Its finished work is being published. */
     delivering: z.literal(true).optional(),
+    /** Its draft pull request is open: its checks are waited for, or the agent is fixing them. */
+    checks: z.enum(['waiting', 'fixing']).optional(),
     /** When a waiting agent goes on. */
     retryAt: time.optional(),
     /** Only once an assignment with `sandbox.preview` started one. */

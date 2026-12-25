@@ -299,6 +299,12 @@ export interface GatewayConfig {
    */
   swarmGitHubEnabled: boolean;
   /**
+   * `SWARM_CI_FIX_ENABLED`: after a draft pull request opens, its failing checks go back to the agent,
+   * which may push fixes to that draft (ADR 0072). Off by default: the runtime and the GitHub Worker have
+   * to be deployed first. Only with `SWARM_GITHUB_ENABLED`.
+   */
+  swarmCiFixEnabled: boolean;
+  /**
    * `SWARM_GITHUB_TRIGGERS_ENABLED`: GitHub events may start work under a rule a person made (ADR
    * 0070). Off by default: it needs a webhook set up on the GitHub App and is not proven on GitHub.
    */
@@ -653,6 +659,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     swarmEnabled: parseBoolean(env, 'SWARM_ENABLED'),
     swarmGitHubEnabled: parseBoolean(env, 'SWARM_GITHUB_ENABLED'),
     swarmGitHubTriggersEnabled: parseBoolean(env, 'SWARM_GITHUB_TRIGGERS_ENABLED'),
+    swarmCiFixEnabled: parseBoolean(env, 'SWARM_CI_FIX_ENABLED'),
     swarmLiveOutputEnabled: parseBoolean(env, 'SWARM_LIVE_OUTPUT_ENABLED', true) && parseBoolean(env, 'SWARM_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
@@ -800,6 +807,9 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   }
   if (config.swarmEnabled) applySwarm(config, env);
   else if (config.swarmGitHubEnabled) throw new Error('SWARM_GITHUB_ENABLED needs SWARM_ENABLED=true');
+  if (config.swarmCiFixEnabled && !config.swarmGitHubEnabled) {
+    throw new Error('SWARM_CI_FIX_ENABLED needs SWARM_GITHUB_ENABLED=true');
+  }
   if (config.swarmGitHubTriggersEnabled) {
     if (!config.swarmGitHubEnabled) {
       throw new Error('SWARM_GITHUB_TRIGGERS_ENABLED needs SWARM_GITHUB_ENABLED=true');

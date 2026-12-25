@@ -67,6 +67,17 @@ export interface TaskStatus {
   on: Task[];
 }
 
+/**
+ * What happens with the checks of an open draft. Null when there is nothing to say, also while a fix waits
+ * for something else, like a decision, which is then what to show.
+ */
+export function checksNote({ checks, state }: Pick<Task, 'checks' | 'state'>): { label: string; note: string } | null {
+  if (!checks || (state !== 'running' && state !== 'sleeping')) return null;
+  return checks === 'fixing'
+    ? { label: 'Fixing checks', note: 'Its draft pull request is open, and the agent is fixing checks that failed.' }
+    : { label: 'Waiting for checks', note: 'Its draft pull request is open. Waiting for its checks.' };
+}
+
 export function taskStatus(task: Task, tasks: readonly Task[], run: SwarmRunView): TaskStatus {
   const status = agentStatus(task.state, run);
   const say = (note: string | null, on: Task[] = [], label = status.label, tone = status.tone): TaskStatus => ({
@@ -76,7 +87,9 @@ export function taskStatus(task: Task, tasks: readonly Task[], run: SwarmRunView
     on,
   });
   if ((run.finished || run.cancelRequested) && !hasEnded(task.state)) return say(null);
-  if (task.delivering) return say('Its work is done and is being published.', [], 'Publishing', 'ok');
+  const checks = checksNote(task);
+  if (checks) return say(checks.note, [], checks.label, 'ok');
+  if (task.delivering && !task.checks) return say('Its work is done and is being published.', [], 'Publishing', 'ok');
   if (task.retryAt !== undefined && !hasEnded(task.state)) {
     const why = reasonLabel(task.reason);
     return say(`${why ? `${why} ` : ''}It goes on by itself at ${formatTime(task.retryAt)}.`);
