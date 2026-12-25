@@ -23,6 +23,16 @@ export const CONTRACT_LIMITS = {
   eventsPerPage: 200,
   runMs: 72 * 60 * 60 * 1000,
   inputs: 10,
+  /** Skills among the inputs. */
+  skills: 3,
+  /** Connected tools of one run, and what one call of one may send or get back. */
+  tools: 10,
+  toolCalls: 100,
+  toolChars: 50_000,
+  toolDescriptionChars: 1_024,
+  /** One input schema of a tool, as JSON. */
+  toolSchemaChars: 8_000,
+  skillDescriptionChars: 1_024,
   /** One input. In base64 it still fits one request body. */
   inputBytes: 2 * 1024 * 1024,
   inputTotalBytes: 8 * 1024 * 1024,
@@ -71,6 +81,8 @@ export const CAPABILITIES = [
   'repo.update_draft',
   /** Show a server of the agent's workspace to the person who started the run, at a private address. */
   'sandbox.preview',
+  /** Read with the tools the person connected to the gateway and approved for this run. */
+  'tools.read',
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
 
@@ -79,8 +91,8 @@ export const CI_FIX_ROUNDS = 2;
 
 /** What each profile may ever hold. A research grant cannot reach a shell or an external write. */
 export const PROFILE_CAPABILITIES = {
-  research: ['web.search', 'web.fetch'],
-  coding: CAPABILITIES,
+  research: ['web.search', 'web.fetch', 'tools.read'],
+  coding: CAPABILITIES.filter((capability) => capability !== 'tools.read'),
 } as const satisfies Record<string, readonly Capability[]>;
 export type ExecutionProfile = keyof typeof PROFILE_CAPABILITIES;
 
@@ -114,9 +126,45 @@ export const RunInputSchema = z
     mediaType: z.string().min(1).max(128),
     bytes: z.number().int().positive().max(CONTRACT_LIMITS.inputBytes),
     sha256,
+    /**
+     * A skill: written guidance, not a file of the owner. Its name is the skill's and its bytes are the
+     * JSON `{ files: { path: text } }`. A runtime from before skills refuses the field, so that it can
+     * never run without them unnoticed.
+     */
+    kind: z.literal('skill').optional(),
+    /** Only of a skill: what the agent reads to decide whether to open it. */
+    description: z.string().min(1).max(CONTRACT_LIMITS.skillDescriptionChars).optional(),
   })
   .strict();
 export type RunInput = z.infer<typeof RunInputSchema>;
+
+/**
+ * A connected tool as the agent knows it. Which server and tool it is, the gateway keeps to itself: the
+ * agent names it by its alias. The description and schema are text of that server, so they are data.
+ */
+export const RunToolSchema = z
+  .object({
+    alias: z.string().regex(/^[a-z0-9_]{1,64}$/),
+    description: z.string().max(CONTRACT_LIMITS.toolDescriptionChars),
+    inputSchema: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+export type RunTool = z.infer<typeof RunToolSchema>;
+
+/** One call of a connected tool, as the runtime asks the gateway for it. */
+export const ToolCallSchema = z
+  .object({
+    runId: z.string().regex(/^swr_[A-Za-z0-9_-]{16,64}$/),
+    assignmentId: id,
+    callId: z.string().min(1).max(256),
+    alias: z.string().regex(/^[a-z0-9_]{1,64}$/),
+    arguments: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+export type ToolCall = z.infer<typeof ToolCallSchema>;
+
+/** `text` is what the tool said, or why it was not called; never more than `CONTRACT_LIMITS.toolChars`. */
+export type ToolAnswer = { text: string; isError: boolean };
 
 export const MESSAGE_KINDS = ['finding', 'correction', 'decision', 'question', 'reply'] as const;
 
@@ -349,6 +397,11 @@ export const RunRequestSchema = z
     /** Files every assignment may read. A runtime without {@link RunFiles} never receives any. */
     inputs: z.array(RunInputSchema).min(1).max(CONTRACT_LIMITS.inputs).optional(),
     /**
+     * Connected tools of a research run without web access. A runtime from before them refuses the field,
+     * so that it never runs such a request without them.
+     */
+    tools: z.array(RunToolSchema).min(1).max(CONTRACT_LIMITS.tools).optional(),
+    /**
      * The approved GitHub App installation and the GitHub user whose access is used. Kept apart from the
      * target, so that no agent, event or answer carries them. Without it a repository is read without a
      * credential.
@@ -406,6 +459,16 @@ export const RunRequestSchema = z
       }
       if (reserveMs >= run.deadlineAt - run.createdAt)
         issue('closing', 'reserveMs must be below the length of the run');
+    }
+    if ((run.tools !== undefined) !== run.capabilities.includes('tools.read')) {
+      issue('tools', 'come with the capability tools.read and only with it');
+    }
+    // A tool result and a web request together would be a way out for the person's data.
+    if (run.tools && run.capabilities.some((c) => c === 'web.search' || c === 'web.fetch')) {
+      issue('tools', 'a run with connected tools has no web access');
+    }
+    if (new Set(run.tools?.map((t) => t.alias)).size !== (run.tools?.length ?? 0)) {
+      issue('tools', 'aliases must be unique');
     }
     const inputs = run.inputs ?? [];
     if (new Set(inputs.map((i) => i.id)).size !== inputs.length) issue('inputs', 'ids must be unique');

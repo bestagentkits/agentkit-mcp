@@ -18,6 +18,7 @@ import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/principal.js';
 import type { RunCost } from '../../src/modules/gateway/run-budget.js';
+import type { SkillProvider } from '../../src/skills/skill-provider.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
 import type { SwarmResult } from '../../src/swarm/failure.js';
@@ -365,6 +366,7 @@ export async function createFilesHarness(
     maxBytes?: number;
     github?: GitHubAccessOptions;
     issuesPerRun?: number;
+    skills?: SkillProvider;
     /** The assignment that hands in the files. */
     maker?: string;
   } = {},
@@ -436,6 +438,7 @@ export async function createFilesHarness(
       ...(retention ? { retention } : {}),
       ...(github ? { github } : {}),
       ...(issuesPerRun ? { issuesPerRun } : {}),
+      ...(options.skills ? { skills: options.skills } : {}),
     });
   const service = serviceOver(h.db);
   const artifacts = artifactsOver(h.db);

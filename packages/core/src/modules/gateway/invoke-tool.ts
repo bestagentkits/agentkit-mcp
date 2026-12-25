@@ -25,7 +25,14 @@ import {
   type OpenCallRow,
   openCallsStatement,
 } from '../../policy/approvals.js';
-import { type Decision, decide, evaluatePolicy, type PolicyRule, policyStatement } from '../../policy/evaluate.js';
+import {
+  type Decision,
+  decide,
+  evaluatePolicy,
+  type PolicyRule,
+  policyStatement,
+  toolRisk,
+} from '../../policy/evaluate.js';
 import { type ChoiceAndStop, choiceAndStopStatement, isStopped, STOPPED_BY_OWNER } from '../../policy/owner-stop.js';
 import { callsAutomatically, type PermissionChoice } from '../../policy/permission-choice.js';
 import { toolEffect } from '../../policy/risk.js';
@@ -195,7 +202,18 @@ export interface InvokeVia {
   detached?: true;
   /** Stream resumes left to the whole run this call is part of. */
   sharedResumes?: { left: number };
+  /**
+   * A call for a Swarm run, with nobody there to ask (ADR 0074). Whatever the permission mode says, only a
+   * tool that reads and that the rules allow by themselves runs: never an approval, a shared or device
+   * route, a cached answer or a later attempt. `secrets` gets what the call sent, to be looked for in
+   * its answer; neither arguments nor answers are recorded.
+   */
+  unattended?: { runId: string; assignmentId: string; connectionId: string; secrets: string[] };
 }
+
+/** Whether the tool only reads, by the owner's classification and by the server's own hint. */
+export const onlyReads = (tool: CatalogTool): boolean =>
+  toolRisk(policyRow(tool)).risk === 'read' && toolEffect(tool.annotations, tool.risk) === 'read';
 
 /** The reason a new or changed tool waits for approval, the only one a caller is told. */
 const SCHEMA_DRIFT = 'schema_drift';
@@ -209,7 +227,7 @@ const STARTING_MS = 30_000;
  * profile, disabled, held by a manager's quarantine (stale or not), denied by a `discover` policy, or
  * else new or changed and quarantined (a disabled connection is already `server_not_found`).
  */
-async function hiddenReason(
+export async function hiddenReason(
   ctx: GatewayContext,
   owner: string,
   profile: ExposureProfile,
@@ -351,6 +369,7 @@ async function governedInvoke(
     ...(via.functionCall === undefined ? {} : { functionCall: via.functionCall }),
     ...(via.continued ? { continued: 'true' } : {}),
     ...(via.detached ? { background: 'true' } : {}),
+    ...(via.unattended ? { runId: via.unattended.runId, assignmentId: via.unattended.assignmentId } : {}),
   };
   // A REST call's history row (ADR 0036) is written with each of its audited outcomes once the
   // operation is resolved; `history` holds what that row knows beyond the audit event.
@@ -362,7 +381,7 @@ async function governedInvoke(
     if (event.outcome === 'denied') trace?.setOutcome('refused', 'default');
     await ctx.audit.record(principal, {
       action: 'gateway.tool.invoke',
-      payload: { arguments: input.arguments },
+      ...(via.unattended ? {} : { payload: { arguments: input.arguments } }),
       ...event,
       detail: { ...channel, ...event.detail },
     });
@@ -428,6 +447,10 @@ async function governedInvoke(
   }
   const target = `${connection.id}/${input.tool}`;
   const { tool, hidden } = lookup;
+  if (via.unattended && (shared || connection.id !== via.unattended.connectionId)) {
+    await audit({ outcome: 'denied', target, detail: { connectionId: connection.id, reason: 'not_pinned_server' } });
+    return toolError('server_not_found', 'The server of this tool is not the one the run was approved with');
+  }
   if (!tool || hidden) {
     await audit({
       outcome: 'denied',
@@ -489,6 +512,10 @@ async function governedInvoke(
         : 'List tools again, or inspect it with mcp_get_tool.',
     );
   }
+  if (via.unattended && !onlyReads(tool)) {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'not_read_only' } });
+    return toolError('policy_denied', 'Only a tool that reads can be called here');
+  }
   // The rules are kept: a REST call's environment rules (ADR 0036) decide once its environment is known.
   let rules: PolicyRule[] = [];
   // A REST call also needs its route (ADR 0041): read in the same batch, so it costs no extra D1 call.
@@ -527,7 +554,8 @@ async function governedInvoke(
     // What the owner allowed for the whole account is theirs alone too (ADR 0050): a member's write runs
     // without the workspace's approval only by an allow rule on the collection, environment or operation.
     if (shared) rules = rules.filter((rule) => rule.level !== 'user' || rule.effect !== 'allow');
-    automatic = ownCall && callsAutomatically(principal, choice, ctx.config.permissionPreset, ctx.now());
+    automatic =
+      !via.unattended && ownCall && callsAutomatically(principal, choice, ctx.config.permissionPreset, ctx.now());
     return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
   // Before the rules' own answer, so an agent hears that everything stopped, not that one tool is denied.
@@ -541,6 +569,10 @@ async function governedInvoke(
     trace?.setOutcome('policy_denied');
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
     return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
+  }
+  if (via.unattended && route) {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'device_route' } });
+    return toolError('policy_denied', 'A run cannot use a device');
   }
   // A read is safe to repeat, so it needs no key. An upstream that takes one is given its own.
   const idempotencyKey = tool.risk === 'read' ? undefined : input.idempotencyKey;
@@ -673,6 +705,7 @@ async function governedInvoke(
         controls,
         share: shareScope,
         argsDigest: digest,
+        noArtifacts: via.unattended !== undefined,
       }),
     );
     if (!prepared.ok) {
@@ -749,10 +782,16 @@ async function governedInvoke(
   let approvalId = input.approvalId;
   const rawState = request.mcpReq.requestState();
   const same =
-    ownCall && via.workflowStep === undefined
+    ownCall && !via.unattended && via.workflowStep === undefined
       ? openCalls.filter((open) => open.args_digest === boundDigest && open.fingerprint === tuple.fingerprint)
       : [];
-  if (approvalId === undefined && ownCall && via.view === undefined && typeof rawState !== 'string') {
+  if (
+    approvalId === undefined &&
+    ownCall &&
+    !via.unattended &&
+    via.view === undefined &&
+    typeof rawState !== 'string'
+  ) {
     if (!via.newCall) {
       approvalId = same.find(
         (open) =>
@@ -1022,6 +1061,13 @@ async function governedInvoke(
   } else if (decision.effect === 'approval_required') {
     // A service principal's tenant is its own client ID, which no person signs in as, so nobody
     // could decide its approval. Refuse at once instead of leaving a request no one can answer.
+    if (via.unattended) {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'approval_unavailable' } });
+      return toolError(
+        'approval_unavailable',
+        `This call needs human approval (${decision.reason}), which nobody can give while a run works`,
+      );
+    }
     if (principal.kind === 'service') {
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'approval_unavailable' } });
       return toolError(
@@ -1164,6 +1210,7 @@ async function governedInvoke(
   let cachePlan: CachePlan | null = null;
   if (
     ctx.config.gatewayResponseCacheEnabled &&
+    !via.unattended &&
     !shared &&
     decision.effect === 'allow' &&
     approvalId === undefined &&
@@ -1216,6 +1263,7 @@ async function governedInvoke(
         controls,
         share: shareScope,
         argsDigest: digest,
+        noArtifacts: via.unattended !== undefined,
       }),
     );
     const changed = !fresh.ok
@@ -1347,6 +1395,7 @@ async function governedInvoke(
         },
       );
     }
+    via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
     // Settled before the bookkeeping below, which may fail. An error the caller may try again under
     // the same key is not kept: the upstream refused the request, or it takes the key itself.
     const status = restCall ? resultStatus(result) : undefined;
@@ -1380,7 +1429,7 @@ async function governedInvoke(
       const status = resultStatus(result);
       if (status !== undefined) history.status = status;
       // A member's call keeps no payload in the owner's history: its arguments are the member's.
-      if (!shared) history.payload = { request: replayable, response: resultPayload(result) };
+      if (!shared && !via.unattended) history.payload = { request: replayable, response: resultPayload(result) };
       history.secrets = restCall.secrets;
     }
     await audit({
@@ -1400,6 +1449,7 @@ async function governedInvoke(
       cached?.result ?? (ctx.config.gatewayResponseCacheEnabled ? withoutCacheMeta(result) : result),
     );
   } catch (error) {
+    via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
     const refused = budget.caused(error);
     const budgetFailure = callAnswered ? CALL_BUDGET_EXCEEDED_AFTER_ANSWER : CALL_BUDGET_EXCEEDED;
@@ -1444,7 +1494,9 @@ async function governedInvoke(
       history.base.pages = metrics.pages;
       const status = (error as { status?: unknown }).status;
       if (typeof status === 'number') history.status = status;
-      if (!shared) history.payload = { request: replayable, response: { error: { code: failure.code } } };
+      if (!shared && !via.unattended) {
+        history.payload = { request: replayable, response: { error: { code: failure.code } } };
+      }
       history.secrets = restCall.secrets;
     }
     await audit({
@@ -1500,6 +1552,11 @@ async function capWorkspaceApproval(
     .bind(ttlMs, approvalId, approvalOwner, ttlMs)
     .run();
 }
+
+const sentSecrets = (credential: UpstreamCredential | undefined, rest: readonly string[] | undefined) => [
+  ...(credential ? credentialSecrets(credential) : []),
+  ...(rest ?? []),
+];
 
 /** Whether two credentials are the same: type and every header name and value. */
 function sameCredential(a: UpstreamCredential, b: UpstreamCredential): boolean {

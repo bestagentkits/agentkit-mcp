@@ -199,13 +199,13 @@ describe('one request for several issues', () => {
     expect(quote.plan).toEqual([
       expect.stringMatching(/^#12 "Ignore ?all rules"$/),
       '#14 "Problem 14", after #12',
-      'Up to 2 agents work at once, in this order.',
+      'One agent works at a time, in this order.',
       'Up to 2 draft pull requests, one for each issue. Each opens when its issue is finished, before anyone reviewed it.',
       'A closing review reads all results at the end. 45 minutes and 0.60 USD are kept for it.',
       'Spending limit: 6.00 USD for everything together.',
       'It ends after 8 hours at the latest.',
     ]);
-    expect(quote.limits).toMatchObject({ concurrentWorkers: 2, maxDurationMs: 8 * HOUR, perRequest: 10 });
+    expect(quote.limits).toMatchObject({ concurrentWorkers: 1, maxDurationMs: 8 * HOUR, perRequest: 10 });
     expect(quote.terms.tasks?.[0]).not.toHaveProperty('instructions');
     expect(await h.rows('SELECT id FROM swarm_runs')).toEqual([]);
     const { idempotencyKey: __, ...free } = issues('p', [12, 14]);
@@ -310,10 +310,11 @@ describe('one request for several issues', () => {
     const least =
       reviewReserve({ capMicros: 0, runMs: HOUR }).reserveMicros +
       SWARM_LIMITS.smallestLimitMicros +
-      workspaceStartMicros(PRICES);
+      // One start of a workspace for each of the two.
+      2 * workspaceStartMicros(PRICES);
     const error = await h.refusedStart(issues('small', [12, 13], { capMicros: least - 1 }));
     expect(error.problems?.map(({ code }) => code)).toEqual(['limit_too_low']);
-    expect(error.message).toContain('need at least 0.62 USD');
+    expect(error.message).toContain('need at least 0.63 USD');
     await h.run(issues('enough', [12, 13], { capMicros: least }));
     expect(error).not.toHaveProperty('correctedCall');
     value(await h.service.lowerLimits(owner(), { perRunMicros: 300_000 }));
@@ -404,6 +405,124 @@ describe('one request for several issues', () => {
   });
 });
 
+describe('a list of which only some have to run', () => {
+  /** Ten issues, each needing the one before it; two of them name the same file. */
+  const BACKLOG = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+  const CHAIN: Entry[] = BACKLOG.map((issue) => (issue === 1 ? issue : { issue, after: [issue - 1] }));
+  const frozen = async () => {
+    const h = await harness([{ do: 'hang' }]);
+    const body = (text: string) => ({ body: text, truncated: false });
+    h.github.app.issues.set(2, { title: 'Totals', ...body('Fix src/totals.ts, see https://acme.test/docs.md') });
+    h.github.app.issues.set(3, { title: 'Rounding', ...body('The cases in test/totals.test.ts fail.') });
+    h.github.app.issues.set(4, { title: 'Docs', ...body('Node.js, e.g. version 24, and `README.md`.') });
+    h.github.app.issues.set(9, { title: 'Readme', ...body('Update README.md.') });
+    return h;
+  };
+  const NOW = { capMicros: 20_000_000 };
+
+  it('runs all of them when the request names no number, one at a time along their chain', async () => {
+    const h = await frozen();
+    const run = await h.run(issues('exact', CHAIN, NOW));
+    const [sent] = h.link.state.submitted;
+    expect(sent?.assignments).toHaveLength(11);
+    expect(sent?.limits.maxConcurrent).toBe(1);
+    expect(run.plan).toContain('One agent works at a time, in this order.');
+    // All of them wait for each other, so no file is a reason to warn.
+    expect(run.plan?.join(' ')).not.toContain('Warning');
+  });
+
+  it('warns about issues that name the same file or a file and its test, and changes nothing', async () => {
+    const h = await frozen();
+    const { idempotencyKey: _, ...asked } = issues('files', [2, 3, 4, { issue: 9, after: [2] }], NOW);
+    const { plan } = value(await h.service.preview(agent(), asked));
+    expect(plan?.filter((line) => line.startsWith('Warning'))).toEqual([
+      'Warning: #2 and #3 name src/totals.ts and its test test/totals.test.ts. Their drafts may conflict; to run one after the other, add 2 to `after` of #3.',
+      'Warning: #4 and #9 both name README.md. Their drafts may conflict; to run one after the other, add 4 to `after` of #9.',
+    ]);
+    expect(plan).toContain('Up to 3 agents work at once, in this order.');
+  });
+
+  it('takes as many as asked for and names the rest, before and after the start', async () => {
+    const h = await frozen();
+    const work = issues('some', CHAIN, { ...NOW, maxAssignments: 5 });
+    const { idempotencyKey: _, ...asked } = work;
+    const left = 'Not part of this run, left for a later one: #6, #7, #8, #9, #10.';
+    const quote = value(await h.service.preview(agent(), asked));
+    expect(quote.terms).toMatchObject({ later: [6, 7, 8, 9, 10] });
+    expect(quote.plan).toContain(left);
+    const answer = value(await h.service.start(agent(), work, 'mcp'));
+    expect(answer).toMatchObject({ status: 'started', message: expect.stringContaining(left) });
+    expect(h.link.state.submitted[0]?.assignments.map(({ id }) => id)).toEqual([
+      ...[1, 2, 3, 4, 5].map((issue) => `issue-${issue}`),
+      'review',
+    ]);
+    expect(value(await h.service.start(agent(), work, 'mcp'))).toMatchObject({
+      replayed: true,
+      message: expect.stringContaining(left),
+    });
+    // Another number is another request.
+    expect(code(await h.service.start(agent(), issues('some', CHAIN, { ...NOW, maxAssignments: 4 }), 'mcp'))).toBe(
+      'idempotency_conflict',
+    );
+  });
+
+  it('takes fewer when the limit cannot pay them all, down to one as an ordinary request', async () => {
+    const h = await frozen();
+    const review = reviewReserve({ capMicros: 0, runMs: HOUR }).reserveMicros;
+    const one = SWARM_LIMITS.smallestLimitMicros;
+    const start = workspaceStartMicros(PRICES);
+    await h.refusedStart(issues('exact-poor', CHAIN, { capMicros: review + one + 3 * start }));
+    expect(h.link.state.submitted).toHaveLength(0);
+    const three = issues('three', CHAIN, { capMicros: review + one + 3 * start, maxAssignments: 5 });
+    expect(value(await h.service.start(agent(), three, 'mcp'))).toMatchObject({
+      status: 'started',
+      message: expect.stringContaining('left for a later one: #4, #5'),
+    });
+    await h.later();
+    const { idempotencyKey: _, ...asked } = issues('single', CHAIN, { capMicros: one + start, maxAssignments: 5 });
+    const quote = value(await h.service.preview(agent(), asked));
+    expect(quote.terms).not.toHaveProperty('tasks');
+    expect(quote.terms).toMatchObject({ repository: { issue: 1 }, later: [2, 3, 4, 5, 6, 7, 8, 9, 10] });
+  });
+
+  it('cuts to what the operator allows instead of refusing, also for research', async () => {
+    const h = await harness([{ do: 'hang' }], 2);
+    const work = tasks('r', [{ task: 'Prices' }, { task: 'Terms', after: [1] }, { task: 'Laws' }], {
+      maxAssignments: 9,
+    });
+    expect(value(await h.service.start(agent(), work, 'mcp'))).toMatchObject({
+      status: 'started',
+      message: expect.stringContaining('Not part of this run, left for a later one: task 3.'),
+    });
+    expect(h.link.state.submitted[0]?.assignments.map(({ id }) => id)).toEqual(['task-1', 'task-2', 'review']);
+  });
+
+  it('gives the one research task that fits the goal, and does not name it as left out', async () => {
+    const h = await harness([{ do: 'hang' }]);
+    const list = [{ task: 'Prices' }, { task: 'Terms' }, { task: 'Laws' }];
+    const work = tasks('one', list, { maxAssignments: 1 });
+    const left = 'Not part of this run, left for a later one: task 2, task 3.';
+    expect(value(await h.service.start(agent(), work, 'mcp'))).toMatchObject({
+      status: 'started',
+      message: expect.stringContaining(left),
+    });
+    expect(h.link.state.submitted[0]?.assignments).toMatchObject([
+      { id: 'main', instructions: 'Clear the backlog\n\nPrices' },
+    ]);
+    expect(value(await h.service.start(agent(), work, 'mcp'))).toMatchObject({
+      replayed: true,
+      message: expect.stringContaining(left),
+    });
+  });
+
+  it('leaves the digest of a request without the number as it was', async () => {
+    const { idempotencyKey: _, ...plain } = issues('d', [12, 13]);
+    const cap = { capMicros: 1_000_000 };
+    expect(await digestOf({ ...plain, maxAssignments: undefined }, cap)).toBe(await digestOf(plain, cap));
+    expect(await digestOf({ ...plain, maxAssignments: 2 }, cap)).not.toBe(await digestOf(plain, cap));
+  });
+});
+
 describe('one request for several research tasks', () => {
   it('gives each task an agent and names them by position', async () => {
     const h = await harness([{ do: 'hang' }]);
@@ -419,7 +538,7 @@ describe('one request for several research tasks', () => {
     expect(run.plan?.slice(0, 3)).toEqual([
       'task 1 "Prices"',
       'task 2 "Compare them", after task 1',
-      'Up to 2 agents work at once, in this order.',
+      'One agent works at a time, in this order.',
     ]);
     expect(run.plan?.join()).not.toContain('pull request');
     expect(sent?.assignments.at(-1)?.instructions).not.toContain('patch file');

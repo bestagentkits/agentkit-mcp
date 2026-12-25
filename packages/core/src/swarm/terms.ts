@@ -18,6 +18,7 @@ import {
   SWARM_OPENCODE_PRESET,
 } from './limits.js';
 import type { EarlierDraft } from './team.js';
+import { ConnectedToolsInput, type PinnedTool } from './tool-inputs.js';
 
 export const RunId = z.string().regex(/^swr_[0-9a-f]{32}$/);
 
@@ -39,23 +40,20 @@ const work = {
     .enum(['research', 'coding'])
     .default('research')
     .describe('research reads the web; coding needs `repository`.'),
-  repository: RepositoryTargetSchema.optional().describe('For coding only.'),
+  repository: RepositoryTargetSchema.optional().describe('Coding only.'),
   tasks: z
     .array(z.object({ task: z.string().trim().min(1).max(CONTRACT_LIMITS.goalChars), after }).strict())
     .min(1)
     .max(LISTED)
     .optional()
-    .describe('For research only: one agent each. `after`: positions (from 1) whose results it needs.'),
+    .describe('Research only: one agent each. `after`: positions (from 1) it needs.'),
   files: z
     .array(z.string().max(64))
     .max(CONTRACT_LIMITS.inputs)
     .refine((ids) => new Set(ids).size === ids.length, 'Each file once')
     .default([])
-    .describe('Artifact ids of your uploads.'),
-  privacy: z
-    .enum(['standard', 'private'])
-    .default('standard')
-    .describe('private deletes all content soon after the run.'),
+    .describe('Ids of your uploads.'),
+  privacy: z.enum(['standard', 'private']).default('standard').describe('private: all content is deleted soon after.'),
   capMicros: z
     .number()
     .int()
@@ -64,7 +62,7 @@ const work = {
     .optional()
     // Not a default: a repeated call must be able to tell "left out" from an amount.
     .describe(
-      'Cost limit for AI model and workspace time, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit.',
+      'Cost limit for model and workspace, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit.',
     ),
   maxTokens: z
     .number()
@@ -74,7 +72,15 @@ const work = {
     .optional()
     .describe('If asked.'),
   maxToolCalls: z.number().int().min(1).max(CONTRACT_LIMITS.runToolCalls).optional().describe('If asked.'),
+  maxAssignments: z.number().int().min(1).max(LISTED).optional().describe('List cap.'),
 };
+const skillsField = z
+  .array(z.string().max(512))
+  .max(CONTRACT_LIMITS.skills)
+  .refine((uris) => new Set(uris).size === uris.length, 'Each skill once')
+  .optional()
+  .describe('Skill URIs, sent to the model. Left out: named ones. []: none.');
+const toolsField = ConnectedToolsInput.optional().describe('[{connection,tool}], reads');
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
   (input.profile === 'coding') === (input.repository !== undefined);
 const REPOSITORY_ISSUE = {
@@ -92,7 +98,7 @@ const startFields = z
     idempotencyKey: z
       .string()
       .regex(/^[\x21-\x7e]{1,128}$/)
-      .describe('Your id for this work. Repeat the call with it after a lost answer.'),
+      .describe('Your id for this work; repeat with it after a lost answer.'),
     ...work,
   })
   .strict();
@@ -112,10 +118,10 @@ const RepositoryPick = z
       .min(1)
       .max(LISTED)
       .optional()
-      .describe('Instead of `issue`: one agent and draft each. `after`: issues whose results it needs.'),
+      .describe('Instead of `issue`: an agent and draft each. `after`: issues it needs.'),
     baseBranch: RepositoryTargetSchema.shape.baseBranch.optional().describe('Defaults to the default branch.'),
-    continueRun: RunId.optional().describe('A finished run whose saved work goes on.'),
-    secondDraft: z.literal(true).optional().describe('Only if the person wants another draft.'),
+    continueRun: RunId.optional().describe('A finished run to go on from.'),
+    secondDraft: z.literal(true).optional().describe('If the person wants another draft.'),
   })
   .strict()
   .refine((pick) => pick.issue === undefined || pick.issues === undefined, {
@@ -128,35 +134,58 @@ const RepositoryPick = z
   });
 export type RepositoryPick = z.infer<typeof RepositoryPick>;
 
+const toolsFit = (input: { profile: string; tools?: unknown }) =>
+  input.profile === 'research' || input.tools === undefined;
+const TOOLS_ISSUE = { path: ['tools'], message: 'connected tools are for research only' };
+
 /** What the service takes: a repository by name with GitHub connections on, a full target without. */
 export type WorkInput = Omit<PreviewInput, 'repository'> & {
   repository?: RepositoryTarget | RepositoryPick | undefined;
+  /** Only with SWARM_SKILLS_ENABLED. */
+  skills?: string[] | undefined;
+  /** Only with SWARM_TOOLS_ENABLED. */
+  tools?: ConnectedToolsInput | undefined;
 };
 export type WorkStart = WorkInput & Pick<StartInput, 'idempotencyKey'>;
 
-const inputsWith = <T extends RepositoryTarget | RepositoryPick>(repository: z.ZodType<T>) => {
-  const field = { repository: repository.optional().describe('For coding only.') };
+const inputsWith = <T extends RepositoryTarget | RepositoryPick>(
+  repository: z.ZodType<T>,
+  skills = false,
+  tools = false,
+) => {
+  const field = {
+    repository: repository.optional().describe('Coding only.'),
+    ...(skills ? { skills: skillsField } : {}),
+    ...(tools ? { tools: toolsField } : {}),
+  };
   return {
     preview: previewFields
       .extend(field)
       .refine(repositoryFits, REPOSITORY_ISSUE)
-      .refine(tasksFit, TASKS_ISSUE) as z.ZodType<WorkInput>,
+      .refine(tasksFit, TASKS_ISSUE)
+      .refine(toolsFit, TOOLS_ISSUE) as z.ZodType<WorkInput>,
     start: startFields
       .extend(field)
       .refine(repositoryFits, REPOSITORY_ISSUE)
-      .refine(tasksFit, TASKS_ISSUE) as z.ZodType<WorkStart>,
+      .refine(tasksFit, TASKS_ISSUE)
+      .refine(toolsFit, TOOLS_ISSUE) as z.ZodType<WorkStart>,
   };
 };
 const TARGET_INPUTS: ReturnType<typeof inputsWith> = { preview: PreviewInput, start: StartInput };
 const PICK_INPUTS = inputsWith(RepositoryPick);
-/** The inputs of this gateway. Without GitHub connections they are what they were before them. */
-export const inputsFor = (github: boolean) => (github ? PICK_INPUTS : TARGET_INPUTS);
+/** The inputs of this gateway. Without GitHub connections, skills and tools they are what they were before them. */
+export const inputsFor = (github: boolean, skills = false, tools = false) => {
+  if (!skills && !tools) return github ? PICK_INPUTS : TARGET_INPUTS;
+  return github ? inputsWith(RepositoryPick, skills, tools) : inputsWith(RepositoryTargetSchema, skills, tools);
+};
 /** Both forms, for the one API document of all deployments. */
 export const DOCUMENTED_INPUTS = inputsWith(
   z.union([
-    RepositoryPick.describe('With SWARM_GITHUB_ENABLED: a repository the connected GitHub account may push to.'),
+    RepositoryPick.describe('A repository the connected GitHub account may push to.'),
     RepositoryTargetSchema.describe('Without SWARM_GITHUB_ENABLED.'),
   ]),
+  true,
+  true,
 );
 
 export interface TermsFile {
@@ -168,6 +197,10 @@ export interface TermsFile {
   sha256: string;
   /** Only for the saved work of an earlier run: the assignment that goes on with it. */
   assignmentId?: string;
+  /** Only for the snapshot of a skill, whose name is `name`. */
+  kind?: 'skill';
+  description?: string;
+  uri?: string;
 }
 /** How long each copy lasts, counted from the end of the run. */
 export interface TermsRetention {
@@ -219,8 +252,12 @@ export interface SwarmTerms {
   files: TermsFile[];
   retention: TermsRetention;
   repository: RepositoryTarget | null;
+  /** Read-only connected tools, pinned as shown. Only with SWARM_TOOLS_ENABLED. */
+  tools?: PinnedTool[];
   /** Only with two or more; a closing review of their results follows. */
   tasks?: TeamTask[];
+  /** Only with `maxAssignments`: the issues, or positions in the list of tasks, that are not part of this run. */
+  later?: number[];
   /** Only when a second draft is asked for: the pull requests these issues have already. */
   drafts?: EarlierDraft[];
   /** Null for a run nothing limits. What a person approves always names an amount. */
@@ -235,8 +272,35 @@ export interface SwarmTerms {
 /** What this deployment has switched on beside the basics. */
 export interface Offered {
   previews?: boolean;
+  /** Skills may go into a run. */
+  skills?: boolean;
+  /** Connected tools may be given to a run. */
+  tools?: boolean;
   /** Fixes for failing checks may be pushed to the own draft. */
   ciFix?: boolean;
+}
+
+/** What a person reads about the skills of a run before it starts, and nothing without any. */
+export function skillLines({ files, model }: Pick<SwarmTerms, 'files' | 'model'>): string[] {
+  // A library skill is named with its publisher: its own name alone does not say whose text it is.
+  const names = files.flatMap(({ kind, name, uri }) => {
+    if (kind !== 'skill') return [];
+    const source = /^skill:\/\/([^/]+\/[^/]+)\/SKILL\.md$/.exec(uri ?? '')?.[1];
+    return [source ? `${name} (${source} from your library)` : name];
+  });
+  return names.length === 0
+    ? []
+    : [
+        `Skills for the agent: ${names.join(', ')}. They are guidance and add no rights; their text goes to the AI model, ${modelInWords(model)}.`,
+      ];
+}
+
+/** What a person reads about connected tools before a run starts, and nothing without any. */
+export function toolLines({ tools, model }: Pick<SwarmTerms, 'tools' | 'model'>): string[] {
+  if (!tools) return [];
+  return [
+    `Connected tools for the agent, read only: ${tools.map(({ connection, tool }) => `${connection}/${tool}`).join(', ')}. What they answer goes to the AI model, ${modelInWords(model)}, and is kept with the run. The agents have no web tools, but a connected server itself may reach outside. Removing the app's access at your account does not end these calls; stopping the run does.`,
+  ];
 }
 
 /** Without the installation of the GitHub App there is nobody to publish as. */
@@ -253,23 +317,45 @@ const capabilitiesOf = (
 
 const ceilingOf = (tasks: readonly unknown[] | undefined) =>
   tasks ? SWARM_LIMITS.team.runMs : SWARM_LIMITS.runCeilingMs;
-export const workersOf = ({ tasks }: { tasks?: readonly unknown[] }): number =>
-  tasks ? Math.min(SWARM_LIMITS.team.workers, tasks.length) : SWARM_LIMITS.maxConcurrentWorkers;
+
+/** How many pieces wait for each other in a row, which no number of workers can do at once. */
+function longestChain(tasks: readonly Pick<TeamTask, 'id' | 'after'>[]): number {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const known = new Map<string, number>();
+  const length = (id: string): number => {
+    const found = known.get(id);
+    if (found !== undefined) return found;
+    const made = 1 + Math.max(0, ...(byId.get(id)?.after ?? []).map(length));
+    known.set(id, made);
+    return made;
+  };
+  return Math.max(0, ...tasks.map(({ id }) => length(id)));
+}
+/** A chain of pieces takes one agent; only what can happen beside it takes more. */
+export const workersOf = ({ tasks }: { tasks?: readonly Pick<TeamTask, 'id' | 'after'>[] }): number =>
+  tasks
+    ? Math.min(SWARM_LIMITS.team.workers, tasks.length - longestChain(tasks) + 1)
+    : SWARM_LIMITS.maxConcurrentWorkers;
 
 export function termsOf(
   input: WorkInput,
-  work: Pick<SwarmTerms, 'instructions' | 'repository' | 'tasks' | 'drafts'> & { installationId: number | null },
+  work: Pick<SwarmTerms, 'instructions' | 'repository' | 'tasks' | 'drafts' | 'later'> & {
+    installationId: number | null;
+  },
   files: TermsFile[],
   settings: RetentionSettings,
   preset: ModelPreset,
   capMicros: number | null,
   offered: Offered = {},
+  pins?: PinnedTool[],
 ): SwarmTerms {
   return {
     goal: input.goal,
     instructions: work.instructions,
     profile: input.profile,
-    capabilities: capabilitiesOf(input.profile, work.installationId !== null, offered),
+    // Tools instead of the web, never with it: a tool result and a web request are a way out for data.
+    capabilities: pins ? ['tools.read'] : capabilitiesOf(input.profile, work.installationId !== null, offered),
+    ...(pins ? { tools: pins } : {}),
     model: preset.model,
     privacy: input.privacy,
     files,
@@ -277,6 +363,7 @@ export function termsOf(
     repository: work.repository,
     ...(work.tasks ? { tasks: work.tasks } : {}),
     ...(work.drafts ? { drafts: work.drafts } : {}),
+    ...(work.later ? { later: work.later } : {}),
     capMicros,
     priceVersion: preset.priceVersion,
     maxDurationMs: ceilingOf(work.tasks),
@@ -315,7 +402,7 @@ export type PresetTerms = Pick<SwarmTerms, 'capabilities' | 'model' | 'priceVers
  * limits of today. A person approves an amount, so terms without a cap are not runnable.
  */
 export const stillRunnable = (
-  terms: Omit<SwarmTerms, 'tasks'> & { tasks?: readonly unknown[] },
+  terms: Omit<SwarmTerms, 'tasks' | 'tools'> & { tasks?: readonly unknown[] },
   preset: ModelPreset,
   issuesPerRun: number,
   offered: Offered = {},
@@ -323,9 +410,14 @@ export const stillRunnable = (
   terms.model.provider === preset.model.provider &&
   terms.model.model === preset.model.model &&
   terms.priceVersion === preset.priceVersion &&
-  terms.capabilities.every((capability) => capabilitiesOf(terms.profile, true, offered).includes(capability)) &&
+  terms.capabilities.every(
+    (capability) =>
+      (capability === 'tools.read' && offered.tools === true) ||
+      capabilitiesOf(terms.profile, true, offered).includes(capability),
+  ) &&
   terms.maxDurationMs <= ceilingOf(terms.tasks) &&
   (terms.tasks?.length ?? 1) <= issuesPerRun &&
+  (offered.skills === true || !terms.files?.some(({ kind }) => kind === 'skill')) &&
   terms.capMicros !== null &&
   terms.capMicros <= SWARM_LIMITS.largestLimitMicros;
 
@@ -357,9 +449,12 @@ const askedFor = (input: WorkInput, { capMicros, ...stored }: Pick<PresetTerms, 
   repository: namedRepository(input.repository),
   capMicros: input.capMicros ?? capMicros,
   files: input.files,
+  ...(input.skills ? { skills: input.skills } : {}),
+  ...(input.tools ? { tools: input.tools.map(({ connection, tool }) => ({ connection, tool })) } : {}),
   // Like the cap, one left out means the one the request already has.
   ...countLimitsOf({ ...stored, ...countLimitsOf(input) }),
   ...(input.tasks ? { tasks: input.tasks.map(({ task, after = [] }) => ({ task, after })) } : {}),
+  ...(input.maxAssignments !== undefined && { maxAssignments: input.maxAssignments }),
 });
 
 /**
@@ -472,8 +567,13 @@ export function runRequest(
     createdAt: now,
     deadlineAt,
     expiresAt: deadlineAt + SWARM_LIMITS.retentionMs,
+    ...(terms.tools
+      ? {
+          tools: terms.tools.map(({ alias, description, inputSchema }) => ({ alias, description, inputSchema })),
+        }
+      : {}),
     ...(terms.files.length > 0
-      ? { inputs: terms.files.map(({ assignmentId: _, ...file }) => ({ ...file, id: inputId(file.id) })) }
+      ? { inputs: terms.files.map(({ assignmentId: _, uri: __, ...file }) => ({ ...file, id: inputId(file.id) })) }
       : {}),
     ...(run.github ? { github: run.github } : {}),
   };

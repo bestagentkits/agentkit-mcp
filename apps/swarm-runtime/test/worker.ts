@@ -8,6 +8,8 @@ import type {
   Result,
   SandboxCommand,
   SandboxCommandResult,
+  ToolAnswer,
+  ToolCall,
   WorkspaceMeter,
 } from '@agentkit-mcp/swarm';
 import { refuse, swarmError, WORKSPACE_SLICE_MS } from '@agentkit-mcp/swarm';
@@ -108,6 +110,8 @@ export interface World {
   parked: Map<string, Map<string, string>>;
   stopped: string[];
   destroyed: string[];
+  /** The gateway that calls connected tools; `bound` false is a runtime without the binding. */
+  gateway: { bound: boolean; calls: ToolCall[]; answer: (call: ToolCall) => ToolAnswer };
   github: {
     connected: boolean;
     /** Every request to publish, also one that failed, and every look. */
@@ -253,6 +257,7 @@ export function freshWorld(): World {
     parked: new Map(),
     stopped: [],
     destroyed: [],
+    gateway: { bound: true, calls: [], answer: ({ alias }) => ({ text: `answer of ${alias}`, isError: false }) },
     github: {
       connected: true,
       delivered: [],
@@ -298,6 +303,7 @@ function testEnv(env: Env): Env {
     OPENCODE_API_KEY: { get: () => world.openCode.key },
     SWARM_OPENCODE_OWNER: { get: () => world.openCode.owner },
     GITHUB: { get: () => (world.github.connected ? env.GITHUB : undefined) },
+    GATEWAY: { get: () => (world.gateway.bound ? env.GATEWAY : undefined) },
   }) as Env;
 }
 
@@ -580,6 +586,14 @@ export class FakeSandbox
       meters.set(key, { paidMs: 0, usedMs: 0, complete: false, ...meters.get(key), final: true });
       return {};
     });
+  }
+}
+
+/** The gateway's side of connected tools. */
+export class FakeGateway extends WorkerEntrypoint {
+  async call(call: ToolCall): Promise<ToolAnswer> {
+    world.gateway.calls.push(call);
+    return world.gateway.answer(call);
   }
 }
 

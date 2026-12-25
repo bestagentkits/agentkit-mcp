@@ -29595,6 +29595,7 @@ components:
                   - repo.publish_draft
                   - repo.update_draft
                   - sandbox.preview
+                  - tools.read
             model:
               type: object
               properties:
@@ -29700,6 +29701,23 @@ components:
                     - baseSha
                   additionalProperties: false
                 - type: "null"
+            tools:
+              description: "Only with SWARM_TOOLS_ENABLED: read-only connected tools of the run, which then has no web access"
+              type: array
+              items:
+                type: object
+                properties:
+                  alias:
+                    type: string
+                  connection:
+                    type: string
+                  tool:
+                    type: string
+                required:
+                  - alias
+                  - connection
+                  - tool
+                additionalProperties: false
             tasks:
               description: "Only with two or more issues or tasks: one agent each, and a closing review after them"
               type: array
@@ -29740,6 +29758,12 @@ components:
                   - title
                   - after
                 additionalProperties: false
+            later:
+              description: "Only with `maxAssignments`: the issues, or positions in the list of tasks, that are not part of this run"
+              type: array
+              items:
+                type: integer
+                minimum: 0
             capMicros:
               anyOf:
                 - type: integer
@@ -29774,7 +29798,7 @@ components:
             - maxDurationMs
           additionalProperties: false
         plan:
-          description: "With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats"
+          description: "With several issues or tasks: the order, what is left for later, files that two issues name, and what the run may do and cost, in plain words. For one issue only what is left for later and the draft it repeats"
           type: array
           items:
             type: string
@@ -29928,6 +29952,7 @@ components:
                   - repo.publish_draft
                   - repo.update_draft
                   - sandbox.preview
+                  - tools.read
             model:
               type: object
               properties:
@@ -30033,6 +30058,23 @@ components:
                     - baseSha
                   additionalProperties: false
                 - type: "null"
+            tools:
+              description: "Only with SWARM_TOOLS_ENABLED: read-only connected tools of the run, which then has no web access"
+              type: array
+              items:
+                type: object
+                properties:
+                  alias:
+                    type: string
+                  connection:
+                    type: string
+                  tool:
+                    type: string
+                required:
+                  - alias
+                  - connection
+                  - tool
+                additionalProperties: false
             tasks:
               description: "Only with two or more issues or tasks: one agent each, and a closing review after them"
               type: array
@@ -30073,6 +30115,12 @@ components:
                   - title
                   - after
                 additionalProperties: false
+            later:
+              description: "Only with `maxAssignments`: the issues, or positions in the list of tasks, that are not part of this run"
+              type: array
+              items:
+                type: integer
+                minimum: 0
             capMicros:
               anyOf:
                 - type: integer
@@ -30107,7 +30155,7 @@ components:
             - maxDurationMs
           additionalProperties: false
         plan:
-          description: "With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats"
+          description: "With several issues or tasks: the order, what is left for later, files that two issues name, and what the run may do and cost, in plain words. For one issue only what is left for later and the draft it repeats"
           type: array
           items:
             type: string
@@ -30587,7 +30635,7 @@ components:
               - actualMicros
             additionalProperties: false
         plan:
-          description: "With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats"
+          description: "With several issues or tasks: the order, what is left for later, files that two issues name, and what the run may do and cost, in plain words. For one issue only what is left for later and the draft it repeats"
           type: array
           items:
             type: string
@@ -32515,6 +32563,8 @@ components:
         - too_many_pending
         - tool_call_limit_reached
         - tool_error
+        - tool_not_usable
+        - tools_unavailable
         - transfer_failed
         - transfer_host_not_allowed
         - transport_error
@@ -50353,7 +50403,7 @@ components:
             - research
             - coding
         repository:
-          description: "For coding only."
+          description: "Coding only."
           anyOf:
             - type: object
               properties:
@@ -50367,7 +50417,7 @@ components:
                   type: integer
                   exclusiveMinimum: 0
                 issues:
-                  description: "Instead of `issue`: one agent and draft each. `after`: issues whose results it needs."
+                  description: "Instead of `issue`: an agent and draft each. `after`: issues it needs."
                   minItems: 1
                   maxItems: 49
                   type: array
@@ -50392,17 +50442,17 @@ components:
                   minLength: 1
                   maxLength: 255
                 continueRun:
-                  description: "A finished run whose saved work goes on."
+                  description: "A finished run to go on from."
                   type: string
                   pattern: "^swr_[0-9a-f]{32}$"
                 secondDraft:
-                  description: "Only if the person wants another draft."
+                  description: "If the person wants another draft."
                   type: boolean
                   const: true
               required:
                 - repository
               additionalProperties: false
-              description: "With SWARM_GITHUB_ENABLED: a repository the connected GitHub account may push to."
+              description: "A repository the connected GitHub account may push to."
             - type: object
               properties:
                 provider:
@@ -50437,7 +50487,7 @@ components:
               additionalProperties: false
               description: "Without SWARM_GITHUB_ENABLED."
         tasks:
-          description: "For research only: one agent each. `after`: positions (from 1) whose results it needs."
+          description: "Research only: one agent each. `after`: positions (from 1) it needs."
           minItems: 1
           maxItems: 49
           type: array
@@ -50459,7 +50509,7 @@ components:
             additionalProperties: false
         files:
           default: []
-          description: "Artifact ids of your uploads."
+          description: "Ids of your uploads."
           maxItems: 10
           type: array
           items:
@@ -50467,13 +50517,13 @@ components:
             maxLength: 64
         privacy:
           default: standard
-          description: "private deletes all content soon after the run."
+          description: "private: all content is deleted soon after."
           type: string
           enum:
             - standard
             - private
         capMicros:
-          description: "Cost limit for AI model and workspace time, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
+          description: "Cost limit for model and workspace, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -50487,6 +50537,31 @@ components:
           type: integer
           minimum: 1
           maximum: 100000
+        maxAssignments:
+          description: "List cap."
+          type: integer
+          minimum: 1
+          maximum: 49
+        skills:
+          description: "Skill URIs, sent to the model. Left out: named ones. []: none."
+          maxItems: 3
+          type: array
+          items:
+            type: string
+            maxLength: 512
+        tools:
+          description: "[{connection,tool}], reads"
+          type: array
+          items:
+            type: object
+            properties:
+              connection:
+                type: string
+              tool:
+                type: string
+            required:
+              - connection
+              - tool
       required:
         - goal
       additionalProperties: false
@@ -50496,7 +50571,7 @@ components:
         idempotencyKey:
           type: string
           pattern: "^[\\x21-\\x7e]{1,128}$"
-          description: "Your id for this work. Repeat the call with it after a lost answer."
+          description: "Your id for this work; repeat with it after a lost answer."
         goal:
           type: string
           minLength: 1
@@ -50515,7 +50590,7 @@ components:
             - research
             - coding
         repository:
-          description: "For coding only."
+          description: "Coding only."
           anyOf:
             - type: object
               properties:
@@ -50529,7 +50604,7 @@ components:
                   type: integer
                   exclusiveMinimum: 0
                 issues:
-                  description: "Instead of `issue`: one agent and draft each. `after`: issues whose results it needs."
+                  description: "Instead of `issue`: an agent and draft each. `after`: issues it needs."
                   minItems: 1
                   maxItems: 49
                   type: array
@@ -50554,17 +50629,17 @@ components:
                   minLength: 1
                   maxLength: 255
                 continueRun:
-                  description: "A finished run whose saved work goes on."
+                  description: "A finished run to go on from."
                   type: string
                   pattern: "^swr_[0-9a-f]{32}$"
                 secondDraft:
-                  description: "Only if the person wants another draft."
+                  description: "If the person wants another draft."
                   type: boolean
                   const: true
               required:
                 - repository
               additionalProperties: false
-              description: "With SWARM_GITHUB_ENABLED: a repository the connected GitHub account may push to."
+              description: "A repository the connected GitHub account may push to."
             - type: object
               properties:
                 provider:
@@ -50599,7 +50674,7 @@ components:
               additionalProperties: false
               description: "Without SWARM_GITHUB_ENABLED."
         tasks:
-          description: "For research only: one agent each. `after`: positions (from 1) whose results it needs."
+          description: "Research only: one agent each. `after`: positions (from 1) it needs."
           minItems: 1
           maxItems: 49
           type: array
@@ -50621,7 +50696,7 @@ components:
             additionalProperties: false
         files:
           default: []
-          description: "Artifact ids of your uploads."
+          description: "Ids of your uploads."
           maxItems: 10
           type: array
           items:
@@ -50629,13 +50704,13 @@ components:
             maxLength: 64
         privacy:
           default: standard
-          description: "private deletes all content soon after the run."
+          description: "private: all content is deleted soon after."
           type: string
           enum:
             - standard
             - private
         capMicros:
-          description: "Cost limit for AI model and workspace time, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
+          description: "Cost limit for model and workspace, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -50649,6 +50724,31 @@ components:
           type: integer
           minimum: 1
           maximum: 100000
+        maxAssignments:
+          description: "List cap."
+          type: integer
+          minimum: 1
+          maximum: 49
+        skills:
+          description: "Skill URIs, sent to the model. Left out: named ones. []: none."
+          maxItems: 3
+          type: array
+          items:
+            type: string
+            maxLength: 512
+        tools:
+          description: "[{connection,tool}], reads"
+          type: array
+          items:
+            type: object
+            properties:
+              connection:
+                type: string
+              tool:
+                type: string
+            required:
+              - connection
+              - tool
       required:
         - idempotencyKey
         - goal

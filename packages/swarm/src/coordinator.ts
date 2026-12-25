@@ -77,6 +77,8 @@ const RECHECK_MS = 5_000;
 const LATEST_REVIEW_MS = 10 * 60_000;
 /** How many agents may wait for each other's replies in a row, so that no wait depends on many others. */
 const MAX_WAIT_CHAIN = 2;
+/** How long an assignment may be ready or wait for money before the owner is told what it waits for. */
+const STARVED_MS = 30 * 60_000;
 /** Overlapping files that a run shows. */
 const MAX_OVERLAPS = 100;
 /** Files of one patch that are compared. More than a pull request can hold. */
@@ -154,6 +156,10 @@ const SCHEMA = [
   // What a person may be told about the preview of an assignment. Its address and its secrets are not here.
   `CREATE TABLE IF NOT EXISTS swarm_preview (
      run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, state TEXT NOT NULL, reason TEXT,
+     PRIMARY KEY (run_id, assignment_id))`,
+  // Since when an assignment could work but does not, and whether the owner was told of it.
+  `CREATE TABLE IF NOT EXISTS swarm_starved (
+     run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, since INTEGER, told INTEGER NOT NULL,
      PRIMARY KEY (run_id, assignment_id))`,
   `CREATE TABLE IF NOT EXISTS swarm_patch_path (
      run_id TEXT NOT NULL, artifact_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (run_id, artifact_id, path))`,
@@ -1520,6 +1526,11 @@ export class SwarmCoordinator implements SwarmRuntime {
         const review = this.keptReview(run);
         if (review) times.push(...[review.startsAt, review.latestAt].filter((at) => at > now));
         if (run.authority_until > now) times.push(run.authority_until);
+        const starved = this.sql.all<{ since: number }>(
+          'SELECT since FROM swarm_starved WHERE run_id = ? AND told = 0 AND since IS NOT NULL',
+          run.run_id,
+        );
+        times.push(...starved.map(({ since }) => since + STARVED_MS).filter((at) => at > now));
       }
       for (const attempt of this.attempts(run.run_id)) {
         if (attempt.due_at !== null) times.push(attempt.due_at);
@@ -1552,6 +1563,10 @@ export class SwarmCoordinator implements SwarmRuntime {
       else if (attempt.state === 'stopping') this.terminate(attempt);
     }
     if (!run.ending) this.endAssignments(run);
+    // Time in which nothing may start does not count as waiting.
+    if (run.ending || this.isSuspended(run)) {
+      this.sql.all('UPDATE swarm_starved SET since = NULL WHERE run_id = ?', runId);
+    }
     if (run.ending) this.windDown(run);
     else if (this.isSuspended(run)) {
       for (const attempt of this.attempts(runId)) if (attempt.state === 'running') this.stop(run, attempt);
@@ -1728,6 +1743,67 @@ export class SwarmCoordinator implements SwarmRuntime {
       this.start(run, request);
       takePlace(request.id);
     }
+    this.noteStarved(run);
+  }
+
+  /**
+   * Tell the owner once about an assignment that has long been ready to start, or has long waited for money.
+   * It only says so: the order, the limits and who works stay as they are.
+   */
+  private noteStarved(run: RunRow): void {
+    const now = this.now();
+    const review = this.review(run)?.id;
+    const rows = this.assignments(run.run_id);
+    const states = new Map(rows.map(({ id, state }) => [id, state]));
+    for (const request of this.request(run).assignments) {
+      const { id } = request;
+      const state = states.get(id) ?? '';
+      // The review starts only when its time has come, so until then it waits for nothing it should have.
+      const isDue = id !== review || rows.every((row) => row.id === id || isTerminalAssignmentState(row.state));
+      const isReady =
+        ['pending', 'recovering', 'paused'].includes(state) &&
+        isDue &&
+        !this.liveAttempt(run.run_id, id) &&
+        request.dependsOn.every((other) => states.get(other) === 'succeeded');
+      const [row] = this.sql.all<{ since: number | null; told: number }>(
+        'SELECT since, told FROM swarm_starved WHERE run_id = ? AND assignment_id = ?',
+        run.run_id,
+        id,
+      );
+      if (row?.told) continue;
+      if (!isReady && state !== 'waiting_budget') {
+        if (row) this.sql.all('DELETE FROM swarm_starved WHERE run_id = ? AND assignment_id = ?', run.run_id, id);
+        continue;
+      }
+      const since = row?.since ?? now;
+      const isLate = now - since >= STARVED_MS;
+      this.sql.all(
+        `INSERT INTO swarm_starved VALUES (?, ?, ?, ?)
+         ON CONFLICT (run_id, assignment_id) DO UPDATE SET since = excluded.since, told = excluded.told`,
+        run.run_id,
+        id,
+        since,
+        isLate ? 1 : 0,
+      );
+      if (!isLate) continue;
+      const text = state === 'waiting_budget' ? this.waitsForMoney(run, id) : this.waitsForWorker(run);
+      this.emit(run.run_id, 'activity', { assignmentId: id, text });
+    }
+  }
+
+  private waitsForMoney(run: RunRow, id: string): string {
+    const need = this.liveAttempt(run.run_id, id)?.wait_need ?? 0;
+    const { free } = this.allowance(run, id);
+    const usd = (micros: number) => `$${(micros / 1_000_000).toFixed(2)}`;
+    return `Has waited ${STARVED_MS / 60_000} minutes for money: its next step needs ${usd(need)} and ${usd(Math.max(0, free))} is free.`;
+  }
+
+  private waitsForWorker(run: RunRow): string {
+    const busy = this.attempts(run.run_id)
+      .filter(({ state }) => state !== 'parked')
+      .map(({ assignment_id }) => `"${this.title(run, assignment_id)}"`);
+    const why = busy.length > 0 ? `${busy.join(', ')} still hold the places` : 'no place for a worker is free';
+    return `Has waited ${STARVED_MS / 60_000} minutes to start. It waits for a free worker: ${why}.`;
   }
 
   /** Names the work that failed. One that was itself blocked passes on the name it was given. */
@@ -2178,6 +2254,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       'tool_call',
       'preview',
       'following',
+      'starved',
     ];
     for (const table of [...tables, 'assignment_control', 'assignment_end', 'patch_path', 'message', 'question']) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
@@ -2670,6 +2747,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
       owner: request.principal.owner,
       installationId: request.github?.installationId ?? null,
+      ...(request.tools ? { tools: request.tools } : {}),
       inputs: request.inputs ?? [],
       ...(sources.length > 0 && { results: this.results(run, sources) }),
       ...(isReview && { overlaps: this.overlaps(run) }),

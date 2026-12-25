@@ -89,7 +89,7 @@ const NO_APP = 'SWARM_GITHUB_TRIGGERS_ENABLED is on but this deployment has no G
 export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: () => Promise<SwarmContext>): void {
   const api = new Hono<SwarmEnv>();
   const github = services.config.swarmGitHubEnabled;
-  const inputs = inputsFor(github);
+  const inputs = inputsFor(github, services.config.swarmSkillsEnabled, services.config.swarmToolsEnabled);
 
   // Public: GitHub signs each delivery, and no token is involved. Off, the path does not exist.
   const webhookSecret = services.config.swarmGitHubWebhookSecret;

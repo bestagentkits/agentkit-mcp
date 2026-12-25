@@ -108,4 +108,9 @@ const isSame = (a: RunPrincipal, b: RunPrincipal) =>
   a.owner === b.owner && a.clientId === b.clientId && a.grantId === b.grantId;
 
 const isEqual = (a: RunInput, b: RunInput) =>
-  a.name === b.name && a.mediaType === b.mediaType && a.bytes === b.bytes && a.sha256 === b.sha256;
+  a.name === b.name &&
+  a.mediaType === b.mediaType &&
+  a.bytes === b.bytes &&
+  a.sha256 === b.sha256 &&
+  a.kind === b.kind &&
+  a.description === b.description;

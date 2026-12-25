@@ -93,6 +93,10 @@ const SwarmTerms = z.object({
   ),
   retention,
   repository: RepositoryTargetSchema.nullable(),
+  tools: z
+    .array(z.object({ alias: z.string(), connection: z.string(), tool: z.string() }))
+    .optional()
+    .describe('Only with SWARM_TOOLS_ENABLED: read-only connected tools of the run, which then has no web access'),
   tasks: z
     .array(
       z.object({
@@ -111,6 +115,12 @@ const SwarmTerms = z.object({
     )
     .optional()
     .describe('Only with two or more issues or tasks: one agent each, and a closing review after them'),
+  later: z
+    .array(count())
+    .optional()
+    .describe(
+      'Only with `maxAssignments`: the issues, or positions in the list of tasks, that are not part of this run',
+    ),
   capMicros: count()
     .nullable()
     .describe(
@@ -125,7 +135,7 @@ const plan = z
   .array(z.string())
   .optional()
   .describe(
-    'With several issues or tasks: the order, and what the run may do and cost, in plain words. For one issue only the draft it repeats',
+    'With several issues or tasks: the order, what is left for later, files that two issues name, and what the run may do and cost, in plain words. For one issue only what is left for later and the draft it repeats',
   );
 const SwarmQuote = z.object({
   terms: SwarmTerms,

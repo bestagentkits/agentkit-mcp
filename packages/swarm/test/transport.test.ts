@@ -9,7 +9,14 @@ import {
   RunRequestSchema,
 } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
-import { createFakeRuntime, exampleRun, MemoryArtifactStore, MemoryRunFiles, MemoryRunLive } from '../src/testing.js';
+import {
+  createFakeRuntime,
+  exampleAssignment,
+  exampleRun,
+  MemoryArtifactStore,
+  MemoryRunFiles,
+  MemoryRunLive,
+} from '../src/testing.js';
 
 const NOW = 1_800_000_000_000;
 const RUN_ID = 'swr_0123456789abcdef';
@@ -246,6 +253,27 @@ describe('files over HTTP', () => {
     expect(accepts([input, input])).toBe(false);
     const big = { ...input, bytes: CONTRACT_LIMITS.inputBytes };
     expect(accepts([1, 2, 3, 4, 5].map((n) => ({ ...big, id: `i${n}`, name: `${n}.txt` })))).toBe(false);
+  });
+
+  it('takes connected tools only with their capability and never beside the web or a shell', () => {
+    const tool = { alias: 'hub_search', description: 'Search', inputSchema: { type: 'object' } };
+    const accepts = (change: object) =>
+      RunRequestSchema.safeParse({
+        ...exampleRun({ createdAt: NOW }),
+        profile: 'research',
+        capabilities: ['tools.read'],
+        assignments: [{ ...exampleAssignment('issue-1'), target: null }],
+        tools: [tool],
+        ...change,
+      }).success;
+    expect(accepts({})).toBe(true);
+    expect(accepts({ tools: undefined })).toBe(false);
+    expect(accepts({ capabilities: [] })).toBe(false);
+    for (const web of ['web.search', 'web.fetch']) expect(accepts({ capabilities: ['tools.read', web] })).toBe(false);
+    expect(accepts({ profile: 'coding', assignments: [exampleAssignment('issue-1')] })).toBe(false);
+    expect(accepts({ tools: [tool, tool] })).toBe(false);
+    expect(accepts({ tools: Array.from({ length: 11 }, (_, i) => ({ ...tool, alias: `t${i}` })) })).toBe(false);
+    expect(accepts({ tools: [{ ...tool, server: 'hub' }] })).toBe(false);
   });
 });
 

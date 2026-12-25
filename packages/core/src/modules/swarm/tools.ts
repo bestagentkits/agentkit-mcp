@@ -55,6 +55,7 @@ function listedBriefly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown,
     return Object.fromEntries(
       Object.entries(value).flatMap(([key, inner]) => {
         if (SAID_ONCE.has(key)) return [];
+        if (key === 'tools') return [[key, { type: 'array' }]];
         // The event types are checked on each call, and a refusal names them.
         if (key === 'types') return [[key, { ...(brief(inner) as object), items: { type: 'string' } }]];
         return [[key, key === 'capMicros' ? saying(inner) : brief(inner)]];
@@ -69,7 +70,7 @@ function listedBriefly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown,
 }
 
 /** Their bounds are checked on each call, and a refusal names them. */
-const BOUNDLESS = new Set(['maxTokens', 'maxToolCalls']);
+const BOUNDLESS = new Set(['maxTokens', 'maxToolCalls', 'maxAssignments']);
 
 /**
  * The same input without what says nothing to a caller: the largest safe integer as a bound, the bounds of
@@ -82,6 +83,9 @@ function listedPlainly<T>(schema: z.ZodType<T>): StandardSchemaWithJSON<unknown,
     return Object.fromEntries(
       Object.entries(value).flatMap(([key, inner]) => {
         if (key === '$schema' || (key === 'maximum' && inner === Number.MAX_SAFE_INTEGER)) return [];
+        // The items are two names, which the description says in fewer characters than their schema.
+        if (key === 'tools')
+          return [[key, { type: 'array', description: (inner as { description?: string }).description }]];
         return [[key, BOUNDLESS.has(key) ? unbounded(plain(inner)) : plain(inner)]];
       }),
     );
@@ -120,10 +124,18 @@ export function swarmScopeChallenge({ authInfo, request }: ScopeChallengeContext
 export function registerSwarmTools(
   server: McpServer,
   principal: Principal,
-  deps: { load(): Promise<SwarmContext>; audit: AuditSink; reads: boolean; runs: boolean; github: boolean },
+  deps: {
+    load(): Promise<SwarmContext>;
+    audit: AuditSink;
+    reads: boolean;
+    runs: boolean;
+    github: boolean;
+    skills: boolean;
+    tools: boolean;
+  },
 ): void {
   const { load, audit } = deps;
-  const inputs = inputsFor(deps.github);
+  const inputs = inputsFor(deps.github, deps.skills, deps.tools);
   /** Run an operation that changes something, within the caller's tool call limit. */
   const change = (request: ServerContext, run: (context: SwarmContext) => Promise<CallToolResult>) =>
     guarded(async () => {

@@ -47,6 +47,18 @@ gateway before the Swarm runtime, and roll the runtime back before the gateway.
 GitHub Worker and the runtime that understand it are deployed. To roll back, unset it, let started runs end,
 then roll the Workers back.
 
+`SWARM_SKILLS_ENABLED` ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)) is set only after the
+runtime that understands skills is deployed. An earlier runtime refuses a run with skills. To roll back, unset
+it, let started runs end, then roll the runtime back.
+
+`SWARM_TOOLS_ENABLED` ([ADR 0074](adr/0074-swarm-runs-use-read-only-connected-tools.md)) needs a binding from
+the runtime back to the gateway, which is not committed: a first deploy would name a Worker that does not
+exist. Order: deploy the gateway, which has the `SwarmGatewayTools` entrypoint, then run
+`pnpm deploy:swarm:staging`, which binds it as `GATEWAY` when the serving gateway version exports it, and then
+set the flag. Until both are done, a run with tools is refused. To roll back, unset the flag, let started
+runs end, and before rolling the gateway back to a version without the entrypoint, deploy the runtime without
+the binding (`npx wrangler deploy --env staging` in `apps/swarm-runtime`).
+
 ## Swarm on staging
 
 Four Workers make up Swarm: the GitHub Worker, the sandbox, the runtime and the gateway.

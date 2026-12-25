@@ -60,6 +60,14 @@ const GATEWAY_FAILURES = {
     status: 400,
     remediation: 'Attach files this client uploaded and finalized, that are ready and not expired.',
   },
+  tools_unavailable: {
+    status: 409,
+    remediation: 'This gateway cannot give a run connected tools. Leave `tools` out.',
+  },
+  tool_not_usable: {
+    status: 400,
+    remediation: 'Name tools of your connected servers that only read, or leave `tools` out.',
+  },
   file_holds_secret: { status: 400, remediation: 'Remove the credential from the file and upload it again.' },
   github_not_connected: {
     status: 409,

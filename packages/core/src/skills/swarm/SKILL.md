@@ -5,11 +5,11 @@ license: Apache-2.0
 ---
 # Swarm
 
-Swarm runs agents in the cloud on one goal, also after this chat ends. A run starts at once within the person's spending limits.
+Swarm runs agents in the cloud on one goal, also after this chat. A run starts at once within the person's spending limits.
 
-Answer in the person's language, in plain words, without tool names, fields and states. Ready sentences in English and Vietnamese: [messages.md](references/messages.md).
+Answer in the person's language, in plain words, without tool names, fields and states. Sentences in English and Vietnamese: [messages.md](references/messages.md), [examples](references/examples.md).
 
-Links do not open? Read them with `skills_read`, like `skill://swarm/references/messages.md`.
+Links do not open? Use `skills_read`, like `skill://swarm/references/messages.md`.
 
 ## First: a question or new work?
 
@@ -83,6 +83,6 @@ Call `server_info` and say the one thing that fixes it:
 - `modules` has no enabled `swarm`: whoever runs the gateway has to turn Swarm on.
 - `scopes` lacks `swarm:read` (to look) or `swarm:run` (to start and change): the person reconnects this gateway in their app and allows that access.
 - No `artifact_*` tool: Swarm still works, only without files. With `mcp:discover` (to fetch) and `mcp:invoke` (to upload) in `scopes`, this gateway stores no files. Otherwise the person allows that access as above.
-- All of that is fine: reload the tool list or reconnect the gateway.
+- All fine: reload the tool list or reconnect the gateway.
 
 Do not do the work another way without saying so.

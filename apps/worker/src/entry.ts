@@ -1,0 +1,20 @@
+/// <reference path="./cloudflare-workers.d.ts" />
+// The module the Worker runs: the app of `index.ts` and the class that another Worker may bind. That class
+// needs `cloudflare:workers`, which only exists in the Workers runtime, so it stays out of `index.ts`.
+
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import type { ToolAnswer } from '@agentkit-mcp/core';
+import { callSwarmTool, type Env } from './index.js';
+
+export { BackgroundCalls, default } from './index.js';
+
+/**
+ * Connected tools for the Swarm runtime, over a service binding and never over HTTP. The runtime only
+ * names a run, an assignment and an alias: the run row of the gateway says who it works for and which
+ * tool the owner approved (ADR 0074).
+ */
+export class SwarmGatewayTools extends WorkerEntrypoint<Env> {
+  call(input: unknown): Promise<ToolAnswer> {
+    return callSwarmTool(this.env, input, this.ctx);
+  }
+}

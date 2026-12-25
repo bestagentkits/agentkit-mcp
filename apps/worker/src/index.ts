@@ -12,6 +12,7 @@ import {
   type GatewayConfig,
   type GitHubConnector,
   type GitHubStatusConnector,
+  gatewayContextLoader,
   gatewayModule,
   type ModuleServices,
   parseConfig,
@@ -22,6 +23,7 @@ import {
   type SqlDatabase,
   sqlAuditSink,
   swarmRuntimeOverBinding,
+  type ToolAnswer,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
 import { CallObject, type CallObjects, durableBackground } from './durable-calls.js';
@@ -187,6 +189,10 @@ export interface Env {
   SWARM_GITHUB_ENABLED?: string;
   /** `true` lets runs fix failing checks of their own draft. Deploy the runtime and the GitHub Worker first. */
   SWARM_CI_FIX_ENABLED?: string;
+  /** `true` lets runs be given skills. Deploy the runtime first. */
+  SWARM_SKILLS_ENABLED?: string;
+  /** `true` lets a research run use the owner's read-only connected tools (needs `SWARM_ENABLED`); off when unset. */
+  SWARM_TOOLS_ENABLED?: string;
   SWARM_GITHUB_TRIGGERS_ENABLED?: string;
   SWARM_GITHUB_WEBHOOK_SECRET?: string;
   /** `false` stops the owner from watching the output of coding agents (within `SWARM_ENABLED`); on when unset. */
@@ -245,6 +251,7 @@ const swarmModuleFor = (env: Env, config: GatewayConfig) =>
     runtime: config.swarmEnabled ? swarmRuntimeOverBinding(config, env.SWARM_RUNTIME) : undefined,
     github: env.SWARM_GITHUB,
     githubStatus: env.SWARM_GITHUB_STATUS,
+    gatewayContext: gatewayContextLoader({ background: keepAliveInRequest }),
   });
 
 const modulesFor = (env: Env, config: GatewayConfig) => {
@@ -355,6 +362,8 @@ function appFor(env: Env): Promise<App> {
     Boolean(env.SWARM_RUNTIME),
     env.SWARM_GITHUB_ENABLED,
     env.SWARM_CI_FIX_ENABLED,
+    env.SWARM_SKILLS_ENABLED,
+    env.SWARM_TOOLS_ENABLED,
     env.SWARM_GITHUB_TRIGGERS_ENABLED,
     env.SWARM_GITHUB_WEBHOOK_SECRET,
     Boolean(env.SWARM_GITHUB),
@@ -440,6 +449,17 @@ export class BackgroundCalls extends CallObject<Env> {
     if (!env.DB) throw new Error('background calls need the DB binding');
     return workerGatewayModule.runJob(servicesFor(env, env.DB, configFor(env)), jobId, attempt);
   }
+}
+
+/**
+ * One call of a connected tool that a run asks for over the runtime's service binding. It is not an
+ * HTTP request: nothing here authenticates a caller, and the run row decides who the call is for.
+ */
+export async function callSwarmTool(env: Env, call: unknown, ctx?: WaitUntil): Promise<ToolAnswer> {
+  if (!env.DB) return { text: 'This gateway gives runs no connected tools', isError: true };
+  const config = configFor(env);
+  const services = servicesFor(env, env.DB, config);
+  return withRequestContext(ctx, () => swarmModuleFor(env, config).callTool(services, call));
 }
 
 /** The cron interval: with Swarm on, its scheduled pass goes first in every second run. */

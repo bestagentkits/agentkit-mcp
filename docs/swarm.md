@@ -30,6 +30,28 @@ users see in the [console guide](console-guide.md#follow-swarm-runs), and why it
 Deploy in the [deployment order](release-and-deploy.md#swarm-deployment-order). What has and has not been
 tried on Cloudflare is listed in each Worker's README.
 
+## Several issues in one run
+
+`SWARM_ISSUES_PER_RUN` ([configuration](configuration.md)) opens it; why it works this way is in
+[ADR 0065](adr/0065-several-issues-in-one-swarm-request.md).
+
+- **Exact or at most:** a list runs whole or is refused. With `maxAssignments` the gateway takes what that
+  number, the setting and the spending limit allow, and the plan, the approval and the start answer name the
+  rest.
+- **Smallest limit:** the closing review, a first model call and, for coding, one start of a workspace for
+  each issue. A request below it is refused before anything is spent.
+- **Agents at once:** at most three, and at most the number of pieces minus the longest chain of `after`, plus
+  one. This is an upper bound: fewer may be able to work side by side. A single chain gets one.
+- **Warnings:** the plan names issues whose quoted text mentions the same file, or a file and its test. The
+  text is other people's and may be wrong or silent about files, so nothing is reordered.
+- **Loops:** when the newest calls go round (up to six in a round) with the same answers, the agent is told at
+  the sixth round and its work ends with `no_progress` at the twelfth. A change in the workspace, a command that
+  only sleeps, words of the owner and going on after a wait start the count again.
+- **Long waits:** after 30 minutes ready to start, or waiting for money, the activity of the run says once
+  what an assignment waits for. Nothing else changes.
+
+The runtime and the gateway can be updated in either order for these.
+
 ## Cost, simulated price and margin
 
 `node scripts/swarm-tariff.mjs --env staging` lists, for each run started in the last 7 days (`--days`), what
@@ -41,6 +63,33 @@ whose cost is not known, and says how many of each. A run marked reconciling can
 the database of `wrangler dev` (`--persist-to` names its state directory). It needs your Cloudflare token for
 staging and only reads. Nobody is charged, and no page or tool shows a price or margin to an owner, because it
 could be read as a bill.
+
+## Skills
+
+With `SWARM_SKILLS_ENABLED`, `swarm_preview` and `swarm_start` take `skills`, at most three skill URIs from the
+general skills that come with the gateway (not the `swarm` skill) or the caller's library. Left out, up to three
+skills the request names by their full name, and does not negate, are added and shown in the plan; `[]` adds
+none. Paid kit skills cannot be used. Their text goes to the model provider and gives the
+agent no right it does not have ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)).
+
+## Connected tools
+
+With `SWARM_TOOLS_ENABLED`, `swarm_preview` and `swarm_start` take `tools`, at most ten `{connection, tool}`
+of the caller's own connected servers that only read, for example "check the open pull requests with the
+`search_pull_requests` tool of my GitHub connection". The caller also needs `mcp:discover` and `mcp:invoke`.
+
+- The owner is always asked. The request names the tools and says that what they answer goes to the model
+  provider and is kept with the run.
+- Such a run is research only. Its agents have no web tools, but a connected server itself may reach outside;
+  a tool of an MCP server that says it reaches the open world (`openWorldHint`) is refused.
+- No file is stored for an answer: one that is binary or too large is left out or refused.
+- The gateway makes every call itself, with the owner's credential, at most 100 for a run. It stops with
+  **Stop everything**, a revoked client, a disabled connection, a changed tool, or the run's end. Revoking the
+  client's sign-in or key at your account does not reach a run that already started.
+- Tools that can write, shared connections, device routes, built-in modules and trigger rules are refused,
+  and a self-hosted Node gateway takes no `tools`.
+
+[ADR 0074](adr/0074-swarm-runs-use-read-only-connected-tools.md) holds the decision.
 
 ## What is kept, and how long
 

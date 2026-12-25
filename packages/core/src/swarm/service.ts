@@ -1,4 +1,5 @@
 import {
+  CONTRACT_LIMITS,
   isTerminalRunState,
   type OutputCursor,
   type Result,
@@ -21,10 +22,13 @@ import { type AuditEvent, type AuditSink, durableCommit, recordDurably } from '.
 import type { Principal } from '../auth/principal.js';
 import { hasScope, SCOPES, type Scope } from '../auth/scopes.js';
 import { jobPrincipal, MAX_ACTIVE_JOBS_PER_OWNER } from '../modules/gateway/catalog-refresh-jobs.js';
+import { readDecisionConfig } from '../modules/gateway/decision-store.js';
 import type { RunBudget } from '../modules/gateway/run-budget.js';
 import { logFailure } from '../observability/log-line.js';
+import type { SkillProvider } from '../skills/skill-provider.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { JobOrigin } from '../tasks/job-store.js';
+import type { ConnectedTools } from './connected-tools.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
 import { createGitHubAccess, type GitHubAccessOptions, type GitHubView, purgeGitHubSignIns } from './github-access.js';
 import { createHandover } from './handover.js';
@@ -52,6 +56,7 @@ import {
   type RunFileBytes,
   type RunFileView,
 } from './run-content.js';
+import { bundleSkill, pickSkills, type SkillBundle } from './run-skills.js';
 import {
   type Allowance,
   approvedCap,
@@ -82,7 +87,9 @@ import {
   countLines,
   draftLines,
   draftsOf,
+  laterLines,
   leastMicros,
+  leftOutOf,
   type OutcomeView,
   outcomeOf,
   piecesOfRun,
@@ -97,13 +104,17 @@ import {
   repeats,
   runRequest,
   type SwarmTerms,
+  skillLines,
   stillRunnable,
   type TeamTask,
+  type TermsFile,
   termsOf,
+  toolLines,
   type WorkInput,
   type WorkStart,
   workersOf,
 } from './terms.js';
+import type { PinnedTool } from './tool-inputs.js';
 import { purgeTriggerRecords } from './triggers/store.js';
 import { actsAsAgent } from './viewer.js';
 
@@ -152,6 +163,10 @@ export interface SwarmServiceDeps {
   previewDomain?: string | undefined;
   /** SWARM_CI_FIX_ENABLED: runs may push fixes for failing checks to their own draft. */
   ciFix?: boolean | undefined;
+  /** Set with SWARM_SKILLS_ENABLED: the sources whose skills can go into a run. */
+  skills?: SkillProvider | undefined;
+  /** Set with SWARM_TOOLS_ENABLED, where the runtime can call back: the connected tools of the gateway. */
+  tools?: ConnectedTools | undefined;
   /** Set with SWARM_GITHUB_ENABLED: repositories are then named, and checked against GitHub. */
   github?: GitHubAccessOptions | undefined;
 }
@@ -164,7 +179,9 @@ export interface SwarmPages {
 }
 
 /** The terms as answers show them. Only the person who decides gets the full text for every agent. */
-export type TermsView = Omit<SwarmTerms, 'tasks' | 'drafts'> & {
+export type TermsView = Omit<SwarmTerms, 'tasks' | 'drafts' | 'tools'> & {
+  /** Without the server's text: the names, and the alias the agent uses. */
+  tools?: Pick<PinnedTool, 'alias' | 'connection' | 'tool'>[];
   tasks?: (Omit<TeamTask, 'instructions'> & { instructions?: string })[];
 };
 export interface QuoteView {
@@ -450,7 +467,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   };
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const hasPreviews = deps.previewDomain !== undefined;
-  const offered = { previews: hasPreviews, ciFix: deps.ciFix === true };
+  const offered = {
+    previews: hasPreviews,
+    ciFix: deps.ciFix === true,
+    skills: deps.skills !== undefined,
+    tools: deps.tools !== undefined,
+  };
   const issuesPerRun = deps.issuesPerRun ?? SWARM_LIMITS.issuesPerRun;
   const settingsUrl = deps.pages?.limits ?? null;
   const consolePage = deps.pages ? ` (${deps.pages.console})` : '';
@@ -663,26 +685,30 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         ? 'It has no spending limit'
         : `It can spend up to ${usd(capMicros)} on the AI model${countsWorkspace(run) ? ' and the time its workspace runs' : ''}, and stops for a decision there`;
     const model = `It uses ${modelInWords(run.request.model)}`;
+    const read = (run.request.inputs ?? []).flatMap(({ kind, name }) => (kind === 'skill' ? [name] : []));
+    const reads = read.length > 0 ? ` It can read the skills ${read.join(', ')}; their text goes to that model.` : '';
     const hours = (run.deadlineAt - run.createdAt) / 3_600_000;
     const counted = countLines(run.request.limits ?? {}).join(' ');
     const message = view.finished
       ? `This run already ended: "${goalOf(view.goal)}".${view.reason ? ` ${view.reason.message}.` : ''}`
-      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${model}. ${cost}.${[counted, ...web].map((line) => (line ? ` ${line}` : '')).join('')} Prices are simulated. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
+      : `${replayed ? 'Already started' : 'Started'}: "${goalOf(view.goal)}". ${model}.${reads} ${cost}.${[counted, ...web].map((line) => (line ? ` ${line}` : '')).join('')} Prices are simulated. It works for at most ${hours} hours. To end it, ask here or open the Swarm page${consolePage}.`;
     return { status: 'started', message, replayed, run: view };
   }
 
   /** An approval as a person reads it, with what its run would do on the web. */
   function approvalShown(approval: SpendApproval, web: WebNow, forDecider = false): ApprovalView {
     const view = approvalView(approval, now(), forDecider);
-    const plan = [...(view.plan ?? []), ...webLines(approval.terms.profile, approval.terms.priceVersion, web)];
+    const searches = approval.terms.tools ? [] : webLines(approval.terms.profile, approval.terms.priceVersion, web);
+    const plan = [...(view.plan ?? []), ...searches];
     return plan.length > 0 ? { ...view, plan } : view;
   }
 
   function askedView(approval: SpendApproval, why: string, access: WebNow): StartView {
     const view = approvalShown(approval, access);
-    const web = webLines(approval.terms.profile, approval.terms.priceVersion, access);
+    const web = approval.terms.tools ? [] : webLines(approval.terms.profile, approval.terms.priceVersion, access);
     const raise = settingsUrl ? `, or change the limit (${settingsUrl})` : '';
-    const counted = [...countLines(approval.terms), ...web].join(' ');
+    const later = laterLines(approval.terms.later, approval.terms.repository !== null);
+    const counted = [...later, ...countLines(approval.terms), ...web].join(' ');
     const message = `Nothing has started. ${why}. Approve ${usd(approval.terms.capMicros ?? 0)} for this run on the Swarm page${consolePage}${raise}.${counted ? ` ${counted}` : ''} It uses ${modelInWords(approval.terms.model)}. Then repeat this request.`;
     return { status: 'approval_required', message, approval: view };
   }
@@ -696,6 +722,109 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   /** The terms of the presets, files and repository of this moment. */
+  /**
+   * The terms with the skills of the run added to the files. Those the caller names are all taken or
+   * the request is refused; left out, only what the request clearly names is taken, and only as far
+   * as there is room. Nothing is stored here: a snapshot has no artifact id until it is kept.
+   */
+  async function withSkills(
+    principal: Principal,
+    input: WorkInput,
+    terms: SwarmTerms,
+    auto: boolean,
+  ): Promise<SwarmResult<{ terms: SwarmTerms; bundles: SkillBundle[] }>> {
+    const asked = input.skills;
+    const without = ok({ terms, bundles: [] });
+    if (asked && asked.length === 0) return without;
+    const { skills } = deps;
+    if (!skills || !content.canMove) {
+      return asked ? fail('files_unavailable', 'Skills cannot go into a run here') : without;
+    }
+    let found: SkillBundle[] = [];
+    if (asked) {
+      if (!hasScope(principal, SCOPES.skillsRead)) return missing(SCOPES.skillsRead);
+      for (const uri of asked) {
+        const bundle = await bundleSkill(skills, principal, uri);
+        if (!bundle.ok) return bundle;
+        found.push(bundle.value);
+      }
+    } else if (auto) {
+      const { config } = await readDecisionConfig(db, principal.subject);
+      found = await pickSkills(skills, principal, `${input.goal}\n\n${input.instructions ?? ''}`, config);
+    }
+    const files = [...terms.files];
+    const bundles: SkillBundle[] = [];
+    let bytes = files.reduce((sum, file) => sum + file.bytes, 0);
+    for (const bundle of found) {
+      const { name, description, sha256, uri } = bundle;
+      const size = bundle.bytes.byteLength;
+      const why =
+        files.length >= CONTRACT_LIMITS.inputs
+          ? `a run takes ${CONTRACT_LIMITS.inputs} files and skills together`
+          : bytes + size > CONTRACT_LIMITS.inputTotalBytes
+            ? `files and skills of a run are limited to ${CONTRACT_LIMITS.inputTotalBytes} bytes together`
+            : files.some((file) => file.name === name)
+              ? 'another file or skill of this run has the same name'
+              : null;
+      if (why) {
+        if (asked) return fail('file_not_usable', `The skill ${name} does not fit: ${why}`);
+        continue;
+      }
+      bytes += size;
+      files.push({
+        id: uri,
+        name,
+        mediaType: 'application/json',
+        bytes: size,
+        sha256,
+        kind: 'skill',
+        description,
+        uri,
+      });
+      bundles.push(bundle);
+    }
+    return ok({ terms: { ...terms, files }, bundles });
+  }
+
+  /** The connected tools a request names, resolved for this caller; undefined when it names none. */
+  async function pinsOf(principal: Principal, input: WorkInput): Promise<SwarmResult<PinnedTool[] | undefined>> {
+    if (!input.tools) return ok(undefined);
+    if (!deps.tools)
+      return fail('tools_unavailable', 'This gateway cannot give a run connected tools. Nothing was started');
+    return deps.tools.resolve(principal, input.tools);
+  }
+  const CONSENT = 'This run would use your connected tools, which takes your consent';
+  const consentOf = (input: WorkInput) => (input.tools ? CONSENT : undefined);
+
+  /**
+   * Store the snapshots a run or a request is about to name, and add each to `copies`. They outlast the
+   * wait for an approval. One that cannot be stored fails a request that named it; one the gateway
+   * chose is left out, and the run works without.
+   */
+  async function keepSkills(
+    principal: Principal,
+    terms: SwarmTerms,
+    bundles: readonly SkillBundle[],
+    required: boolean,
+    copies: Set<string>,
+  ): Promise<SwarmResult<SwarmTerms>> {
+    const until = now() + SWARM_LIMITS.approvalTtlMs + terms.retention.contentMs + terms.maxDurationMs;
+    const ids = new Map<string, string>();
+    for (const bundle of bundles) {
+      const kept = await content.keepSkill(jobPrincipal(principal), bundle, until);
+      if (kept.ok) {
+        ids.set(bundle.uri, kept.value);
+        copies.add(kept.value);
+      } else if (required) return kept;
+    }
+    const files = terms.files.flatMap((file) => {
+      if (!file.uri) return [file];
+      const id = ids.get(file.uri);
+      return id ? [{ ...file, id }] : [];
+    });
+    return ok({ ...terms, files });
+  }
+
   /**
    * What a run that nobody approves may hold: further commits to its draft only when GitHub was connected
    * while the page said so.
@@ -715,10 +844,21 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   ): Promise<SwarmResult<Ready>> {
     const found = await handover.gather(viewer.filter, jobPrincipal(principal), input, capMicros);
     if (!found.ok) return found;
+    const pins = await pinsOf(principal, input);
+    if (!pins.ok) return pins;
     const { work, files } = found.value;
     const { installationId, userId } = work;
     return ok({
-      terms: termsOf(input, work, files, retention, presetsNow(viewer.owner, web)[0] ?? preset, capMicros, allowed),
+      terms: termsOf(
+        input,
+        work,
+        files,
+        retention,
+        presetsNow(viewer.owner, web)[0] ?? preset,
+        capMicros,
+        allowed,
+        pins.value,
+      ),
       ...(installationId !== null && userId !== null ? { github: { installationId, userId } } : {}),
       installationId,
       approval: null,
@@ -748,6 +888,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         leaseId: crypto.randomUUID(),
         approval,
         askedId: asked?.id ?? null,
+        ...(terms.tools && deps.tools ? { connectedTools: await deps.tools.seal(principal, terms.tools) } : {}),
         retention: terms.retention,
         files: terms.files,
         installationId: ready.installationId,
@@ -923,7 +1064,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       // With GitHub connected the answer quotes the repository, so it takes the right to work on it.
       const reads = github && input.repository ? SCOPES.swarmRun : SCOPES.swarmRead;
       const viewer = viewerOf(principal, reads);
-      if ('ok' in viewer) return refused(principal, 'preview', viewer);
+      if ('ok' in viewer || !principal) return refused(principal, 'preview', 'ok' in viewer ? viewer : notFound());
       const closed = closedTo(viewer.owner);
       if (closed) return refused(principal, 'preview', closed);
       const unavailable = privateGate(input.privacy, viewer.owner);
@@ -932,24 +1073,32 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       // Nothing can start, so GitHub is not asked about work that has to wait anyway.
       if (stopped && reads === SCOPES.swarmRun) return stopped;
       const allowance = await store.allowance(viewer.owner, now(), operator, '', principal?.clientId);
-      const plan = planStart(allowance, input.capMicros, leastOf(input));
+      const plan = planStart(allowance, input.capMicros, leastOf(input), consentOf(input));
       if (!plan.ok) return stopped ?? plan;
-      const self = principal && jobPrincipal(principal);
-      const found = await handover.gather(
-        viewer.filter,
-        self ?? { owner: viewer.owner, clientId: '', grantId: null },
-        input,
-        plan.value.capMicros,
-      );
+      const found = await handover.gather(viewer.filter, jobPrincipal(principal), input, plan.value.capMicros);
       if (!found.ok) return stopped ?? found;
+      const pins = await pinsOf(principal, input);
+      if (!pins.ok) return stopped ?? pins;
       const { work, files } = found.value;
       const web = await webNow();
       const today = presetsNow(viewer.owner, web)[0] ?? preset;
       const allowed = plan.value.asks || forRule ? offered : await offeredUnasked(viewer.owner);
-      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros, allowed);
+      const chosen = await withSkills(
+        principal,
+        input,
+        termsOf(input, work, files, retention, today, plan.value.capMicros, allowed, pins.value),
+        // A rule runs on text of other people, which must not choose what an agent reads.
+        !forRule,
+      );
+      if (!chosen.ok) return stopped ?? chosen;
+      const { terms } = chosen.value;
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       const shownTerms = termsView(terms, false);
-      const lines = [...(shownTerms.plan ?? []), ...webLines(input.profile, terms.priceVersion, web)];
+      // A run with tools reaches no web, so nothing is said about searching it.
+      const lines = [
+        ...(shownTerms.plan ?? []),
+        ...(terms.tools ? [] : webLines(input.profile, terms.priceVersion, web)),
+      ];
       return ok({
         ...shownTerms,
         ...(lines.length > 0 ? { plan: lines } : {}),
@@ -998,118 +1147,165 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const existing = await store.runByKey(self, key);
       if (existing) {
         return (await repeats(input, existing.requestDigest, presetTermsOf(existing.request)))
-          ? ok(startedView(await current(existing), viewer, true))
+          ? ok(
+              startedView(
+                await current(existing),
+                viewer,
+                true,
+                laterLines(leftOutOf(input, existing.request), existing.request.profile === 'coding'),
+              ),
+            )
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
       }
       const closed = closedTo(owner);
       if (closed) return refused(principal, 'run.start', closed);
-      for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
-        const stopped = await stoppedFor(owner, self.clientId);
-        if (stopped) return refused(principal, 'run.start', stopped);
-        let asked = await store.approvalByKey(self, key);
-        const unavailable = privateGate(input.privacy, owner, asked?.terms.model);
-        if (unavailable) return unavailable;
-        if (asked && !(await repeats(input, asked.termsDigest, asked.terms))) {
-          return fail('approval_mismatch', 'This differs from what the approval was asked for');
-        }
-        if (asked?.state === 'denied') return fail('approval_denied', 'This request was refused or withdrawn');
-        const allowance = await store.allowance(owner, now(), operator, '', self.clientId);
-        // A limit of another app may have changed between the two reads, which moves this approval along.
-        if (asked && asked.limitsVersion !== allowance.owner.version) {
-          asked = (await store.approvalByKey(self, key)) ?? asked;
-        }
-        const web = await webNow();
-        // Without the answer nobody can tell whether the approved prices are still those of today.
-        if (asked && web && !web.ok && now() < asked.expiresAt) return failWith(web.error);
-        const useless = asked && uselessReason(asked, allowance.owner.version, web);
-        let ready: SwarmResult<Ready>;
-        if (asked?.state === 'approved' && !useless) {
-          const cap = approvedCap(allowance, input.capMicros, asked.terms.capMicros ?? 0, leastMicros(asked.terms));
-          if (!cap.ok) return cap;
-          const confirmed = await confirmedTerms(owner, asked);
-          if (!confirmed.ok) return confirmed.error.retryable ? confirmed : refused(principal, 'run.start', confirmed);
-          const { github: person } = confirmed.value;
-          const terms = { ...confirmed.value.terms, capMicros: cap.value };
-          const changed = await handover.recheck(owner, input, terms);
-          if (changed) return changed;
-          ready = ok({
-            terms,
-            ...(person ? { github: person } : {}),
-            installationId: asked.installationId,
-            approval: asked,
-          });
-        } else {
-          const plan = planStart(allowance, input.capMicros, leastOf(input));
-          if (!plan.ok) return plan;
-          if (unattended && plan.value.asks) {
-            const { error } = fail('limit_reached', `Nothing was started: ${plan.value.why}. A trigger never asks`);
-            return { ok: false, error: { ...error, limit: plan.value.limit } };
+      // Skill copies that no run and no request names yet. They are removed again, so that a start that
+      // ends otherwise, or begins anew, leaves none behind.
+      const copies = new Set<string>();
+      const drop = async () => {
+        await content.dropSkills(owner, [...copies]);
+        copies.clear();
+      };
+      const named = (files: readonly TermsFile[]) => {
+        for (const file of files) copies.delete(file.id);
+      };
+      const attempts = async (): Promise<SwarmResult<StartView>> => {
+        for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
+          await drop();
+          const stopped = await stoppedFor(owner, self.clientId);
+          if (stopped) return refused(principal, 'run.start', stopped);
+          let asked = await store.approvalByKey(self, key);
+          const unavailable = privateGate(input.privacy, owner, asked?.terms.model);
+          if (unavailable) return unavailable;
+          if (asked && !(await repeats(input, asked.termsDigest, asked.terms))) {
+            return fail('approval_mismatch', 'This differs from what the approval was asked for');
           }
-          if (plan.value.asks && asked) {
-            if (useless) return useless;
-            return ok(askedView(asked, plan.value.why, web));
+          if (asked?.state === 'denied') return fail('approval_denied', 'This request was refused or withdrawn');
+          const allowance = await store.allowance(owner, now(), operator, '', self.clientId);
+          // A limit of another app may have changed between the two reads, which moves this approval along.
+          if (asked && asked.limitsVersion !== allowance.owner.version) {
+            asked = (await store.approvalByKey(self, key)) ?? asked;
           }
-          // New terms would name the price list without search, and the run would pay a model that cannot search.
-          if (web && !web.ok) return failWith(web.error);
-          // A person who is asked reads the terms. Without that, only what the rule or the connection recorded.
-          const allowed = unattended
-            ? { ...offered, ciFix: offered.ciFix && unattended.updatesDraft }
-            : plan.value.asks
-              ? offered
-              : await offeredUnasked(owner);
-          ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web, allowed);
-          if (!ready.ok) return ready;
-          if (unattended && !fitsRule(unattended, ready.value)) {
-            return fail(
-              'repository_not_allowed',
-              'The repository, installation or model differs from the trigger rule',
-            );
-          }
-          if (plan.value.asks) {
-            const { terms, installationId } = ready.value;
-            const id = `swa_${bareUuid()}`;
-            await store.insertApproval(
-              {
-                principal: self,
-                id,
-                key,
-                digest: await digestOf(input, terms),
-                terms,
-                installationId,
-                limitsVersion: allowance.owner.version,
-              },
-              now(),
-              committed(principal, {
-                action: 'swarm.approval.request',
-                outcome: 'approval_required',
-                target: id,
-                detail: { capMicros: terms.capMicros, profile: terms.profile },
-              }),
-            );
-            const waiting = await store.approvalByKey(self, key);
-            if (waiting?.id === id) {
-              return ok(askedView(waiting, plan.value.why, web));
+          const web = await webNow();
+          // Without the answer nobody can tell whether the approved prices are still those of today.
+          if (asked && web && !web.ok && now() < asked.expiresAt) return failWith(web.error);
+          const useless = asked && uselessReason(asked, allowance.owner.version, web);
+          let ready: SwarmResult<Ready>;
+          if (asked?.state === 'approved' && !useless) {
+            const cap = approvedCap(allowance, input.capMicros, asked.terms.capMicros ?? 0, leastMicros(asked.terms));
+            if (!cap.ok) return cap;
+            const confirmed = await confirmedTerms(owner, asked);
+            if (!confirmed.ok)
+              return confirmed.error.retryable ? confirmed : refused(principal, 'run.start', confirmed);
+            const { github: person } = confirmed.value;
+            const terms = { ...confirmed.value.terms, capMicros: cap.value };
+            const changed = await handover.recheck(owner, input, terms);
+            if (changed) return changed;
+            if (terms.tools) {
+              // What the person approved is exactly what the agent gets, or nothing starts.
+              const current = await pinsOf(principal, input);
+              if (!current.ok) return current;
+              if (current.value?.some((pin, i) => pin.fingerprint !== terms.tools?.[i]?.fingerprint)) {
+                return fail(
+                  'approval_expired',
+                  'A connected tool changed since this was asked for. Nothing was started',
+                );
+              }
             }
-            const refusal = !waiting && (await stoppedFor(owner, self.clientId));
-            if (refusal) return refused(principal, 'run.start', refusal);
-            if (!waiting) return fail('too_many_approvals', 'Too many requests wait for a decision');
-            continue;
+            ready = ok({
+              terms,
+              ...(person ? { github: person } : {}),
+              installationId: asked.installationId,
+              approval: asked,
+            });
+          } else {
+            if (unattended && input.tools) {
+              return fail('tools_unavailable', 'A trigger rule cannot name connected tools. Nothing was started');
+            }
+            const plan = planStart(allowance, input.capMicros, leastOf(input), consentOf(input));
+            if (!plan.ok) return plan;
+            if (unattended && plan.value.asks) {
+              const { error } = fail('limit_reached', `Nothing was started: ${plan.value.why}. A trigger never asks`);
+              return { ok: false, error: { ...error, limit: plan.value.limit } };
+            }
+            if (plan.value.asks && asked) {
+              if (useless) return useless;
+              return ok(askedView(asked, plan.value.why, web));
+            }
+            // New terms would name the price list without search, and the run would pay a model that cannot search.
+            if (web && !web.ok) return failWith(web.error);
+            // A person who is asked reads the terms. Without that, only what the rule or the connection recorded.
+            const allowed = unattended
+              ? { ...offered, ciFix: offered.ciFix && unattended.updatesDraft }
+              : plan.value.asks
+                ? offered
+                : await offeredUnasked(owner);
+            ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web, allowed);
+            if (!ready.ok) return ready;
+            const chosen = await withSkills(principal, input, ready.value.terms, !unattended);
+            if (!chosen.ok) return chosen;
+            if (unattended && !fitsRule(unattended, ready.value)) {
+              return fail(
+                'repository_not_allowed',
+                'The repository, installation or model differs from the trigger rule',
+              );
+            }
+            const { terms: withCopies, bundles } = chosen.value;
+            const stored = await keepSkills(principal, withCopies, bundles, input.skills !== undefined, copies);
+            if (!stored.ok) return stored;
+            ready = ok({ ...ready.value, terms: stored.value });
+            if (plan.value.asks) {
+              const { terms, installationId } = ready.value;
+              const id = `swa_${bareUuid()}`;
+              await store.insertApproval(
+                {
+                  principal: self,
+                  id,
+                  key,
+                  digest: await digestOf(input, terms),
+                  terms,
+                  installationId,
+                  limitsVersion: allowance.owner.version,
+                },
+                now(),
+                committed(principal, {
+                  action: 'swarm.approval.request',
+                  outcome: 'approval_required',
+                  target: id,
+                  detail: { capMicros: terms.capMicros, profile: terms.profile },
+                }),
+              );
+              const waiting = await store.approvalByKey(self, key);
+              if (waiting?.id === id) {
+                named(terms.files);
+                return ok(askedView(waiting, plan.value.why, web));
+              }
+              const refusal = !waiting && (await stoppedFor(owner, self.clientId));
+              if (refusal) return refused(principal, 'run.start', refusal);
+              if (!waiting) return fail('too_many_approvals', 'Too many requests wait for a decision');
+              continue;
+            }
+          }
+          const created = await create(principal, { work: input, origin, ready: ready.value, asked, allowance });
+          if (created) named(ready.value.terms.files);
+          const run = await store.runByKey(self, key);
+          if (run && !created && !(await repeats(input, run.requestDigest, presetTermsOf(run.request)))) {
+            return fail('idempotency_conflict', 'This idempotencyKey already started other work');
+          }
+          if (run) {
+            const lines = created && !run.request.tools ? webLines(run.request.profile, run.priceVersion, web) : [];
+            const left = laterLines(leftOutOf(input, run.request), run.request.profile === 'coding');
+            return ok(startedView(await current(run), viewer, !created, [...left, ...lines]));
+          }
+          if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
+            return (await stoppedFor(owner, self.clientId)) ?? fail('run_limit', 'Another run is still running');
           }
         }
-        const created = await create(principal, { work: input, origin, ready: ready.value, asked, allowance });
-        const run = await store.runByKey(self, key);
-        if (run && !created && !(await repeats(input, run.requestDigest, presetTermsOf(run.request)))) {
-          return fail('idempotency_conflict', 'This idempotencyKey already started other work');
-        }
-        if (run) {
-          const lines = created ? webLines(run.request.profile, run.priceVersion, web) : [];
-          return ok(startedView(await current(run), viewer, !created, lines));
-        }
-        if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
-          return (await stoppedFor(owner, self.clientId)) ?? fail('run_limit', 'Another run is still running');
-        }
-      }
-      return fail('limit_reached', 'Many runs are starting at this moment. Nothing was started or spent');
+        return fail('limit_reached', 'Many runs are starting at this moment. Nothing was started or spent');
+      };
+      const outcome = await attempts();
+      await drop();
+      return outcome;
     },
 
     async status(principal: Principal | undefined, runId: string): Promise<SwarmResult<RunView>> {
@@ -1871,11 +2067,23 @@ function moveRefused(error: SwarmError): SwarmResult<never> {
 
 /** Terms and plan of a request. Titles and quoted issues are text of other people. */
 function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'terms' | 'plan'> {
-  const { tasks, drafts, ...rest } = terms;
-  if (!tasks) return { terms: rest, ...(drafts ? { plan: draftLines(drafts) } : {}) };
+  const { tasks, drafts, tools, ...plain } = terms;
+  const rest = {
+    ...plain,
+    ...(tools ? { tools: tools.map(({ alias, connection, tool }) => ({ alias, connection, tool })) } : {}),
+  };
+  if (!tasks) {
+    const lines = [
+      ...laterLines(terms.later, terms.repository !== null),
+      ...draftLines(drafts ?? []),
+      ...skillLines(terms),
+      ...toolLines(terms),
+    ];
+    return { terms: rest, ...(lines.length > 0 ? { plan: lines } : {}) };
+  }
   return {
     terms: { ...rest, tasks: forDecider ? tasks : tasks.map(({ instructions: _, ...task }) => task) },
-    plan: planLines({ ...rest, tasks, ...(drafts ? { drafts } : {}) }),
+    plan: [...planLines({ ...plain, tasks, ...(drafts ? { drafts } : {}) }), ...skillLines(terms), ...toolLines(terms)],
   };
 }
 
