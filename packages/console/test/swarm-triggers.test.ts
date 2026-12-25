@@ -48,6 +48,8 @@ describe('rules for work from GitHub', () => {
     expect(line('day_limit')).toBe(
       'Issue #4, comment: nothing started, because this rule’s limit for the day is used up.',
     );
+    expect(line('your_month_limit')).toContain('your limit for this month');
+    expect(line('your_app_day_limit')).toContain('this rule’s app today');
     expect(line('something_new')).toBe('Issue #4, comment: nothing started, because it could not start.');
   });
 
@@ -57,5 +59,7 @@ describe('rules for work from GitHub', () => {
     expect(decide('run_limit').canActivate).toBe(true);
     expect(decide('approval_required').canActivate).toBe(false);
     expect(decide('emergency_stopped').canActivate).toBe(false);
+    const why = 'Your limit for this month is 6.00 USD, and 0.50 USD of it is left';
+    expect(decisionLine({ decision: { wouldStart: false, blockedBy: 'approval_required', why } }).text).toContain(why);
   });
 });

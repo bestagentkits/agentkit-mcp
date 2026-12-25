@@ -175,6 +175,8 @@ export interface QuoteView {
   simulated: true;
   /** Whether a person has to agree before the run starts, because of their own limits. */
   approvalRequired: boolean;
+  /** Which limit of theirs, when they are asked. */
+  approvalReason?: string;
   /** Why a start would be refused right now, if it would. */
   blockedBy: 'emergency_stopped' | 'app_stopped' | 'run_limit' | null;
   limits: {
@@ -932,6 +934,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         dataHandling: dataHandling(terms),
         simulated: true,
         approvalRequired: plan.value.asks,
+        ...(plan.value.asks ? { approvalReason: plan.value.why } : {}),
         blockedBy: stopped
           ? stopped.error.code === 'app_stopped'
             ? 'app_stopped'
@@ -1013,7 +1016,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           const plan = planStart(allowance, input.capMicros, leastOf(input));
           if (!plan.ok) return plan;
           if (unattended && plan.value.asks) {
-            return fail('limit_reached', `Nothing was started: ${plan.value.why}. A trigger never asks`);
+            const { error } = fail('limit_reached', `Nothing was started: ${plan.value.why}. A trigger never asks`);
+            return { ok: false, error: { ...error, limit: plan.value.limit } };
           }
           if (plan.value.asks && asked) {
             if (useless) return useless;

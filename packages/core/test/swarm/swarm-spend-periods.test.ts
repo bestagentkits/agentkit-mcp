@@ -104,15 +104,35 @@ describe('limits for one app', () => {
 
   it('end the open approvals when they get smaller', async () => {
     const h = await createSwarmHarness();
-    const approvalId = await h.approved(agent(), task('key-1'));
+    await h.approved(agent(), task('key-1'));
     value(
       await h.service.lowerLimits(agent(), {
         perRunMicros: SWARM_LIMITS.smallestLimitMicros,
         clientId: 'agent-client',
       }),
     );
-    const answer = await h.service.decideApproval(owner(), approvalId, 'approved');
     expect(code(await h.service.start(agent(), task('key-1'), 'mcp'))).toBe('approval_expired');
-    expect(answer.ok).toBe(true);
+  });
+
+  it('end only the approvals of that app when its limit gets smaller', async () => {
+    const h = await createSwarmHarness();
+    const mine = await h.approved(agent(), task('key-1'));
+    const theirs = await h.approved(other(), task('key-2'));
+    value(await h.service.lowerLimits(owner(), { perMonthMicros: 100 * USD, clientId: 'agent-client' }));
+    const states = await h.rows<{ id: string; current: number }>(
+      `SELECT id, limits_version = (SELECT limits_version FROM swarm_controls c WHERE c.owner = a.owner) AS current
+       FROM swarm_approvals a`,
+    );
+    expect(Object.fromEntries(states.map((row) => [row.id, row.current]))).toEqual({ [mine]: 0, [theirs]: 1 });
+    expect(code(await h.service.start(agent(), task('key-1'), 'mcp'))).toBe('approval_expired');
+    expect(value(await h.service.start(other(), task('key-2'), 'mcp'))).toMatchObject({ status: 'started' });
+  });
+
+  it('are named when a month of one app makes a start ask', async () => {
+    const h = await createSwarmHarness();
+    value(await h.service.lowerLimits(agent(), { perMonthMicros: USD, clientId: 'agent-client' }));
+    const asked = value(await h.service.start(agent(), named('key-1', 2 * USD), 'mcp'));
+    if (asked.status !== 'approval_required') throw new Error('expected a question');
+    expect(asked.message).toMatch(/limit for this app this month is 1\.00 USD/);
   });
 });

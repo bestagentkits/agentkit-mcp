@@ -146,7 +146,8 @@ export const nameOf = ({ number }: Pick<Task, 'number'>, run: SwarmRunView) =>
  */
 export function canSteer(task: Task, tasks: readonly Task[], run: SwarmRunView): boolean {
   if (run.finished || run.cancelRequested || run.state === 'starting') return false;
-  if (hasEnded(task.state) || task.state === 'pending' || task.delivering) return false;
+  // A task being recovered has lost its agent, and the next one has not started.
+  if (hasEnded(task.state) || task.state === 'pending' || task.state === 'recovering' || task.delivering) return false;
   return tasks.length === 1 || task.number !== undefined;
 }
 

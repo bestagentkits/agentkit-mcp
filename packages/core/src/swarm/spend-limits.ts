@@ -150,15 +150,30 @@ export const leftThisMonth = (allowance: Allowance): number | null =>
     left(allowance.client?.perMonthMicros ?? null, allowance.clientMonthUsedMicros),
   );
 
+/** Which of the owner's limits a start would pass. */
+export type LimitName = 'run' | 'day' | 'month' | 'app_run' | 'app_day' | 'app_month';
+
 /** The owner's limits over a period of time that apply to a start, with what is left of each. */
 function periodsOf(allowance: Allowance) {
   const { owner, client } = allowance;
   return [
-    { what: 'for today', limit: owner.perDayMicros, used: allowance.ownerUsedMicros },
-    { what: 'for this month', limit: owner.perMonthMicros, used: allowance.monthUsedMicros },
-    { what: 'for this app today', limit: client?.perDayMicros ?? null, used: allowance.clientDayUsedMicros },
-    { what: 'for this app this month', limit: client?.perMonthMicros ?? null, used: allowance.clientMonthUsedMicros },
-  ].flatMap(({ what, limit, used }) => (limit === null ? [] : [{ what, limit, left: left(limit, used) ?? 0 }]));
+    { name: 'day' as const, what: 'for today', limit: owner.perDayMicros, used: allowance.ownerUsedMicros },
+    { name: 'month' as const, what: 'for this month', limit: owner.perMonthMicros, used: allowance.monthUsedMicros },
+    {
+      name: 'app_day' as const,
+      what: 'for this app today',
+      limit: client?.perDayMicros ?? null,
+      used: allowance.clientDayUsedMicros,
+    },
+    {
+      name: 'app_month' as const,
+      what: 'for this app this month',
+      limit: client?.perMonthMicros ?? null,
+      used: allowance.clientMonthUsedMicros,
+    },
+  ].flatMap(({ name, what, limit, used }) =>
+    limit === null ? [] : [{ name, what, limit, left: left(limit, used) ?? 0 }],
+  );
 }
 
 interface Bound {
@@ -223,7 +238,7 @@ export type StartPlan =
   /** It fits, with this cap; null when nothing limits it. */
   | { asks: false; capMicros: number | null }
   /** A person decides first, about this amount. */
-  | { asks: true; capMicros: number; why: string };
+  | { asks: true; capMicros: number; why: string; limit: LimitName };
 
 const refusedBy = (bound: Bound, needed: number) =>
   fail(bound.code, `${bound.message}. This run needs ${usdNeeded(needed)}. Nothing was started or spent`);
@@ -247,18 +262,24 @@ export function planStart(allowance: Allowance, named: number | undefined, least
   const perRun = smallest(owner.perRunMicros, client?.perRunMicros ?? null);
   const useful = Math.min(SWARM_LIMITS.defaultCapMicros, perRun ?? SWARM_LIMITS.defaultCapMicros);
   const ofApp = perRun !== owner.perRunMicros ? ' of this app' : '';
-  const why =
+  const passed: { why: string; limit: LimitName } | null =
     named !== undefined && perRun !== null && named > perRun
-      ? `Your limit for each run${ofApp} is ${usd(perRun)}, and this run asks for ${usd(named)}`
+      ? {
+          why: `Your limit for each run${ofApp} is ${usd(perRun)}, and this run asks for ${usd(named)}`,
+          limit: ofApp ? 'app_run' : 'run',
+        }
       : tightest && tightest.left < Math.max(useful, named ?? 0)
-        ? `Your limit ${tightest.what} is ${usd(tightest.limit)}, and ${usd(tightest.left)} of it is left`
+        ? {
+            why: `Your limit ${tightest.what} is ${usd(tightest.limit)}, and ${usd(tightest.left)} of it is left`,
+            limit: tightest.name,
+          }
         : null;
   return {
     ok: true,
     value:
-      why === null
+      passed === null
         ? { asks: false, capMicros: named ?? smallest(perRun, tightest?.left ?? null, ...operatorLeft) }
-        : { asks: true, capMicros: named ?? smallest(useful, ...operatorLeft) ?? useful, why },
+        : { asks: true, capMicros: named ?? smallest(useful, ...operatorLeft) ?? useful, ...passed },
   };
 }
 

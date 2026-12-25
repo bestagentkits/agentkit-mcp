@@ -116,6 +116,13 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
   check((await width()) > full, 'zooming in enlarges the graph');
   await page.getByRole('button', { name: 'Fit all' }).click();
   check((await width()) < full, 'fitting all makes a tall graph smaller');
+  check(
+    await graph.evaluate((box) => {
+      const picture = box.querySelector('svg').getBoundingClientRect();
+      return picture.height <= box.clientHeight && picture.width <= box.clientWidth;
+    }),
+    'all of a very large graph is inside its box after fitting',
+  );
   await graph.locator('[data-node="t31"]').focus();
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.activeElement?.id === 'task-t31');

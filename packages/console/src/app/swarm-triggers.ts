@@ -76,6 +76,12 @@ const REASONS: Record<string, string> = {
   run_limit: 'another run was still working',
   approval_required: 'it would have needed your approval',
   limit_reached: 'a spending limit did not allow it',
+  your_run_limit: 'it passed your limit for each run',
+  your_day_limit: 'your limit for the day did not leave enough',
+  your_month_limit: 'your limit for this month did not leave enough',
+  your_app_run_limit: 'it passed your limit for each run of this rule’s app',
+  your_app_day_limit: 'your limit for this rule’s app today did not leave enough',
+  your_app_month_limit: 'your limit for this rule’s app this month did not leave enough',
   gateway_limit: 'the gateway’s limit for the day is used up',
   emergency_stopped: 'you had stopped Swarm',
   app_stopped: 'you had stopped this rule’s runs',
@@ -108,7 +114,7 @@ export function decisionLine({ decision }: Pick<SwarmTriggerQuote, 'decision'>):
   }
   const why =
     blockedBy === 'approval_required'
-      ? 'a run with this limit would need your approval. Lower the limit for each run or for each day'
+      ? `a run with this limit would need your approval. ${decision.why ?? 'It passes a limit of yours'}`
       : (REASONS[blockedBy] ?? 'a run could not start now');
   return { text: `It cannot be turned on yet: ${why}.`, canActivate: false };
 }

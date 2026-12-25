@@ -310,7 +310,7 @@ function RunDetail({ id }: { id: string }) {
   const steer = async (text: string, requestId: string, issue?: number) =>
     (await send(
       'Send new directions',
-      'Sent. The agent reads it at its next step; the timeline shows when it arrived.',
+      'Sent. The agent reads it at its next step; the timeline shows if it could not be delivered.',
       { action: 'steer', text, requestId, ...(issue === undefined ? {} : { issue }) },
     )) !== null;
   const back = (

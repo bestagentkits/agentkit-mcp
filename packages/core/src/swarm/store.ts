@@ -897,8 +897,8 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
 
     /**
      * Replace the limits of an owner, or with `clientId` those for one app, unless any limit changed
-     * since `version`. Returns whether it did. Open approvals stay good only when the change allows
-     * more and nothing less (`keepsApprovals`).
+     * since `version`. Returns whether it did. Open approvals stay good when the change allows more
+     * and nothing less (`keepsApprovals`). A smaller limit of one app ends the approvals of that app only.
      */
     async setLimits(
       owner: string,
@@ -950,9 +950,10 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         db
           .prepare(
             `UPDATE swarm_approvals SET limits_version = ?1 + 1 WHERE owner = ?2 AND limits_version = ?1
-               AND state IN ('pending', 'approved') AND ?3 = 1 AND ${limitsVersion('?2')} = ?1`,
+               AND state IN ('pending', 'approved') AND (?3 = 1 OR client_id <> ?4) AND ${limitsVersion('?2')} = ?1`,
           )
-          .bind(version, owner, limits.keepsApprovals ? 1 : 0),
+          // Without an app the comparison is with NULL, which holds for no approval.
+          .bind(version, owner, limits.keepsApprovals ? 1 : 0, clientId ?? null),
         ...forApp,
         bump,
       ];

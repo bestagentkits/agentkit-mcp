@@ -58,7 +58,10 @@ An owner can also limit a UTC month, and set limits for a run, a day and a month
 app. All are empty until set, and follow the rules above: they are asked about, not refused, and are
 checked in the statement that creates the run. Records can be deleted before a month is over, so a month
 is summed from the stored runs and, for deleted ones, from the ledger, whose first entry of a run names
-its app. An app sets limits only for itself; otherwise any app could hold up one other app unseen and
+its app. A run without a cap whose cost is not known leaves nothing of the month's limit while it is
+stored. Where record retention (`SWARM_RECORD_RETENTION_DAYS`) is shorter than the month and the run is
+purged, only its ledger entries count, which for such a run is nothing. A smaller limit of one app ends the
+open approvals of that app only; a smaller limit of the person ends them all. An app sets limits only for itself; otherwise any app could hold up one other app unseen and
 fill the table with ids that do not exist. The operator's limits stay daily.
 
 ## Token and tool call limits

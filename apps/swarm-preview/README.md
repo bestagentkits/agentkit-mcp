@@ -4,8 +4,8 @@ The Cloudflare Worker that shows the owner of a Swarm run the app an agent is bu
 own. Why it is built this way is in
 [ADR 0069](../../docs/adr/0069-live-preview-isolation.md).
 
-> **On staging only**, on `devpocket.app`. The owner has seen the preview of a real coding run there, and its
-> closed state afterwards, in desktop Chrome, Chrome for iOS and Safari. See
+> **On staging only**, on `devpocket.app`. The owner has seen the preview of a real coding run there working
+> in desktop Chrome, Chrome for iOS and Safari, and its closed page afterwards in Chrome for iOS only. See
 > [Not verified](#not-verified) and
 > [Previews on staging](../../docs/release-and-deploy.md#previews-on-staging).
 

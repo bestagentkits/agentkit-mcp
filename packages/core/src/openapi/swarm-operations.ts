@@ -131,6 +131,7 @@ const SwarmQuote = z.object({
   dataHandling,
   simulated,
   approvalRequired: z.boolean().describe('Whether a person is asked first, because of their own limits'),
+  approvalReason: z.string().optional().describe('Which of those limits the run would pass'),
   blockedBy: z.enum(['emergency_stopped', 'app_stopped', 'run_limit']).nullable(),
   limits: z.object({
     runningRuns: count(),
@@ -447,7 +448,11 @@ const SwarmTriggerQuote = z.object({
     model: z.string(),
     simulated,
   }),
-  decision: z.object({ wouldStart: z.boolean(), blockedBy: z.string().nullable() }),
+  decision: z.object({
+    wouldStart: z.boolean(),
+    blockedBy: z.string().nullable(),
+    why: z.string().optional().describe('Which limit of the person a run would pass'),
+  }),
   comments: z
     .enum(['on', 'permission_missing', 'unavailable'])
     .describe('Whether a status comment can be written on issues of this repository'),

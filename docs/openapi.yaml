@@ -29732,6 +29732,9 @@ components:
         approvalRequired:
           type: boolean
           description: "Whether a person is asked first, because of their own limits"
+        approvalReason:
+          description: "Which of those limits the run would pass"
+          type: string
         blockedBy:
           anyOf:
             - type: string
@@ -32025,6 +32028,9 @@ components:
               type:
                 - string
                 - "null"
+            why:
+              description: "Which limit of the person a run would pass"
+              type: string
           required:
             - wouldStart
             - blockedBy

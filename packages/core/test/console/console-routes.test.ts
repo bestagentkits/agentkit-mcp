@@ -736,10 +736,17 @@ describe('console API proxy', () => {
     });
     expect((await post('/limits/lower', { perDayMicros: 6_000_000 })).json.error).toBe('limit_not_lowered');
     expect((await post('/limits/lower', { perDayMicros: 400_000, owner: 'x' })).json.error).toBe('field_not_allowed');
+    // The limit of a month and that of one app pass too.
+    expect((await post('/limits/lower', { perMonthMicros: 9_000_000 })).json).toMatchObject({
+      perMonthMicros: 9_000_000,
+    });
+    expect((await post('/limits/lower', { perMonthMicros: 8_000_000, clientId: 'some-app' })).json).toMatchObject({
+      apps: [{ clientId: 'some-app', perMonthMicros: 8_000_000 }],
+    });
     // Raising has no way through the console, whatever its page sends.
     const raise = await req(h, 'PUT', '/console/api/v1/swarm/limits', {
       headers,
-      body: JSON.stringify({ perRunMicros: null, perDayMicros: null, version: 2 }),
+      body: JSON.stringify({ perRunMicros: null, perDayMicros: null, version: 4 }),
     });
     expect(raise.status).toBe(405);
     expect(await get('/limits')).toMatchObject({ perRunMicros: null, perDayMicros: 500_000 });

@@ -208,19 +208,19 @@ balance there.
 
 1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The run
    starts and appears here, and your agent tells you its limit and how to end it.
-2. **Spending** shows what today's runs used, what is left, your limits, and when the next day starts on
-   your clock. Without a limit, runs have none. Set a limit for each run or each day, or lower one, and it
-   applies at once to runs that start afterwards; the page offers to stop one that is still working. To
-   raise or remove a limit, follow the button to your account page. The limit covers what the AI model
+2. **Spending** shows what today's and this month's runs used, what is left, your limits, the limits of
+   single apps by their ID, and when the next day and month start on your clock. Without a limit, runs have
+   none. Set a limit for each run, day or month, or lower one (also an app's), and it applies at once to runs
+   that start afterwards; the page offers to stop one that is still working. To raise or remove a limit, follow the button to your account page. The limit covers what the AI model
    costs and, for coding, the time the agent's workspace runs. The platform pays for workspace time lost
    through its own failure, but that time still counts toward the limit.
    When you ask your agent for a limit on model tokens or tool calls, the request and the run show it
    too, with how much is used. The agents of the run share it. When it is used up the work ends and what
    was saved is kept; to go on, ask for a new run with a higher limit.
 3. Your agent asks you first only when a run would pass a limit you set, or when little of the day is
-   left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
+   left of the day or month. The request appears under **Waiting for your approval** with its repository and issue, its limit,
    its time limit and its privacy. Choose **Approve** or **Decline**, then tell your agent to go ahead. The
-   approval is for exactly the terms shown and changes no limit. It ends when you lower a limit.
+   approval is for exactly the terms shown and changes no limit. It ends when you lower one of your limits, or one for the app that asked.
 4. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
    result. **What it needs from you** comes first: answer a request, or raise the limit of the run to
    continue. When a run has several tasks, **Tasks** counts them by state and shows for each what it does

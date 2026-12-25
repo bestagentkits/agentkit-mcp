@@ -11,8 +11,8 @@ const cut = (text: string) => (text.length > LINE ? `${text.slice(0, LINE - 1).t
 const ZOOM_STEP = 1.25;
 const ZOOM_MIN = 0.25;
 const ZOOM_MAX = 2;
-/** The height of the box around the graph, as in the style sheet. */
-const BOX_HEIGHT = 480;
+/** The height inside the box around the graph: what the style sheet allows, less its border. */
+const BOX_HEIGHT = 478;
 
 /** How the tasks of a run depend on each other, drawn top to bottom. */
 export function TaskGraph({ run, tasks }: { run: SwarmRunView; tasks: Task[] }) {
@@ -42,7 +42,8 @@ export function TaskGraph({ run, tasks }: { run: SwarmRunView; tasks: Task[] }) 
   const widthScale = width > 0 ? Math.min(1, width / graph.width) : 1;
   const scale = zoom ?? widthScale;
   const near = hovered ?? current;
-  const step = (factor: number) => setZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, scale * factor)));
+  // Fitting a very large graph goes below the smallest zoom step; zooming from there must not jump.
+  const step = (factor: number) => setZoom(Math.min(ZOOM_MAX, Math.max(Math.min(ZOOM_MIN, scale), scale * factor)));
 
   const focusNode = (id: string) => box.current?.querySelector<HTMLElement>(`[data-node="${CSS.escape(id)}"]`)?.focus();
   useLayoutEffect(() => {
@@ -77,10 +78,7 @@ export function TaskGraph({ run, tasks }: { run: SwarmRunView; tasks: Task[] }) 
         <button type="button" onClick={() => step(ZOOM_STEP)} disabled={scale >= ZOOM_MAX}>
           Zoom in
         </button>
-        <button
-          type="button"
-          onClick={() => setZoom(Math.max(ZOOM_MIN, Math.min(widthScale, BOX_HEIGHT / graph.height)))}
-        >
+        <button type="button" onClick={() => setZoom(Math.min(widthScale, BOX_HEIGHT / graph.height))}>
           Fit all
         </button>
         {open.size > 0 ? (

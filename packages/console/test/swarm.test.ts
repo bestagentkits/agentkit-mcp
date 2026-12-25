@@ -29,6 +29,7 @@ import {
   limitAmount,
   limitLabel,
   modelLabel,
+  monthEndLabel,
   neededFrom,
   OPEN_LIMIT_BYTES,
   openRequests,
@@ -298,7 +299,7 @@ describe('the limits of the person', () => {
   });
 
   it('come with an amount that works as it is', () => {
-    for (const kind of ['perRun', 'perDay'] as const) {
+    for (const kind of ['perRun', 'perDay', 'perMonth'] as const) {
       for (const current of [null, 50_000_000, 20_000_000, 5_000_000, 330_000, 110_000]) {
         const offered = (suggestedLimit(kind, current) / 1_000_000).toFixed(2);
         expect(parseLimit(offered, current), `${kind} ${current}`).toBe(suggestedLimit(kind, current));
@@ -311,6 +312,10 @@ describe('the limits of the person', () => {
     expect([limitAmount(null), limitAmount(5_000_000)]).toEqual(['No limit', '$5.00']);
     expect(usedTodayLabel({ usedTodayMicros: 0 })).toBe('$0.00');
     expect(usedTodayLabel({ usedTodayMicros: null })).toContain('Not known yet');
+  });
+
+  it('start a new month on the clock of the reader', () => {
+    expect(monthEndLabel(Date.UTC(2027, 0, 1), 'en-GB', 'Asia/Ho_Chi_Minh')).toMatch(/1 January.*7:00/);
   });
 
   it('start again at a time on the clock of the reader', () => {
