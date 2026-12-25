@@ -38,6 +38,18 @@ const CODE_FILES = [
 const REPORT_FILES = [
   { kind: 'file', mediaType: 'application/pdf', content: Buffer.from('%PDF-1.7\n\xff\x00\n%%EOF', 'latin1') },
   { kind: 'file', mediaType: 'image/png', content: Buffer.from('not a picture') },
+  {
+    kind: 'file',
+    mediaType: 'application/json; name=sources.json',
+    content: Buffer.from(
+      JSON.stringify({
+        sources: [
+          { id: 'S1', url: 'https://example.com/sales', title: '<b>Sales report</b>', isRead: true, isCited: true },
+          { id: 'S2', url: 'javascript:window.__injected = true', title: 'Not a web address' },
+        ],
+      }),
+    ),
+  },
 ];
 const filesOf = (goal) => (goal.startsWith('Fix') ? CODE_FILES : goal.startsWith('Sum') ? REPORT_FILES : []);
 const samples = new MemoryArtifactStore();
@@ -99,6 +111,10 @@ const LINKED = [
     steps: [
       { do: 'model', worstMicros: 50_000, actualMicros: 40_000 },
       { do: 'say', text: `\`\`\`diff\n${PATCH}\n\`\`\`` },
+      {
+        do: 'send',
+        message: { id: 'wording', kind: 'finding', to: 'issue-20', text: 'Call it <b>checkout</b> everywhere.' },
+      },
       { do: 'hang' },
       { do: 'finish', summary: 'The checkout is in Vietnamese too.' },
     ],

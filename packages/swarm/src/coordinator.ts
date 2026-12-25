@@ -25,6 +25,7 @@ import {
   type RunCommand,
   RunCommandSchema,
   type RunInput,
+  type RunMessages,
   type RunRequest,
   RunRequestSchema,
   type RunSnapshot,
@@ -43,6 +44,7 @@ import type {
   AttemptRef,
   OwnerWord,
   PeerMessage,
+  RunMail,
   SendResult,
   SwarmRuntime,
   SyncSql,
@@ -609,6 +611,19 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
     return result.ok || !current ? result : { ...result, current };
   }
+
+  /** See {@link RunMail}. */
+  readonly mail: RunMail = {
+    messages: async (access, runId, assignmentId, after) =>
+      this.sql.transaction((): Result<RunMessages> => {
+        const found = this.readable(access, runId);
+        if (!found.ok) return found;
+        const { assignments } = this.request(found.row);
+        if (!assignments.some(({ id }) => id === assignmentId)) return refuse('not_found', 'No such assignment');
+        const member = { runId, id: assignmentId, group: linkedGroup(assignments, assignmentId) };
+        return { ok: true, ...this.mailbox.page(member, after) };
+      }),
+  };
 
   /** All of one message, or the short form of every one that the attempt may read, its own included. */
   readMessages(ref: AttemptRef, id?: string): Result<{ messages: PeerMessage[] }> {

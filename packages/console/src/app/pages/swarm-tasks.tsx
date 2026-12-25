@@ -1,10 +1,12 @@
-import type { SwarmRunView } from '@agentkit-mcp/core/console-api';
+import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { useEffect, useRef } from 'preact/hooks';
 import { Status } from '../components.js';
+import type { ResourceState } from '../state.js';
 import {
   effectLink,
   lastActivity,
   lastCheckpointAt,
+  messagesSent,
   outputOf,
   progressLabel,
   proseOf,
@@ -22,6 +24,7 @@ import {
   taskCounts,
   taskStatus,
 } from '../swarm-tasks.js';
+import { AgentExtras } from './swarm-detail.js';
 import { Ago, ConfirmButton, OutputView } from './swarm-parts.js';
 import { SteerForm } from './swarm-steer.js';
 
@@ -69,6 +72,8 @@ function TaskCard({
   tasks,
   run,
   events,
+  result,
+  messageCount,
   now,
   busy,
   onStop,
@@ -79,6 +84,8 @@ function TaskCard({
   tasks: Task[];
   run: SwarmRunView;
   events: SwarmEvent[];
+  result: ResourceState<SwarmResultView>;
+  messageCount: number;
   now: number;
   busy: boolean;
   onStop: StopTask | null;
@@ -132,6 +139,7 @@ function TaskCard({
           <OutputView label={`Output of ${title}`} text={output} />
         </details>
       ) : null}
+      <AgentExtras run={run} agentId={task.id} title={title} messageCount={messageCount} result={result} now={now} />
       {onSteer && steer !== undefined ? (
         <SteerForm name={nameOf(task, run)} busy={busy} onSend={(text, id) => onSteer(steer, text, id)} />
       ) : null}
@@ -182,6 +190,7 @@ export function Tasks({
   run,
   tasks,
   events,
+  result,
   now,
   busy,
   onStop,
@@ -191,6 +200,7 @@ export function Tasks({
   run: SwarmRunView;
   tasks: Task[];
   events: SwarmEvent[];
+  result: ResourceState<SwarmResultView>;
   now: number;
   busy: boolean;
   /** Null while nothing can be sent. */
@@ -213,6 +223,7 @@ export function Tasks({
       moved.current = lastSeq === null ? null : { id: task.id, lastSeq };
       return lastSeq;
     });
+  const messageCount = messagesSent(events);
   return (
     <>
       <p>{progressLabel(run.assignments)}</p>
@@ -234,6 +245,8 @@ export function Tasks({
             tasks={tasks}
             run={run}
             events={events}
+            result={result}
+            messageCount={messageCount}
             now={now}
             busy={busy}
             onStop={onStop}

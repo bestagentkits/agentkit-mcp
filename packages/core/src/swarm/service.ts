@@ -4,6 +4,7 @@ import {
   type Result,
   type RunAccess,
   type RunCommand,
+  type RunMessages,
   type RunOutput,
   type RunRequest,
   type RunSnapshot,
@@ -1190,6 +1191,38 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       if (action !== 'open' || !entry || !domain) return ok({});
       const fragment = new URLSearchParams({ app: entry.label, grant: entry.grant });
       return ok({ url: `https://open.${domain}/#${fragment}`, expiresAt: entry.expiresAt });
+    },
+
+    /**
+     * What one assignment sent and was sent, after `after`, for the person on the console only. Agents
+     * wrote the text: it is passed on and kept nowhere.
+     */
+    async messages(
+      principal: Principal | undefined,
+      runId: string,
+      assignmentId: string,
+      after: number,
+    ): Promise<SwarmResult<RunMessages>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer) return refused(principal, 'run.messages', viewer);
+      const stored = await store.run(viewer.filter, runId);
+      if (!stored) return notFound();
+      const run = content.served(stored, viewer.decides);
+      if (run.contentState === 'purging' || run.contentState === 'purged' || run.runtimePurge) {
+        return fail('content_deleted', 'The messages of this run were deleted');
+      }
+      if (!run.snapshot) return ok({ messages: [], more: false });
+      const answer = await runtime.mail?.messages(viewer.access, runId, assignmentId, after);
+      // A runtime, or a run object, of an earlier release shows none.
+      if (!answer || (!answer.ok && answer.error.code === 'capability_denied')) {
+        return fail('capability_denied', 'Messages are not available for this run');
+      }
+      if (!answer.ok) return failWith(answer.error);
+      // Every read that hands out text: places count over the whole run, so a later one can reach nearly all.
+      if (answer.messages.length > 0) {
+        await audit.record(principal, { action: 'swarm.run.messages', outcome: 'success', target: runId });
+      }
+      return ok({ messages: answer.messages, more: answer.more });
     },
 
     async result(principal: Principal | undefined, runId: string): Promise<SwarmResult<ResultView>> {

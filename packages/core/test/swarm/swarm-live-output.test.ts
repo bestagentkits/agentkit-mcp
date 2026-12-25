@@ -27,7 +27,7 @@ const CODING = {
   },
 };
 
-type Over = 'fake' | 'no-live' | 'http' | 'http-before-output';
+type Over = 'fake' | 'no-live' | 'http' | 'http-before-output' | 'http-before-messages';
 
 /** The gateway over a runtime whose one agent keeps working, and whose output the test prints. */
 async function create(
@@ -42,7 +42,7 @@ async function create(
   if (over !== 'no-live') Object.defineProperty(fake.runtime, 'live', { value: live });
   const link = flaky(fake.runtime);
   let runtime: SwarmRuntime = link.runtime;
-  if (over === 'http' || over === 'http-before-output') {
+  if (over.startsWith('http')) {
     const key = SWARM_ON.SWARM_RUNTIME_KEY;
     const handle = createRuntimeHandler({ key, runtime: () => link.runtime, now });
     runtime = createRuntimeClient({
@@ -51,7 +51,8 @@ async function create(
       now,
       // A runtime released before this operation answers that it does not know it.
       fetch: (request) =>
-        over === 'http-before-output' && request.url.endsWith('/v1/output')
+        (over === 'http-before-output' && request.url.endsWith('/v1/output')) ||
+        (over === 'http-before-messages' && request.url.endsWith('/v1/messages'))
           ? Promise.resolve(
               Response.json(
                 { ok: false, error: { code: 'not_found', message: 'Unknown operation', retryable: false } },
@@ -346,5 +347,32 @@ describe('the live output of a run', () => {
     const parse = (env: Record<string, string>) => parseConfig(env, { version: '0.0.0' }).swarmLiveOutputEnabled;
     expect(parse({ ...base, ...SWARM_ON })).toBe(true);
     expect(parse(base)).toBe(false);
+  });
+});
+
+describe('the messages route', () => {
+  const pathOf = (runId: string, assignment = 'main') => `/swarm/runs/${runId}/assignments/${assignment}/messages`;
+
+  it('answers the owner on the console only, within its bounds', async () => {
+    const s = await create(SWARM_ON, 'http');
+    const path = pathOf(s.runId);
+    const answer = await s.api('GET', `${path}?after=0`, s.owner);
+    expect(answer.json).toEqual({ messages: [], more: false });
+    expect(answer.headers.get('Cache-Control')).toBe('no-store');
+    expect((await s.api('GET', path, s.agent)).status).toBe(403);
+    const stranger = await s.token('swarm:read swarm:manage', 'user-2', CONSOLE);
+    expect((await s.api('GET', path, stranger)).status).toBe(404);
+    const reader = await s.token('swarm:read', 'user-1', CONSOLE);
+    expect((await s.api('GET', path, reader)).status).toBe(403);
+    expect((await s.api('GET', `${path}?after=-1`, s.owner)).status).toBe(400);
+    expect((await s.api('GET', `${path}?limit=500`, s.owner)).status).toBe(400);
+    expect((await s.api('GET', pathOf(s.runId, 'nobody'), s.owner)).status).toBe(404);
+  });
+
+  it('says so over a runtime that predates it', async () => {
+    const s = await create(SWARM_ON, 'http-before-messages');
+    const answer = await s.api('GET', pathOf(s.runId), s.owner);
+    expect(answer.status).toBe(403);
+    expect(answer.json).toMatchObject({ error: 'capability_denied' });
   });
 });

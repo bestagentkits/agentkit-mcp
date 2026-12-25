@@ -4970,6 +4970,8 @@ describe('messages between linked tasks', () => {
     expect(activity).toContain('Sent a finding to \\"Assignment b\\"');
     expect(activity).not.toContain('The helper is in');
     expect(logged.join('\n')).not.toContain('The helper is in');
+    const mail = await client.mail?.messages(owner, run.runId, 'b', 0);
+    expect(mail).toMatchObject({ ok: true, more: false, messages: [{ from: 'a', to: 'b', kind: 'finding' }] });
   });
 
   it('counts only what the runtime delivered as shown, also after a restart', async () => {

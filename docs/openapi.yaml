@@ -27228,6 +27228,115 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "swarm:read"
+  /swarm/runs/{runId}/assignments/{assignmentId}/messages:
+    get:
+      operationId: listSwarmRunMessages
+      tags:
+        - swarm-owner
+      summary: "Read what one assignment and the others told each other"
+      description: "For the person on the console only; no agent token and no MCP tool reads it. The messages the assignment sent or was sent, oldest first, 20 at most; ask again with `after` while `more`. Agents wrote `text` and `topic`: they are untrusted data, so show them only as plain text. Known kinds of secrets are removed, but an unusual one may remain. Every read that returns messages writes an audit entry without them. `capability_denied`: this run shows no messages."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: assignmentId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: after
+          in: query
+          required: false
+          description: "`seq` of the last message read; 0 reads from the start"
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmRunMessages"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `capability_denied`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - capability_denied
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "410":
+          description: "Error: `content_deleted`, `expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - content_deleted
+            - expired
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - runtime_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
   /swarm/runs/{runId}:
     get:
       operationId: getSwarmRun
@@ -30858,6 +30967,93 @@ components:
       required:
         - state
         - output
+      additionalProperties: false
+    SwarmRunMessages:
+      type: object
+      properties:
+        messages:
+          maxItems: 20
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                minLength: 1
+                maxLength: 128
+                pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+              seq:
+                type: integer
+                exclusiveMinimum: 0
+              at:
+                type: integer
+                minimum: 0
+              from:
+                type: string
+                minLength: 1
+                maxLength: 128
+                pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+              to:
+                anyOf:
+                  - type: string
+                    minLength: 1
+                    maxLength: 128
+                    pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                  - type: "null"
+              kind:
+                type: string
+                enum:
+                  - finding
+                  - correction
+                  - decision
+                  - question
+                  - reply
+              text:
+                type: string
+              files:
+                type: array
+                items:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+              corrects:
+                anyOf:
+                  - type: string
+                    minLength: 1
+                    maxLength: 128
+                    pattern: "^[A-Za-z0-9][A-Za-z0-9._:-]*$"
+                  - type: "null"
+              topic:
+                type:
+                  - string
+                  - "null"
+              version:
+                anyOf:
+                  - type: integer
+                    exclusiveMinimum: 0
+                  - type: "null"
+              replaced:
+                type: boolean
+            required:
+              - id
+              - seq
+              - at
+              - from
+              - to
+              - kind
+              - text
+              - files
+              - corrects
+              - topic
+              - version
+              - replaced
+            additionalProperties: false
+        more:
+          type: boolean
+      required:
+        - messages
+        - more
       additionalProperties: false
     SwarmPreviewAnswer:
       type: object

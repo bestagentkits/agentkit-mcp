@@ -1,4 +1,10 @@
-import { type AssignmentRequest, CONTRACT_LIMITS, type MessageDraft } from './contracts.js';
+import {
+  type AssignmentRequest,
+  CONTRACT_LIMITS,
+  type MessageDraft,
+  type RunMessage,
+  type RunMessages,
+} from './contracts.js';
 import { refuse } from './errors.js';
 import type { PeerMessage, SendResult, SyncSql } from './ports.js';
 import { withoutSecrets } from './secrets.js';
@@ -194,6 +200,14 @@ export class Mailbox {
     return this.visible(member).map((row) => shown(member, row, true));
   }
 
+  /** Whole messages this assignment sent or was sent, after `after`, one page at a time. */
+  page(member: Member, after: number): RunMessages {
+    const limit = CONTRACT_LIMITS.messagesPerPage;
+    // One more than the page tells whether another one follows.
+    const rows = this.visible(member, { after, limit: limit + 1 });
+    return { messages: rows.slice(0, limit).map(record), more: rows.length > limit };
+  }
+
   /** All of one message; undefined when there is none, or none for this assignment. */
   find(member: Member, id: string): PeerMessage | undefined {
     const row = this.visible(member).find((message) => message.id === id);
@@ -205,7 +219,10 @@ export class Mailbox {
     return this.visible(member).some((row) => contentOf(row).files?.includes(artifactId));
   }
 
-  private visible({ runId, id, group }: Member): MessageRow[] {
+  private visible(
+    { runId, id, group }: Member,
+    { after, limit }: { after: number; limit: number } = { after: 0, limit: -1 },
+  ): MessageRow[] {
     const team = group[0]?.id;
     if (!team) return [];
     return this.sql.all<MessageRow>(
@@ -215,11 +232,14 @@ export class Mailbox {
          SELECT answer_by FROM swarm_question q WHERE q.run_id = message.run_id AND q.id = message.id) AS answer_by, (
          SELECT answer_by FROM swarm_question q WHERE q.run_id = message.run_id AND q.reply = message.id) AS reply_by
        FROM swarm_message AS message
-       WHERE run_id = ? AND team = ? AND (recipient IS NULL OR recipient = ? OR sender = ?) ORDER BY seq`,
+       WHERE run_id = ? AND team = ? AND (recipient IS NULL OR recipient = ? OR sender = ?) AND seq > ?
+       ORDER BY seq LIMIT ?`,
       runId,
       team,
       id,
       id,
+      after,
+      limit,
     );
   }
 
@@ -287,6 +307,13 @@ function isLate(at: number, answerBy: number): boolean {
 
 function contentOf({ content }: Pick<MessageRow, 'content'>): Content {
   return JSON.parse(content) as Content;
+}
+
+function record(row: MessageRow): RunMessage {
+  const { kind, text, files = [], corrects = null } = contentOf(row);
+  const { id, seq, at, sender: from, recipient: to, topic, version } = row;
+  const replaced = row.replaced === 1;
+  return { id, seq, at, from, to, kind, text, files: [...files], corrects, topic, version, replaced };
 }
 
 function shown({ group }: Member, row: MessageRow, isBrief: boolean): PeerMessage {

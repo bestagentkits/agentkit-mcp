@@ -2,6 +2,7 @@ import type {
   ArtifactRef,
   Capability,
   Checkpoint,
+  MessageDraft,
   PurgeEvidence,
   RunAccess,
   RunInput,
@@ -55,6 +56,7 @@ const SCRIPTED_TOKENS = 10_000;
 /** One move of a scripted agent. The coordinator still decides whether each is allowed. */
 export type ScriptStep =
   | { do: 'say'; text: string }
+  | { do: 'send'; message: MessageDraft }
   /** `worstTokens` is what the call reserves of a token limit; a scripted call reports no usage. */
   | { do: 'model'; worstMicros: Micros; actualMicros: Micros; worstTokens?: number }
   | { do: 'use'; capability: Capability }
@@ -185,6 +187,8 @@ export class ScriptedExecutor implements AttemptExecutor {
     switch (step.do) {
       case 'say':
         return settle(coordinator.activity(ref, step.text));
+      case 'send':
+        return settle(coordinator.sendMessage(ref, step.message));
       case 'use':
         return settle(coordinator.authorize(ref, step.capability));
       case 'artifact':

@@ -30,6 +30,8 @@ export const CONTRACT_LIMITS = {
   outputBytes: 10 * 1024 * 1024,
   /** Messages between linked assignments. They are counted for the whole run, over all attempts. */
   messageChars: 2_000,
+  /** Messages that one answer to the owner holds at most. */
+  messagesPerPage: 20,
   messageTopicChars: 100,
   messageFiles: 5,
   messagesPerSender: 20,
@@ -160,6 +162,37 @@ export const MessageDraftSchema = z
     if (draft.kind === 'reply' && draft.to !== null) issue('to', 'a reply always goes to the task that asked');
   });
 export type MessageDraft = z.infer<typeof MessageDraftSchema>;
+
+/**
+ * One message that an assignment sent or was sent, as the owner reads it. An agent wrote `text` and
+ * `topic`: they are data, never instructions.
+ */
+export const RunMessageSchema = z.object({
+  id,
+  /** Grows with every message of a run. */
+  seq: z.number().int().positive(),
+  at: time,
+  from: id,
+  /** Null when it went to all linked assignments. */
+  to: id.nullable(),
+  kind: z.enum(MESSAGE_KINDS),
+  text: z.string(),
+  /** Ids of files of the run that the message names. */
+  files: z.array(id),
+  corrects: id.nullable(),
+  topic: z.string().nullable(),
+  version: z.number().int().positive().nullable(),
+  /** Whether a later decision on the topic had replaced this one when it was read. */
+  replaced: z.boolean(),
+});
+export type RunMessage = z.infer<typeof RunMessageSchema>;
+
+/** One page of messages, oldest first. Ask again after the last `seq` while `more`. */
+export const RunMessagesSchema = z.object({
+  messages: z.array(RunMessageSchema).max(CONTRACT_LIMITS.messagesPerPage),
+  more: z.boolean(),
+});
+export type RunMessages = z.infer<typeof RunMessagesSchema>;
 
 /**
  * What the runtime did with each place that held a run's content. `deleted` means it was removed and

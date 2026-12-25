@@ -2940,3 +2940,55 @@ describe('token and tool call limits of a run', () => {
     expect(await t.run()).not.toHaveProperty('counts');
   });
 });
+
+describe('the messages the owner reads', () => {
+  const linked = [
+    exampleAssignment('a'),
+    exampleAssignment('b'),
+    exampleAssignment('z', ['a', 'b']),
+    exampleAssignment('c'),
+  ];
+  const note = (id: string, text: string): ScriptStep => ({
+    do: 'send',
+    message: { id, kind: 'finding', to: 'b', text },
+  });
+  const script = (count: number) => (attempt: AttemptDispatch) =>
+    attempt.assignment.id === 'a'
+      ? [...Array.from({ length: count }, (_, index) => note(`m${index}`, `Line one\nLine ${index}`)), HANG]
+      : [HANG];
+  const start = (t: ReturnType<typeof setup>) =>
+    t.start({ assignments: linked, limits: { ...LIMITS, maxConcurrent: 4 } });
+  const read = (t: ReturnType<typeof setup>, assignment: string, after = 0, access = OWNER) =>
+    t.runtime.mail.messages(access, RUN_ID, assignment, after);
+
+  it('gives whole messages in pages, to whoever sent or got them', async () => {
+    const t = setup(script(CONTRACT_LIMITS.messagesPerPage));
+    await start(t);
+    const first = await read(t, 'a');
+    if (!first.ok) throw new Error(first.error.code);
+    expect(first.messages).toHaveLength(CONTRACT_LIMITS.messagesPerPage);
+    expect(first.more).toBe(false);
+    expect(first.messages[0]).toMatchObject({ id: 'm0', from: 'a', to: 'b', text: 'Line one\nLine 0' });
+    expect(await read(t, 'b')).toEqual(first);
+    const rest = await read(t, 'b', first.messages.at(-2)?.seq ?? 0);
+    expect(rest.ok && rest.messages.map(({ id }) => id)).toEqual([first.messages.at(-1)?.id]);
+    expect(await read(t, 'c')).toEqual({ ok: true, messages: [], more: false });
+    expect(code(await read(t, 'nobody'))).toBe('not_found');
+    expect(code(await read(t, 'a', 0, { as: 'owner', owner: 'owner-2' }))).toBe('not_found');
+  });
+
+  it('says that more follow, and keeps nothing of a deleted run', async () => {
+    const t = setup(script(3));
+    await start(t);
+    for (let index = 3; index < CONTRACT_LIMITS.messagesPerPage + 1; index += 1) {
+      const attempt = t.executor.dispatched.findIndex(({ assignment }) => assignment.id === 'b');
+      t.runtime.sendMessage(t.ref(attempt), { id: `n${index}`, kind: 'finding', to: 'a', text: 'Back' });
+    }
+    const first = await read(t, 'a');
+    expect(first).toMatchObject({ ok: true, more: true });
+    await t.command({ kind: 'cancel' });
+    await t.pass(LIMITS.stopGraceMs);
+    expect(t.runtime.forget(OWNER, RUN_ID)).toMatchObject({ ok: true });
+    expect(code(await read(t, 'a'))).toBe('expired');
+  });
+});

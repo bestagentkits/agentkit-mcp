@@ -213,6 +213,9 @@ không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn v�
    nhiều việc, **Tasks** đếm số việc theo trạng thái và cho biết mỗi việc đang làm hay đang chờ gì, draft
    pull request và chi phí của nó. Việc đang chờ hoặc bị chặn có link tới việc liên quan, và timeline có thể
    chỉ hiện một việc.
+   Khi các việc phụ thuộc nhau, **Messages** ở mỗi việc cho thấy việc đó và các việc khác đã nhắn gì cho nhau;
+   với run nghiên cứu, **Sources** liệt kê những nơi run đã xong từng tra cứu. Cả hai do agent viết, nên hãy tự
+   kiểm tra điều quan trọng.
    Nếu bạn giao nhiều issue, **Plan** cho thấy thứ tự làm và phần dành cho bước xem lại cuối cùng. **Stop
    issue** dừng hẳn một issue, các issue khác vẫn chạy; draft đã mở vẫn mở.
    **Move up** và **Move to the end** đổi thứ tự những việc chưa bắt đầu. Không việc nào vượt lên trước việc

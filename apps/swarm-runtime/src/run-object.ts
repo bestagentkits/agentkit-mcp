@@ -220,6 +220,11 @@ export class SwarmRun extends DurableObject<Env> {
       : { ok: true, state: current.state, output };
   }
 
+  /** For the owner; agents read theirs with `readMessages`. */
+  messagesOf(access: RunAccess, runId: string, assignmentId: string, after: number) {
+    return this.coordinator.mail.messages(access, runId, assignmentId, after);
+  }
+
   act(access: RunAccess, runId: string, assignmentId: string, command: PreviewCommand) {
     return this.previews.act(access, runId, assignmentId, command);
   }

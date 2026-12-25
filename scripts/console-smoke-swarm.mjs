@@ -792,6 +792,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
 
     // One app can be stopped while its token is still valid, and allowed again.
     await page.goto(`${origin}/console/swarm/${second}`);
+    await page.getByRole('button', { name: 'Stop this app' }).waitFor();
     await pressed('Stop this app');
     check(await focused('Keep the app'), 'stopping an app asks once, with the focus on the way out');
     await shoot('swarm-app-confirm', ['light']);
@@ -829,6 +830,15 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await pressedName('Open sales.csv');
     await files.getByText('May,100', { exact: false }).waitFor();
     await shoot('swarm-files-private');
+    const agents = page.getByRole('region', { name: 'Agents' });
+    await agents.getByText('Sources', { exact: true }).click();
+    await agents.getByRole('link', { name: '<b>Sales report</b>' }).waitFor();
+    check(
+      (await agents.getByRole('link', { name: 'Not a web address' }).count()) === 0 &&
+        (await agents.getByText('Not a web address', { exact: true }).isVisible()),
+      'research sources are listed, and only web addresses are links',
+    );
+    await shoot('swarm-agent-sources');
 
     // The states between, as the gateway words them: still saving, unreadable list, a file gone meanwhile.
     const runOf = `**/console/api/v1/swarm/runs/${third}`;
@@ -845,6 +855,10 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     });
     await page.reload();
     await files.getByText('still being saved', { exact: false }).waitFor();
+    const unlisted = page.getByRole('region', { name: 'Agents' });
+    await unlisted.getByText('Sources', { exact: true }).click();
+    await unlisted.getByText('The files of this run are still being saved.').waitFor();
+    check(true, 'sources that are still being saved are not called absent');
     check(
       !(await files.getByText('left no files').isVisible()),
       'files that are still being saved are not called absent',
@@ -859,6 +873,13 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await page.reload();
     await files.getByText('The files could not be listed.').waitFor();
+    const agentsUnread = page.getByRole('region', { name: 'Agents' });
+    await agentsUnread.getByText('Sources', { exact: true }).click();
+    await agentsUnread.getByRole('button', { name: 'Try again' }).waitFor();
+    check(
+      (await agentsUnread.getByText('Loading sources').count()) === 0,
+      'sources of a result that cannot be read are not left loading',
+    );
     await shoot('swarm-files-unread', ['light']);
     await page.unroute(resultOf);
     await files.getByRole('button', { name: 'Try again' }).click();
@@ -1005,6 +1026,15 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       'each answer is named after the task it is for',
     );
     await shoot('swarm-tasks');
+    await cardOf(16).getByText('Messages', { exact: true }).click();
+    await cardOf(16).getByText('Call it <b>checkout</b> everywhere.', { exact: true }).waitFor();
+    check(
+      (await cardOf(16).textContent()).includes('Finding from #16') &&
+        (await page.evaluate(() => !document.querySelector('main b'))),
+      'the detail of a task shows what it told others, as text',
+    );
+    await shoot('swarm-task-messages');
+    await cardOf(16).getByText('Messages', { exact: true }).click();
     // The link in blocked work leads to what failed, by keyboard alone.
     await cardOf(19).getByRole('link', { name: '#13 Import' }).focus();
     await page.keyboard.press('Enter');

@@ -30,6 +30,7 @@ import {
   GitHubSignInBody,
   ListQuery,
   LowerLimitsBody,
+  MessagesQuery,
   OutputQuery,
   PreviewBody,
   RunId,
@@ -242,6 +243,19 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
       return reply(c, await c.var.swarm.service.runPreview(c.var.principal, id.data, assignmentId, action));
     });
   }
+
+  // Never an MCP tool: only the person on the console reads what the agents told each other.
+  api.get('/runs/:runId/assignments/:assignmentId/messages', async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const query = parseQuery(c, MessagesQuery);
+    if (query instanceof Response) return query;
+    const id = RunId.safeParse(c.req.param('runId'));
+    if (!id.success) return reply(c, notFound());
+    const assignment = IdSchema.safeParse(c.req.param('assignmentId'));
+    if (!assignment.success) return reply(c, notFound('assignment'));
+    const { service } = c.var.swarm;
+    return reply(c, await service.messages(c.var.principal, id.data, assignment.data, query.after));
+  });
 
   api.get('/runs/:runId/result', async (c) => {
     const id = RunId.safeParse(c.req.param('runId'));

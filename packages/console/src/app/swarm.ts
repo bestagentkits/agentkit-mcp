@@ -655,6 +655,11 @@ export function diffLineKind(line: string): DiffLineKind {
   return line.startsWith('-') ? 'remove' : 'same';
 }
 
+/** How many messages the run says were sent; when it grows there is something new to read. */
+export function messagesSent(events: readonly SwarmEvent[]): number {
+  return events.filter((event) => event.type === 'activity' && event.data.phase === 'message').length;
+}
+
 /** The first line of a goal, short enough for a heading. */
 export function titleOf(goal: string): string {
   const [line = ''] = goal.trim().split('\n');

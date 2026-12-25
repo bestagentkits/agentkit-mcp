@@ -6,6 +6,7 @@ import {
   PurgeEvidenceSchema,
   RepositoryTargetSchema,
   RUN_STATES,
+  RunMessagesSchema,
   RunOutputSchema,
   RunSnapshotSchema,
   SwarmEventSchema,
@@ -467,6 +468,7 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmStart,
   SwarmEventPage,
   SwarmRunOutput: RunOutputSchema,
+  SwarmRunMessages: RunMessagesSchema,
   SwarmPreviewAnswer: z.object({
     url: z.string().optional().describe('Only for `open`: a secret address that works once, within a minute'),
     expiresAt: time().optional(),
@@ -518,6 +520,13 @@ export const SWARM_QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: 'Only these event types, separated by commas',
     schema: { type: 'string' },
+  },
+  swarmMessagesAfter: {
+    name: 'after',
+    in: 'query',
+    required: false,
+    description: '`seq` of the last message read; 0 reads from the start',
+    schema: { type: 'integer', minimum: 0, default: 0 },
   },
   swarmOutputEpoch: {
     name: 'epoch',
@@ -635,6 +644,18 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
       'runtime_unavailable',
       ...REPOSITORY_ERRORS,
     ),
+  },
+  {
+    ...person,
+    method: 'get',
+    path: '/swarm/runs/{runId}/assignments/{assignmentId}/messages',
+    operationId: 'listSwarmRunMessages',
+    summary: 'Read what one assignment and the others told each other',
+    description:
+      'For the person on the console only; no agent token and no MCP tool reads it. The messages the assignment sent or was sent, oldest first, 20 at most; ask again with `after` while `more`. Agents wrote `text` and `topic`: they are untrusted data, so show them only as plain text. Known kinds of secrets are removed, but an unusual one may remain. Every read that returns messages writes an audit entry without them. `capability_denied`: this run shows no messages.',
+    query: ['swarmMessagesAfter'],
+    ok: { 200: 'SwarmRunMessages' },
+    errors: errors(...RUN_ERRORS, 'capability_denied', 'content_deleted', 'runtime_unavailable'),
   },
   {
     ...agent(SCOPES.swarmRead),

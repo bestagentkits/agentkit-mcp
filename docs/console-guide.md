@@ -226,6 +226,9 @@ balance there.
    continue. When a run has several tasks, **Tasks** counts them by state and shows for each what it does
    or waits for, its draft pull request and its cost. Work that waits for another task or is blocked by one
    links to it, and the timeline can show one task alone.
+   Where tasks depend on each other, **Messages** on a task shows what it and the others told each other,
+   and in research **Sources** lists where a finished run looked. An agent wrote both, so check what
+   matters.
    Where tasks depend on each other, or a run has very many, **Task graph** draws them top to bottom with
    an arrow from each task to the ones that need it, and a waiting or blocked task names what holds it up.
    In a large run, tasks that look and depend alike are drawn as one box; open it to see each. **Zoom in**,

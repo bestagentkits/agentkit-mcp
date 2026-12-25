@@ -4,7 +4,7 @@ import { useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, KeyValues, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { holds } from '../format.js';
 import { href } from '../router.js';
-import { useChange, useConsole, useResource } from '../state.js';
+import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
 import {
   agentStatus,
   canResume,
@@ -16,6 +16,7 @@ import {
   lastActivity,
   lastCheckpointAt,
   limitLabel,
+  messagesSent,
   needsBudget,
   outputOf,
   progressLabel,
@@ -33,6 +34,7 @@ import {
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
 import { hasGraph } from '../swarm-graph.js';
 import { canSteer, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
+import { AgentExtras } from './swarm-detail.js';
 import { FilesPanel } from './swarm-files.js';
 import { TaskGraph } from './swarm-graph.js';
 import { LiveOutputPanel } from './swarm-live.js';
@@ -114,8 +116,19 @@ function ConnectionLine({ feed, now, onRetry }: { feed: RunFeed; now: number; on
   );
 }
 
-function Agents({ run, events, now }: { run: SwarmRunView; events: SwarmEvent[]; now: number }) {
+function Agents({
+  run,
+  events,
+  result,
+  now,
+}: {
+  run: SwarmRunView;
+  events: SwarmEvent[];
+  result: ResourceState<SwarmResultView>;
+  now: number;
+}) {
   if (run.assignments.length === 0) return <p class="empty-state">No agent has started yet.</p>;
+  const messageCount = messagesSent(events);
   return (
     <ul class="swarm-list">
       {run.assignments.map((agent) => {
@@ -144,6 +157,14 @@ function Agents({ run, events, now }: { run: SwarmRunView; events: SwarmEvent[];
                 <OutputView label={`Output of ${titleOf(agent.title)}`} text={output} />
               </details>
             ) : null}
+            <AgentExtras
+              run={run}
+              agentId={agent.id}
+              title={run.assignments.length > 1 ? titleOf(agent.title) : ''}
+              messageCount={messageCount}
+              result={result}
+              now={now}
+            />
           </li>
         );
       })}
@@ -444,6 +465,7 @@ function RunDetail({ id }: { id: string }) {
             run={run}
             tasks={tasks}
             events={events}
+            result={result}
             now={now}
             busy={busy}
             onStop={
@@ -519,7 +541,7 @@ function RunDetail({ id }: { id: string }) {
             ) : (
               <>
                 <p class="meta">{progressLabel(run.assignments)}</p>
-                <Agents run={run} events={events} now={now} />
+                <Agents run={run} events={events} result={result} now={now} />
                 {steerOnly ? <SteerForm name={null} busy={busy} onSend={steer} /> : null}
               </>
             )}
