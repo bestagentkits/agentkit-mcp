@@ -114,7 +114,7 @@ export function decisionLine({ decision }: Pick<SwarmTriggerQuote, 'decision'>):
   }
   const why =
     blockedBy === 'approval_required'
-      ? `a run with this limit would need your approval. ${decision.why ?? 'It passes a limit of yours'}`
+      ? `a run with this limit would need your approval. ${decision.why ?? 'It passes a limit of yours'}. Lower the rule’s limit for each run, or raise yours`
       : (REASONS[blockedBy] ?? 'a run could not start now');
   return { text: `It cannot be turned on yet: ${why}.`, canActivate: false };
 }

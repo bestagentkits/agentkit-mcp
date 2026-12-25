@@ -885,7 +885,8 @@ is no tool, route or advertised scope.
   the run starts with the approved terms even when the gateway's presets changed since. The same call
   repeated starts the run once a person approved it, or without an approval once it fits because the
   person raised the limit. A repeat of a refused request answers `409 approval_denied`. An approval no
-  longer counts when a limit became smaller after it was asked for; raising one leaves it as it is.
+  longer counts when one of the person's limits, or a limit of the app that asked, became smaller after it was
+  asked for; raising one leaves it as it is.
 - **The limit of a run** (`capMicros`, null without one) is a total: the owner is charged at most that
   amount, also when a provider reports more (`actualMicros`). A raised one covers what the run already
   used and must be above that. A run without a limit is charged all it cost. The limit covers what the

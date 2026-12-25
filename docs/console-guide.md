@@ -217,8 +217,8 @@ balance there.
    When you ask your agent for a limit on model tokens or tool calls, the request and the run show it
    too, with how much is used. The agents of the run share it. When it is used up the work ends and what
    was saved is kept; to go on, ask for a new run with a higher limit.
-3. Your agent asks you first only when a run would pass a limit you set, or when little of the day is
-   left of the day or month. The request appears under **Waiting for your approval** with its repository and issue, its limit,
+3. Your agent asks you first only when a run would pass a limit you set, or when little of the day
+   or month is left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
    its time limit and its privacy. Choose **Approve** or **Decline**, then tell your agent to go ahead. The
    approval is for exactly the terms shown and changes no limit. It ends when you lower one of your limits, or one for the app that asked.
 4. Open the run to see what each agent last did, what was spent and reserved, the timeline and the

@@ -23,8 +23,8 @@ untrusted content could start paid work that nobody looked at first.
 2. **A person is asked near their own limits only.** That is when the amount the caller named passes the
    limit for a run or what is left of the day, or when less is left of the day than 5 USD or the limit for
    a run, whichever is smaller. Once the person raises the limit, repeating the start continues without a
-   second approval. A repeat of a declined request stays declined. An approval no longer counts when a
-   limit became smaller after it was asked for.
+   second approval. A repeat of a declined request stays declined. An approval no longer counts when one of the person's limits, or a limit of the app that asked, became
+   smaller after it was asked for.
 3. **The permission mode plays no part.** It is about tool calls on connected servers; reading it here
    would ask people who never chose a mode.
 4. **Lowering is open, raising is the person's.** An agent the person told to, the console and the REST API

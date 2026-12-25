@@ -984,7 +984,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       for (let attempt = 0; attempt < SWARM_LIMITS.startTries; attempt += 1) {
         const stopped = await stoppedFor(owner, self.clientId);
         if (stopped) return refused(principal, 'run.start', stopped);
-        const asked = await store.approvalByKey(self, key);
+        let asked = await store.approvalByKey(self, key);
         const unavailable = privateGate(input.privacy, owner, asked?.terms.model);
         if (unavailable) return unavailable;
         if (asked && !(await repeats(input, asked.termsDigest, asked.terms))) {
@@ -992,6 +992,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         }
         if (asked?.state === 'denied') return fail('approval_denied', 'This request was refused or withdrawn');
         const allowance = await store.allowance(owner, now(), operator, '', self.clientId);
+        // A limit of another app may have changed between the two reads, which moves this approval along.
+        if (asked && asked.limitsVersion !== allowance.owner.version) {
+          asked = (await store.approvalByKey(self, key)) ?? asked;
+        }
         const web = await webNow();
         // Without the answer nobody can tell whether the approved prices are still those of today.
         if (asked && web && !web.ok && now() < asked.expiresAt) return failWith(web.error);
@@ -1443,7 +1447,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     /**
      * Set a limit that is new or smaller, at once: for the person, and for an agent they told to. It
      * never makes one larger, also not when two callers change limits together. Runs that already work
-     * keep their terms, and approvals that were not used yet no longer count.
+     * keep their terms. Approvals that were not used yet no longer count: all of them for a limit of the
+     * person, only those of the app for a limit of one app.
      */
     async lowerLimits(principal: Principal | undefined, input: LimitsInput): Promise<SwarmResult<LimitsLoweredView>> {
       const viewer = viewerOf(principal, SCOPES.swarmRun);
