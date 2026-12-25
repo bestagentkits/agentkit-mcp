@@ -1206,7 +1206,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
               const current = await pinsOf(principal, input);
               if (!current.ok) return current;
               if (current.value?.some((pin, i) => pin.fingerprint !== terms.tools?.[i]?.fingerprint)) {
-                return fail('approval_expired', 'A connected tool changed since this was asked for. Nothing was started');
+                return fail(
+                  'approval_expired',
+                  'A connected tool changed since this was asked for. Nothing was started',
+                );
               }
             }
             ready = ok({
