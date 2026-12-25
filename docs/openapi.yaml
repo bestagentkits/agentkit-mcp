@@ -50403,7 +50403,7 @@ components:
             - research
             - coding
         repository:
-          description: "For coding only."
+          description: "Coding only."
           anyOf:
             - type: object
               properties:
@@ -50417,7 +50417,7 @@ components:
                   type: integer
                   exclusiveMinimum: 0
                 issues:
-                  description: "Instead of `issue`: one agent and draft each. `after`: issues whose results it needs."
+                  description: "Instead of `issue`: an agent and draft each. `after`: issues it needs."
                   minItems: 1
                   maxItems: 49
                   type: array
@@ -50442,17 +50442,17 @@ components:
                   minLength: 1
                   maxLength: 255
                 continueRun:
-                  description: "A finished run whose saved work goes on."
+                  description: "A finished run to go on from."
                   type: string
                   pattern: "^swr_[0-9a-f]{32}$"
                 secondDraft:
-                  description: "Only if the person wants another draft."
+                  description: "If the person wants another draft."
                   type: boolean
                   const: true
               required:
                 - repository
               additionalProperties: false
-              description: "With SWARM_GITHUB_ENABLED: a repository the connected GitHub account may push to."
+              description: "A repository the connected GitHub account may push to."
             - type: object
               properties:
                 provider:
@@ -50487,7 +50487,7 @@ components:
               additionalProperties: false
               description: "Without SWARM_GITHUB_ENABLED."
         tasks:
-          description: "For research only: one agent each. `after`: positions (from 1) whose results it needs."
+          description: "Research only: one agent each. `after`: positions (from 1) it needs."
           minItems: 1
           maxItems: 49
           type: array
@@ -50509,7 +50509,7 @@ components:
             additionalProperties: false
         files:
           default: []
-          description: "Artifact ids of your uploads."
+          description: "Ids of your uploads."
           maxItems: 10
           type: array
           items:
@@ -50517,13 +50517,13 @@ components:
             maxLength: 64
         privacy:
           default: standard
-          description: "private deletes all content soon after the run."
+          description: "private: all content is deleted soon after."
           type: string
           enum:
             - standard
             - private
         capMicros:
-          description: "Cost limit for AI model and workspace time, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
+          description: "Cost limit for model and workspace, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -50543,14 +50543,14 @@ components:
           minimum: 1
           maximum: 49
         skills:
-          description: "Skill URIs for the agent; their text goes to the model. Left out: those the request names. []: none."
+          description: "Skill URIs, sent to the model. Left out: named ones. []: none."
           maxItems: 3
           type: array
           items:
             type: string
             maxLength: 512
         tools:
-          description: "[{connection,tool}], read-only"
+          description: "[{connection,tool}], reads"
           type: array
           items:
             type: object
@@ -50571,7 +50571,7 @@ components:
         idempotencyKey:
           type: string
           pattern: "^[\\x21-\\x7e]{1,128}$"
-          description: "Your id for this work. Repeat the call with it after a lost answer."
+          description: "Your id for this work; repeat with it after a lost answer."
         goal:
           type: string
           minLength: 1
@@ -50590,7 +50590,7 @@ components:
             - research
             - coding
         repository:
-          description: "For coding only."
+          description: "Coding only."
           anyOf:
             - type: object
               properties:
@@ -50604,7 +50604,7 @@ components:
                   type: integer
                   exclusiveMinimum: 0
                 issues:
-                  description: "Instead of `issue`: one agent and draft each. `after`: issues whose results it needs."
+                  description: "Instead of `issue`: an agent and draft each. `after`: issues it needs."
                   minItems: 1
                   maxItems: 49
                   type: array
@@ -50629,17 +50629,17 @@ components:
                   minLength: 1
                   maxLength: 255
                 continueRun:
-                  description: "A finished run whose saved work goes on."
+                  description: "A finished run to go on from."
                   type: string
                   pattern: "^swr_[0-9a-f]{32}$"
                 secondDraft:
-                  description: "Only if the person wants another draft."
+                  description: "If the person wants another draft."
                   type: boolean
                   const: true
               required:
                 - repository
               additionalProperties: false
-              description: "With SWARM_GITHUB_ENABLED: a repository the connected GitHub account may push to."
+              description: "A repository the connected GitHub account may push to."
             - type: object
               properties:
                 provider:
@@ -50674,7 +50674,7 @@ components:
               additionalProperties: false
               description: "Without SWARM_GITHUB_ENABLED."
         tasks:
-          description: "For research only: one agent each. `after`: positions (from 1) whose results it needs."
+          description: "Research only: one agent each. `after`: positions (from 1) it needs."
           minItems: 1
           maxItems: 49
           type: array
@@ -50696,7 +50696,7 @@ components:
             additionalProperties: false
         files:
           default: []
-          description: "Artifact ids of your uploads."
+          description: "Ids of your uploads."
           maxItems: 10
           type: array
           items:
@@ -50704,13 +50704,13 @@ components:
             maxLength: 64
         privacy:
           default: standard
-          description: "private deletes all content soon after the run."
+          description: "private: all content is deleted soon after."
           type: string
           enum:
             - standard
             - private
         capMicros:
-          description: "Cost limit for AI model and workspace time, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
+          description: "Cost limit for model and workspace, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit."
           type: integer
           minimum: 1
           maximum: 1000000000000
@@ -50730,14 +50730,14 @@ components:
           minimum: 1
           maximum: 49
         skills:
-          description: "Skill URIs for the agent; their text goes to the model. Left out: those the request names. []: none."
+          description: "Skill URIs, sent to the model. Left out: named ones. []: none."
           maxItems: 3
           type: array
           items:
             type: string
             maxLength: 512
         tools:
-          description: "[{connection,tool}], read-only"
+          description: "[{connection,tool}], reads"
           type: array
           items:
             type: object

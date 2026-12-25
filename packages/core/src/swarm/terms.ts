@@ -40,23 +40,20 @@ const work = {
     .enum(['research', 'coding'])
     .default('research')
     .describe('research reads the web; coding needs `repository`.'),
-  repository: RepositoryTargetSchema.optional().describe('For coding only.'),
+  repository: RepositoryTargetSchema.optional().describe('Coding only.'),
   tasks: z
     .array(z.object({ task: z.string().trim().min(1).max(CONTRACT_LIMITS.goalChars), after }).strict())
     .min(1)
     .max(LISTED)
     .optional()
-    .describe('For research only: one agent each. `after`: positions (from 1) whose results it needs.'),
+    .describe('Research only: one agent each. `after`: positions (from 1) it needs.'),
   files: z
     .array(z.string().max(64))
     .max(CONTRACT_LIMITS.inputs)
     .refine((ids) => new Set(ids).size === ids.length, 'Each file once')
     .default([])
-    .describe('Artifact ids of your uploads.'),
-  privacy: z
-    .enum(['standard', 'private'])
-    .default('standard')
-    .describe('private deletes all content soon after the run.'),
+    .describe('Ids of your uploads.'),
+  privacy: z.enum(['standard', 'private']).default('standard').describe('private: all content is deleted soon after.'),
   capMicros: z
     .number()
     .int()
@@ -65,7 +62,7 @@ const work = {
     .optional()
     // Not a default: a repeated call must be able to tell "left out" from an amount.
     .describe(
-      'Cost limit for AI model and workspace time, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit.',
+      'Cost limit for model and workspace, 1000000 = 1 USD, only if the person names one. Left out: what their limits leave, or no limit.',
     ),
   maxTokens: z
     .number()
@@ -82,8 +79,8 @@ const skillsField = z
   .max(CONTRACT_LIMITS.skills)
   .refine((uris) => new Set(uris).size === uris.length, 'Each skill once')
   .optional()
-  .describe('Skill URIs for the agent; their text goes to the model. Left out: those the request names. []: none.');
-const toolsField = ConnectedToolsInput.optional().describe('[{connection,tool}], read-only');
+  .describe('Skill URIs, sent to the model. Left out: named ones. []: none.');
+const toolsField = ConnectedToolsInput.optional().describe('[{connection,tool}], reads');
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
   (input.profile === 'coding') === (input.repository !== undefined);
 const REPOSITORY_ISSUE = {
@@ -101,7 +98,7 @@ const startFields = z
     idempotencyKey: z
       .string()
       .regex(/^[\x21-\x7e]{1,128}$/)
-      .describe('Your id for this work. Repeat the call with it after a lost answer.'),
+      .describe('Your id for this work; repeat with it after a lost answer.'),
     ...work,
   })
   .strict();
@@ -121,10 +118,10 @@ const RepositoryPick = z
       .min(1)
       .max(LISTED)
       .optional()
-      .describe('Instead of `issue`: one agent and draft each. `after`: issues whose results it needs.'),
+      .describe('Instead of `issue`: an agent and draft each. `after`: issues it needs.'),
     baseBranch: RepositoryTargetSchema.shape.baseBranch.optional().describe('Defaults to the default branch.'),
-    continueRun: RunId.optional().describe('A finished run whose saved work goes on.'),
-    secondDraft: z.literal(true).optional().describe('Only if the person wants another draft.'),
+    continueRun: RunId.optional().describe('A finished run to go on from.'),
+    secondDraft: z.literal(true).optional().describe('If the person wants another draft.'),
   })
   .strict()
   .refine((pick) => pick.issue === undefined || pick.issues === undefined, {
@@ -157,7 +154,7 @@ const inputsWith = <T extends RepositoryTarget | RepositoryPick>(
   tools = false,
 ) => {
   const field = {
-    repository: repository.optional().describe('For coding only.'),
+    repository: repository.optional().describe('Coding only.'),
     ...(skills ? { skills: skillsField } : {}),
     ...(tools ? { tools: toolsField } : {}),
   };
@@ -184,7 +181,7 @@ export const inputsFor = (github: boolean, skills = false, tools = false) => {
 /** Both forms, for the one API document of all deployments. */
 export const DOCUMENTED_INPUTS = inputsWith(
   z.union([
-    RepositoryPick.describe('With SWARM_GITHUB_ENABLED: a repository the connected GitHub account may push to.'),
+    RepositoryPick.describe('A repository the connected GitHub account may push to.'),
     RepositoryTargetSchema.describe('Without SWARM_GITHUB_ENABLED.'),
   ]),
   true,
