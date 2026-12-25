@@ -4,7 +4,7 @@ import type { Failure } from '../api.js';
 import { FailureNotice } from '../components.js';
 import { type ResourceState, useConsole } from '../state.js';
 import { isContentGone, titleOf } from '../swarm.js';
-import { messageLabel, SOURCES_DELETED, type Source, sourcesIn, sourcesOf } from '../swarm-detail.js';
+import { messageLabel, readFor, SOURCES_DELETED, type SourcesRead, sourcesIn, sourcesOf } from '../swarm-detail.js';
 import { Ago } from './swarm-parts.js';
 
 const SOURCES_SHOWN = 20;
@@ -101,7 +101,7 @@ function Messages({ run, agentId, title, count, now }: AgentProps & { count: num
   );
 }
 
-/** The sources that research found, from the `sources.json` it handed over. Read once, when opened. */
+/** The sources that research found, from the `sources.json` it handed over. Each list is read once. */
 function Sources({
   run,
   agentId,
@@ -111,22 +111,22 @@ function Sources({
 }: AgentProps & { result: ResourceState<SwarmResultView>; now: number }) {
   const { client, onSignedOut } = useConsole();
   const [open, setOpen] = useState(false);
-  const [sources, setSources] = useState<Source[] | null | undefined>(undefined);
-  const [failure, setFailure] = useState<Failure | null>(null);
+  const [read, setRead] = useState<SourcesRead<Failure> | null>(null);
   const [asked, setAsked] = useState(0);
   const [shown, setShown] = useState(SOURCES_SHOWN);
   const { artifactId, note } = sourcesOf(run, result.last?.data.files, agentId, now);
   const unlisted = result.last ? undefined : result.result;
+  const { sources, failure } = readFor(read, artifactId);
 
   useEffect(() => {
     if (!open || artifactId === null || sources !== undefined) return;
     let live = true;
-    setFailure(null);
+    setRead(null);
     client.file(run.runId, artifactId).then((answer) => {
       if (!live) return;
-      if (answer.ok) setSources(sourcesIn(answer.data));
+      if (answer.ok) setRead({ artifactId, sources: sourcesIn(answer.data) });
       else {
-        setFailure(answer);
+        setRead({ artifactId, failure: answer });
         if (answer.kind === 'signed_out') onSignedOut();
       }
     });

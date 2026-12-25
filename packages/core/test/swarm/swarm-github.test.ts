@@ -22,9 +22,9 @@ async function createHarness(connector?: GitHubConnector | null) {
   const github = createGitHubFake();
   const options = { connector: connector === undefined ? github.connector : connector, origin: ORIGIN };
   const service = h.serviceOver(h.db, undefined, options);
-  const connect = async (userId = 101, subject = 'user-1') => {
-    const { url } = value(await service.connectGitHub(owner({ subject })));
-    return value(await service.completeGitHub(owner({ subject }), github.signIn(url, userId)));
+  const connect = async (userId = 101, subject = 'user-1', over = service, said = {}) => {
+    const { url } = value(await over.connectGitHub(owner({ subject }), said));
+    return value(await over.completeGitHub(owner({ subject }), github.signIn(url, userId)));
   };
   const ask = async (input = coding(), who = agent()) => {
     await h.asking(who);
@@ -43,7 +43,9 @@ async function createHarness(connector?: GitHubConnector | null) {
     for (const { name } of names) all.push(name, JSON.stringify(await h.rows(`SELECT * FROM "${name}"`)));
     return all.join('\n');
   };
-  return { ...h, github, service, connect, ask, approve, tables };
+  /** The same gateway with fixes for failing checks switched on. */
+  const fixing = () => h.serviceOver(h.db, undefined, options, undefined, undefined, undefined, undefined, true);
+  return { ...h, github, service, fixing, connect, ask, approve, tables };
 }
 
 describe('connecting GitHub', () => {
@@ -52,7 +54,7 @@ describe('connecting GitHub', () => {
     expect(value(await h.service.github(owner()))).toEqual({ available: true, account: null });
     expect(await h.connect()).toEqual({ available: true, account: { login: 'octo-ann', connectedAt: h.clock.now } });
     expect(await h.rows('SELECT * FROM swarm_github_accounts')).toEqual([
-      { owner: 'user-1', github_user_id: 101, login: 'octo-ann', connected_at: h.clock.now },
+      { owner: 'user-1', github_user_id: 101, login: 'octo-ann', connected_at: h.clock.now, updates_draft: null },
     ]);
     expect(await h.rows('SELECT * FROM swarm_github_states')).toEqual([]);
     // Another GitHub account takes the place of the first.
@@ -234,23 +236,59 @@ describe('runs on a named repository', () => {
 
   it('takes the right to push fixes for failing checks only while that is switched on, and says so', async () => {
     const h = await createHarness();
-    await h.connect();
-    const fixing = h.serviceOver(
-      h.db,
-      undefined,
-      { connector: h.github.connector, origin: ORIGIN },
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      true,
-    );
+    const fixing = h.fixing();
+    await h.connect(101, 'user-1', fixing, { updatesDraft: true });
     const shown = value(await fixing.preview(agent(), coding()));
     expect(shown.terms.capabilities).toContain('repo.update_draft');
     expect(JSON.stringify(shown.dataHandling)).toContain('may push further commits to that draft, 2 times at most');
     const plain = value(await h.service.preview(agent(), coding()));
     expect(plain.terms.capabilities).not.toContain('repo.update_draft');
     expect(JSON.stringify(plain.dataHandling)).not.toContain('further commits');
+  });
+
+  const rights = (h: Awaited<ReturnType<typeof createHarness>>) => h.link.state.submitted.at(-1)?.capabilities;
+
+  it('pushes no fixes in an unasked run of a connection that was not told of them, until it connects again', async () => {
+    const h = await createHarness();
+    const fixing = h.fixing();
+    // Connected on a gateway, or a page, that said nothing of further commits.
+    expect((await h.connect()).account).not.toHaveProperty('updatesDraft');
+    expect(value(await fixing.preview(agent(), coding())).terms.capabilities).not.toContain('repo.update_draft');
+    value(await fixing.start(agent(), coding(), 'mcp'));
+    expect(rights(h)).toContain('repo.publish_draft');
+    expect(rights(h)).not.toContain('repo.update_draft');
+
+    const again = await h.connect(101, 'user-1', fixing, { updatesDraft: true });
+    expect(again.account?.updatesDraft).toBe(true);
+    expect(value(await fixing.preview(agent(), coding())).terms.capabilities).toContain('repo.update_draft');
+  });
+
+  it('gives an unasked run the fixes of a connection that was told of them', async () => {
+    const h = await createHarness();
+    const fixing = h.fixing();
+    await h.connect(101, 'user-1', fixing, { updatesDraft: true });
+    value(await fixing.start(agent(), coding(), 'mcp'));
+    expect(rights(h)).toContain('repo.update_draft');
+  });
+
+  it('keeps no consent from a gateway that pushes no fixes', async () => {
+    const h = await createHarness();
+    expect((await h.connect(101, 'user-1', h.service, { updatesDraft: true })).account).not.toHaveProperty(
+      'updatesDraft',
+    );
+  });
+
+  it('gives a run the person approves the fixes its terms say, whatever the connection said', async () => {
+    const h = await createHarness();
+    const fixing = h.fixing();
+    await h.connect();
+    await h.asking(agent());
+    const asked = value(await fixing.start(agent(), coding(), 'mcp'));
+    if (asked.status !== 'approval_required') throw new Error('Expected an approval request');
+    expect(asked.approval.terms.capabilities).toContain('repo.update_draft');
+    value(await fixing.decideApproval(owner(), asked.approval.approvalId, 'approved'));
+    value(await fixing.start(agent(), coding(), 'mcp'));
+    expect(rights(h)).toContain('repo.update_draft');
   });
 
   it('says before the approval what everyone who reads the repository will see', async () => {
@@ -650,7 +688,7 @@ describe('an existing database', () => {
       'ALTER TABLE swarm_runs DROP COLUMN installation_id',
       'DROP TABLE swarm_github_accounts',
       'DROP TABLE swarm_github_states',
-      "DELETE FROM schema_migrations WHERE id = '0061_swarm_github'",
+      "DELETE FROM schema_migrations WHERE id IN ('0061_swarm_github', '0082_swarm_github_updates')",
     ]) {
       await old.prepare(sql).run();
     }

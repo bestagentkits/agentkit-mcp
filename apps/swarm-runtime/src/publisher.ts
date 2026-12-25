@@ -359,6 +359,14 @@ export class Publisher {
       if (code !== 'cancelled' && code !== 'deadline_exceeded') return allowed;
       return end(NOT_FOLLOWED);
     }
+    // Written on every step: an attempt that was replaced while GitHub answered could not tell the run that
+    // it follows these checks, and without that a cancel or the time would take the finished work along.
+    const under = ci.push?.unclear
+      ? UNCLEAR_PUSH
+      : ci.failing
+        ? `Checks of the draft fail (${named(ci.failing)}) and were not fixed.`
+        : NOT_FOLLOWED;
+    this.record(ref, delivery, ci.url, ci.push || ci.failing ? 'fixing' : 'waiting', under);
     if (ci.push) return this.push(ref, terms, delivery, ci.push, end);
     if (ci.failing) {
       const failed = named(ci.failing);

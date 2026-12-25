@@ -27,6 +27,7 @@ import {
   DecisionBody,
   EmptyBody,
   EventsQuery,
+  GitHubConnectBody,
   GitHubSignInBody,
   ListQuery,
   LowerLimitsBody,
@@ -342,9 +343,9 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     api.get('/github', async (c) => reply(c, await c.var.swarm.service.github(c.var.principal)));
 
     api.post('/github/connect', async (c) => {
-      const body = await change(c, EmptyBody);
+      const body = await change(c, GitHubConnectBody);
       if (body instanceof Response) return body;
-      return reply(c, await c.var.swarm.service.connectGitHub(c.var.principal));
+      return reply(c, await c.var.swarm.service.connectGitHub(c.var.principal, body));
     });
 
     api.post('/github/complete', async (c) => {

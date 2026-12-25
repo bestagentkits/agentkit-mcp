@@ -696,6 +696,15 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   /** The terms of the presets, files and repository of this moment. */
+  /**
+   * What a run that nobody approves may hold: further commits to its draft only when GitHub was connected
+   * while the page said so.
+   */
+  async function offeredUnasked(owner: string): Promise<Offered> {
+    if (!offered.ciFix || !github) return offered;
+    return { ...offered, ciFix: await github.consentsToUpdates(owner) };
+  }
+
   async function freshTerms(
     principal: Principal,
     viewer: Viewer,
@@ -904,7 +913,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
   return {
     /** What a run would do, and its cap. Stores nothing and spends nothing. */
-    async preview(principal: Principal | undefined, asked: WorkInput): Promise<SwarmResult<QuoteView>> {
+    async preview(
+      principal: Principal | undefined,
+      asked: WorkInput,
+      /** A trigger rule records its own consent, so its estimate shows all that such a rule may allow. */
+      forRule = false,
+    ): Promise<SwarmResult<QuoteView>> {
       const input = asSingle(asked);
       // With GitHub connected the answer quotes the repository, so it takes the right to work on it.
       const reads = github && input.repository ? SCOPES.swarmRun : SCOPES.swarmRead;
@@ -931,7 +945,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const { work, files } = found.value;
       const web = await webNow();
       const today = presetsNow(viewer.owner, web)[0] ?? preset;
-      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros, offered);
+      const allowed = plan.value.asks || forRule ? offered : await offeredUnasked(viewer.owner);
+      const terms = termsOf(input, work, files, retention, today, plan.value.capMicros, allowed);
       const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
       const shownTerms = termsView(terms, false);
       const lines = [...(shownTerms.plan ?? []), ...webLines(input.profile, terms.priceVersion, web)];
@@ -1036,7 +1051,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           }
           // New terms would name the price list without search, and the run would pay a model that cannot search.
           if (web && !web.ok) return failWith(web.error);
-          const allowed = unattended && !unattended.updatesDraft ? { ...offered, ciFix: false } : offered;
+          // A person who is asked reads the terms. Without that, only what the rule or the connection recorded.
+          const allowed = unattended
+            ? { ...offered, ciFix: offered.ciFix && unattended.updatesDraft }
+            : plan.value.asks
+              ? offered
+              : await offeredUnasked(owner);
           ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web, allowed);
           if (!ready.ok) return ready;
           if (unattended && !fitsRule(unattended, ready.value)) {
@@ -1582,10 +1602,14 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       return ok({ ...(await github.view(viewer.owner)), ...(offered.ciFix && { fixesChecks: true as const }) });
     },
 
-    async connectGitHub(principal: Principal | undefined): Promise<SwarmResult<{ url: string }>> {
+    async connectGitHub(
+      principal: Principal | undefined,
+      /** Sent by a page that says further commits may be pushed to drafts. */
+      input: { updatesDraft?: boolean | undefined } = {},
+    ): Promise<SwarmResult<{ url: string }>> {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'github.connect', viewer);
-      return github ? github.begin(viewer.owner) : notFound('connection');
+      return github ? github.begin(viewer.owner, offered.ciFix && input.updatesDraft === true) : notFound('connection');
     },
 
     async completeGitHub(

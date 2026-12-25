@@ -1077,8 +1077,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     that still work. If that is not possible, the person gets the patch
     file and the reason.
   - With `SWARM_CI_FIX_ENABLED` (off by default) failing checks of that draft go back to the agent, which
-    may add at most two fixes to it, within the same limit. A trigger rule does so only if it was saved while
-    its dialog said so
+    may add at most two fixes to it, within the same limit. A run that nobody approves does so only if GitHub
+    was connected while the page said so, and a trigger rule only if it was saved while its dialog said so
     ([ADR 0072](adr/0072-swarm-fixes-failing-checks-of-its-draft.md)).
   - With `SWARM_GITHUB_TRIGGERS_ENABLED` (off by default) an issue can start the work
     ([ADR 0070](adr/0070-github-events-start-swarm-runs.md)): the owner makes a rule per repository on the

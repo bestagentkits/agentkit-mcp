@@ -4818,6 +4818,47 @@ describe('failing checks of the draft', () => {
     expect(summary(done)).toContain(draft);
   });
 
+  it('keeps the finished work when the attempt was replaced while the draft was opened', async () => {
+    works();
+    world.github.checks = () => [{ name: 'test', outcome: 'pending' }];
+    world.ciTiming = { pollMs: 50, graceMs: 100, waitMs: 60_000 };
+    const held = gate();
+    world.github.onPublished = () => held.wait();
+    const run = fixing();
+    await submit(run);
+    await until(
+      () => world.github.opened,
+      (count) => count === 1,
+      'the draft',
+    );
+    // The lease of the first attempt ran out before GitHub answered it.
+    await runInDurableObject(runStub(run.runId), async (_run, state) => {
+      state.storage.sql.exec('UPDATE swarm_attempt SET due_at = ?', Date.now() - 1);
+      await state.storage.setAlarm(Date.now());
+    });
+    // From then on the run refuses what the first attempt says.
+    await until(
+      () =>
+        runInDurableObject(runStub(run.runId), (_run, state) =>
+          state.storage.sql.exec<{ state: string }>('SELECT state FROM swarm_attempt ORDER BY fence').toArray(),
+        ),
+      ([first]) => first?.state !== 'running',
+      'the end of the first lease',
+    );
+    world.github.onPublished = async () => {};
+    held.open();
+    await until(
+      () => world.github.inspections,
+      (count) => count >= 1,
+      'the first look',
+    );
+    expect((await inspect(run.runId)).assignments[0]?.checks).toBe('waiting');
+    await command(run.runId, { kind: 'cancel' });
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summary(done)).toContain(draft);
+  });
+
   it('says that a fix is under way, and a stop keeps the finished work', async () => {
     works();
     world.github.checks = () => failed;

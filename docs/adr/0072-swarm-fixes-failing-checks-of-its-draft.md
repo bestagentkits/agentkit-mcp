@@ -13,9 +13,11 @@ to fix a change they had not written or start another paid run.
 
 1. **It is a right of the run, in its terms.** `repo.update_draft` is shown with the terms before anything
    starts: what CI reports goes to the agent, and further commits may be pushed to the draft. The page that
-   connects GitHub and the dialog of a trigger rule say so too while the flag is set. A trigger rule gets the
-   right only when it was saved while its dialog said so, which the rule records; an older rule opens drafts
-   as before until it is made again. A run without the right ends as before.
+   connects GitHub and the dialog of a trigger rule say so too while the flag is set. A run that nobody
+   approved gets the right only when what allowed it said so: the connection records it from a sign-in that
+   began on a page saying so, and a trigger rule when it was saved while its dialog did. An older connection
+   or rule opens drafts as before until it is made again. A run a person approves after reading terms that
+   name the right keeps it. A run without the right ends as before.
 2. **The run follows the checks.** It looks once a minute. No check after two minutes means the repository
    has none. Checks of one push are waited for 30 minutes at most. Work that other work depends on is not
    followed, so that the other work does not wait for CI.
@@ -31,8 +33,10 @@ to fix a change they had not written or start another paid run.
 5. **The finished work stands.** From the moment the draft is open the run keeps the summary and the link,
    and the work succeeds also when a cancel, a stop, the time or a lost agent ends it; only a revoke ends it
    as cancelled. The result says what is left. Such work gets to look at its checks also when other work holds
-   every worker's place, so for that moment more agents than the run's limit may be at work. Half a fix is
-   never pushed.
+   every worker's place, so more agents than the run's limit may be at
+   work. That is not only a moment: a follower woken because its checks failed runs a whole fix turn above
+   `maxConcurrent`. Only the cap on concurrent attempts and the spending limit bound it. Half a fix is never
+   pushed.
 6. **One push once.** The run stores what it is about to push before the request leaves, and the GitHub
    Worker recognises its own commit on the branch. A head that the run did not put there is left alone. After
    a push whose answer was lost, the result never says that nothing was pushed.

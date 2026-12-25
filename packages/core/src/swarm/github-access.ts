@@ -20,7 +20,8 @@ export interface GitHubAccessOptions {
 export interface GitHubView {
   /** Whether this gateway can connect GitHub at all. */
   available: boolean;
-  account: { login: string; connectedAt: number } | null;
+  /** `updatesDraft`: connected while the page said that further commits may be pushed to a draft. */
+  account: { login: string; connectedAt: number; updatesDraft?: true } | null;
   /** Draft pull requests may get further commits when their checks fail (`SWARM_CI_FIX_ENABLED`). */
   fixesChecks?: true;
 }
@@ -47,6 +48,7 @@ interface AccountRow {
   github_user_id: number;
   login: string;
   connected_at: number;
+  updates_draft: number | null;
 }
 
 const REASONS: Record<string, GatewayFailureCode> = {
@@ -76,7 +78,7 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
 
   const account = (owner: string) =>
     db
-      .prepare('SELECT github_user_id, login, connected_at FROM swarm_github_accounts WHERE owner = ?')
+      .prepare('SELECT github_user_id, login, connected_at, updates_draft FROM swarm_github_accounts WHERE owner = ?')
       .bind(owner)
       .first<AccountRow>();
 
@@ -84,15 +86,24 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
     const row = await account(owner);
     return {
       available: connector !== null,
-      account: row && { login: row.login, connectedAt: row.connected_at },
+      account: row && {
+        login: row.login,
+        connectedAt: row.connected_at,
+        ...(row.updates_draft === 1 && { updatesDraft: true as const }),
+      },
     };
   }
 
   return {
     view,
 
+    /** Whether runs that nobody approves may push further commits to their drafts. */
+    async consentsToUpdates(owner: string): Promise<boolean> {
+      return (await account(owner))?.updates_draft === 1;
+    },
+
     /** A new sign-in, which replaces one the owner did not finish. Only a hash of its state is stored. */
-    async begin(owner: string): Promise<SwarmResult<{ url: string }>> {
+    async begin(owner: string, updatesDraft = false): Promise<SwarmResult<{ url: string }>> {
       if (!connector) return unavailable();
       const state = randomToken();
       const verifier = randomToken();
@@ -107,9 +118,10 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
         db.prepare('DELETE FROM swarm_github_states WHERE owner = ?').bind(owner),
         db
           .prepare(
-            'INSERT INTO swarm_github_states (state_hash, owner, verifier, created_at, expires_at) VALUES (?, ?, ?, ?, ?)',
+            `INSERT INTO swarm_github_states (state_hash, owner, verifier, created_at, expires_at, updates_draft)
+             VALUES (?, ?, ?, ?, ?, ?)`,
           )
-          .bind(await sha256Base64Url(state), owner, verifier, at, at + GITHUB_SIGN_IN_TTL_MS),
+          .bind(await sha256Base64Url(state), owner, verifier, at, at + GITHUB_SIGN_IN_TTL_MS, updatesDraft ? 1 : null),
       ]);
       return ok({ url: answer.url });
     },
@@ -130,10 +142,10 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
       const pending = await db
         .prepare(
           `UPDATE swarm_github_states SET used_at = ? WHERE state_hash = ? AND owner = ? AND expires_at > ?
-             AND used_at IS NULL RETURNING verifier`,
+             AND used_at IS NULL RETURNING verifier, updates_draft`,
         )
         .bind(at, hash, owner, at)
-        .first<{ verifier: string }>();
+        .first<{ verifier: string; updates_draft: number | null }>();
       if (!pending) {
         return fail('github_sign_in_failed', 'This GitHub sign-in was already used, has expired or is not yours');
       }
@@ -156,12 +168,12 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
           .bind(now(), owner, hash, owner, person.userId),
         db
           .prepare(
-            `INSERT INTO swarm_github_accounts (owner, github_user_id, login, connected_at)
-             SELECT ?, ?, ?, ? WHERE ${open}
+            `INSERT INTO swarm_github_accounts (owner, github_user_id, login, connected_at, updates_draft)
+             SELECT ?, ?, ?, ?, ? WHERE ${open}
              ON CONFLICT (owner) DO UPDATE SET github_user_id = excluded.github_user_id, login = excluded.login,
-               connected_at = excluded.connected_at`,
+               connected_at = excluded.connected_at, updates_draft = excluded.updates_draft`,
           )
-          .bind(owner, person.userId, person.login, now(), hash),
+          .bind(owner, person.userId, person.login, now(), pending.updates_draft, hash),
         db.prepare(`${REVOKE_RULES} AND github_user_id <> ? AND ${open}`).bind(now(), owner, person.userId, hash),
         settled(),
       ];

@@ -17,6 +17,7 @@ import {
   CommandBody,
   DecisionBody,
   EmptyBody,
+  GitHubConnectBody,
   GitHubSignInBody,
   LowerLimitsBody,
   PreviewBody,
@@ -395,7 +396,14 @@ const SwarmLimitsLowered = SwarmLimits.extend({
 const SwarmGitHub = z.object({
   available: z.boolean().describe('Whether this gateway can reach its GitHub App'),
   account: z
-    .object({ login: z.string(), connectedAt: time() })
+    .object({
+      login: z.string(),
+      connectedAt: time(),
+      updatesDraft: z
+        .literal(true)
+        .optional()
+        .describe('Connected while the page said that agents may push further commits to their drafts'),
+    })
     .nullable()
     .describe('The connected GitHub account; null while there is none'),
   fixesChecks: z.literal(true).optional().describe('Draft pull requests may get further commits for failing checks'),
@@ -409,6 +417,7 @@ export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmDecisionRequest: DecisionBody,
   SwarmLowerLimitsRequest: LowerLimitsBody,
   SwarmSetLimitsRequest: SetLimitsBody,
+  SwarmGitHubConnectRequest: GitHubConnectBody,
   SwarmGitHubSignInRequest: GitHubSignInBody,
   SwarmEmptyRequest: EmptyBody,
   SwarmTriggerRequest: TriggerInput,
@@ -862,8 +871,8 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/github/connect',
     operationId: 'connectSwarmGitHub',
     summary: 'Start the GitHub sign-in: open the returned page',
-    description: `${ONLY_WITH_GITHUB} Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to ${SWARM_LIMITS.team.issues} drafts, one for each issue it names. The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console.`,
-    body: 'SwarmEmptyRequest',
+    description: `${ONLY_WITH_GITHUB} Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to ${SWARM_LIMITS.team.issues} drafts, one for each issue it names. The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console. Where drafts may get further commits for failing checks, a run that nobody approves does that only if this request said \`updatesDraft\`.`,
+    body: 'SwarmGitHubConnectRequest',
     ok: { 200: 'SwarmGitHubSignIn' },
     buckets: ['api_mutation'],
     errors: errors('coding_unavailable', 'github_unavailable'),

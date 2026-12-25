@@ -2786,6 +2786,17 @@ export const MIGRATIONS: readonly Migration[] = [
     statements: [],
     columns: [{ table: 'swarm_triggers', column: 'updates_draft', definition: 'INTEGER' }],
   },
+  {
+    id: '0082_swarm_github_updates',
+    // Whether the page that connected GitHub said that runs push fixes for failing checks to their draft:
+    // kept with the sign-in that began there, then with the account. NULL for a connection made before,
+    // whose runs that nobody approves open drafts only. Additive.
+    statements: [],
+    columns: [
+      { table: 'swarm_github_states', column: 'updates_draft', definition: 'INTEGER' },
+      { table: 'swarm_github_accounts', column: 'updates_draft', definition: 'INTEGER' },
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

@@ -106,3 +106,14 @@ export function sourcesIn(bytes: ArrayBuffer): Source[] | null {
     ];
   });
 }
+
+/** What was read for the list of sources under `artifactId`. A newer list starts over. */
+export interface SourcesRead<F> {
+  artifactId: string;
+  sources?: Source[] | null;
+  failure?: F;
+}
+
+export function readFor<F>(read: SourcesRead<F> | null, artifactId: string | null): Partial<SourcesRead<F>> {
+  return read !== null && read.artifactId === artifactId ? read : {};
+}

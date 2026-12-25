@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { messageLabel, sourcesIn, sourcesOf } from '../src/app/swarm-detail.js';
+import { messageLabel, readFor, sourcesIn, sourcesOf } from '../src/app/swarm-detail.js';
 
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).buffer as ArrayBuffer;
 const file = (name: string, more: Record<string, unknown> = {}) =>
@@ -80,5 +80,15 @@ describe('the label of a message', () => {
   it('says it also when the later one is on a page not read yet', () => {
     const first = decision(1, true);
     expect(messageLabel(first, [first])).toBe('Decision on “Database” (replaced later)');
+  });
+});
+
+describe('what was read of the sources', () => {
+  it('counts only for the list it was read from', () => {
+    const read = { artifactId: 'sources.json', sources: [], failure: 'gone' };
+    expect(readFor(read, 'sources.json')).toBe(read);
+    expect(readFor(read, 'sources-2.json')).toEqual({});
+    expect(readFor(read, null)).toEqual({});
+    expect(readFor(null, 'sources.json')).toEqual({});
   });
 });

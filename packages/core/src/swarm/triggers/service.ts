@@ -157,6 +157,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
         repository: { repository: found.target.repository },
         capMicros: input.perRunMicros,
       }),
+      true,
     );
     if (!preview.ok) return preview;
     const { model } = preview.value.terms.model;
