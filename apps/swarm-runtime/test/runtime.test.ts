@@ -4859,6 +4859,82 @@ describe('failing checks of the draft', () => {
     expect(summary(done)).toContain(draft);
   });
 
+  it.each(['cancel', 'stop', 'timeout'] as const)(
+    'keeps the finished work at a %s before a replaced attempt has a successor',
+    async (ending) => {
+      works();
+      world.github.checks = () => [{ name: 'test', outcome: 'pending' }];
+      const held = gate();
+      world.github.onPublished = () => held.wait();
+      const run = fixing();
+      await submit(run);
+      await until(
+        () => world.github.opened,
+        (count) => count === 1,
+        'the draft',
+      );
+      // Paused, so no successor starts and looks at the draft. The attempt is not waited for.
+      await command(run.runId, { kind: 'pause' });
+      await runInDurableObject(runStub(run.runId), async (_run, state) => {
+        state.storage.sql.exec('UPDATE swarm_attempt SET due_at = ?', Date.now() - 1);
+        await state.storage.setAlarm(Date.now());
+      });
+      await until(
+        () =>
+          runInDurableObject(runStub(run.runId), (_run, state) =>
+            state.storage.sql.exec<{ state: string }>('SELECT state FROM swarm_attempt').toArray(),
+          ),
+        ([first]) => first?.state === 'terminating' || first?.state === 'ended',
+        'the removal of the attempt',
+      );
+      world.github.onPublished = async () => {};
+      held.open();
+      await until(
+        () => inspect(run.runId),
+        (found) => effects(found)?.[0] === 'pull_request applied',
+        'the record of the draft',
+      );
+      if (ending === 'cancel') await command(run.runId, { kind: 'cancel' });
+      if (ending === 'stop') await command(run.runId, { kind: 'stop_assignment', assignmentId: 'issue-1' });
+      if (ending === 'timeout') {
+        await runInDurableObject(runStub(run.runId), async (_run, state) => {
+          state.storage.sql.exec('UPDATE swarm_run SET deadline_at = ?', Date.now() - 1);
+          await state.storage.setAlarm(Date.now());
+        });
+      }
+      const done = await ended(run.runId);
+      expect(done.assignments[0]?.state).toBe('succeeded');
+      expect(summary(done)).toContain(draft);
+      expect(summary(done)).toContain('were not followed');
+      expect(world.github.inspections).toBe(0);
+    },
+  );
+
+  it.each(['cancel', 'stop'] as const)(
+    'keeps the finished work when the draft is only found while a %s removes the agent',
+    async (ending) => {
+      works();
+      world.github.checks = () => [{ name: 'test', outcome: 'pending' }];
+      // The draft is opened and the answer is lost, so the agent waits before it asks GitHub again.
+      world.github.onPublished = async () => {
+        throw new Error('the answer was lost');
+      };
+      world.publishWaitMs = 60_000;
+      const run = fixing();
+      await submit(run);
+      await until(
+        () => inspect(run.runId),
+        (found) => found.assignments[0]?.state === 'sleeping',
+        'the wait',
+      );
+      if (ending === 'cancel') await command(run.runId, { kind: 'cancel' });
+      else await command(run.runId, { kind: 'stop_assignment', assignmentId: 'issue-1' });
+      const done = await ended(run.runId);
+      expect(done.assignments[0]?.state).toBe('succeeded');
+      expect(summary(done)).toContain(draft);
+    },
+  );
+
   it('says that a fix is under way, and a stop keeps the finished work', async () => {
     works();
     world.github.checks = () => failed;

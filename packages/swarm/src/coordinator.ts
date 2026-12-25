@@ -709,23 +709,60 @@ export class SwarmCoordinator implements SwarmRuntime {
    */
   followDraft(ref: AttemptRef, phase: 'waiting' | 'fixing' | 'done', summary: string): Result<object> {
     return this.asWriter(ref, (run, { assignment_id }) => {
-      this.sql.all(
-        `INSERT INTO swarm_following VALUES (?, ?, ?)
-         ON CONFLICT (run_id, assignment_id) DO UPDATE SET phase = excluded.phase`,
-        run.run_id,
-        assignment_id,
-        phase,
-      );
-      this.sql.all(
-        'UPDATE swarm_assignment SET summary = ?, updated_at = ? WHERE run_id = ? AND id = ?',
-        summary.slice(0, CONTRACT_LIMITS.summaryChars),
-        this.now(),
-        run.run_id,
-        assignment_id,
-      );
-      this.touch(run.run_id);
+      this.recordFollowing(run.run_id, assignment_id, phase, summary);
       return DONE;
     });
+  }
+
+  /**
+   * The same for a draft that was only now found to be open, perhaps after the attempt that opened it was
+   * replaced. So it asks for no writer, only for the attempt that began the effect of `key`, once that
+   * effect is applied. It starts following and never changes what was recorded already, so nothing that a
+   * later attempt said is overwritten.
+   */
+  followFoundDraft(ref: AttemptRef, key: string, summary: string): Result<object> {
+    return this.change(() => {
+      const attempt = this.attempt(ref.attemptId);
+      const run = attempt && this.run(attempt.run_id);
+      if (!attempt || !run || this.isExpired(run) || attempt.fence !== ref.fence) {
+        return refuse('stale_writer', STALE);
+      }
+      const effect = this.effect(run.run_id, key);
+      const isOwn = effect?.attempt_id === attempt.attempt_id && effect.kind === 'pull_request';
+      if (!isOwn || effect.state !== 'applied') return refuse('not_found', 'No such effect');
+      const { assignment_id: id } = attempt;
+      if (!this.capabilities(run, id).includes(UPDATE) || this.isAwaited(run, id)) {
+        return refuse('capability_denied', 'The checks of this draft are not followed');
+      }
+      const isOver = run.ending === 'revoke' || isTerminalAssignmentState(this.assignment(run.run_id, id).state);
+      if (isOver || this.following(run.run_id, id)) return refuse('state_conflict', 'Nothing is left to record');
+      this.recordFollowing(run.run_id, id, 'waiting', summary);
+      return DONE;
+    });
+  }
+
+  private recordFollowing(runId: string, assignmentId: string, phase: string, summary: string): void {
+    this.sql.all(
+      `INSERT INTO swarm_following VALUES (?, ?, ?)
+       ON CONFLICT (run_id, assignment_id) DO UPDATE SET phase = excluded.phase`,
+      runId,
+      assignmentId,
+      phase,
+    );
+    this.sql.all(
+      'UPDATE swarm_assignment SET summary = ?, updated_at = ? WHERE run_id = ? AND id = ?',
+      summary.slice(0, CONTRACT_LIMITS.summaryChars),
+      this.now(),
+      runId,
+      assignmentId,
+    );
+    this.touch(runId);
+  }
+
+  /** Other work needs this result. The closing review reads whatever there is, so it does not count. */
+  private isAwaited(run: RunRow, assignmentId: string): boolean {
+    const review = this.review(run)?.id;
+    return this.request(run).assignments.some((other) => other.id !== review && other.dependsOn.includes(assignmentId));
   }
 
   activity(ref: AttemptRef, text: string, tag?: ActivityTag): Result<object> {
@@ -1157,9 +1194,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         deadlineAt: run.deadline_at,
         workEndsAt: this.workEndsAt(run, assignment.id),
         mayUpdate: this.capabilities(run, assignment.id).includes(UPDATE),
-        isAwaited: assignments.some(
-          (other) => other.id !== this.review(run)?.id && other.dependsOn.includes(assignment.id),
-        ),
+        isAwaited: this.isAwaited(run, assignment.id),
         isUnreviewed: this.isUnreviewed(run),
         overlaps: assignments
           .filter((other) => other !== assignment)
@@ -1884,8 +1919,9 @@ export class SwarmCoordinator implements SwarmRuntime {
     if (isTerminalAssignmentState(assignment.state)) return;
     // Lost too often while it followed its checks: the work itself is done.
     const isGivenUp = attempt.lost && assignment.losses >= this.request(run).limits.maxAttempts;
-    if (isGivenUp && this.settleFollowed(run.run_id, assignment.id)) return;
     const ended = this.endReason(run.run_id, assignment.id);
+    // An open draft may have been found only while the agent was removed, after a stop or the time.
+    if ((isGivenUp || ended) && this.settleFollowed(run.run_id, assignment.id)) return;
     if (ended) this.setAssignment(run.run_id, assignment.id, 'cancelled', ended);
     // Destroyed only because the owner or the authority paused it: continue later, nothing counted.
     else if (!attempt.lost) this.setAssignment(run.run_id, assignment.id, 'paused', null);

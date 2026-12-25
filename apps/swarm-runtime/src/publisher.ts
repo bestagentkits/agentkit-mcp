@@ -543,15 +543,12 @@ export class Publisher {
   /** Tell the run what of the checks is under way, and what the result says if nothing more happens. */
   private record(
     ref: AttemptRef,
-    { request }: StoredDelivery,
+    delivery: StoredDelivery,
     url: string,
     phase: 'waiting' | 'fixing' | 'done',
     note: string | null,
   ): void {
-    const open = `The draft pull request is open at ${url}.`;
-    const summary = request.summary.slice(0, CONTRACT_LIMITS.summaryChars - NOTE_CHARS);
-    const said = note ? `${open} ${note}`.slice(0, NOTE_CHARS - 2) : open;
-    this.coordinator.followDraft(ref, phase, `${summary}\n\n${said}`);
+    this.coordinator.followDraft(ref, phase, told(delivery, url, note));
   }
 
   private follows(assignmentId: string, change: Partial<Follow>): void {
@@ -617,6 +614,9 @@ export class Publisher {
       const key = effectKey(delivery.request.assignmentId);
       this.coordinator.settleEffect(delivery.by, key, { status: 'applied', receipt: url });
       this.update(delivery.request.assignmentId, { final });
+      // At once, because the attempt that asked may have been replaced. The run refuses this where it follows
+      // no checks, and keeps what it already knows about them.
+      this.coordinator.followFoundDraft(delivery.by, key, told(delivery, url, NEVER_FOLLOWED));
     });
     return { ok: true, ...final };
   }
@@ -724,6 +724,13 @@ function overlapText({ title, paths }: PublishTerms['overlaps'][number]): string
   const shown = paths.slice(0, OVERLAP_PATHS).join(', ');
   const rest = paths.length > OVERLAP_PATHS ? ` and ${paths.length - OVERLAP_PATHS} more` : '';
   return `"${title}" in the same run also changes ${shown}${rest}. The two changes were made apart, so check them together.`;
+}
+
+/** The summary of finished work whose draft is open, with what is left to say about its checks. */
+function told({ request }: StoredDelivery, url: string, note: string | null): string {
+  const open = `The draft pull request is open at ${url}.`;
+  const summary = request.summary.slice(0, CONTRACT_LIMITS.summaryChars - NOTE_CHARS);
+  return `${summary}\n\n${note ? `${open} ${note}`.slice(0, NOTE_CHARS - 2) : open}`;
 }
 
 /** Names of checks come from the repository, so they are cut. */

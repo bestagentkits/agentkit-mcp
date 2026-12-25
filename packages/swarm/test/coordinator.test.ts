@@ -1161,6 +1161,36 @@ describe('external effects', () => {
     expect(code(t.runtime.beginEffect(t.ref(1), { ...request, digest: 'd2' }))).toBe('idempotency_conflict');
   });
 
+  it('lets only the attempt that opened a draft record late that its checks are followed', async () => {
+    const t = setup([HANG]);
+    await t.start({ capabilities: ['repo.publish_draft', 'repo.update_draft'] });
+    const request = { ...effect, digest: 'd1' };
+    const first = t.ref(0);
+    t.runtime.beginEffect(first, request);
+    await t.pass(60_000);
+    const second = t.ref(1);
+    const record = (ref: typeof first) => code(t.runtime.followFoundDraft(ref, effect.key, 'Done'));
+    // Not before the draft is known to be open.
+    expect(record(first)).toBe('not_found');
+    t.runtime.settleEffect(first, effect.key, { status: 'applied', receipt: 'pull/8' });
+    expect(record(second)).toBe('not_found');
+    expect(record({ ...first, fence: first.fence + 1 })).toBe('stale_writer');
+    expect(record(first)).toBe('ok');
+    // It gave no other right back, and it cannot overwrite what is recorded.
+    expect(code(t.runtime.followDraft(first, 'done', 'Late'))).toBe('stale_writer');
+    t.runtime.followDraft(second, 'fixing', 'Fixing');
+    expect(record(first)).toBe('state_conflict');
+    expect((await t.run()).assignments[0]?.summary).toBe('Fixing');
+  });
+
+  it('follows no checks late for a run without that right', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    t.runtime.beginEffect(t.ref(), { ...effect, digest: 'd1' });
+    t.runtime.settleEffect(t.ref(), effect.key, { status: 'applied', receipt: 'pull/8' });
+    expect(code(t.runtime.followFoundDraft(t.ref(), effect.key, 'Done'))).toBe('capability_denied');
+  });
+
   it('is never granted to a second agent while the first may still perform it', async () => {
     const t = setup([HANG]);
     await t.start({
