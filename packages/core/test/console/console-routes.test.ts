@@ -727,7 +727,7 @@ describe('console API proxy', () => {
     const later = (await get(`/runs/${runId}/events?after=1`)).events as { seq: number }[];
     expect(later.every(({ seq }) => seq > 1)).toBe(true);
     expect((await post(`/runs/${runId}/commands`, { action: 'pause' })).json).toMatchObject({ pausedByOwner: true });
-    expect((await post(`/runs/${runId}/commands`, { action: 'steer', text: 'x' })).json.error).toBe(
+    expect((await post(`/runs/${runId}/commands`, { action: 'steer', text: 'x', owner: 'y' })).json.error).toBe(
       'field_not_allowed',
     );
     expect((await post('/limits/lower', { perDayMicros: 500_000 })).json).toMatchObject({
