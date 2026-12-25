@@ -30145,6 +30145,7 @@ components:
                     - capability_denied
                     - paused
                     - cancelled
+                    - run_cancelled
                     - budget_exhausted
                     - limit_reached
                     - token_limit_reached
@@ -30334,6 +30335,7 @@ components:
                           - capability_denied
                           - paused
                           - cancelled
+                          - run_cancelled
                           - budget_exhausted
                           - limit_reached
                           - token_limit_reached
@@ -30893,6 +30895,7 @@ components:
                     - capability_denied
                     - paused
                     - cancelled
+                    - run_cancelled
                     - budget_exhausted
                     - limit_reached
                     - token_limit_reached
@@ -31076,6 +31079,7 @@ components:
                           - capability_denied
                           - paused
                           - cancelled
+                          - run_cancelled
                           - budget_exhausted
                           - limit_reached
                           - token_limit_reached
@@ -32129,6 +32133,7 @@ components:
         - request_closed
         - request_not_usable
         - role_required
+        - run_cancelled
         - run_limit
         - runtime_unavailable
         - sandbox_unavailable

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { summarizeRuns } from '../../src/observability/run-summary.js';
 import { SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { NO_OPERATOR_LIMITS } from '../../src/swarm/spend-limits.js';
+import { outcomeOf } from '../../src/swarm/team.js';
 import { digestOf, inputsFor, type WorkInput } from '../../src/swarm/terms.js';
 import { createGitHubFake } from './github-fake.js';
 import {
@@ -967,6 +968,41 @@ describe('what came of several issues', () => {
       'It can go on in a new run.',
     ]);
     expect(outcome?.continueCall).toMatchObject({ repository: { issues: [{ issue: 13 }] } });
+  });
+
+  it('does not offer a stopped issue again when the run is cancelled while its work is being saved', async () => {
+    const h = await harness([{ do: 'hang' }]);
+    h.fake.executor.cooperative = false;
+    const run = await h.run(issues('sv', [12, 13]));
+    await h.later();
+    value(await h.service.control(agent(), run.runId, { action: 'stop_issue', issue: 12 }));
+    value(await h.service.control(agent(), run.runId, { action: 'cancel' }));
+    await h.later(60_000);
+    await h.finished(run.runId);
+    const { outcome } = value(await h.service.result(agent(), run.runId));
+    expect(outcome?.tasks.map(({ state }) => state)).toEqual(['stopped', 'stopped']);
+    expect(outcome?.continueCall).toMatchObject({ repository: { issues: [{ issue: 13 }] } });
+    expect(JSON.stringify(outcome?.continueCall)).not.toContain('"issue":12');
+  });
+
+  it.each([
+    ['its own code', 'run_cancelled', 'Any wording'],
+    ['only the message that older runtimes stored', 'cancelled', 'The run was cancelled'],
+  ] as const)('continues work that a cancel of the run ended, told by %s', (_name, code, message) => {
+    const assignment = (id: string, issue: number) => ({
+      id,
+      title: id,
+      instructions: `Work only on issue #${issue}`,
+      dependsOn: [],
+      target: { repository: 'owner/repo', baseBranch: 'main', issue },
+    });
+    const view = { id: 'a', state: 'cancelled', attempts: 1, effects: [], reason: swarmError(code, message) };
+    const request = { goal: 'g', profile: 'coding', assignments: [assignment('a', 12)] };
+    // Justified cast: the outcome reads only these fields.
+    const run = { id: 'run', state: 'cancelled', request, snapshot: { assignments: [view] } };
+    const outcome = outcomeOf(run as unknown as Parameters<typeof outcomeOf>[0], []);
+    expect(outcome.tasks[0]?.state).toBe('stopped');
+    expect(outcome.continueCall).toMatchObject({ repository: { issues: [{ issue: 12 }] } });
   });
 
   it('offers nothing when the person stopped every issue on its own', async () => {

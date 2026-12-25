@@ -17,6 +17,8 @@ export const SWARM_ERRORS = {
   capability_denied: { retryable: false },
   paused: { retryable: true },
   cancelled: { retryable: false },
+  /** A cancel of the whole run ended this work, not a stop of the work itself. */
+  run_cancelled: { retryable: false },
   budget_exhausted: { retryable: false },
   limit_reached: { retryable: true },
   token_limit_reached: { retryable: false },

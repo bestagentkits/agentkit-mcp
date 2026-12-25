@@ -155,6 +155,26 @@ describe('submitting a run', () => {
 });
 
 describe('reading a run', () => {
+  it('tells which tool an activity is about, and leaves out a tag that does not fit', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const ref = t.ref();
+    t.runtime.activity(ref, 'Using shell', { phase: 'tool', tool: 'shell' });
+    t.runtime.activity(ref, 'Waiting', { phase: 'model' });
+    // What a release without tags sends.
+    t.runtime.activity(ref, 'Untagged');
+    t.runtime.activity(ref, 'Too much', { phase: 'tool', tool: 'shell rm -rf /tmp/x' });
+    t.runtime.activity(ref, 'Unknown', { phase: 'tool', tool: 'shell', args: 'secret' } as never);
+    const told = (await t.events()).filter(({ type }) => type === 'activity').map(({ text, data }) => [text, data]);
+    expect(told).toEqual([
+      ['Using shell', { phase: 'tool', tool: 'shell' }],
+      ['Waiting', { phase: 'model' }],
+      ['Untagged', {}],
+      ['Too much', {}],
+      ['Unknown', {}],
+    ]);
+  });
+
   it('lets a reader reconnect from its last event without a gap or a repeat', async () => {
     const t = setup([{ do: 'say', text: 'one' }, HANG, { do: 'say', text: 'two' }, DONE]);
     await t.start();
@@ -992,7 +1012,7 @@ describe('a paid tool call that was cut off', () => {
     expect(code(t.runtime.beginCall(t.ref(), { callId: 'search', kind: 'tool', worstMicros: 8_000 }))).toBe('ok');
     t.runtime.settleCall(t.ref(), 'search', { status: 'unknown', cutOff: true });
     const told = (await t.events()).filter((event) => event.text?.includes('paid tool call'));
-    expect(told).toEqual([expect.objectContaining({ data: { possibleMicros: 8_000 } })]);
+    expect(told).toEqual([expect.objectContaining({ data: { phase: 'tool', possibleMicros: 8_000 } })]);
     expect(told[0]?.text).toContain('not sent again by itself');
   });
 });
@@ -2719,6 +2739,22 @@ describe('stopping one assignment', () => {
     expect(stopped).toMatchObject({ state: 'cancelled', effects: [{ state: 'applied', receipt }] });
     expect(stopped.reason?.message).toContain(`stays open: ${receipt}`);
     expect(code(t.runtime.authorize(t.ref(), 'repo.publish_draft'))).not.toBe('ok');
+  });
+
+  it.each([
+    ['cancelled', 'run_cancelled'],
+    ['revoked', 'access_revoked'],
+  ] as const)('keeps its own reason when the run is %s while it still saves', async (how, others) => {
+    const t = setup([HANG]);
+    t.executor.cooperative = false;
+    await t.start(pair);
+    await t.command({ kind: 'stop_assignment', assignmentId: 'a' });
+    await t.command({ kind: how === 'cancelled' ? 'cancel' : 'revoke' });
+    await t.pass(LIMITS.stopGraceMs);
+    const run = await t.run();
+    expect(view(run, 'a')).toMatchObject({ state: 'cancelled', reason: { code: 'cancelled' } });
+    expect(view(run, 'a').reason?.message).toContain('This work was stopped');
+    expect(view(run, 'c')).toMatchObject({ state: 'cancelled', reason: { code: others } });
   });
 
   it('counts as stopped also when the agent reports its end meanwhile', async () => {
