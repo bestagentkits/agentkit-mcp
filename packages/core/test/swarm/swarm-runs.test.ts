@@ -187,6 +187,25 @@ describe('Swarm run lifecycle', () => {
     expect(value(await h.service.events(agent(), run.runId, { after: 0, limit: 2 })).events).toEqual(first.events);
   });
 
+  it('filters events by assignment and type, and goes on from what it looked at', async () => {
+    const h = await createSwarmHarness();
+    const run = await h.started();
+    await h.later();
+    const read = async (page: { after?: number; limit?: number; assignmentId?: string; types?: string[] }) =>
+      value(await h.service.events(agent(), run.runId, { after: 0, limit: 100, ...page }));
+    const all = await read({});
+    const [type] = all.events.map((event) => event.type);
+    const ofType = all.events.filter((event) => event.type === type);
+    expect(ofType.length).toBeLessThan(all.events.length);
+    expect((await read({ types: [type as string] })).events).toEqual(ofType);
+    const mine = all.events.filter((event) => event.assignmentId === 'main');
+    expect((await read({ assignmentId: 'main' })).events).toEqual(mine);
+    expect(await read({ assignmentId: 'nobody' })).toMatchObject({ events: [], nextAfter: all.lastSeq });
+    const first = await read({ assignmentId: 'main', limit: 1 });
+    expect(first).toMatchObject({ events: mine.slice(0, 1), nextAfter: mine[0]?.seq });
+    expect((await read({ assignmentId: 'main', after: first.nextAfter })).events).toEqual(mine.slice(1));
+  });
+
   it.each(['partial', 'failed', 'expired'] as const)(
     'records a %s run as a completed job with that outcome',
     async (state) => {

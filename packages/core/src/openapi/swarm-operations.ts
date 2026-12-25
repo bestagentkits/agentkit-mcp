@@ -344,6 +344,9 @@ const stoppedAt = time().nullable().describe('When the owner stopped Swarm; null
 const SwarmLimits = z.object({
   perRunMicros: count().nullable().describe('What each new run may cost at most; null is no limit'),
   perDayMicros: count().nullable().describe('What the runs started on one UTC day may cost together; null is no limit'),
+  perMonthMicros: count()
+    .nullable()
+    .describe('What the runs started in one UTC month may cost together; null is no limit'),
   gatewayPerDayMicros: count()
     .nullable()
     .describe('What this gateway allows each person a UTC day; null is no limit. Only its operator can change it'),
@@ -354,7 +357,24 @@ const SwarmLimits = z.object({
     .describe(
       'Only for the person: what the runs of today cost, with what is set aside for working ones. Null while that is not known',
     ),
+  leftThisMonthMicros: count().nullable().describe('What is left of this month; null without a limit for it'),
+  usedThisMonthMicros: count()
+    .nullable()
+    .optional()
+    .describe('Only for the person: as `usedTodayMicros`, for the month'),
   dayEndsAt: time(),
+  monthEndsAt: time(),
+  clientId: z.string().optional().describe('The app that asks; absent for the person'),
+  apps: z
+    .array(
+      z.object({
+        clientId: z.string(),
+        perRunMicros: count().nullable(),
+        perDayMicros: count().nullable(),
+        perMonthMicros: count().nullable(),
+      }),
+    )
+    .describe('Limits for the runs of single apps: all for the person, only its own for an app'),
   version: count().describe('Changes with every change of a limit; pass it back to set them'),
   settingsUrl: z
     .string()
@@ -479,6 +499,20 @@ export const SWARM_QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     description: '`nextAfter` of the previous page; 0 reads from the start',
     schema: { type: 'integer', minimum: 0, default: 0 },
+  },
+  swarmEventAssignment: {
+    name: 'assignmentId',
+    in: 'query',
+    required: false,
+    description: 'Only events of this assignment',
+    schema: { type: 'string' },
+  },
+  swarmEventTypes: {
+    name: 'types',
+    in: 'query',
+    required: false,
+    description: 'Only these event types, separated by commas',
+    schema: { type: 'string' },
   },
   swarmOutputEpoch: {
     name: 'epoch',
@@ -623,8 +657,8 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/runs/{runId}/events',
     operationId: 'listSwarmRunEvents',
     summary: 'Read the events of a run after a cursor',
-    description: `Reading from any earlier cursor again is always possible, so a lost connection loses nothing. ${OWNER_ALSO}`,
-    query: ['swarmAfter', 'swarmEventsLimit'],
+    description: `Reading from any earlier cursor again is always possible, so a lost connection loses nothing. With \`assignmentId\` or \`types\`, \`nextAfter\` is the last event looked at, and a page may hold fewer events than asked for, or none, while more follow. ${OWNER_ALSO}`,
+    query: ['swarmAfter', 'swarmEventsLimit', 'swarmEventAssignment', 'swarmEventTypes'],
     ok: { 200: 'SwarmEventPage' },
     errors: errors(...RUN_ERRORS, 'runtime_unavailable', 'content_deleted'),
   },
@@ -761,7 +795,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     method: 'put',
     path: '/swarm/limits',
     operationId: 'setSwarmLimits',
-    summary: 'Set both limits, also higher or to none; only for the person on the account page',
+    summary: 'Set the limits, also higher or to none; only for the person on the account page',
     description:
       'For a person signed in directly, and only with the client of the account page (`SWARM_LIMITS_CLIENT_ID`): an agent, the console and every other client get 403 `separation_of_duties`, also with `mcp:manage` alone. Applies to runs that start from now on; the answer names a run that is still working. When nothing gets smaller, requests that wait for a decision stay open.',
     body: 'SwarmSetLimitsRequest',

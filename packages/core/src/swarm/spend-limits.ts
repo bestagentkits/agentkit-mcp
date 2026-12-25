@@ -13,19 +13,31 @@ export interface OperatorLimits {
 }
 export const NO_OPERATOR_LIMITS: OperatorLimits = { perOwnerDayMicros: null, perDayMicros: null };
 
-/** What the owner allows. The version changes with every change of a limit. */
-export interface OwnerLimits {
+/** What may be spent: by each run, and by the runs started on one UTC day and in one UTC month. */
+export interface SpendLimits {
   perRunMicros: number | null;
   perDayMicros: number | null;
+  perMonthMicros: number | null;
+}
+export const NO_SPEND_LIMITS: SpendLimits = { perRunMicros: null, perDayMicros: null, perMonthMicros: null };
+
+/** What the owner allows. The version changes with every change of a limit, also of one for an app. */
+export interface OwnerLimits extends SpendLimits {
   version: number;
 }
 
 /** What one owner may still spend on a day, as read at one moment. */
 export interface Allowance {
   owner: OwnerLimits;
+  /** The owner's limits for the runs of the app that asks; null without one. */
+  client: SpendLimits | null;
   operator: OperatorLimits;
   /** Null when a run of the day has no known highest cost: nothing of a limit is left then. */
   ownerUsedMicros: number | null;
+  /** The same for the runs of the month, and for those the asking app started on the day and in the month. */
+  monthUsedMicros: number | null;
+  clientDayUsedMicros: number | null;
+  clientMonthUsedMicros: number | null;
   /** The same as the operator bears it: also what providers charged above the cap of a run. */
   ownerCostMicros: number | null;
   /** That for all owners, read only when the operator limits it. */
@@ -36,6 +48,13 @@ export interface Allowance {
 export function dayOf(at: number): { from: number; to: number } {
   const from = Math.floor(at / DAY_MS) * DAY_MS;
   return { from, to: from + DAY_MS };
+}
+
+/** The UTC month of a moment. */
+export function monthOf(at: number): { from: number; to: number } {
+  const date = new Date(at);
+  const [year, month] = [date.getUTCFullYear(), date.getUTCMonth()];
+  return { from: Date.UTC(year, month, 1), to: Date.UTC(year, month + 1, 1) };
 }
 
 /** Settled, unclear and still held. NULL for a run without ledger entries. */
@@ -84,6 +103,22 @@ const startedOn = ({ from, to, except }: DaySql) =>
 export const ownerSpentSql = (day: DaySql) => sumSql(CHARGED, `r.owner = ${day.owner} AND ${startedOn(day)}`);
 export const ownerCostSql = (day: DaySql) => sumSql(BORNE, `r.owner = ${day.owner} AND ${startedOn(day)}`);
 export const allCostSql = (day: DaySql) => sumSql(BORNE, startedOn(day));
+/**
+ * What the owner was charged for the runs started in a period that may be longer than records are
+ * kept, of one app when `client` is given: the runs still stored, and from the ledger those whose
+ * records were deleted.
+ */
+export function periodSpentSql({ client, ...period }: DaySql & { client?: string }) {
+  const { owner, from, to, except } = period;
+  const app = (column: string) => (client ? ` AND ${column} = ${client}` : '');
+  const stored = sumSql(CHARGED, `r.owner = ${owner} AND ${startedOn(period)}${app('r.client_id')}`);
+  const deleted = `(SELECT COALESCE(SUM(CASE l.kind WHEN 'hold' THEN l.amount_micros WHEN 'release' THEN -l.amount_micros ELSE 0 END), 0)
+    FROM swarm_ledger s JOIN swarm_ledger l ON l.run_id = s.run_id
+    WHERE s.seq = 0 AND s.owner = ${owner} AND s.created_at >= ${from} AND s.created_at < ${to}
+      AND s.run_id <> ${except}${app('s.client_id')}
+      AND NOT EXISTS (SELECT 1 FROM swarm_runs r WHERE r.owner = s.owner AND r.id = s.run_id))`;
+  return `(${stored} + ${deleted})`;
+}
 /** Whether a sum leaves room for `cap` more. A sum that is not known fits no limit. */
 export const fitsSql = (limit: string, sum: string, cap: string) => `(${limit} IS NULL OR ${sum} + ${cap} <= ${limit})`;
 /** Whether a run with this cap fits both limits of the operator next to the other runs of the day. */
@@ -101,9 +136,30 @@ export const usd = (micros: number) => `${(Math.floor(micros / 10_000) / 100).to
 /** An amount somebody has to provide: rounded up, so that naming it is always enough. */
 export const usdNeeded = (micros: number) => `${(Math.ceil(micros / 10_000) / 100).toFixed(2)} USD`;
 
-/** What is left of the day for this owner; null without a limit. The use of others is not part of it. */
-export const leftToday = ({ owner, operator, ownerUsedMicros, ownerCostMicros }: Allowance): number | null =>
-  smallest(left(owner.perDayMicros, ownerUsedMicros), left(operator.perOwnerDayMicros, ownerCostMicros));
+/** What is left of the day for this owner and app; null without a limit. The use of others is not part of it. */
+export const leftToday = (allowance: Allowance): number | null =>
+  smallest(
+    left(allowance.owner.perDayMicros, allowance.ownerUsedMicros),
+    left(allowance.client?.perDayMicros ?? null, allowance.clientDayUsedMicros),
+    left(allowance.operator.perOwnerDayMicros, allowance.ownerCostMicros),
+  );
+/** The same for the month; the operator limits days only. */
+export const leftThisMonth = (allowance: Allowance): number | null =>
+  smallest(
+    left(allowance.owner.perMonthMicros, allowance.monthUsedMicros),
+    left(allowance.client?.perMonthMicros ?? null, allowance.clientMonthUsedMicros),
+  );
+
+/** The owner's limits over a period of time that apply to a start, with what is left of each. */
+function periodsOf(allowance: Allowance) {
+  const { owner, client } = allowance;
+  return [
+    { what: 'for today', limit: owner.perDayMicros, used: allowance.ownerUsedMicros },
+    { what: 'for this month', limit: owner.perMonthMicros, used: allowance.monthUsedMicros },
+    { what: 'for this app today', limit: client?.perDayMicros ?? null, used: allowance.clientDayUsedMicros },
+    { what: 'for this app this month', limit: client?.perMonthMicros ?? null, used: allowance.clientMonthUsedMicros },
+  ].flatMap(({ what, limit, used }) => (limit === null ? [] : [{ what, limit, left: left(limit, used) ?? 0 }]));
+}
 
 interface Bound {
   code: 'gateway_limit';
@@ -175,28 +231,33 @@ const refusedBy = (bound: Bound, needed: number) =>
 /**
  * Whether a run may start now, and with which cap. The operator's limits are never up for a decision.
  * Within them, the owner is asked when the amount the caller named passes a limit of theirs, or when
- * so little of the day is left that a run would hardly get anywhere. `least` is what it takes to begin.
+ * so little of a day or month is left that a run would hardly get anywhere. `least` is what it takes
+ * to begin.
  */
 export function planStart(allowance: Allowance, named: number | undefined, least: number): SwarmResult<StartPlan> {
-  const { owner, ownerUsedMicros } = allowance;
+  const { owner, client } = allowance;
   const bounds = operatorBounds(allowance);
   const needed = named ?? least;
   const bound = tooLittle(bounds, needed);
   if (bound) return refusedBy(bound, needed);
   const operatorLeft = bounds.map((each) => each.left);
-  const dayLeft = left(owner.perDayMicros, ownerUsedMicros);
-  const useful = Math.min(SWARM_LIMITS.defaultCapMicros, owner.perRunMicros ?? SWARM_LIMITS.defaultCapMicros);
+  // The tightest first, so that the question names the one that matters.
+  const periods = periodsOf(allowance).sort((one, other) => one.left - other.left);
+  const [tightest] = periods;
+  const perRun = smallest(owner.perRunMicros, client?.perRunMicros ?? null);
+  const useful = Math.min(SWARM_LIMITS.defaultCapMicros, perRun ?? SWARM_LIMITS.defaultCapMicros);
+  const ofApp = perRun !== owner.perRunMicros ? ' of this app' : '';
   const why =
-    named !== undefined && owner.perRunMicros !== null && named > owner.perRunMicros
-      ? `Your limit for each run is ${usd(owner.perRunMicros)}, and this run asks for ${usd(named)}`
-      : dayLeft !== null && dayLeft < Math.max(useful, named ?? 0)
-        ? `Your limit for today is ${usd(owner.perDayMicros ?? 0)}, and ${usd(dayLeft)} of it is left`
+    named !== undefined && perRun !== null && named > perRun
+      ? `Your limit for each run${ofApp} is ${usd(perRun)}, and this run asks for ${usd(named)}`
+      : tightest && tightest.left < Math.max(useful, named ?? 0)
+        ? `Your limit ${tightest.what} is ${usd(tightest.limit)}, and ${usd(tightest.left)} of it is left`
         : null;
   return {
     ok: true,
     value:
       why === null
-        ? { asks: false, capMicros: named ?? smallest(owner.perRunMicros, dayLeft, ...operatorLeft) }
+        ? { asks: false, capMicros: named ?? smallest(perRun, tightest?.left ?? null, ...operatorLeft) }
         : { asks: true, capMicros: named ?? smallest(useful, ...operatorLeft) ?? useful, why },
   };
 }

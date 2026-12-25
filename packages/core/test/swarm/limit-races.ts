@@ -115,6 +115,26 @@ export function limitRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
       expect(changes.map(({ detail }) => JSON.parse(detail).perDayMicros)).toEqual([USD]);
     },
 
+    /** The limits for a month and for one app, on every statement that reads, writes or enforces them. */
+    async monthAndApp() {
+      const h = await createSwarmHarness([{ do: 'hang' }], await open());
+      const subject = `person-${crypto.randomUUID()}`;
+      const me = agent({ subject });
+      value(await h.service.lowerLimits(me, { perMonthMicros: 9 * USD }));
+      const lowered = value(await h.service.lowerLimits(me, { perDayMicros: 7 * USD, clientId: me.clientId }));
+      expect(lowered).toMatchObject({ perMonthMicros: 9 * USD, leftTodayMicros: 7 * USD, version: 2 });
+      expect(lowered.apps).toEqual([
+        { clientId: me.clientId, perRunMicros: null, perDayMicros: 7 * USD, perMonthMicros: null },
+      ]);
+      const start = (key: string) => h.service.start(me, task(key), 'mcp');
+      const [first, second] = await Promise.all([start('key-1'), start('key-2')]);
+      expect([first, second].filter((answer) => answer.ok && answer.value.status === 'started')).toHaveLength(1);
+      expect(value(await h.service.limits(me))).toMatchObject({
+        leftTodayMicros: 2 * USD,
+        leftThisMonthMicros: 4 * USD,
+      });
+    },
+
     async raises() {
       const h = await waiting(2, { perDayMicros: 16 * USD }, { capMicros: 5 * USD });
       const runs = [];

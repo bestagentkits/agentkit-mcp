@@ -311,6 +311,15 @@ details, that the frame grows and shrinks with the button, and that a narrower f
 height without a click. No shipping host has been checked for this change. Upstream view federation
 ([ADR 0026](0026-upstream-mcp-apps-federation.md)) is unchanged.
 
+## Addendum: Swarm run view
+
+`ui://agentkit-mcp/swarm-run` is linked from `swarm_status` and `swarm_result`, the two calls made when a
+person asks how work is going or what came of it, and offered to a holder of `swarm:read`
+([`swarm-run-view.ts`](../../packages/core/src/apps/swarm-run-view.ts)). It opens as one line: state,
+goal and cost. Its drill-downs call only those two tools; it controls nothing. A host that polls
+`swarm_status` opens a frame for each call, each one line high. The browser checks do not cover this view
+yet, because the gateway they start has no Swarm runtime.
+
 ## Consequences
 
 - Hosts that support MCP Apps can render the four views when an owner turns the flag on. Every other

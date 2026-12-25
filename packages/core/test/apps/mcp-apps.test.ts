@@ -993,6 +993,59 @@ describe('MCP Apps subscription quota view', () => {
   });
 });
 
+describe('MCP Apps Swarm run view', () => {
+  const run = {
+    runId: 'swr_1',
+    state: 'waiting_budget',
+    finished: false,
+    goal: 'Compare three sources of a long question that goes on and on',
+    reason: null,
+    stale: false,
+    deadlineAt: 0,
+    spend: { chargedMicros: 30_000, capMicros: 5_000_000 },
+    assignments: [{ id: 'main', title: 'Compare', state: 'running', reason: null }],
+  };
+  const show = async (structuredContent: unknown) => {
+    const view = await startView('swarm-run');
+    await view.deliver({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { content: [], structuredContent },
+    });
+    return view;
+  };
+
+  it('opens as one line, is linked from the two tools that report a run and needs swarm:read', async () => {
+    const { root, view } = await show(run);
+    expect(root.textContent).toBe(
+      'Swarm waiting at its spending limit: Compare three sources of a long question... (0.03 USD of 5.00 USD)Show details',
+    );
+    expect(view.tools).toEqual(['swarm_status', 'swarm_result']);
+    expect(view.allowed(principal('swarm:run'))).toBe(false);
+    expect(view.allowed(principal('swarm:read'))).toBe(true);
+  });
+
+  it('shows the tasks once opened and only reads', async () => {
+    const { root, posted, view } = await show(run);
+    openDetails(root);
+    expect(root.textContent).toContain('Compare three sources of a long question that goes on and on');
+    expect(root.textContent).toContain('running');
+    click(drillButtons(root)[0]);
+    expect(posted.at(-1)).toMatchObject({
+      method: 'tools/call',
+      params: { name: 'swarm_status', arguments: { runId: 'swr_1' } },
+    });
+    expect(view.appTools).toEqual(['swarm_status', 'swarm_result']);
+  });
+
+  it('names a list of runs and a result in one line', async () => {
+    const list = await show({ runs: [run, { ...run, finished: true, state: 'completed' }] });
+    expect(list.root.textContent).toBe('Swarm: 2 runs, 1 not finishedShow details');
+    const result = await show({ ...run, state: 'completed', goal: undefined, assignments: [], files: [] });
+    expect(result.root.textContent).toBe('Swarm completed result (0.03 USD of 5.00 USD)Show details');
+  });
+});
+
 describe('MCP Apps long details', () => {
   it('scroll as one named region the keyboard reaches, and short ones add no tab stop', async () => {
     const { root, deliver } = await startView('connections');

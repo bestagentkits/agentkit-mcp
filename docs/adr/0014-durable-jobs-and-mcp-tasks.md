@@ -121,6 +121,13 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
     refresh (a new credential, a recorded failure, any status other than `connected`): its catalog
     may no longer be current, so the refresh reads the upstream.
 
+## Swarm runs
+
+A Swarm run has a job, so `tasks/get` and `tasks/cancel` work on it, but `swarm_start` answers its own
+result and not a task. A task hands the model nothing until it ends, while the start answers what has to
+be told at once (the run id, what it may cost, how to end it) and a run can work for hours. A `tasks/get`
+also does not ask the Swarm runtime: the job moves when the run is read or by the scheduled pass.
+
 ## Not supported
 
 - **The 2025-11-25 experimental tasks** (`tasks/list`, `tasks/result`, the `task` request

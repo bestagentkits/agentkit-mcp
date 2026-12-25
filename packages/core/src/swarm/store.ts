@@ -8,11 +8,14 @@ import {
   allCostSql,
   dayOf,
   fitsSql,
+  monthOf,
   type OperatorLimits,
   type OwnerLimits,
   operatorRoomSql,
   ownerCostSql,
   ownerSpentSql,
+  periodSpentSql,
+  type SpendLimits,
 } from './spend-limits.js';
 import { artifactIdOf, retentionOf, type SwarmTerms, type TermsFile, type TermsRetention } from './terms.js';
 import { NEWLY_WAITS_SQL, toldSql, type WaitReason, waitingName } from './waits.js';
@@ -449,15 +452,17 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
         /** The files of the request, as its terms describe them. */
         files: readonly TermsFile[];
         installationId: number | null;
-        allowance: Pick<Allowance, 'owner' | 'operator'>;
+        allowance: Pick<Allowance, 'owner' | 'client' | 'operator'>;
       },
       now: number,
       commit: ChangeCommit,
     ): Promise<boolean> {
       const { request, approval } = run;
-      const { owner: own, operator } = run.allowance;
+      const { owner: own, client: app, operator } = run.allowance;
       const day = dayOf(now);
+      const month = monthOf(now);
       const daySql = { owner: '?1', from: '?22', to: '?23', except: '?2' };
+      const monthSql = { owner: '?1', from: '?29', to: '?30', except: '?2' };
       const { owner, clientId, grantId } = request.principal;
       const results = await commit(
         [
@@ -473,6 +478,10 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                      AND idempotency_key = ?5 AND state = 'denied')
                    AND (?21 IS NULL OR ?11 <= ?21)
                    AND ${fitsSql('?24', ownerSpentSql(daySql), '?11')}
+                   AND ${fitsSql('?28', periodSpentSql(monthSql), '?11')}
+                   AND (?31 IS NULL OR ?11 <= ?31)
+                   AND ${fitsSql('?32', periodSpentSql({ ...daySql, client: '?3' }), '?11')}
+                   AND ${fitsSql('?33', periodSpentSql({ ...monthSql, client: '?3' }), '?11')}
                  ELSE EXISTS (SELECT 1 FROM swarm_approvals WHERE owner = ?1 AND id = ?9 AND state = 'approved'
                    AND expires_at > ?13 AND terms_digest = ?18 AND limits_version = ?19) END
                  AND (SELECT COUNT(*) FROM swarm_runs WHERE owner = ?1 AND ${WORKING}) < ?20
@@ -511,11 +520,17 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               operator.perOwnerDayMicros,
               operator.perDayMicros,
               request.github?.userId ?? null,
+              own.perMonthMicros,
+              month.from,
+              month.to,
+              app?.perRunMicros ?? null,
+              app?.perDayMicros ?? null,
+              app?.perMonthMicros ?? null,
             ),
           db
             .prepare(
-              `INSERT INTO swarm_ledger (owner, run_id, seq, kind, amount_micros, price_version, created_at)
-               SELECT owner, id, 0, 'hold', cap_micros, price_version, created_at FROM swarm_runs
+              `INSERT INTO swarm_ledger (owner, run_id, seq, kind, amount_micros, price_version, created_at, client_id)
+               SELECT owner, id, 0, 'hold', cap_micros, price_version, created_at, client_id FROM swarm_runs
                WHERE owner = ? AND id = ?
                ON CONFLICT DO NOTHING`,
             )
@@ -792,71 +807,162 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
       return row?.stopped_at ?? null;
     },
 
-    /** The limits that apply to an owner, and what is used of them on the day of `at`, without the run `except`. */
-    async allowance(owner: string, at: number, operator: OperatorLimits, except = ''): Promise<Allowance> {
+    /**
+     * The limits that apply to an owner and the app `clientId`, and what is used of them on the day
+     * and in the month of `at`, without the run `except`.
+     */
+    async allowance(
+      owner: string,
+      at: number,
+      operator: OperatorLimits,
+      except = '',
+      clientId = '',
+    ): Promise<Allowance> {
       const day = dayOf(at);
+      const month = monthOf(at);
       const sql = { owner: '?1', from: '?2', to: '?3', except: '?5' };
+      const monthSql = { owner: '?1', from: '?7', to: '?8', except: '?5' };
+      const ofApp = (sum: string) => `CASE WHEN a.owner IS NOT NULL THEN ${sum} END`;
       const row = await db
         .prepare(
-          `SELECT c.run_limit, c.day_limit, ${limitsVersion('?1')} AS version, ${ownerSpentSql(sql)} AS owner_used,
+          `SELECT c.run_limit, c.day_limit, c.month_limit, ${limitsVersion('?1')} AS version,
+             a.client_id AS app, a.run_limit AS app_run_limit, a.day_limit AS app_day_limit,
+             a.month_limit AS app_month_limit, ${ownerSpentSql(sql)} AS owner_used,
+             ${periodSpentSql(monthSql)} AS month_used,
+             ${ofApp(periodSpentSql({ ...sql, client: '?6' }))} AS app_day_used,
+             ${ofApp(periodSpentSql({ ...monthSql, client: '?6' }))} AS app_month_used,
              ${ownerCostSql(sql)} AS owner_cost, CASE WHEN ?4 = 1 THEN ${allCostSql(sql)} END AS all_cost
-           FROM (SELECT 1) LEFT JOIN swarm_controls c ON c.owner = ?1`,
+           FROM (SELECT 1) LEFT JOIN swarm_controls c ON c.owner = ?1
+             LEFT JOIN swarm_client_limits a ON a.owner = ?1 AND a.client_id = ?6`,
         )
-        .bind(owner, day.from, day.to, operator.perDayMicros === null ? 0 : 1, except)
+        .bind(owner, day.from, day.to, operator.perDayMicros === null ? 0 : 1, except, clientId, month.from, month.to)
         .first<{
           run_limit: number | null;
           day_limit: number | null;
+          month_limit: number | null;
           version: number;
+          app: string | null;
+          app_run_limit: number | null;
+          app_day_limit: number | null;
+          app_month_limit: number | null;
           owner_used: number | null;
+          month_used: number | null;
+          app_day_used: number | null;
+          app_month_used: number | null;
           owner_cost: number | null;
           all_cost: number | null;
         }>();
       if (!row) throw new Error('The limits could not be read');
       return {
-        owner: { perRunMicros: row.run_limit, perDayMicros: row.day_limit, version: row.version },
+        owner: {
+          perRunMicros: row.run_limit,
+          perDayMicros: row.day_limit,
+          perMonthMicros: row.month_limit,
+          version: row.version,
+        },
+        client:
+          row.app === null
+            ? null
+            : {
+                perRunMicros: row.app_run_limit,
+                perDayMicros: row.app_day_limit,
+                perMonthMicros: row.app_month_limit,
+              },
         operator,
         ownerUsedMicros: row.owner_used,
+        monthUsedMicros: row.month_used,
+        clientDayUsedMicros: row.app_day_used,
+        clientMonthUsedMicros: row.app_month_used,
         ownerCostMicros: row.owner_cost,
         allCostMicros: row.all_cost,
       };
     },
 
+    /** The apps an owner set limits for, or that of one app. */
+    async clientLimits(owner: string, clientId?: string): Promise<({ clientId: string } & SpendLimits)[]> {
+      const { results } = await db
+        .prepare(
+          `SELECT client_id, run_limit, day_limit, month_limit FROM swarm_client_limits
+           WHERE owner = ?1 AND (?2 IS NULL OR client_id = ?2) ORDER BY client_id LIMIT ?3`,
+        )
+        .bind(owner, clientId ?? null, SWARM_LIMITS.limitedAppsMax)
+        .all<{ client_id: string; run_limit: number | null; day_limit: number | null; month_limit: number | null }>();
+      return results.map((row) => ({
+        clientId: row.client_id,
+        perRunMicros: row.run_limit,
+        perDayMicros: row.day_limit,
+        perMonthMicros: row.month_limit,
+      }));
+    },
+
     /**
-     * Replace the limits of an owner, unless they changed since `version`. Returns whether it did. Open
-     * approvals stay good only when the change allows more and nothing less (`keepsApprovals`).
+     * Replace the limits of an owner, or with `clientId` those for one app, unless any limit changed
+     * since `version`. Returns whether it did. Open approvals stay good only when the change allows
+     * more and nothing less (`keepsApprovals`).
      */
     async setLimits(
       owner: string,
-      limits: OwnerLimits & { keepsApprovals: boolean },
+      limits: OwnerLimits & { keepsApprovals: boolean; clientId?: string | undefined },
       now: number,
       commit: ChangeCommit,
     ): Promise<boolean> {
-      const { perRunMicros, perDayMicros, version } = limits;
-      const results = await commit(
-        [
-          // First, while the version is still the one the change was made from.
-          db
+      const { perRunMicros, perDayMicros, perMonthMicros, version, clientId } = limits;
+      const removes = perRunMicros === null && perDayMicros === null && perMonthMicros === null;
+      /** Every change bumps the one version of the owner; that for an app touches nothing else there. */
+      const bump = clientId
+        ? db
             .prepare(
-              `UPDATE swarm_approvals SET limits_version = ?1 + 1 WHERE owner = ?2 AND limits_version = ?1
-                 AND state IN ('pending', 'approved') AND ?3 = 1 AND ${limitsVersion('?2')} = ?1`,
+              `INSERT INTO swarm_controls (owner, updated_at, limits_version)
+               SELECT ?1, ?2, ?3 + 1 WHERE ${limitsVersion('?1')} = ?3
+               ON CONFLICT (owner) DO UPDATE SET updated_at = ?2, limits_version = ?3 + 1`,
             )
-            .bind(version, owner, limits.keepsApprovals ? 1 : 0),
-          db
+            .bind(owner, now, version)
+        : db
             .prepare(
-              `INSERT INTO swarm_controls (owner, updated_at, run_limit, day_limit, limits_version)
-               SELECT ?1, ?2, ?3, ?4, ?5 + 1 WHERE ${limitsVersion('?1')} = ?5
-               ON CONFLICT (owner) DO UPDATE SET updated_at = ?2, run_limit = ?3, day_limit = ?4,
+              `INSERT INTO swarm_controls (owner, updated_at, run_limit, day_limit, month_limit, limits_version)
+               SELECT ?1, ?2, ?3, ?4, ?6, ?5 + 1 WHERE ${limitsVersion('?1')} = ?5
+               ON CONFLICT (owner) DO UPDATE SET updated_at = ?2, run_limit = ?3, day_limit = ?4, month_limit = ?6,
                  limits_version = ?5 + 1`,
             )
-            .bind(owner, now, perRunMicros, perDayMicros, version),
-        ],
-        {
-          before: true,
-          guard: { sql: `${limitsVersion('?')} = ?`, params: [owner, version] },
-          applied: (rows) => batchChanges(rows[1]) > 0,
-        },
-      );
-      return batchChanges(results[1]) > 0;
+            .bind(owner, now, perRunMicros, perDayMicros, version, perMonthMicros);
+      // While the version is still the one the change was made from, so before the bump.
+      const forApp = !clientId
+        ? []
+        : removes
+          ? [
+              db
+                .prepare(
+                  `DELETE FROM swarm_client_limits WHERE owner = ?1 AND client_id = ?2 AND ${limitsVersion('?1')} = ?3`,
+                )
+                .bind(owner, clientId, version),
+            ]
+          : [
+              db
+                .prepare(
+                  `INSERT INTO swarm_client_limits (owner, client_id, run_limit, day_limit, month_limit, updated_at)
+                   SELECT ?1, ?7, ?3, ?4, ?6, ?2 WHERE ${limitsVersion('?1')} = ?5
+                   ON CONFLICT (owner, client_id) DO UPDATE SET run_limit = ?3, day_limit = ?4, month_limit = ?6,
+                     updated_at = ?2`,
+                )
+                .bind(owner, now, perRunMicros, perDayMicros, version, perMonthMicros, clientId),
+            ];
+      const statements = [
+        db
+          .prepare(
+            `UPDATE swarm_approvals SET limits_version = ?1 + 1 WHERE owner = ?2 AND limits_version = ?1
+               AND state IN ('pending', 'approved') AND ?3 = 1 AND ${limitsVersion('?2')} = ?1`,
+          )
+          .bind(version, owner, limits.keepsApprovals ? 1 : 0),
+        ...forApp,
+        bump,
+      ];
+      const bumped = statements.length - 1;
+      const results = await commit(statements, {
+        before: true,
+        guard: { sql: `${limitsVersion('?')} = ?`, params: [owner, version] },
+        applied: (rows) => batchChanges(rows[bumped]) > 0,
+      });
+      return batchChanges(results[bumped]) > 0;
     },
 
     async approval(owner: string, id: string): Promise<SpendApproval | null> {

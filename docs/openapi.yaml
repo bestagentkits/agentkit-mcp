@@ -27299,7 +27299,7 @@ paths:
       tags:
         - swarm
       summary: "Read the events of a run after a cursor"
-      description: "Reading from any earlier cursor again is always possible, so a lost connection loses nothing. A person's `swarm:manage` token from the console works too, for every run of that person."
+      description: "Reading from any earlier cursor again is always possible, so a lost connection loses nothing. With `assignmentId` or `types`, `nextAfter` is the last event looked at, and a page may hold fewer events than asked for, or none, while more follow. A person's `swarm:manage` token from the console works too, for every run of that person."
       security:
         - bearerAuth:
             - "swarm:read"
@@ -27325,6 +27325,18 @@ paths:
             minimum: 1
             maximum: 100
             default: 50
+        - name: assignmentId
+          in: query
+          required: false
+          description: "Only events of this assignment"
+          schema:
+            type: string
+        - name: types
+          in: query
+          required: false
+          description: "Only these event types, separated by commas"
+          schema:
+            type: string
       responses:
         "200":
           description: OK
@@ -28354,7 +28366,7 @@ paths:
       operationId: setSwarmLimits
       tags:
         - swarm-owner
-      summary: "Set both limits, also higher or to none; only for the person on the account page"
+      summary: "Set the limits, also higher or to none; only for the person on the account page"
       description: "For a person signed in directly, and only with the client of the account page (`SWARM_LIMITS_CLIENT_ID`): an agent, the console and every other client get 403 `separation_of_duties`, also with `mcp:manage` alone. Applies to runs that start from now on; the answer names a run that is still working. When nothing gets smaller, requests that wait for a decision stay open."
       security:
         - bearerAuth:
@@ -31544,6 +31556,12 @@ components:
               minimum: 0
             - type: "null"
           description: "What the runs started on one UTC day may cost together; null is no limit"
+        perMonthMicros:
+          anyOf:
+            - type: integer
+              minimum: 0
+            - type: "null"
+          description: "What the runs started in one UTC month may cost together; null is no limit"
         gatewayPerDayMicros:
           anyOf:
             - type: integer
@@ -31562,10 +31580,58 @@ components:
             - type: integer
               minimum: 0
             - type: "null"
+        leftThisMonthMicros:
+          anyOf:
+            - type: integer
+              minimum: 0
+            - type: "null"
+          description: "What is left of this month; null without a limit for it"
+        usedThisMonthMicros:
+          description: "Only for the person: as `usedTodayMicros`, for the month"
+          anyOf:
+            - type: integer
+              minimum: 0
+            - type: "null"
         dayEndsAt:
           type: integer
           minimum: 0
           description: "Milliseconds since the Unix epoch"
+        monthEndsAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+        clientId:
+          description: "The app that asks; absent for the person"
+          type: string
+        apps:
+          type: array
+          items:
+            type: object
+            properties:
+              clientId:
+                type: string
+              perRunMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perDayMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perMonthMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+            required:
+              - clientId
+              - perRunMicros
+              - perDayMicros
+              - perMonthMicros
+            additionalProperties: false
+          description: "Limits for the runs of single apps: all for the person, only its own for an app"
         version:
           type: integer
           minimum: 0
@@ -31582,9 +31648,13 @@ components:
       required:
         - perRunMicros
         - perDayMicros
+        - perMonthMicros
         - gatewayPerDayMicros
         - leftTodayMicros
+        - leftThisMonthMicros
         - dayEndsAt
+        - monthEndsAt
+        - apps
         - version
         - settingsUrl
         - simulated
@@ -31604,6 +31674,12 @@ components:
               minimum: 0
             - type: "null"
           description: "What the runs started on one UTC day may cost together; null is no limit"
+        perMonthMicros:
+          anyOf:
+            - type: integer
+              minimum: 0
+            - type: "null"
+          description: "What the runs started in one UTC month may cost together; null is no limit"
         gatewayPerDayMicros:
           anyOf:
             - type: integer
@@ -31622,10 +31698,58 @@ components:
             - type: integer
               minimum: 0
             - type: "null"
+        leftThisMonthMicros:
+          anyOf:
+            - type: integer
+              minimum: 0
+            - type: "null"
+          description: "What is left of this month; null without a limit for it"
+        usedThisMonthMicros:
+          description: "Only for the person: as `usedTodayMicros`, for the month"
+          anyOf:
+            - type: integer
+              minimum: 0
+            - type: "null"
         dayEndsAt:
           type: integer
           minimum: 0
           description: "Milliseconds since the Unix epoch"
+        monthEndsAt:
+          type: integer
+          minimum: 0
+          description: "Milliseconds since the Unix epoch"
+        clientId:
+          description: "The app that asks; absent for the person"
+          type: string
+        apps:
+          type: array
+          items:
+            type: object
+            properties:
+              clientId:
+                type: string
+              perRunMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perDayMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+              perMonthMicros:
+                anyOf:
+                  - type: integer
+                    minimum: 0
+                  - type: "null"
+            required:
+              - clientId
+              - perRunMicros
+              - perDayMicros
+              - perMonthMicros
+            additionalProperties: false
+          description: "Limits for the runs of single apps: all for the person, only its own for an app"
         version:
           type: integer
           minimum: 0
@@ -31676,9 +31800,13 @@ components:
       required:
         - perRunMicros
         - perDayMicros
+        - perMonthMicros
         - gatewayPerDayMicros
         - leftTodayMicros
+        - leftThisMonthMicros
         - dayEndsAt
+        - monthEndsAt
+        - apps
         - version
         - settingsUrl
         - simulated
@@ -50492,6 +50620,17 @@ components:
               minimum: 100000
               maximum: 1000000000000
             - type: "null"
+        perMonthMicros:
+          description: "What the runs started in one UTC month may cost together, in micro-dollars (1000000 = 1 USD). Left out, it stays as it is."
+          anyOf:
+            - type: integer
+              minimum: 100000
+              maximum: 1000000000000
+            - type: "null"
+        clientId:
+          description: "The limits for the runs of this app alone; an app can name only itself. Left out: those for all runs"
+          type: string
+          pattern: "^[\\x21-\\x7e]{1,255}$"
       additionalProperties: false
       minProperties: 1
     SwarmSetLimitsRequest:
@@ -50511,6 +50650,17 @@ components:
               maximum: 1000000000000
             - type: "null"
           description: "What the runs started on one UTC day may cost together, in micro-dollars; null is no limit"
+        perMonthMicros:
+          description: "What the runs started in one UTC month may cost together, in micro-dollars; null is no limit. Left out, it stays"
+          anyOf:
+            - type: integer
+              minimum: 100000
+              maximum: 1000000000000
+            - type: "null"
+        clientId:
+          description: "Set these as the limits for the runs of this app alone"
+          type: string
+          pattern: "^[\\x21-\\x7e]{1,255}$"
         version:
           type: integer
           minimum: 0

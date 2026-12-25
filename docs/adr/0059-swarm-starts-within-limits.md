@@ -52,6 +52,15 @@ untrusted content could start paid work that nobody looked at first.
     same rules: the owner's and the operator's limits, and otherwise the largest limit a person can set. No other
     fixed ceiling applies.
 
+## Month and app limits
+
+An owner can also limit a UTC month, and set limits for a run, a day and a month for the runs of one
+app. All are empty until set, and follow the rules above: they are asked about, not refused, and are
+checked in the statement that creates the run. Records can be deleted before a month is over, so a month
+is summed from the stored runs and, for deleted ones, from the ledger, whose first entry of a run names
+its app. An app sets limits only for itself; otherwise any app could hold up one other app unseen and
+fill the table with ids that do not exist. The operator's limits stay daily.
+
 ## Token and tool call limits
 
 A caller may also limit the model tokens and the tool calls of one run. Neither has a preset, for the

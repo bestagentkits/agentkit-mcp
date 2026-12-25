@@ -4,13 +4,13 @@ Amounts are in micro-dollars: 1000000 is 1 USD. Tell people USD. Always add that
 
 ## Limits
 
-The person may have a limit for each run, one for each day, both or none. Without one, a run has no limit unless you name it. The operator of the gateway can set a daily limit too.
+The person may have a limit for each run, each day and each month, and the same three for single apps, or none. Without one, a run has no limit unless you name it. The operator of the gateway can set a daily limit too.
 
 - Leave `capMicros` out: the run then gets what the limits leave. Name an amount only when the person does.
 - When they name more than the gateway allows, `swarm_start` refuses with `gateway_limit`. Say what is left, from `message`, and ask.
 - A limit covers what the AI model costs and, for coding, the time the agent's workspace runs. It is not a price or an estimate. Workspace time lost through a failure of the platform is paid by the platform, but still counts toward the limit. Say so when the person asks what is included.
-- `swarm_limits` without arguments reads the limits: `perRunMicros`, `perDayMicros`, and `leftTodayMicros`. Null means no limit. The day ends at `dayEndsAt`: say it in the person's time zone.
-- To lower one, call it with the new amount, only when the person asks. It works at once, for runs that start from then on. When `workingRuns` lists a run, say that it goes on as it started and offer to cancel it.
+- `swarm_limits` without arguments reads the limits: `perRunMicros`, `perDayMicros`, `perMonthMicros`, `leftTodayMicros` and `leftThisMonthMicros`. Null means no limit. `apps` holds limits for single apps. The day and the month end in UTC, at `dayEndsAt` and `monthEndsAt`: say them in the person's time zone.
+- To lower one, call it with the new amount, only when the person asks; add your `clientId` when the limit is for this app only. It works at once, for runs that start from then on. When `workingRuns` lists a run, say that it goes on as it started and offer to cancel it.
 - To raise or remove one, give the person `settingsUrl`. You cannot do it, and neither can the console. Without that link, whoever runs the gateway can help.
 
 ## Tokens and tool calls

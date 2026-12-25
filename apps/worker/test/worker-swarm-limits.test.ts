@@ -69,6 +69,7 @@ describe('starts at the same moment on D1', () => {
   it('are named or refused when a limit is lowered', races.startAndLower, 60_000);
   it('need a decision when a limit is lowered first', races.lowerAndStart, 60_000);
   it('never pass a limit when caps are raised', races.raises, 60_000);
+  it('keep the limits of a month and of an app', races.monthAndApp, 60_000);
   it('never make a limit larger when two callers lower it', races.lowerings, 60_000);
   it('start one run when two GitHub triggers arrive together', triggers.twoDeliveries, 60_000);
   it('start nothing past a pause or a revoke of the rule', triggers.againstPauseAndRevoke, 60_000);

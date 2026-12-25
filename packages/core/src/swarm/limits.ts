@@ -39,6 +39,8 @@ export const SWARM_LIMITS = {
   smallestLimitMicros: 100_000,
   /** Largest amount an owner can set, a caller can name or a run can be raised to. Above it, no limit says the same. */
   largestLimitMicros: 1_000_000_000_000,
+  /** Apps one answer about limits lists. */
+  limitedAppsMax: 100,
   /** How often a start is tried again when other starts used up what it had just been offered. */
   startTries: 5,
   /** How long a request waits for a decision, and how long an approval may be used once given. */
@@ -56,6 +58,8 @@ export const SWARM_LIMITS = {
   listPageMax: 50,
   eventsPageDefault: 50,
   eventsPageMax: 100,
+  /** Pages of the largest size one filtered read of events looks through, before it answers with what it found. */
+  eventsFilterPages: 5,
   pollIntervalMs: 15_000,
   /** A status read asks the runtime again only when the stored snapshot is older than this. */
   freshMs: 2_000,
