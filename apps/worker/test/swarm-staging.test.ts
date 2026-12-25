@@ -19,18 +19,32 @@ type Worker = Pick<State, 'entrypoints' | 'services'> & {
 
 const file = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 const script = file('scripts/deploy-swarm.mjs');
-const { PREVIEW, TOOLS_BINDING, WORKERS, configProblems, mask, parseArgs, readVersion, readiness, toolsWanted } =
-  (await import(script)) as {
-    PREVIEW: Worker;
-    TOOLS_BINDING: Service;
-    WORKERS: Worker[];
-    configProblems: (configs: Record<string, Config>) => string[];
-    mask: (text: string) => string;
-    parseArgs: (argv: string[]) => { mode: string };
-    readVersion: (version: unknown) => State;
-    readiness: (states: Record<string, State | null>) => { lines: string[]; missing: string[] };
-    toolsWanted: (vars: Record<string, string> | undefined, state: Pick<State, 'on'> | null) => boolean;
-  };
+const {
+  PREVIEW,
+  TOOLS_BINDING,
+  WORKERS,
+  configProblems,
+  mask,
+  parseArgs,
+  readVersion,
+  readiness,
+  toolsBinding,
+  toolsWanted,
+} = (await import(script)) as {
+  PREVIEW: Worker;
+  TOOLS_BINDING: Service;
+  WORKERS: Worker[];
+  configProblems: (configs: Record<string, Config>) => string[];
+  mask: (text: string) => string;
+  parseArgs: (argv: string[]) => { mode: string };
+  readVersion: (version: unknown) => State;
+  readiness: (states: Record<string, State | null>) => { lines: string[]; missing: string[] };
+  toolsWanted: (vars: Record<string, string> | undefined, state: Pick<State, 'on'> | null) => boolean;
+  toolsBinding: (
+    vars: Record<string, string> | undefined,
+    state: { on: string[]; entrypoints: string[] } | null | undefined,
+  ) => 'bind' | 'without' | 'refuse';
+};
 const { parseJsonc } = (await import(file('scripts/lib/jsonc.mjs'))) as { parseJsonc: (text: string) => Config };
 const { swarmGuard } = (await import(file('scripts/lib/swarm-guard.mjs'))) as {
   swarmGuard: (target: Target) => { problems: string[]; secrets: string[] };
@@ -49,6 +63,13 @@ describe('connected tools at a deploy', () => {
     expect(toolsWanted({}, { on: ['SWARM_TOOLS_ENABLED'] })).toBe(true);
     expect(toolsWanted({ SWARM_TOOLS_ENABLED: 'false' }, { on: [] })).toBe(false);
     expect(toolsWanted(undefined, null)).toBe(false);
+  });
+
+  it('never leaves the binding out when the gateway could not be read', () => {
+    expect(toolsBinding({}, undefined)).toBe('bind');
+    expect(toolsBinding({}, null)).toBe('without');
+    expect(toolsBinding({}, { on: ['SWARM_TOOLS_ENABLED'], entrypoints: [] })).toBe('refuse');
+    expect(toolsBinding({}, { on: [], entrypoints: ['SwarmGatewayTools'] })).toBe('bind');
   });
 });
 

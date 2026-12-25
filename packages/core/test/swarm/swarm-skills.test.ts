@@ -119,6 +119,7 @@ describe('Skills of a Swarm run', () => {
     }
     for (const goal of [
       'Do not use the release checklist here',
+      'Leave the release checklist out of this',
       'Ship it without the release checklist',
       'Don’t follow the release checklist',
       'Đừng dùng release checklist cho việc này',

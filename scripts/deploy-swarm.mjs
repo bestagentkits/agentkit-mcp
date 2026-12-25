@@ -340,13 +340,13 @@ function deployWorker(worker, env, config) {
   });
 }
 
-/** The version of the gateway that serves staging, or null when there is none or it could not be read. */
+/** The version of the gateway that serves staging, or null when there is none; undefined when reading failed. */
 function servingGateway(env) {
   try {
     return readWorker(GATEWAY.name, env);
   } catch (error) {
     console.error(mask(error instanceof Error ? error.message : String(error)));
-    return null;
+    return undefined;
   }
 }
 
@@ -357,20 +357,27 @@ function servingGateway(env) {
 export const toolsWanted = (vars, state) =>
   /^\s*(true|1)\s*$/i.test(vars?.SWARM_TOOLS_ENABLED ?? '') || Boolean(state?.on.includes('SWARM_TOOLS_ENABLED'));
 
+/**
+ * How the runtime is deployed: `bind` to the gateway for connected tools, `without` that binding, or
+ * `refuse` when the flag is on and the gateway cannot take the calls. A gateway that could not be read
+ * is bound, so that tools are never taken from runs; wrangler fails the deploy if it cannot be.
+ */
+export const toolsBinding = (vars, state) => {
+  if (state === undefined || state?.entrypoints.includes(TOOLS_BINDING.entrypoint)) return 'bind';
+  return toolsWanted(vars, state) ? 'refuse' : 'without';
+};
+
 /** Deploys the runtime, bound to the gateway for connected tools when the gateway can take those calls. */
 async function deployRuntime(config, env, gatewayVars) {
-  const gateway = servingGateway(env);
-  if (!gateway?.entrypoints.includes(TOOLS_BINDING.entrypoint)) {
-    // A deploy without the binding would take connected tools away from runs while they are on.
-    if (toolsWanted(gatewayVars, gateway)) {
-      console.error(
-        `SWARM_TOOLS_ENABLED is on, but the gateway has no ${TOOLS_BINDING.entrypoint} or could not be read. Run pnpm deploy:staging, or turn the flag off.`,
-      );
-      return false;
-    }
-    console.log(
-      `Without connected tools: the gateway has no ${TOOLS_BINDING.entrypoint} yet, or it could not be read.`,
+  const choice = toolsBinding(gatewayVars, servingGateway(env));
+  if (choice === 'refuse') {
+    console.error(
+      `The gateway has no ${TOOLS_BINDING.entrypoint} while SWARM_TOOLS_ENABLED is on. Run pnpm deploy:staging, or turn the flag off.`,
     );
+    return false;
+  }
+  if (choice === 'without') {
+    console.log(`Without connected tools: the gateway has no ${TOOLS_BINDING.entrypoint} yet.`);
     return deployWorker(RUNTIME_WORKER, env);
   }
   const generated = structuredClone(config);
