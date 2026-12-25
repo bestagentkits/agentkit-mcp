@@ -5,9 +5,9 @@ and turns the saved patch of a Swarm run into a draft pull request. It is the on
 the GitHub App private key, so neither the gateway nor a container ever has a credential that can write
 to a repository.
 
-> **Not tested against GitHub or on Cloudflare.** Everything below was proven with a fake of the GitHub
-> API that stores its objects with real Git, in Node and in `wrangler dev`. This Worker has not
-> handled a real GitHub request yet. See [Not verified](#not-verified).
+> **Little tested against GitHub.** The tests use a fake of the GitHub API that stores its objects with real
+> Git, in Node and in `wrangler dev`. On Cloudflare staging the Worker has connected an account and opened draft
+> pull requests. See [Not verified](#not-verified).
 
 ## Use it from another Worker
 
@@ -224,11 +224,8 @@ a minute. A change with more binary files may end in
 
 ## Not verified
 
-- Real answers of GitHub: exact status codes and messages, the hosts of redirects after a rename, how soon
+- Answers of GitHub beyond the successful path: exact status codes and messages, the hosts of redirects after a rename, how soon
   a new branch is visible everywhere, and whether these permissions are enough for every call.
-- A real sign-in. Complete one on staging before the gateway in production gets `SWARM_GITHUB_ENABLED`. The
-  tests only follow what GitHub documents, such as answering the token exchange with JSON when asked for
-  exactly `application/json`.
 - That Metadata alone lets an App ask for the permission of a person.
 - Which text GitHub reads as a mention or a closing keyword. The filter follows its documented forms and
   the Markdown around them, but a keyword that is itself split by Markdown is not recognised.
