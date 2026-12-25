@@ -115,7 +115,7 @@ export async function bundleSkill(
 
 /** Words that can turn a mention into its opposite, in English and Vietnamese. */
 const NEGATION =
-  /(?<![\p{L}\p{N}])(?:no|not|nor|neither|never|without|avoid|skip|ignore|except|exclude|excluding|instead|rather than|stop|cannot|dont|doesnt|isnt|wont|cant|không|đừng|chớ|chẳng|chả|chưa|khỏi|tránh|bỏ qua|ngoại trừ|trừ)(?![\p{L}\p{N}])|n't(?!\p{L})/u;
+  /(?<![\p{L}\p{N}])(?:no|not|nor|neither|never|without|avoid|skip|ignore|except|exclude|excluding|instead|rather than|stop|leave out|leaving out|left out|unnecessary|leav(?:e|es|ing)\s(?:[^\n]*?\s)?alone|cannot|dont|doesnt|isnt|wont|cant|không|đừng|chớ|chẳng|chả|chưa|khỏi|tránh|bỏ qua|ngoại trừ|trừ)(?![\p{L}\p{N}])|n't(?!\p{L})/u;
 
 /**
  * Whether the request names the skill: the words of its name stand together as a phrase, and no
@@ -134,7 +134,8 @@ function named(name: string, task: string): boolean {
     .normalize('NFC')
     .toLowerCase()
     .replaceAll('’', "'")
-    .split(/[.!?;](?=\s|$)|\n[ \t\r]*\n/);
+    // The full stops of "e.g." and "i.e." end no sentence, nor does a blank line after a colon.
+    .split(/(?<!(?<!\p{L})(?:e\.g|i\.e))[.!?;](?=\s|$)|(?<!:\s*)\n[ \t\r]*\n/u);
   const mentioning = sentences.filter((sentence) => sentence.search(mention) >= 0);
   return mentioning.length > 0 && mentioning.every((sentence) => !NEGATION.test(sentence.replace(mention, ' ')));
 }

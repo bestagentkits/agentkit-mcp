@@ -80,9 +80,12 @@ of the caller's own connected servers that only read, for example "check the ope
 
 - The owner is always asked. The request names the tools and says that what they answer goes to the model
   provider and is kept with the run.
-- Such a run is research only and has no web access.
+- Such a run is research only. Its agents have no web tools, but a connected server itself may reach outside;
+  a tool of an MCP server that says it reaches the open world (`openWorldHint`) is refused.
+- No file is stored for an answer: one that is binary or too large is left out or refused.
 - The gateway makes every call itself, with the owner's credential, at most 100 for a run. It stops with
-  **Stop everything**, a revoked client, a disabled connection, a changed tool, or the run's end.
+  **Stop everything**, a revoked client, a disabled connection, a changed tool, or the run's end. Revoking the
+  client's sign-in or key at your account does not reach a run that already started.
 - Tools that can write, shared connections, device routes, built-in modules and trigger rules are refused,
   and a self-hosted Node gateway takes no `tools`.
 

@@ -340,19 +340,34 @@ function deployWorker(worker, env, config) {
   });
 }
 
-/** Whether the gateway that serves staging has the entrypoint the runtime would bind. */
-function gatewayHasTools(env) {
+/** The version of the gateway that serves staging, or null when there is none or it could not be read. */
+function servingGateway(env) {
   try {
-    return Boolean(readWorker(GATEWAY.name, env)?.entrypoints.includes(TOOLS_BINDING.entrypoint));
+    return readWorker(GATEWAY.name, env);
   } catch (error) {
     console.error(mask(error instanceof Error ? error.message : String(error)));
-    return false;
+    return null;
   }
 }
 
+/**
+ * Whether connected tools are on: in the committed configuration of the gateway, which a deploy of it puts
+ * in place, or in the version that serves it.
+ */
+export const toolsWanted = (vars, state) =>
+  /^\s*(true|1)\s*$/i.test(vars?.SWARM_TOOLS_ENABLED ?? '') || Boolean(state?.on.includes('SWARM_TOOLS_ENABLED'));
+
 /** Deploys the runtime, bound to the gateway for connected tools when the gateway can take those calls. */
-async function deployRuntime(config, env) {
-  if (!gatewayHasTools(env)) {
+async function deployRuntime(config, env, gatewayVars) {
+  const gateway = servingGateway(env);
+  if (!gateway?.entrypoints.includes(TOOLS_BINDING.entrypoint)) {
+    // A deploy without the binding would take connected tools away from runs while they are on.
+    if (toolsWanted(gatewayVars, gateway)) {
+      console.error(
+        `SWARM_TOOLS_ENABLED is on, but the gateway has no ${TOOLS_BINDING.entrypoint} or could not be read. Run pnpm deploy:staging, or turn the flag off.`,
+      );
+      return false;
+    }
     console.log(
       `Without connected tools: the gateway has no ${TOOLS_BINDING.entrypoint} yet, or it could not be read.`,
     );
@@ -423,7 +438,10 @@ async function main(argv) {
   }
   for (const [index, worker] of DEPLOYED.entries()) {
     console.log(`\n== ${worker.title} (${worker.name})`);
-    const deployed = worker === RUNTIME_WORKER ? deployRuntime(configs[worker.dir], env) : deployWorker(worker, env);
+    const deployed =
+      worker === RUNTIME_WORKER
+        ? deployRuntime(configs[worker.dir], env, configs[GATEWAY.dir].env.staging.vars)
+        : deployWorker(worker, env);
     if (await deployed) continue;
     const before = DEPLOYED.slice(0, index).map(({ title }) => title);
     throw new Error(

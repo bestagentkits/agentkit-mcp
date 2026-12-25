@@ -705,6 +705,7 @@ async function governedInvoke(
         controls,
         share: shareScope,
         argsDigest: digest,
+        noArtifacts: via.unattended !== undefined,
       }),
     );
     if (!prepared.ok) {
@@ -1262,6 +1263,7 @@ async function governedInvoke(
         controls,
         share: shareScope,
         argsDigest: digest,
+        noArtifacts: via.unattended !== undefined,
       }),
     );
     const changed = !fresh.ok

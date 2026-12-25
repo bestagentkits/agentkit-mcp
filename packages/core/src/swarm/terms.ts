@@ -302,7 +302,7 @@ export function skillLines({ files, model }: Pick<SwarmTerms, 'files' | 'model'>
 export function toolLines({ tools, model }: Pick<SwarmTerms, 'tools' | 'model'>): string[] {
   if (!tools) return [];
   return [
-    `Connected tools for the agent, read only: ${tools.map(({ connection, tool }) => `${connection}/${tool}`).join(', ')}. What they answer goes to the AI model, ${modelInWords(model)}, and is kept with the run. This run has no web access.`,
+    `Connected tools for the agent, read only: ${tools.map(({ connection, tool }) => `${connection}/${tool}`).join(', ')}. What they answer goes to the AI model, ${modelInWords(model)}, and is kept with the run. The agents have no web tools, but a connected server itself may reach outside. Removing the app's access at your account does not end these calls; stopping the run does.`,
   ];
 }
 

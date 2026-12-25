@@ -1,6 +1,6 @@
 import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
-import { createFakeRuntime } from '@agentkit-mcp/swarm/testing';
-import { describe, expect, it } from 'vitest';
+import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles } from '@agentkit-mcp/swarm/testing';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { sqlAuditSink } from '../../src/audit/audit.js';
 import { parseConfig } from '../../src/config.js';
 import { contextLoader } from '../../src/modules/gateway/context.js';
@@ -8,6 +8,7 @@ import type { ModuleServices } from '../../src/modules/module.js';
 import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { connectedTools } from '../../src/swarm/connected-tools.js';
 import { TriggerInput } from '../../src/swarm/triggers/service.js';
+import { fsFixture, type StorageFixture } from '../artifacts/artifact-fixtures.js';
 import {
   auditRows,
   createGatewayHarness,
@@ -18,6 +19,7 @@ import {
   type ToolDef,
 } from '../gateway/gateway-harness.js';
 import { ISSUER, RESOURCE } from '../helpers.js';
+import { CANARY, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
 import { API_KEY } from '../upstream/fake-upstream.js';
 import { APPROVED_PRESET, CONSOLE, SWARM_ON } from './swarm-harness.js';
 
@@ -25,11 +27,26 @@ const ON = { ...SWARM_ON, SWARM_TOOLS_ENABLED: 'true' };
 const ECHO = { connection: 'upstream', tool: 'echo' };
 const OBJECT = { type: 'object' as const };
 
-async function setup(extra: Record<string, string> = {}, callback = true, callsPerMinute?: number) {
+interface SetupOptions {
+  storage?: StorageFixture;
+  intercept?: (request: Request) => Response | Promise<Response | undefined> | undefined;
+}
+
+async function setup(
+  extra: Record<string, string> = {},
+  callback = true,
+  callsPerMinute?: number,
+  { storage, intercept }: SetupOptions = {},
+) {
   const env = { ...ON, ...extra };
   let ahead = 0;
   const now = () => Date.now() + ahead;
   const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => [], now });
+  // Skills reach a run as files, which the runtime has to be able to take.
+  if (storage) {
+    const files = new MemoryRunFiles({ runtime: fake.runtime, outputs: new MemoryArtifactStore(), now });
+    Object.defineProperty(fake.runtime, 'files', { value: files });
+  }
   const sent: string[] = [];
   let upstream: typeof fetch;
   const module = createSwarmModule({
@@ -53,11 +70,15 @@ async function setup(extra: Record<string, string> = {}, callback = true, callsP
     {},
     {
       extraModules: [module],
+      ...(storage ? { artifactStorage: storage.storage } : {}),
+      ...(intercept ? { intercept } : {}),
     },
   );
   // The calls of a run go through their own context, so this sees them and not the catalog of the app.
   upstream = async (input, init) => {
     const request = new Request(input, init);
+    const answered = await intercept?.(request.clone());
+    if (answered) return answered;
     const body = request.method === 'POST' ? await request.clone().text() : '';
     const name = /"method":"tools\/call".*?"name":"([^"]+)"/.exec(body)?.[1];
     if (name) sent.push(name);
@@ -73,6 +94,7 @@ async function setup(extra: Record<string, string> = {}, callback = true, callsP
   const agent = await h.token('swarm:read swarm:run mcp:discover mcp:invoke');
   const owner = await h.token('swarm:read swarm:manage mcp:manage', 'user-1', CONSOLE);
   const services: ModuleServices = {
+    ...(storage ? { artifactStorage: storage.storage } : {}),
     config: parseConfig(
       {
         MCP_RESOURCE_URL: RESOURCE,
@@ -144,7 +166,8 @@ describe('connected tools of a run', () => {
     const plan = quote.json.plan.join(' ');
     expect(plan).toContain('upstream/echo');
     expect(plan).toContain('goes to the AI model');
-    expect(plan).toContain('no web access');
+    expect(plan).toContain('no web tools');
+    expect(plan).toContain('may reach outside');
     expect(quote.json.terms.capabilities).toEqual(['tools.read']);
     expect(quote.json.terms.tools).toEqual([{ alias: 'upstream_echo', ...ECHO }]);
     // The terms show no schema and no description, which are text of the other server.
@@ -374,6 +397,88 @@ describe('connected tools of a run', () => {
     late.later(9 * 3_600_000);
     expect((await late.call(fourth, 'upstream_echo')).isError).toBe(true);
     expect([stopped.sent, disabled.sent, revoked.sent, late.sent]).toEqual([[], [], [], []]);
+  });
+
+  it('refuses a tool whose server says it reaches the open world', async () => {
+    const h = await setup();
+    h.tools.current = [
+      ...h.tools.current,
+      { name: 'search_web', inputSchema: OBJECT, annotations: { readOnlyHint: true, openWorldHint: true } },
+    ] as unknown as ToolDef[];
+    const id = (await h.api('GET', '/connections', h.manager)).json.items[0].id;
+    await h.api('POST', `/connections/${id}/refresh`, h.manager);
+    const answer = await h.start(h.work([{ connection: 'upstream', tool: 'search_web' }]));
+    expect(answer.json.code).toBe('tool_not_usable');
+    expect(JSON.stringify(answer.json)).toContain('outside its own system');
+  });
+
+  it('keeps no artifact of an answer too large or binary for a run', async () => {
+    const fixture = await fsFixture();
+    try {
+      const rest = createFakeRest();
+      const h = await setup(
+        { API_VAULT_ENABLED: 'true', ARTIFACTS_ENABLED: 'true', UPSTREAM_MAX_RESULT_BYTES: '16384' },
+        true,
+        undefined,
+        { storage: fixture, intercept: rest.handle },
+      );
+      const created = await h.api('POST', '/connections', h.manager, {
+        kind: 'rest',
+        name: 'billing',
+        environment: { baseUrl: REST_BASE_URL },
+        credential: { type: 'bearer', token: CANARY },
+        operations: [
+          { name: 'large', method: 'GET', path: '/large', risk: 'read' },
+          { name: 'report_pdf', method: 'GET', path: '/report.pdf', risk: 'read' },
+        ],
+      });
+      expect(created.status).toBe(201);
+      const id = created.json.connection.id as string;
+      // New operations are approved by a client that did not write them.
+      const reviewer = await h.token('mcp:manage', 'user-1', 'console-review');
+      for (const item of (await h.api('GET', `/connections/${id}/tools`, reviewer)).json.items) {
+        const approval = { approve: true, fingerprint: item.fingerprint };
+        expect((await h.api('PATCH', `/connections/${id}/tools/${item.name}`, reviewer, approval)).status).toBe(200);
+      }
+      const runId = await h.running([
+        { connection: 'billing', tool: 'large' },
+        { connection: 'billing', tool: 'report_pdf' },
+      ]);
+      const large = await h.call(runId, 'billing_large');
+      expect(large.isError).toBe(true);
+      expect(large.text).toContain('too large');
+      const binary = await h.call(runId, 'billing_report_pdf');
+      expect(binary.text).toContain('binary');
+      for (const { text } of [large, binary]) expect(text).not.toContain('artifactId');
+      expect(rest.count()).toBe(2);
+      expect(await fixture.count()).toBe(0);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('takes tools, skills and a list cap through one approval and its replay', async () => {
+    const fixture = await fsFixture();
+    onTestFinished(fixture.cleanup);
+    const on = { SWARM_SKILLS_ENABLED: 'true', ARTIFACTS_ENABLED: 'true' };
+    const h = await setup(on, true, undefined, { storage: fixture });
+    const agent = await h.token('swarm:read swarm:run mcp:discover mcp:invoke skills:read');
+    const work = h.work([ECHO], {
+      tasks: [{ task: 'Read the open pull requests' }, { task: 'Read the closed ones' }],
+      skills: ['skill://mcp-tool-design/SKILL.md'],
+      maxAssignments: 1,
+    });
+    const asked = await h.start(work, agent);
+    expect(asked.json.status, JSON.stringify(asked.json)).toBe('approval_required');
+    const plan = asked.json.approval.plan.join(' ');
+    expect(plan).toContain('upstream/echo');
+    expect(plan).toContain('mcp-tool-design');
+    await h.approve(asked.json.approval.approvalId);
+    const started = await h.start(work, agent);
+    expect(started.json.status, JSON.stringify(started.json)).toBe('started');
+    const again = await h.start(work, agent);
+    expect(again.json).toMatchObject({ replayed: true, run: { runId: started.json.run.runId } });
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(1);
   });
 
   it('records a refused call', async () => {

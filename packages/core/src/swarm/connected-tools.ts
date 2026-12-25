@@ -71,6 +71,11 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
     const tool = await ctx.catalog.get(owner, connection.id, asked.tool);
     if (!tool || (await hiddenReason(ctx, owner, profile, tool))) return unknown();
     if (!onlyReads(tool)) return refused('is not marked as only reading, and a run can only read');
+    // A run has no web tools, so a server that says its tool reaches the open world is not one to hand it. A
+    // REST operation carries that hint by construction, and calls only the host its owner configured.
+    if (connection.kind !== 'rest' && tool.annotations?.openWorldHint === true) {
+      return refused('says that it reaches outside its own system, which a run cannot use');
+    }
     // Decided as an unattended call: no permission mode counts, and nobody can be asked during the run.
     const decision = await evaluatePolicy(ctx.db, { subject: owner, action: 'invoke', tool: policyRow(tool) });
     if (decision.effect !== 'allow') return refused('needs an approval or is denied, and a run cannot ask');

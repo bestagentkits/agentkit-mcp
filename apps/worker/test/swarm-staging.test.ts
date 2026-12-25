@@ -19,18 +19,18 @@ type Worker = Pick<State, 'entrypoints' | 'services'> & {
 
 const file = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 const script = file('scripts/deploy-swarm.mjs');
-const { PREVIEW, TOOLS_BINDING, WORKERS, configProblems, mask, parseArgs, readVersion, readiness } = (await import(
-  script
-)) as {
-  PREVIEW: Worker;
-  TOOLS_BINDING: Service;
-  WORKERS: Worker[];
-  configProblems: (configs: Record<string, Config>) => string[];
-  mask: (text: string) => string;
-  parseArgs: (argv: string[]) => { mode: string };
-  readVersion: (version: unknown) => State;
-  readiness: (states: Record<string, State | null>) => { lines: string[]; missing: string[] };
-};
+const { PREVIEW, TOOLS_BINDING, WORKERS, configProblems, mask, parseArgs, readVersion, readiness, toolsWanted } =
+  (await import(script)) as {
+    PREVIEW: Worker;
+    TOOLS_BINDING: Service;
+    WORKERS: Worker[];
+    configProblems: (configs: Record<string, Config>) => string[];
+    mask: (text: string) => string;
+    parseArgs: (argv: string[]) => { mode: string };
+    readVersion: (version: unknown) => State;
+    readiness: (states: Record<string, State | null>) => { lines: string[]; missing: string[] };
+    toolsWanted: (vars: Record<string, string> | undefined, state: Pick<State, 'on'> | null) => boolean;
+  };
 const { parseJsonc } = (await import(file('scripts/lib/jsonc.mjs'))) as { parseJsonc: (text: string) => Config };
 const { swarmGuard } = (await import(file('scripts/lib/swarm-guard.mjs'))) as {
   swarmGuard: (target: Target) => { problems: string[]; secrets: string[] };
@@ -42,6 +42,15 @@ const shipped = (): Record<string, Config> =>
   );
 const config = (configs: Record<string, Config>, dir: string) => configs[dir] as Config;
 const target = ({ env }: Config, name: 'staging' | 'production') => env[name] as Target;
+
+describe('connected tools at a deploy', () => {
+  it('counts the flag of the configuration and of the serving gateway, also when that cannot be read', () => {
+    expect(toolsWanted({ SWARM_TOOLS_ENABLED: 'true' }, null)).toBe(true);
+    expect(toolsWanted({}, { on: ['SWARM_TOOLS_ENABLED'] })).toBe(true);
+    expect(toolsWanted({ SWARM_TOOLS_ENABLED: 'false' }, { on: [] })).toBe(false);
+    expect(toolsWanted(undefined, null)).toBe(false);
+  });
+});
 
 describe('the committed configuration', () => {
   it('connects the staging Workers and keeps what is set in the dashboard', () => {
