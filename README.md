@@ -2,6 +2,8 @@
 
 **English** | [Tiếng Việt](README.vi.md)
 
+**There are millions of MCP servers, but this one is yours.** One MCP for all.
+
 An open-source, self-hostable **capability gateway for AI agents**. It serves Skills over MCP and
 lets each user put their own upstream MCP servers behind one policy-aware endpoint, with AgentKit
 OAuth sign-in. Apache-2.0.
@@ -66,8 +68,7 @@ These are off by default on a self-hosted instance. The hosted columns show what
 Swarm on staging is for testing and only the operator can start runs. Runs with a real model have completed
 there, including ten issues that each got a draft pull request.
 
-**In development, not released:** API over MCP workflows, connection monitoring and a response cache
-([PR #177](https://github.com/bestagentkits/agentkit-mcp/pull/177)). The roadmap lives in the
+The roadmap lives in the
 [v1.0 epic (#1)](https://github.com/bestagentkits/agentkit-mcp/issues/1) and
 [MCP over MCP (#2)](https://github.com/bestagentkits/agentkit-mcp/issues/2).
 

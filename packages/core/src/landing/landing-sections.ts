@@ -41,9 +41,9 @@ export function heroSection(v: PageValues): string {
   return `<section class="hero" aria-labelledby="hero-title">
 <div class="hero-art">${gatewayScene()}</div>
 <div class="wrap hero-copy">
-<p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>Open-source MCP gateway · Apache-2.0</span></p>
-<h1 id="hero-title" class="h1"><span class="h1-a">Every tool your agents use,</span> <span class="h1-b">one endpoint.</span></h1>
-<p class="hero-sub">AgentKit MCP sits between your MCP client and the servers, skills and files it needs. Sign in once with your AgentKit account; Claude and any other MCP client reach all of it through one OAuth-protected endpoint, with policy, approvals and an audit trail in between.</p>
+<p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>One MCP for all · Open source</span></p>
+<h1 id="hero-title" class="h1"><span class="h1-a">There are millions of MCP servers,</span> <span class="h1-b">but this one is yours.</span></h1>
+<p class="hero-sub">Your servers, your APIs, your skills and your rules behind a single endpoint. Sign in once with your AgentKit account, and Claude or any other MCP client reaches everything you connected.</p>
 <div class="cta-row">
 <a class="btn btn-primary btn-lg" href="#connect">Connect a client${ICONS.arrow}</a>
 ${consoleButton(v, 'btn-ghost btn-lg')}
@@ -74,8 +74,8 @@ export function flowSection(v: PageValues): string {
     .join('');
   return `<section id="how" class="band" aria-labelledby="how-title"><div class="wrap split">
 <div>${kicker(1, 'How it works')}
-<h2 id="how-title" class="h2">Every call passes the same checkpoints.</h2>
-<p class="lead">Your clients talk to one endpoint. Before anything reaches an upstream server, a skill or a file, the gateway checks who you are, what you granted, what your policy says and whether the tool changed, and writes it all down.</p>
+<h2 id="how-title" class="h2">Every call passes your checkpoints.</h2>
+<p class="lead">Your clients talk to your one endpoint. Before anything reaches an upstream server, a skill or a file, the gateway checks who you are, what you granted, what your policy says and whether the tool changed, and writes it all down.</p>
 <ol class="pains">${checkpoints}</ol></div>
 <div class="sticky">${chatMockup(v.mcpHost)}</div>
 </div></section>`;
@@ -92,7 +92,7 @@ export function useCasesSection(): string {
   ).join('\n');
   return `<section id="use-cases" class="band band-solid" aria-labelledby="use-cases-title"><div class="wrap">
 ${kicker(2, 'Use cases')}
-<h2 id="use-cases-title" class="h2 h2-xl">What people use it for.</h2>
+<h2 id="use-cases-title" class="h2 h2-xl">What you can make yours.</h2>
 <p class="lead">Jobs the gateway does today, each with the tool or setting that does it.</p>
 <div class="cases">${cards}</div>
 </div></section>`;
@@ -128,7 +128,7 @@ export function consoleSection(v: PageValues): string {
     : '<p class="fine">This instance does not serve the console.</p>';
   return `<section id="console" class="band band-solid" aria-labelledby="console-title"><div class="wrap showcase">
 <div>${kicker(4, 'Web console')}
-<h2 id="console-title" class="h2">Run your gateway from the browser.</h2>
+<h2 id="console-title" class="h2">Your gateway, run from the browser.</h2>
 <p class="lead">Sign in with your AgentKit account and manage your connections, tool reviews and diagnostics, without editing a config file.</p>
 <ul class="callouts">${items}</ul>${cta}</div>
 ${v.consoleEnabled ? `<div>${consoleMockup(v.mcpHost)}</div>` : ''}
@@ -186,8 +186,8 @@ export function faqSection(): string {
 export function ctaSection(v: PageValues): string {
   return `<section class="dawn" aria-labelledby="cta-title"><div class="wrap center">
 <p class="kicker">Start now</p>
-<h2 id="cta-title" class="h2 h2-xl">Give your agents one front door.</h2>
-<p class="lead">Add ${v.mcpHost} to your client, sign in with AgentKit, and bring your MCP servers behind policy and audit.</p>
+<h2 id="cta-title" class="h2 h2-xl">Make one MCP yours.</h2>
+<p class="lead">Add ${v.mcpHost} to your client, sign in with AgentKit, and bring your servers, APIs and skills together under your own rules.</p>
 <div class="cta-row"><a class="btn btn-primary btn-lg" href="#connect">Connect a client${ICONS.arrow}</a>${consoleButton(v, 'btn-ghost btn-lg')}<a class="btn btn-ghost btn-lg" href="${REPOSITORY}">${ICONS.github}GitHub</a></div>
 </div></section>`;
 }

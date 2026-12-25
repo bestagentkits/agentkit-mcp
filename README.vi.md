@@ -2,6 +2,8 @@
 
 [English](README.md) | **Tiếng Việt**
 
+**There are millions of MCP servers, but this one is yours.** Một MCP cho tất cả.
+
 **Cổng năng lực (capability gateway) cho AI agent**, mã nguồn mở và tự host được. Gateway phục vụ
 Skills qua MCP và cho mỗi người dùng đặt các MCP server upstream của riêng mình sau một endpoint duy
 nhất có kiểm soát chính sách, đăng nhập bằng AgentKit OAuth. Giấy phép Apache-2.0.
@@ -60,8 +62,7 @@ Các tính năng này tắt mặc định trên instance tự host. Hai cột ho
 | Module Account và Contributor                                            | `MODULES=account,contributor` |   tắt   |    tắt     |
 | Enterprise-Managed Authorization (chưa kiểm chứng với IdP thật)          | `EMA_ENABLED`                 |   tắt   |    tắt     |
 
-**Đang phát triển, chưa phát hành:** API over MCP (workflow), giám sát kết nối và bộ nhớ đệm phản
-hồi ([PR #177](https://github.com/bestagentkits/agentkit-mcp/pull/177)). Lộ trình nằm ở
+Lộ trình nằm ở
 [epic v1.0 (#1)](https://github.com/bestagentkits/agentkit-mcp/issues/1) và
 [MCP over MCP (#2)](https://github.com/bestagentkits/agentkit-mcp/issues/2).
 

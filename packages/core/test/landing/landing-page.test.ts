@@ -32,6 +32,7 @@ describe('root landing page', () => {
     expect(html.match(/<style>/g)).toHaveLength(1);
     expect(html).toContain(RESOURCE);
     expect(html).toContain('incoming');
+    expect(html).toContain('There are millions of MCP servers,</span> <span class="h1-b">but this one is yours.');
 
     const style = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>'));
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(style)));
