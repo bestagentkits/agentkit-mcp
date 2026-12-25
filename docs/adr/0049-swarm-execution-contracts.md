@@ -197,7 +197,8 @@ tests own the details; this record owns the reasons.
 
    **A price is simulated, never charged.** [`tariff.ts`](../../packages/swarm/src/tariff.ts) shows what a
    run would earn under a versioned tariff. It only reads the ledger, so it cannot reserve, settle or stop
-   anything. The factor of three times the useful cost is a hypothesis to test, not a decided price. Only
+   anything. Only whoever runs the gateway reads it, with
+   [`swarm-tariff.mjs`](../../scripts/swarm-tariff.mjs): on an owner's page a price could be read as a bill. The factor of three times the useful cost is a hypothesis to test, not a decided price. Only
    settled cost earns: held and unknown amounts count as cost, never as revenue. The platform bears
    workspace time that failed on its side and what a run cost above its limit. Failed time is taken off
    first, because it can be the very cost that crossed the limit and must not count twice. Both still count

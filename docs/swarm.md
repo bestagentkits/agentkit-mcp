@@ -30,6 +30,18 @@ users see in the [console guide](console-guide.md#follow-swarm-runs), and why it
 Deploy in the [deployment order](release-and-deploy.md#swarm-deployment-order). What has and has not been
 tried on Cloudflare is listed in each Worker's README.
 
+## Cost, simulated price and margin
+
+`node scripts/swarm-tariff.mjs --env staging` lists, for each run started in the last 7 days (`--days`), what
+it cost, the [simulated price](adr/0049-swarm-execution-contracts.md) in USD and credits (100 credits for one
+dollar) and the gross margin. A run the runtime lost counts the rest of its limit as unknown cost, also without
+any report. Not listed: runs started before those days, and runs whose records the gateway has deleted
+([retention](configuration.md)). The total leaves out working runs, ended runs without a price and ended runs
+whose cost is not known, and says how many of each. A run marked reconciling can still change. `--local` reads
+the database of `wrangler dev` (`--persist-to` names its state directory). It needs your Cloudflare token for
+staging and only reads. Nobody is charged, and no page or tool shows a price or margin to an owner, because it
+could be read as a bill.
+
 ## What is kept, and how long
 
 - The gateway keeps goal, results, files and logs of an ended run for a limited time, then state, cost and
