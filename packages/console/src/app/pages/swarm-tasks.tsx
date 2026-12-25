@@ -12,6 +12,7 @@ import {
   titleOf,
 } from '../swarm.js';
 import {
+  canSteer,
   costLabel,
   moveOffers,
   nameOf,
@@ -22,14 +23,17 @@ import {
   taskStatus,
 } from '../swarm-tasks.js';
 import { Ago, ConfirmButton, OutputView } from './swarm-parts.js';
+import { SteerForm } from './swarm-steer.js';
 
 /** Ends one issue or task for good. */
 export type StopTask = (what: string, number: number) => void;
+/** Sends new directions to one issue or task; answers whether the gateway took them. */
+export type SteerTask = (number: number, text: string, requestId: string) => Promise<boolean>;
 /** Moves one that has not started before another such one, or to the end. Answers the number of the
  * last event of the run after it, or null when it did not go through. */
 export type MoveTask = (task: Task, before: Task | null) => Promise<number | null>;
 
-const anchorOf = (task: Pick<Task, 'id'>) => `task-${task.id}`;
+export const anchorOf = (task: Pick<Task, 'id'>) => `task-${task.id}`;
 
 /** The name of a task, leading to it further down or up the same page. */
 export const TaskLink = ({ task }: { task: Task }) => (
@@ -69,6 +73,7 @@ function TaskCard({
   busy,
   onStop,
   onMove,
+  onSteer,
 }: {
   task: Task;
   tasks: Task[];
@@ -78,7 +83,9 @@ function TaskCard({
   busy: boolean;
   onStop: StopTask | null;
   onMove: MoveTask | null;
+  onSteer: SteerTask | null;
 }) {
+  const steer = onSteer && canSteer(task, tasks, run) ? task.number : undefined;
   const move = onMove && moveOffers(task, tasks, run);
   const stop = onStop && stopOffer(task, tasks, run);
   const cost = costLabel(task);
@@ -124,6 +131,9 @@ function TaskCard({
           <summary aria-label={`Output of ${title}`}>Output</summary>
           <OutputView label={`Output of ${title}`} text={output} />
         </details>
+      ) : null}
+      {onSteer && steer !== undefined ? (
+        <SteerForm name={nameOf(task, run)} busy={busy} onSend={(text, id) => onSteer(steer, text, id)} />
       ) : null}
       {stop && task.number !== undefined ? (
         <div class="actions">
@@ -176,6 +186,7 @@ export function Tasks({
   busy,
   onStop,
   onMove,
+  onSteer,
 }: {
   run: SwarmRunView;
   tasks: Task[];
@@ -185,6 +196,7 @@ export function Tasks({
   /** Null while nothing can be sent. */
   onStop: StopTask | null;
   onMove: MoveTask | null;
+  onSteer: SteerTask | null;
 }) {
   const moved = useRef<{ id: string; lastSeq: number } | null>(null);
   // Moving a card takes the focus from its button, so the card gets it once the page shows the run as it
@@ -226,6 +238,7 @@ export function Tasks({
             busy={busy}
             onStop={onStop}
             onMove={move}
+            onSteer={onSteer}
           />
         ))}
       </ul>

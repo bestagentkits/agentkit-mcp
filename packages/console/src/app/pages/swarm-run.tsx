@@ -31,8 +31,10 @@ import {
   unsettledNote,
 } from '../swarm.js';
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
-import { latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
+import { hasGraph } from '../swarm-graph.js';
+import { canSteer, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
 import { FilesPanel } from './swarm-files.js';
+import { TaskGraph } from './swarm-graph.js';
 import { LiveOutputPanel } from './swarm-live.js';
 import {
   Ago,
@@ -48,6 +50,7 @@ import {
   StopApp,
 } from './swarm-parts.js';
 import { PreviewPanel } from './swarm-preview.js';
+import { SteerForm } from './swarm-steer.js';
 import { EffectLines, TaskLink, Tasks } from './swarm-tasks.js';
 
 const TIMELINE_ROWS = 50;
@@ -271,6 +274,7 @@ function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmR
 
 type Command =
   | { action: 'pause' | 'resume' | 'cancel' | 'purge' }
+  | { action: 'steer'; text: string; issue?: number; requestId: string }
   | { action: 'stop_issue'; issue: number }
   | { action: 'move_issue'; issue: number; before?: number }
   | { action: 'raise_cap'; capMicros: number }
@@ -303,6 +307,12 @@ function RunDetail({ id }: { id: string }) {
     controls.reload();
     refresh();
   };
+  const steer = async (text: string, requestId: string, issue?: number) =>
+    (await send(
+      'Send new directions',
+      'Sent. The agent reads it at its next step; the timeline shows when it arrived.',
+      { action: 'steer', text, requestId, ...(issue === undefined ? {} : { issue }) },
+    )) !== null;
   const back = (
     <p>
       <a href={href('/swarm')}>All runs</a>
@@ -330,6 +340,8 @@ function RunDetail({ id }: { id: string }) {
   const savedAt = lastCheckpointAt(events);
   const reason = reasonLabel(run.reason);
   const diffs = run.finished ? [] : latestDiffs(events);
+  const [only] = tasks;
+  const steerOnly = !several && !locked && only !== undefined && canSteer(only, tasks, run);
 
   return (
     <>
@@ -421,6 +433,11 @@ function RunDetail({ id }: { id: string }) {
           <Plan lines={run.plan} />
         </Panel>
       ) : null}
+      {hasGraph(tasks) && !gone ? (
+        <Panel title="Task graph" id="swarm-graph">
+          <TaskGraph key={run.runId} run={run} tasks={tasks} />
+        </Panel>
+      ) : null}
       {several && !gone ? (
         <Panel title="Tasks" id="swarm-tasks">
           <Tasks
@@ -435,6 +452,7 @@ function RunDetail({ id }: { id: string }) {
                 : (what, issue) =>
                     send(`Stop ${what}`, 'Stopping it. The others go on.', { action: 'stop_issue', issue })
             }
+            onSteer={locked ? null : (issue, text, requestId) => steer(text, requestId, issue)}
             onMove={
               locked
                 ? null
@@ -502,6 +520,7 @@ function RunDetail({ id }: { id: string }) {
               <>
                 <p class="meta">{progressLabel(run.assignments)}</p>
                 <Agents run={run} events={events} now={now} />
+                {steerOnly ? <SteerForm name={null} busy={busy} onSend={steer} /> : null}
               </>
             )}
           </Panel>

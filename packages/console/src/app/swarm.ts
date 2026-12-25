@@ -490,6 +490,8 @@ export function describeEvent(event: SwarmEvent): TimelineRow {
       return row(`You raised the limit to ${formatCap(Number(data.capMicros))}`);
     case 'steer.accepted':
       return row('The agent received new directions');
+    case 'steer.undelivered':
+      return row('New directions did not reach the agent', text, 'warn');
     default:
       return row(text ?? 'Update');
   }

@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
+import { smokeSwarmGraph } from './console-smoke-swarm-graph.mjs';
 import { smokeSwarmTriggers } from './console-smoke-swarm-triggers.mjs';
 
 const WIDTHS = [390, 768, 1024, 1440];
@@ -712,12 +713,25 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     check((await page.getByRole('button', { name: 'Pause' }).count()) === 0, 'a run its agent paused offers Resume');
     await page.getByRole('button', { name: 'Resume' }).click();
     await page.getByRole('button', { name: 'Pause' }).waitFor();
+    // New directions go through the console to the gateway, by keyboard alone.
+    await pressed('Send new directions');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('Leave out providers without a free plan.');
+    await pressed('Send');
+    await page.getByText('Sent. The agent reads it', { exact: false }).waitFor();
+    const { events: steered } = await api(`/runs/${second}/events?limit=100`);
+    check(
+      steered.some(({ type }) => type === 'steer.accepted'),
+      'the gateway took the directions from the console',
+    );
+    await shoot('swarm-run-steer');
     await pressed('Stop this run');
     check(await focused('Keep it running'), 'a confirmation puts the focus on the way out');
     await shoot('swarm-run-confirm', ['light']);
     await page.keyboard.press('Escape');
     check(await focused('Stop this run'), 'Escape closes the confirmation and returns the focus');
     // A limit set while a run works leaves that run alone and offers to end it.
+    await smokeSwarmGraph({ page, origin, check, shoot });
     await page.goto(`${origin}/console/swarm`);
     await spending.getByLabel('Limit for each day, in dollars').fill('15');
     await pressed('Set to $15.00 a day');

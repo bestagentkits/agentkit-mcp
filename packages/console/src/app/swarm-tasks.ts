@@ -140,6 +140,16 @@ export const costLabel = ({ actualMicros, unknownMicros = 0 }: Pick<Task, 'actua
 export const nameOf = ({ number }: Pick<Task, 'number'>, run: SwarmRunView) =>
   run.repository ? `issue #${number}` : `task ${number}`;
 
+/**
+ * Whether new directions can reach a task now: only one whose agent is at work or waiting can read them.
+ * The closing review of a run with several has no number to name it by.
+ */
+export function canSteer(task: Task, tasks: readonly Task[], run: SwarmRunView): boolean {
+  if (run.finished || run.cancelRequested || run.state === 'starting') return false;
+  if (hasEnded(task.state) || task.state === 'pending' || task.delivering) return false;
+  return tasks.length === 1 || task.number !== undefined;
+}
+
 /** The name and the consequences of stopping one issue or task, or null where that is not on offer. */
 export function stopOffer(
   task: Task,
