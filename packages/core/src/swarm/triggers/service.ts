@@ -42,10 +42,10 @@ export const TriggerInput = z
     perDayMicros: amount,
     expiresInDays: z.number().int().min(1).max(90).default(30),
     /**
-     * Send what the estimate answered in `updatesDraft`, once the person read what that means. Without it
-     * the rule's runs open drafts and push nothing more to them.
+     * On by default: the rule's runs may push fixes for failing checks to their drafts. False keeps
+     * them to opening drafts.
      */
-    updatesDraft: z.boolean().default(false),
+    updatesDraft: z.boolean().default(true),
     /** Left out, only an estimate is given and nothing is stored. */
     activate: z.boolean().default(false),
   })

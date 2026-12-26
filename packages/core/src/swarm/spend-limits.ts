@@ -249,13 +249,7 @@ const refusedBy = (bound: Bound, needed: number) =>
  * so little of a day or month is left that a run would hardly get anywhere. `least` is what it takes
  * to begin.
  */
-export function planStart(
-  allowance: Allowance,
-  named: number | undefined,
-  least: number,
-  /** Why a person is asked whatever their limits say. */
-  consent?: string,
-): SwarmResult<StartPlan> {
+export function planStart(allowance: Allowance, named: number | undefined, least: number): SwarmResult<StartPlan> {
   const { owner, client } = allowance;
   const bounds = operatorBounds(allowance);
   const needed = named ?? least;
@@ -279,9 +273,7 @@ export function planStart(
             why: `Your limit ${tightest.what} is ${usd(tightest.limit)}, and ${usd(tightest.left)} of it is left`,
             limit: tightest.name,
           }
-        : consent
-          ? { why: consent, limit: 'run' }
-          : null;
+        : null;
   return {
     ok: true,
     value:

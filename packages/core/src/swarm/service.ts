@@ -793,9 +793,6 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       return fail('tools_unavailable', 'This gateway cannot give a run connected tools. Nothing was started');
     return deps.tools.resolve(principal, input.tools);
   }
-  const CONSENT = 'This run would use your connected tools, which takes your consent';
-  const consentOf = (input: WorkInput) => (input.tools ? CONSENT : undefined);
-
   /**
    * Store the snapshots a run or a request is about to name, and add each to `copies`. They outlast the
    * wait for an approval. One that cannot be stored fails a request that named it; one the gateway
@@ -1073,7 +1070,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       // Nothing can start, so GitHub is not asked about work that has to wait anyway.
       if (stopped && reads === SCOPES.swarmRun) return stopped;
       const allowance = await store.allowance(viewer.owner, now(), operator, '', principal?.clientId);
-      const plan = planStart(allowance, input.capMicros, leastOf(input), consentOf(input));
+      const plan = planStart(allowance, input.capMicros, leastOf(input));
       if (!plan.ok) return stopped ?? plan;
       const found = await handover.gather(viewer.filter, jobPrincipal(principal), input, plan.value.capMicros);
       if (!found.ok) return stopped ?? found;
@@ -1222,7 +1219,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             if (unattended && input.tools) {
               return fail('tools_unavailable', 'A trigger rule cannot name connected tools. Nothing was started');
             }
-            const plan = planStart(allowance, input.capMicros, leastOf(input), consentOf(input));
+            const plan = planStart(allowance, input.capMicros, leastOf(input));
             if (!plan.ok) return plan;
             if (unattended && plan.value.asks) {
               const { error } = fail('limit_reached', `Nothing was started: ${plan.value.why}. A trigger never asks`);
@@ -1800,12 +1797,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
 
     async connectGitHub(
       principal: Principal | undefined,
-      /** Sent by a page that says further commits may be pushed to drafts. */
+      /** False connects without letting unasked runs push further commits to their drafts. */
       input: { updatesDraft?: boolean | undefined } = {},
     ): Promise<SwarmResult<{ url: string }>> {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'github.connect', viewer);
-      return github ? github.begin(viewer.owner, offered.ciFix && input.updatesDraft === true) : notFound('connection');
+      return github ? github.begin(viewer.owner, input.updatesDraft !== false) : notFound('connection');
     },
 
     async completeGitHub(

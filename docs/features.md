@@ -1078,7 +1078,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     one draft pull request for each issue; connecting GitHub is the consent for it, and disconnecting ends coding runs
     that still work. If that is not possible, the person gets the patch
     file and the reason.
-  - With `SWARM_CI_FIX_ENABLED` (off by default) failing checks of that draft go back to the agent, which
+  - With `SWARM_CI_FIX_ENABLED` (off by default, on in staging) failing checks of that draft go back to the agent, which
     may add at most two fixes to it, within the same limit. A run that nobody approves does so only if GitHub
     was connected while the page said so, and a trigger rule only if it was saved while its dialog said so
     ([ADR 0072](adr/0072-swarm-fixes-failing-checks-of-its-draft.md)).

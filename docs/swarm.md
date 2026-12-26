@@ -78,8 +78,8 @@ With `SWARM_TOOLS_ENABLED`, `swarm_preview` and `swarm_start` take `tools`, at m
 of the caller's own connected servers that only read, for example "check the open pull requests with the
 `search_pull_requests` tool of my GitHub connection". The caller also needs `mcp:discover` and `mcp:invoke`.
 
-- The owner is always asked. The request names the tools and says that what they answer goes to the model
-  provider and is kept with the run.
+- A run with tools starts like any other: the owner is asked only where their spending limits require it.
+  The plan names the tools and says that what they answer goes to the model provider and is kept with the run.
 - Such a run is research only. Its agents have no web tools, but a connected server itself may reach outside;
   a tool of an MCP server that says it reaches the open world (`openWorldHint`) is refused.
 - No file is stored for an answer: one that is binary or too large is left out or refused.

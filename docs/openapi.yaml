@@ -28676,7 +28676,7 @@ paths:
       tags:
         - swarm-owner
       summary: "Start the GitHub sign-in: open the returned page"
-      description: "Only with `SWARM_GITHUB_ENABLED`. Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to 10 drafts, one for each issue it names. The sign-in works once, for 10 minutes and only for the person who started it. GitHub returns them to the console. Where drafts may get further commits for failing checks, a run that nobody approves does that only if this request said `updatesDraft`."
+      description: "Only with `SWARM_GITHUB_ENABLED`. Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to 10 drafts, one for each issue it names. The sign-in works once, for 10 minutes and only for the person who started it. GitHub returns them to the console. Where drafts may get further commits for failing checks, a run that nobody approves does that too, unless this request said `updatesDraft: false`."
       security:
         - bearerAuth:
             - "swarm:manage"
@@ -32294,7 +32294,7 @@ components:
           additionalProperties: false
         updatesDraft:
           type: boolean
-          description: "Runs may push fixes for failing checks to their draft, if the request to activate says `updatesDraft`"
+          description: "Runs may push fixes for failing checks to their draft, unless the request to activate says `updatesDraft: false`"
         comments:
           type: string
           enum:
@@ -51056,7 +51056,7 @@ components:
           minimum: 1
           maximum: 90
         updatesDraft:
-          default: false
+          default: true
           type: boolean
         activate:
           default: false

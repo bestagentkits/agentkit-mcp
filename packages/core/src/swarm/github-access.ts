@@ -20,7 +20,7 @@ export interface GitHubAccessOptions {
 export interface GitHubView {
   /** Whether this gateway can connect GitHub at all. */
   available: boolean;
-  /** `updatesDraft`: connected while the page said that further commits may be pushed to a draft. */
+  /** `updatesDraft`: agents may push fixes to their drafts. On unless the connect request said no. */
   account: { login: string; connectedAt: number; updatesDraft?: true } | null;
   /** Draft pull requests may get further commits when their checks fail (`SWARM_CI_FIX_ENABLED`). */
   fixesChecks?: true;
@@ -89,7 +89,7 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
       account: row && {
         login: row.login,
         connectedAt: row.connected_at,
-        ...(row.updates_draft === 1 && { updatesDraft: true as const }),
+        ...(row.updates_draft !== 0 && { updatesDraft: true as const }),
       },
     };
   }
@@ -99,11 +99,12 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
 
     /** Whether runs that nobody approves may push further commits to their drafts. */
     async consentsToUpdates(owner: string): Promise<boolean> {
-      return (await account(owner))?.updates_draft === 1;
+      const row = await account(owner);
+      return row !== null && row !== undefined && row.updates_draft !== 0;
     },
 
     /** A new sign-in, which replaces one the owner did not finish. Only a hash of its state is stored. */
-    async begin(owner: string, updatesDraft = false): Promise<SwarmResult<{ url: string }>> {
+    async begin(owner: string, updatesDraft = true): Promise<SwarmResult<{ url: string }>> {
       if (!connector) return unavailable();
       const state = randomToken();
       const verifier = randomToken();
@@ -121,7 +122,7 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
             `INSERT INTO swarm_github_states (state_hash, owner, verifier, created_at, expires_at, updates_draft)
              VALUES (?, ?, ?, ?, ?, ?)`,
           )
-          .bind(await sha256Base64Url(state), owner, verifier, at, at + GITHUB_SIGN_IN_TTL_MS, updatesDraft ? 1 : null),
+          .bind(await sha256Base64Url(state), owner, verifier, at, at + GITHUB_SIGN_IN_TTL_MS, updatesDraft ? null : 0),
       ]);
       return ok({ url: answer.url });
     },

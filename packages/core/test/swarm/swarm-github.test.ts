@@ -52,7 +52,10 @@ describe('connecting GitHub', () => {
   it('keeps the user id, login and time of the person who signed in, and forgets them on request', async () => {
     const h = await createHarness();
     expect(value(await h.service.github(owner()))).toEqual({ available: true, account: null });
-    expect(await h.connect()).toEqual({ available: true, account: { login: 'octo-ann', connectedAt: h.clock.now } });
+    expect(await h.connect()).toEqual({
+      available: true,
+      account: { login: 'octo-ann', connectedAt: h.clock.now, updatesDraft: true },
+    });
     expect(await h.rows('SELECT * FROM swarm_github_accounts')).toEqual([
       { owner: 'user-1', github_user_id: 101, login: 'octo-ann', connected_at: h.clock.now, updates_draft: null },
     ]);
@@ -248,18 +251,17 @@ describe('runs on a named repository', () => {
 
   const rights = (h: Awaited<ReturnType<typeof createHarness>>) => h.link.state.submitted.at(-1)?.capabilities;
 
-  it('pushes no fixes in an unasked run of a connection that was not told of them, until it connects again', async () => {
+  it('gives an unasked run the fixes unless the connection declined them, until it connects again', async () => {
     const h = await createHarness();
     const fixing = h.fixing();
-    // Connected on a gateway, or a page, that said nothing of further commits.
-    expect((await h.connect()).account).not.toHaveProperty('updatesDraft');
-    expect(value(await fixing.preview(agent(), coding())).terms.capabilities).not.toContain('repo.update_draft');
+    expect((await h.connect(101, 'user-1', fixing, { updatesDraft: false })).account).not.toHaveProperty(
+      'updatesDraft',
+    );
     value(await fixing.start(agent(), coding(), 'mcp'));
     expect(rights(h)).toContain('repo.publish_draft');
     expect(rights(h)).not.toContain('repo.update_draft');
 
-    const again = await h.connect(101, 'user-1', fixing, { updatesDraft: true });
-    expect(again.account?.updatesDraft).toBe(true);
+    expect((await h.connect(101, 'user-1', fixing)).account?.updatesDraft).toBe(true);
     expect(value(await fixing.preview(agent(), coding())).terms.capabilities).toContain('repo.update_draft');
   });
 
@@ -269,13 +271,6 @@ describe('runs on a named repository', () => {
     await h.connect(101, 'user-1', fixing, { updatesDraft: true });
     value(await fixing.start(agent(), coding(), 'mcp'));
     expect(rights(h)).toContain('repo.update_draft');
-  });
-
-  it('keeps no consent from a gateway that pushes no fixes', async () => {
-    const h = await createHarness();
-    expect((await h.connect(101, 'user-1', h.service, { updatesDraft: true })).account).not.toHaveProperty(
-      'updatesDraft',
-    );
   });
 
   it('gives a run the person approves the fixes its terms say, whatever the connection said', async () => {

@@ -68,7 +68,7 @@ const toRule = (row: RuleRow): TriggerRule => ({
   createdAt: row.created_at,
   expiresAt: row.expires_at,
   ownerSeenAt: row.owner_seen_at,
-  updatesDraft: row.updates_draft === 1,
+  updatesDraft: row.updates_draft !== 0,
 });
 export type StoredRule = TriggerRule & { lastOutcomes: TriggerOutcome[]; commentsBlocked: boolean };
 const toStored = (row: RuleRow): StoredRule => ({
@@ -211,7 +211,7 @@ export function createTriggerStore(db: SqlDatabase) {
               rule.createdAt,
               rule.expiresAt,
               rule.ownerSeenAt,
-              rule.updatesDraft ? 1 : null,
+              rule.updatesDraft ? 1 : 0,
             ),
         ],
         {

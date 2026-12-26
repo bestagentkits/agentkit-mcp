@@ -1,8 +1,9 @@
 # ADR 0074: Swarm runs use read-only connected tools through the gateway
 
 Status: accepted on 2026-12-25. It extends [ADR 0049](0049-swarm-execution-contracts.md).
-`SWARM_TOOLS_ENABLED` is off everywhere. Before it is turned on, the owner decides whether what connected
-tools answer may go to the model provider.
+`SWARM_TOOLS_ENABLED` is on in staging and off in production. On 2026-12-26 the owner allowed what connected
+tools answer to reach the model provider, and asked that agents work without a further question, so a run
+with tools is no longer always asked about.
 
 ## Context
 
@@ -14,9 +15,9 @@ to stay a party that receives an authorized request and holds nothing that can b
 
 1. **Named, pinned, approved.** `swarm_preview` and `swarm_start` take `tools`, at most ten
    `{connection, tool}` of the caller's own connections. The caller needs `mcp:discover` and `mcp:invoke`.
-   Each is resolved as a call would be and pinned by its fingerprint. A run with tools is always asked
-   about, whatever its amount, and the request names the tools and says that their answers go to the model
-   provider and into the run's storage. Trigger rules cannot name tools.
+   Each is resolved as a call would be and pinned by its fingerprint. A run with tools is asked about
+   only where the spending limits require it; its plan and any approval request name the tools and say that
+   their answers go to the model provider and into the run's storage. Trigger rules cannot name tools.
 2. **Only reads.** A tool is taken when both its risk and its effect are `read` and the policy lets the
    caller invoke it without asking. Built-in modules, shared connections, device routes, code mode,
    workflows, functions, batches and service principals cannot be used.
