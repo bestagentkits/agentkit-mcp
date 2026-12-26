@@ -1,8 +1,9 @@
 # ADR 0072: A run fixes failing checks of its own draft
 
 Status: accepted on 2026-12-25. It extends [ADR 0049](0049-swarm-execution-contracts.md).
-`SWARM_CI_FIX_ENABLED` is off everywhere until the runtime and the GitHub Worker that understand it are
-deployed and the loop is proven against GitHub itself.
+`SWARM_CI_FIX_ENABLED` is on in staging and off in production. The loop is not yet proven against GitHub
+itself. On 2026-12-26 the owner asked for the right to be on by default, so no one has to connect GitHub
+again or save a rule again to get it.
 
 ## Context
 
@@ -14,9 +15,8 @@ to fix a change they had not written or start another paid run.
 1. **It is a right of the run, in its terms.** `repo.update_draft` is shown with the terms before anything
    starts: what CI reports goes to the agent, and further commits may be pushed to the draft. The page that
    connects GitHub and the dialog of a trigger rule say so too while the flag is set. A run that nobody
-   approved gets the right only when what allowed it said so: the connection records it from a sign-in that
-   began on a page saying so, and a trigger rule when it was saved while its dialog did. An older connection
-   or rule opens drafts as before until it is made again. A run a person approves after reading terms that
+   approved gets the right too, unless the connection or its trigger rule was saved with
+   `updatesDraft: false`. Connections and rules made before this default have it. A run a person approves after reading terms that
    name the right keeps it. A run without the right ends as before.
 2. **The run follows the checks.** It looks once a minute. No check after two minutes means the repository
    has none. Checks of one push are waited for 30 minutes at most. Work that other work depends on is not

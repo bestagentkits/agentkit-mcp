@@ -95,6 +95,12 @@
         // cancel the running runs first; see docs/release-and-deploy.md, "Swarm on staging".
         "SWARM_ENABLED": "true",
         "SWARM_GITHUB_ENABLED": "true",
+        // On by the owner's decision (2026-12-26): runs take skills and read-only connected tools, whose
+        // answers go to the model provider, and may push fixes for failing checks to their drafts. Tools
+        // also need the GATEWAY binding that `pnpm deploy:swarm:staging` adds to the runtime.
+        "SWARM_SKILLS_ENABLED": "true",
+        "SWARM_TOOLS_ENABLED": "true",
+        "SWARM_CI_FIX_ENABLED": "true",
         // Previews of coding runs, served by the preview Worker on this domain and by nothing else.
         "SWARM_PREVIEW_DOMAIN": "devpocket.app",
         // Anyone with an account can sign in to staging, and we pay for every run, so only the person in

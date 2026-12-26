@@ -242,9 +242,8 @@ kiểm tra, điểm còn mở và chi phí. Bạn có thể đổi tên trên Gi
 phần kết quả của run; nếu không có, phần đó nói rõ lý do và thay đổi vẫn nằm trong **Files**. Không
 có gì được merge thay bạn. Khi agent báo chưa kết nối GitHub, hãy mở đường link agent gửi. **Disconnect
 GitHub** ngừng quyền này ngay: các run đang sửa code sẽ dừng, còn draft đã mở vẫn nằm trên GitHub. Kết nối
-tài khoản khác cũng vậy. Khi trang nói rằng agent có thể đẩy thêm commit lên draft có check bị lỗi, một kết nối
-tạo trước khi trang nói vậy chưa cho phép điều đó: chọn **Connect again and allow fixes**. Run bạn tự phê duyệt,
-và trigger rule được lưu khi hộp thoại đã nói vậy, mang sự đồng ý riêng của chúng.
+tài khoản khác cũng vậy. Khi trang nói rằng agent có thể đẩy thêm commit lên draft có check bị lỗi, quyền đó
+bật sẵn, kể cả với kết nối đã tạo từ trước.
 
 Trang tự cập nhật khi đang mở. **Reconnecting** nghĩa là trang đang hiển thị trạng thái cuối cùng đã
 biết và sẽ tiếp tục từ chỗ dừng. Danh sách bắt đầu bằng các run mới nhất; **Show older runs** hiện thêm.

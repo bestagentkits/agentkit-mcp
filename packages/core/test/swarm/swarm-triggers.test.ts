@@ -178,21 +178,20 @@ describe('a trigger rule', () => {
     return (JSON.parse(row?.request ?? '{}') as { capabilities: string[] }).capabilities;
   };
 
-  it('pushes fixes only when it was saved by someone who was told so', async () => {
+  it('pushes no fixes when it was saved with them turned off', async () => {
     const h = await harness({ ciFix: true });
     const quote = value(await h.triggers.create(owner(), { ...RULE, activate: false }));
     expect(quote.updatesDraft).toBe(true);
     expect(value(await h.service.github(owner())).fixesChecks).toBe(true);
-    // As a rule of an earlier release, or one saved on a page that did not say it.
-    expect((await h.rule()).updatesDraft).toBe(false);
+    expect((await h.rule({ updatesDraft: false })).updatesDraft).toBe(false);
     await h.send();
     expect(await capabilities(h)).toContain('repo.publish_draft');
     expect(await capabilities(h)).not.toContain('repo.update_draft');
   });
 
-  it('that was told so starts runs which may push them', async () => {
+  it('starts runs which may push them by default', async () => {
     const h = await harness({ ciFix: true });
-    expect((await h.rule({ updatesDraft: true })).updatesDraft).toBe(true);
+    expect((await h.rule()).updatesDraft).toBe(true);
     await h.send();
     expect(await capabilities(h)).toContain('repo.update_draft');
   });

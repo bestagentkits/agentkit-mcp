@@ -412,7 +412,7 @@ const SwarmGitHub = z.object({
       updatesDraft: z
         .literal(true)
         .optional()
-        .describe('Connected while the page said that agents may push further commits to their drafts'),
+        .describe('Agents may push further commits to their drafts; absent when the connect request declined'),
     })
     .nullable()
     .describe('The connected GitHub account; null while there is none'),
@@ -478,7 +478,9 @@ const SwarmTriggerQuote = z.object({
   }),
   updatesDraft: z
     .boolean()
-    .describe('Runs may push fixes for failing checks to their draft, if the request to activate says `updatesDraft`'),
+    .describe(
+      'Runs may push fixes for failing checks to their draft, unless the request to activate says `updatesDraft: false`',
+    ),
   comments: z
     .enum(['on', 'permission_missing', 'unavailable'])
     .describe('Whether a status comment can be written on issues of this repository'),
@@ -881,7 +883,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/github/connect',
     operationId: 'connectSwarmGitHub',
     summary: 'Start the GitHub sign-in: open the returned page',
-    description: `${ONLY_WITH_GITHUB} Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to ${SWARM_LIMITS.team.issues} drafts, one for each issue it names. The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console. Where drafts may get further commits for failing checks, a run that nobody approves does that only if this request said \`updatesDraft\`.`,
+    description: `${ONLY_WITH_GITHUB} Connecting is the consent for draft pull requests: a coding run within the limits asks nothing more, and one request may open up to ${SWARM_LIMITS.team.issues} drafts, one for each issue it names. The sign-in works once, for ${GITHUB_SIGN_IN_TTL_MS / 60_000} minutes and only for the person who started it. GitHub returns them to the console. Where drafts may get further commits for failing checks, a run that nobody approves does that too, unless this request said \`updatesDraft: false\`.`,
     body: 'SwarmGitHubConnectRequest',
     ok: { 200: 'SwarmGitHubSignIn' },
     buckets: ['api_mutation'],

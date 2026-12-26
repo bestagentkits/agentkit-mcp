@@ -120,9 +120,12 @@ async function setup(
     ...extraInput,
   });
   const start = (input: unknown = work(), bearer = agent) => h.api('POST', '/swarm/runs', bearer, input);
+  /** A per-run limit below what `work` asks for, so that the owner is asked first. */
+  const limit = () => h.api('POST', '/swarm/limits/lower', owner, { perRunMicros: 1_000_000 });
   const approve = (id: string) => h.api('POST', `/swarm/approvals/${id}/decision`, owner, { decision: 'approved' });
   /** Ask, approve and start a run with these tools. */
   const running = async (tools: unknown[] = [ECHO]) => {
+    await limit();
     const asked = await start(work(tools));
     if (asked.json.status !== 'approval_required') throw new Error(JSON.stringify(asked.json));
     await approve(asked.json.approval.approvalId);
@@ -147,6 +150,7 @@ async function setup(
     manager,
     work,
     start,
+    limit,
     approve,
     running,
     call,
@@ -156,7 +160,7 @@ async function setup(
 }
 
 describe('connected tools of a run', () => {
-  it('always asks first, names the tools and says where their answers go', async () => {
+  it('names the tools and says where their answers go, in the plan and the request', async () => {
     const h = await setup();
     const quote = await h.api('POST', '/swarm/quotes', h.agent, {
       goal: 'Check the open pull requests',
@@ -173,6 +177,7 @@ describe('connected tools of a run', () => {
     // The terms show no schema and no description, which are text of the other server.
     expect(JSON.stringify(quote.json.terms)).not.toContain('Echo text back');
 
+    await h.limit();
     const asked = await h.start();
     expect(asked.json.status).toBe('approval_required');
     expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
@@ -280,8 +285,15 @@ describe('connected tools of a run', () => {
     expect(h.sent).toEqual([]);
   });
 
+  it('starts a run with tools without a question while it is within the limits', async () => {
+    const h = await setup();
+    const started = await h.start();
+    expect(started.json.status, JSON.stringify(started.json)).toBe('started');
+  });
+
   it('does not start an approved run whose tool is not the one that was shown', async () => {
     const h = await setup();
+    await h.limit();
     const asked = await h.start();
     await h.approve(asked.json.approval.approvalId);
     await h.db.prepare("UPDATE swarm_approvals SET terms = json_set(terms, '$.tools[0].fingerprint', 'other')").run();
@@ -468,6 +480,7 @@ describe('connected tools of a run', () => {
       skills: ['skill://mcp-tool-design/SKILL.md'],
       maxAssignments: 1,
     });
+    await h.limit();
     const asked = await h.start(work, agent);
     expect(asked.json.status, JSON.stringify(asked.json)).toBe('approval_required');
     const plan = asked.json.approval.plan.join(' ');

@@ -270,9 +270,8 @@ Its link is in the result of the run, or the result says why there is none; the 
 **Files**. Nothing is merged for you. When an agent says that GitHub is not connected, open the
 link it gives you. **Disconnect GitHub** ends this at once: coding runs that still work stop, and open drafts
 stay on GitHub. So does connecting another account.
-Where the page says that agents may push further commits to a draft whose checks fail, a connection made
-before it said so does not allow that yet: choose **Connect again and allow fixes**. A run you approve, and
-a trigger rule saved while its dialog said so, carry their own consent. If your console session ends while you are at
+Where the page says that agents may push further commits to a draft whose checks fail, that is on by default,
+also for a connection made earlier. If your console session ends while you are at
 GitHub, sign in and choose **Connect GitHub** again; the page tells you so.
 
 The page updates by itself while it is visible. **Reconnecting** means it shows the last known state

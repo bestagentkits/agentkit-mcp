@@ -363,6 +363,8 @@ export const toolsWanted = (vars, state) =>
  * is bound, so that tools are never taken from runs; wrangler fails the deploy if it cannot be.
  */
 export const toolsBinding = (vars, state) => {
+  // No gateway yet: there is nothing to bind to, and the next deploy after it binds.
+  if (state === null) return 'without';
   if (state === undefined || state?.entrypoints.includes(TOOLS_BINDING.entrypoint)) return 'bind';
   return toolsWanted(vars, state) ? 'refuse' : 'without';
 };
