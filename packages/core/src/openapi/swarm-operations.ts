@@ -412,7 +412,7 @@ const SwarmGitHub = z.object({
       updatesDraft: z
         .literal(true)
         .optional()
-        .describe('Connected while the page said that agents may push further commits to their drafts'),
+        .describe('Agents may push further commits to their drafts; absent when the connect request declined'),
     })
     .nullable()
     .describe('The connected GitHub account; null while there is none'),

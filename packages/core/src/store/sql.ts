@@ -2782,15 +2782,15 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     id: '0081_swarm_trigger_updates',
     // Whether the person saved a trigger rule while its text said that runs push fixes for failing
-    // checks to their draft. NULL for a rule saved before: its runs open drafts only. Additive.
+    // checks to their draft. 0 means declined; NULL, as in a rule saved before, means accepted. Additive.
     statements: [],
     columns: [{ table: 'swarm_triggers', column: 'updates_draft', definition: 'INTEGER' }],
   },
   {
     id: '0082_swarm_github_updates',
     // Whether the page that connected GitHub said that runs push fixes for failing checks to their draft:
-    // kept with the sign-in that began there, then with the account. NULL for a connection made before,
-    // whose runs that nobody approves open drafts only. Additive.
+    // kept with the sign-in that began there, then with the account. 0 means declined; NULL, as for a
+    // connection made before, means accepted. Additive.
     statements: [],
     columns: [
       { table: 'swarm_github_states', column: 'updates_draft', definition: 'INTEGER' },

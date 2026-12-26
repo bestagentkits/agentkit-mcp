@@ -98,7 +98,7 @@ function NewRule({
     const label = activate ? 'Turn on' : 'Check what it would do';
     setMade(null);
     await change.run(label, async () => {
-      // The rule may push fixes only if the text the person just read said so.
+      // Say what the text the person just read said.
       const agreed = activate && quote?.updatesDraft ? { updatesDraft: true } : {};
       const answer = await client.post('POST /swarm/triggers', {}, { ...rule, ...agreed, activate });
       if (!answer.ok) return answer;

@@ -210,7 +210,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       ownerSeenAt: at,
       updatesDraft: input.updatesDraft && quote.updatesDraft,
     };
-    const insert = () => store.insertRule(rule, committed(who.value, 'create', id));
+    const insert = () => store.insertRule(rule, committed(who.value, 'create', id), !input.updatesDraft);
     if (!(await insert()) && !((await releaseDeadRule(who.value, rule)) && (await insert()))) {
       return fail('state_conflict', 'This repository already has a trigger rule. Revoke it first');
     }

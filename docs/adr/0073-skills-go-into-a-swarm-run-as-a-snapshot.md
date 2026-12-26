@@ -1,7 +1,7 @@
 # ADR 0073: Skills go into a Swarm run as a snapshot
 
 Status: accepted on 2026-12-25. It extends [ADR 0049](0049-swarm-execution-contracts.md).
-`SWARM_SKILLS_ENABLED` is off everywhere until the runtime that understands it is deployed.
+`SWARM_SKILLS_ENABLED` is on in staging since 2026-12-26 and off in production. Deploy the runtime that understands it first.
 
 ## Context
 

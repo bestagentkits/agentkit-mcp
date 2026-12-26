@@ -823,8 +823,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   /**
-   * What a run that nobody approves may hold: further commits to its draft only when GitHub was connected
-   * while the page said so.
+   * What a run that nobody approves may hold: further commits to its draft unless the GitHub connection
+   * declined them.
    */
   async function offeredUnasked(owner: string): Promise<Offered> {
     if (!offered.ciFix || !github) return offered;

@@ -69,7 +69,7 @@ export const GitHubConnectBody = z
       .boolean()
       .optional()
       .describe(
-        'Send true only if the person read that agents may push further commits to their drafts when checks fail',
+        'On by default: agents may push further commits to their drafts when checks fail. Send false to decline',
       ),
   })
   .strict();

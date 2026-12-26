@@ -55,7 +55,7 @@ it, let started runs end, then roll the runtime back.
 the runtime back to the gateway, which is not committed: a first deploy would name a Worker that does not
 exist. Order: deploy the gateway, which has the `SwarmGatewayTools` entrypoint, then run
 `pnpm deploy:swarm:staging`, which binds it as `GATEWAY` when the serving gateway version exports it, and then
-set the flag. Until both are done, a run with tools is refused. To roll back, unset the flag, let started
+set the flag (staging commits it in `apps/worker/wrangler.jsonc`). Until both are done, a run with tools is refused. To roll back, unset the flag, let started
 runs end, and before rolling the gateway back to a version without the entrypoint, deploy the runtime without
 the binding (`npx wrangler deploy --env staging` in `apps/swarm-runtime`).
 

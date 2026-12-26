@@ -176,7 +176,7 @@ export function createTriggerStore(db: SqlDatabase) {
     },
 
     /** False when another live rule holds the repository. An expired one makes room. */
-    async insertRule(rule: TriggerRule, commit: ChangeCommit): Promise<boolean> {
+    async insertRule(rule: TriggerRule, commit: ChangeCommit, declined = false): Promise<boolean> {
       const results = await commit(
         [
           db
@@ -211,7 +211,7 @@ export function createTriggerStore(db: SqlDatabase) {
               rule.createdAt,
               rule.expiresAt,
               rule.ownerSeenAt,
-              rule.updatesDraft ? 1 : 0,
+              declined ? 0 : rule.updatesDraft ? 1 : null,
             ),
         ],
         {
