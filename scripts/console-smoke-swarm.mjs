@@ -686,6 +686,21 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // The cost can settle after the end; the budget follows it.
     const resultOf = '**/console/api/v1/swarm/runs/*/result';
     const ended = await api(`/runs/${runId}/result`);
+    const reportReady = page.waitForEvent('download');
+    await pressed('Download report (JSON)');
+    const exported = await reportReady;
+    const specText = readFileSync(await exported.path(), 'utf8');
+    const spec = JSON.parse(specText);
+    const figures = Object.fromEntries(
+      spec.blocks.find((b) => b.type === 'stats').items.map((i) => [i.label, i.value]),
+    );
+    check(
+      exported.suggestedFilename() === 'swarm-report.json' &&
+        figures.Assignments === String(ended.assignments.length) &&
+        figures['Outputs available'] === '3' &&
+        ![runId, 'notes.txt', 'main-patch-1.patch', 'https://'].some((text) => specText.includes(text)),
+      'the optional report contains the current counts without links, file names or run identity',
+    );
     check(ended.filesUrl === `${runUrl}/files`, 'the browser link contains only the run path');
     await page.goto(ended.filesUrl);
     await files.getByText('main-patch-1.patch').waitFor();
@@ -1121,7 +1136,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.goto(`${origin}/console/swarm/${team}`);
     await cardOf(12).getByText('Unknown', { exact: true }).waitFor();
     check(
-      (await tasks.locator('.swarm-tasks > li').count()) === 9 && !(await tasks.textContent()).includes('Cost'),
+      (await tasks.locator('.swarm-tasks > li').count()) === 9 && !/Cost:|Metered /.test(await tasks.textContent()),
       'fields that are missing or new leave the page whole, and no cost is made up',
     );
     await shoot('swarm-tasks-other-version', ['light']);
