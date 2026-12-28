@@ -271,8 +271,10 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
         candidate,
         (identity, digest) => known.get(`${identity}@${digest}`),
         budget,
-        // A release already known to be unbuildable is not read again, so it spends no budget.
-        (identity, digest) => {
+        // Unpublished releases, and releases already known to be unbuildable, are not read again,
+        // so they spend no budget.
+        (identity, digest, state) => {
+          if (state !== 'published') return true;
           if (!unbuildable.has(`${identity}@${digest}`)) return false;
           unbuildableBound++;
           return true;
@@ -292,7 +294,6 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
         keep.push(manifest.identity);
         continue;
       }
-      if (unbuildable.has(key)) continue;
       if (budget.fetches <= 0) {
         complete = false;
         // Keep the older release of this skill until the new one is built.

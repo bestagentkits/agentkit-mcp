@@ -127,6 +127,8 @@ interface SyntheticSkill {
   document: string;
   binding: string;
   skillMd: Uint8Array;
+  /** Binding state SkillX answers; default `published`. */
+  state?: string;
 }
 
 /** `count` distinct, validly signed one-file kit skills bound to NEW_DIGEST. */
@@ -246,7 +248,7 @@ async function setup(options: Options = {}) {
               identity: s.identity,
               version: '1.2.0',
               releaseDigest: s.releaseDigest,
-              state: 'published',
+              state: s.state ?? 'published',
               binding: s.binding,
             })),
           },
@@ -367,6 +369,19 @@ describe('kit skills', () => {
     for (let i = 1; i < saved.length; i++) expect(saved[i]).toBeGreaterThan(saved[i - 1] ?? 0);
     expect(saved.at(-1)).toBe(total);
     expect((await kits.provider.list(person())).length).toBe(total);
+  });
+
+  it('spends no reads on yanked bindings, so published skills listed after them still sync', async () => {
+    const skills = (await syntheticSkills(30)).map((s, i) => (i < 24 ? { ...s, state: 'yanked' } : s));
+    const { kits, calls } = await setup({
+      kits: () => [{ id: KIT, releases: [{ channel: 'beta', version: '1.2.0-beta.1', digests: [NEW_DIGEST] }] }],
+      manySkills: skills,
+    });
+    await kits.sync(person());
+    const [kit] = await kits.status('user-1');
+    expect(kit?.skills.map((s) => s.identity).sort()).toEqual(skills.slice(24).map((s) => s.identity));
+    // Only the published releases were read: one manifest and one SKILL.md each.
+    expect(calls.filter((c) => c.url.includes('/manifest?') || c.url.includes('/files/'))).toHaveLength(12);
   });
 
   it('reads files under a lease, checked against the signed manifest, and never stores bytes', async () => {

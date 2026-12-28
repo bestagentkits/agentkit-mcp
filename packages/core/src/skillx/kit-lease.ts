@@ -491,8 +491,11 @@ export class KitLeaseClient {
      * whole budget on manifests.
      */
     budget?: { fetches: number; skipped: number; reservePerRead?: number },
-    /** Bindings the caller will not use (for example a release it cannot build): left out unread. */
-    skip?: (identity: string, releaseDigest: string) => boolean,
+    /**
+     * Bindings the caller will not use (for example a yanked release, or one it cannot build): left
+     * out before their manifest is read, so they spend no budget.
+     */
+    skip?: (identity: string, releaseDigest: string, state: string) => boolean,
   ): Promise<BoundRelease[]> {
     if (!lease.packages.some((p) => samePackage(p, pkg))) {
       throw new KitLeaseError('entitlement_required', 'The lease does not name the requested kit release');
@@ -513,7 +516,7 @@ export class KitLeaseClient {
       if (typeof entry?.binding !== 'string' || !DIGEST.test(String(entry.releaseDigest))) continue;
       let manifest = known?.(entry.identity, entry.releaseDigest) ?? null;
       if (!manifest) {
-        if (skip?.(entry.identity, entry.releaseDigest)) continue;
+        if (skip?.(entry.identity, entry.releaseDigest, String(entry.state))) continue;
         const rejectedAt = this.rejected.get(`${entry.identity}@${entry.releaseDigest}`);
         if (rejectedAt !== undefined && this.now() - rejectedAt < REJECTED_MANIFEST_MS) continue;
         if (budget && budget.fetches - reserved < 1 + reservePerRead) {
