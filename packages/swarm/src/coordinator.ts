@@ -1724,10 +1724,8 @@ export class SwarmCoordinator implements SwarmRuntime {
     // Whether one that waited longer can still get enough money, so that later ones have to leave it.
     let isMoneyAwaited = false;
     for (const attempt of this.waiters(run.run_id)) {
-      // Work with an open draft wakes also when other work holds every worker's place: it looks at its
-      // checks and ends, and must not be left waiting until the time is up.
-      const isFollowed = room > 0 && this.following(run.run_id, attempt.assignment_id) !== null;
-      if (!isFollowed && !hasPlace(attempt.assignment_id)) continue;
+      // A draft check can hand a repair straight back to the agent. Even that wake needs a worker.
+      if (!hasPlace(attempt.assignment_id)) continue;
       if (attempt.wait === 'budget' && isMoneyAwaited) continue;
       const wake = this.wakeReason(run, attempt, now);
       if (!wake) {

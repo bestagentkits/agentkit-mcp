@@ -19,9 +19,10 @@ to fix a change they had not written or start another paid run.
    approved gets the right too, unless the connection or its trigger rule was saved with
    `updatesDraft: false`. Connections and rules made before this default have it. A run a person approves after reading terms that
    name the right keeps it. A run without the right ends as before.
-2. **The run follows the checks.** It looks once a minute. No check after two minutes means the repository
-   has none. Checks of one push are waited for 30 minutes at most. Work that other work depends on is not
-   followed, so that the other work does not wait for CI.
+2. **The run follows the checks.** It polls once a minute when a worker is available. If no checks
+   appear after two minutes, the run assumes the repository has none. After 30 minutes, a poll that
+   still finds pending checks ends the wait. Work that other work depends on is not followed, so that
+   the other work does not wait for CI.
 3. **The same agent gets the failures** as data from outside, with the workspace it left. It cannot push.
    The run adds its change as one commit on the head it pushed itself, never by force, while the pull request
    is still an open draft. Nothing is merged or marked ready, and CI files stay closed to it as for the
@@ -33,11 +34,10 @@ to fix a change they had not written or start another paid run.
    for good; a push that already left cannot be called back.
 5. **The finished work stands.** From the moment the draft is open the run keeps the summary and the link,
    and the work succeeds also when a cancel, a stop, the time or a lost agent ends it; only a revoke ends it
-   as cancelled. The result says what is left. Such work gets to look at its checks also when other work holds
-   every worker's place, so more agents than the run's limit may be at
-   work. That is not only a moment: a follower woken because its checks failed runs a whole fix turn above
-   `maxConcurrent`. Only the cap on concurrent attempts and the spending limit bound it. Half a fix is never
-   pushed.
+   as cancelled. The result says what is left. While waiting for checks the agent releases its worker slot.
+   Looking again can lead straight to a CI or review fix, so the agent must reacquire a slot first.
+   A due poll waits behind active work and ahead of new assignments, up to the review or run deadline.
+   Waiting does not extend either deadline. Half a fix is never pushed.
 6. **One push once.** The run stores what it is about to push before the request leaves, and the GitHub
    Worker recognises its own commit on the branch. A head that the run did not put there is left alone. After
    a push whose answer was lost, the result never says that nothing was pushed.

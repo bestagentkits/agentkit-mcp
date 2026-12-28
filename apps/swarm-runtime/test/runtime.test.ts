@@ -5455,29 +5455,51 @@ describe('failing checks of the draft', () => {
     expect(summary(done)).toContain(draft);
   });
 
-  it('wakes although other work holds the only worker place', async () => {
+  it.each(['CI', 'review'] as const)('waits for the only worker before a %s fix on the same draft', async (kind) => {
     const busy = gate();
     works();
     const first = world.model as NonNullable<typeof world.model>;
     world.model = async (context) => {
-      if (JSON.stringify(context.messages).includes('Your assignment: Assignment issue-2')) await busy.wait();
+      if (JSON.stringify(context.messages).includes('Your assignment: Assignment issue-2')) {
+        await busy.wait();
+        return use('finish', { summary: 'No change needed', completed: 'yes' });
+      }
       return first(context);
     };
-    const run = coding({
-      capabilities: ['sandbox.exec', 'repo.read', 'repo.publish_draft', 'repo.update_draft'],
-      github,
-      assignments: [exampleAssignment('issue-1'), exampleAssignment('issue-2')],
-    });
+    // Let the other assignment take the place before the second look finds a repair.
+    world.github.checks = () =>
+      world.github.inspections === 1
+        ? [{ name: 'test', outcome: 'pending' }]
+        : kind === 'CI' && !world.github.updates.length
+          ? failed
+          : [{ name: 'test', outcome: 'passed' }];
+    if (kind === 'review') {
+      world.github.review = () =>
+        world.github.inspections > 1 && !world.github.updates.length
+          ? { id: 21, sha256: 'd'.repeat(64), text: 'Check the sum' }
+          : undefined;
+    }
+    const run = kind === 'review' ? reviewed() : fixing();
+    run.assignments = [exampleAssignment('issue-1'), exampleAssignment('issue-2')];
     run.limits = { ...run.limits, maxConcurrent: 1 };
     await submit(run);
-    const done = await until(
-      () => inspect(run.runId),
-      (found) => found.assignments[0]?.state === 'succeeded',
-      'the first work',
-    );
-    expect(done.assignments[1]?.state).toBe('running');
-    busy.open();
-    await ended(run.runId);
+    try {
+      await asked(3);
+      await scheduler.wait(2 * world.ciTiming.pollMs);
+      const waiting = await inspect(run.runId);
+      expect(waiting.assignments[0]).toMatchObject({ checks: 'waiting', state: 'sleeping' });
+      expect(waiting.assignments[1]?.state).toBe('running');
+      expect(world.github.inspections).toBe(1);
+      expect(world.github.updates).toHaveLength(0);
+      expect(world.requests).toHaveLength(3);
+    } finally {
+      busy.open();
+    }
+    const done = await ended(run.runId);
+    expect(effects(done)).toEqual(['pull_request applied', 'branch_push applied']);
+    expect(world.github.opened).toBe(1);
+    expect(world.github.updates).toHaveLength(1);
+    expect(world.github.updates[0]?.review?.id).toBe(kind === 'review' ? 21 : undefined);
   });
 
   it('does not follow checks of work that other work waits for', async () => {

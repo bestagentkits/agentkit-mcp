@@ -1135,6 +1135,34 @@ describe('external effects', () => {
     target: 'example/fixture#1',
   };
 
+  it.each(['waiting', 'fixing'] as const)('gives a %s draft the next free worker, ahead of new work', async (phase) => {
+    const t = setup([HANG]);
+    await t.start({
+      assignments: [exampleAssignment('issue-1'), exampleAssignment('busy'), exampleAssignment('pending')],
+      capabilities: ['repo.publish_draft', 'repo.update_draft'],
+    });
+    const draft = t.ref();
+    t.runtime.beginEffect(draft, { ...effect, digest: 'd1' });
+    t.runtime.settleEffect(draft, effect.key, { status: 'applied', receipt: 'pull/8' });
+    t.runtime.followDraft(draft, phase, 'Draft ready');
+    t.runtime.park(draft, { for: 'timer', until: START + 1_000 });
+    await t.settle();
+    const order = () => t.executor.dispatched.map((dispatch) => dispatch.assignment.id);
+    expect(order()).toEqual(['issue-1', 'busy']);
+    await t.pass(1_000);
+    expect(order()).toEqual(['issue-1', 'busy']);
+    expect(t.runtime.nextWakeAt()).toBeGreaterThan(t.clock.now);
+    expect((await t.run()).assignments[0]).toMatchObject({ state: 'sleeping', checks: phase, summary: 'Draft ready' });
+    t.runtime.finish(t.ref(1), { status: 'succeeded', summary: 'Done' });
+    await t.settle();
+    expect(order()).toEqual(['issue-1', 'busy', 'issue-1']);
+    expect(t.ref(2)).toEqual(draft);
+    expect(t.runtime.beginEffect(draft, { ...effect, digest: 'd1' })).toMatchObject({
+      effect: 'applied',
+      receipt: 'pull/8',
+    });
+  });
+
   it('is not repeated by an agent that replaces a lost one', async () => {
     const step: ScriptStep = { do: 'effect', ...effect, receipt: 'pull/7' };
     const t = setup((attempt) => (attempt.fence === 1 ? [step, HANG] : [step, DONE]));
@@ -1620,6 +1648,24 @@ describe('the closing review', () => {
       reason: { code: 'dependency_failed', message: 'No work produced a result, so there was nothing to review' },
     });
     expect(started(t)).toEqual(['a', 'b']);
+  });
+
+  it('keeps a draft that waited for a worker until the review began', async () => {
+    const t = setup([HANG]);
+    await t.start(
+      reviewed({
+        capabilities: ['repo.publish_draft', 'repo.update_draft'],
+        limits: { ...LIMITS, maxConcurrent: 1, attemptLeaseMs: 3_600_000 },
+      }),
+    );
+    const draft = refOf(t, 'a');
+    t.runtime.followDraft(draft, 'waiting', 'Draft ready');
+    t.runtime.park(draft, { for: 'timer', until: START + MINUTE });
+    await t.settle();
+    await workUntil(t, REVIEW_STARTS);
+    expect(view(await t.run(), 'a')).toMatchObject({ state: 'succeeded', summary: 'Draft ready' });
+    await workUntil(t, LATEST_REVIEW);
+    expect(started(t)).toEqual(['a', 'b', 'review']);
   });
 
   it('reviews saved work that was not finished', async () => {
