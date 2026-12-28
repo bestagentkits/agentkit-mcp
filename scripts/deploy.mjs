@@ -20,6 +20,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseJsonc } from './lib/jsonc.mjs';
 import { swarmGuard } from './lib/swarm-guard.mjs';
+import {
+  checkIssuer,
+  checkProductionBindings,
+  prepareProductionSwarm,
+  workerBindings,
+} from './lib/swarm-production.mjs';
 
 const TARGETS = {
   staging: {
@@ -105,7 +111,31 @@ const swarm = swarmGuard(envConfig);
 if (swarm.problems.length > 0) {
   fail(`Refusing to deploy: in env.${env}, ${swarm.problems.join('; ')}.`);
 }
-const requiredSecrets = [...target.requiredSecrets, ...swarm.secrets];
+const provision = env === 'production' && vars.SWARM_ENABLED === 'true';
+// On a first deployment the gateway and runtime receive a new internal key together. Every other
+// secret must already be present. The same deployment verifies both names before publishing.
+const requiredSecrets = [
+  ...target.requiredSecrets,
+  ...swarm.secrets.filter((name) => !provision || name !== 'SWARM_RUNTIME_KEY'),
+];
+if (provision) {
+  checkProductionBindings(envConfig);
+  console.log('Production Swarm: check OAuth scopes, deploy and verify isolated dependencies, check signing pair.');
+  if (dryRun) {
+    const result = spawnSync(process.execPath, ['scripts/deploy-swarm-production.mjs', '--dry-run'], {
+      cwd: root,
+      stdio: 'inherit',
+    });
+    if (result.status !== 0) fail('Invalid production Swarm plan.');
+  } else if (
+    process.env.GITHUB_ACTIONS !== 'true' ||
+    process.env.GITHUB_REF !== 'refs/heads/main' ||
+    process.env.GITHUB_JOB !== 'deploy-production' ||
+    process.env.CLOUDFLARE_ACCOUNT_ID !== config.account_id
+  ) {
+    fail('Production Swarm requires the protected main deploy-production job and its configured account.');
+  }
+}
 const otherIds = [
   config,
   ...Object.entries(config.env ?? {})
@@ -192,12 +222,25 @@ if (requiredSecrets.length > 0) {
     );
   }
 }
+if (provision) {
+  try {
+    await checkIssuer();
+  } catch {
+    fail('Production OAuth discovery failed or lacks the expected Swarm scopes. Check the account deployment.');
+  }
+}
 for (const step of steps) {
+  if (provision && step.args[0] === 'deploy') {
+    const child = spawnSync(process.execPath, ['scripts/deploy-swarm-production.mjs'], { cwd: root, stdio: 'inherit' });
+    if (child.status !== 0) fail('Production Swarm dependency deployment failed. Gateway deploy skipped.');
+    const api = workerBindings(config.account_id, process.env.CLOUDFLARE_API_TOKEN);
+    step.args.push(...(await prepareProductionSwarm(api, vars)));
+  }
   console.log(`\n== ${step.label}`);
   const result = spawnSync('npx', ['wrangler', ...step.args], { cwd: workerDir, stdio: 'inherit' });
   if (result.status !== 0 && step.args[0] === 'deploy' && services.length > 0) {
     console.error(
-      `The version that served before still serves. This Worker is bound to ${services.join(' and ')}: if Cloudflare says that a service does not exist, deploy the Swarm Workers first (docs/release-and-deploy.md, section "Swarm on staging").`,
+      `The version that served before still serves. This Worker is bound to ${services.join(' and ')}: if Cloudflare says that a service does not exist, check the Swarm Workers first (docs/release-and-deploy.md).`,
     );
   }
   if (result.status !== 0) fail(`${step.label} failed (exit ${result.status ?? 'signal'}); later steps were skipped.`);

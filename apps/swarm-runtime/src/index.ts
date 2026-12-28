@@ -63,7 +63,11 @@ export default {
       handle = createRuntimeHandler({
         key: env.SWARM_RUNTIME_KEY ?? '',
         runtime: (runId) => runtimeOf(env, runId),
-        web: () => ({ search: webProvider(env)?.name ?? null, ...(env.GITHUB && { reviewFeedback: true as const }) }),
+        web: () => ({
+          directModelConfigured: Boolean(env.DEEPSEEK_API_KEY?.trim()),
+          search: webProvider(env)?.name ?? null,
+          ...(env.GITHUB && { reviewFeedback: true as const }),
+        }),
       });
     } catch {
       const error = swarmError('runtime_unavailable', 'This runtime has no valid SWARM_RUNTIME_KEY');

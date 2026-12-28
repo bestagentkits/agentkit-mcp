@@ -62,6 +62,30 @@ describe('what a person reads about the web before a run starts', () => {
   });
 });
 
+describe('direct model readiness on the hosted gateway', () => {
+  it('can quote without a model but creates no reservation or approval until a runtime is ready', async () => {
+    const h = await createSwarmHarness(undefined, undefined, true);
+    const input = research();
+    for (const check of [
+      off,
+      async () => ({ ...(await off()), directModelConfigured: false }),
+      async () => refuse('runtime_unavailable', 'Offline'),
+    ]) {
+      h.link.runtime.web = check;
+      const quote = value(await h.service.preview(agent(), input));
+      expect(quote.blockedBy).toBe('runtime_unavailable');
+      expect(quote.plan?.join(' ')).toContain('Nothing was started or reserved');
+      expect(code(await h.service.start(agent(), input, 'mcp'))).toBe('runtime_unavailable');
+      expect(h.link.state.submitted).toHaveLength(0);
+    }
+    h.link.runtime.web = async () => ({ ...(await off()), directModelConfigured: true });
+    expect(value(await h.service.start(agent(), input, 'mcp')).status).toBe('started');
+    h.link.runtime.web = off;
+    expect(value(await h.service.start(agent(), input, 'mcp')).status).toBe('started');
+    expect(h.link.state.submitted).toHaveLength(1);
+  });
+});
+
 describe('the price list and the runtime', () => {
   it('starts runs on a runtime from before web search, which knows only the older price lists', async () => {
     const h = await createSwarmHarness();

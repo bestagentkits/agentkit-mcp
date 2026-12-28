@@ -8,7 +8,7 @@ users see in the [console guide](console-guide.md#follow-swarm-runs), and why it
 
 | Gateway                     | Swarm                                                                                             |
 | --------------------------- | ------------------------------------------------------------------------------------------------- |
-| Hosted, production          | Off                                                                                               |
+| Hosted, production          | On after protected deploy. Starts require a model. GitHub work requires a production App.         |
 | Hosted, staging             | On for testing; only the operator can start runs (`SWARM_OWNER_ONLY`)                             |
 | Self-hosted on Workers      | Research runs, and coding runs with the sandbox and GitHub Workers                                |
 | Self-hosted on Node, Docker | Research runs only. The runtime is still a Cloudflare Worker, reached through `SWARM_RUNTIME_URL` |
@@ -354,7 +354,7 @@ the model provider, search and Cloudflare bill you, and a doubled model request 
 2. **Hold back new work.** Set `SWARM_OWNER_ONLY=true` (needs `SWARM_OPENCODE_OWNER`) so that only you can
    start runs, and lower `SWARM_MAX_USD_PER_DAY` and `SWARM_MAX_USD_PER_OWNER_DAY` (whole dollars, at least 1;
    runs that already started keep their limit). On AgentKit's gateways these are `vars` in
-   `apps/worker/wrangler.jsonc`, changed by a reviewed merge and deploy; production has Swarm off.
+   `apps/worker/wrangler.jsonc`, changed by a reviewed merge and deploy; see [production readiness](release-and-deploy.md#swarm-on-production) for hosted dependencies.
 3. **Turn off the part at fault**, if it is one. Unset the flag and deploy or restart the gateway
    ([configuration](configuration.md); order in [release and deploy](release-and-deploy.md#swarm-deployment-order)):
 

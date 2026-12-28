@@ -64,6 +64,49 @@ deploy the sandbox first, then the runtime, then the updated gateway. The runtim
 of an offline checkout on each open and reattach. An older sandbox cannot provide it. Before rolling back
 the runtime or sandbox, disable connected tools and let affected runs finish or cancel them.
 
+## Swarm on production
+
+The protected `deploy-production` job on `main` runs `pnpm deploy:production`. The account server must
+already advertise `swarm:read` and `swarm:run`. Its registered public console client must match the gateway
+and have the sole redirect `https://mcp.agentkit.best/console/callback`. Only that client can ask for
+`swarm:manage`. Check a fresh console sign-in after deployment. Existing agent grants need fresh consent.
+
+Run `pnpm deploy:production --dry-run` to validate the targets offline. On release, CI checks OAuth discovery
+and the gateway's existing `SwarmGatewayTools` entrypoint, records the usual database bookmark before
+Worker changes, then deploys GitHub, sandbox, runtime and preview in order. It verifies each serving version
+and its bindings before updating the gateway. The runner needs Docker, Workers and Containers deployment
+rights. The four supporting Workers have no public route in source. A separately configured preview route
+must use its own isolated domain. Run `node scripts/deploy-swarm-production.mjs --check` for a read-only
+topology check. This does not test a provider key or sign in as a user.
+
+On first use CI creates a random request-signing key in memory and puts it on the production runtime
+and gateway only. It never rotates an existing pair. If the job stops after writing only one side,
+reconcile both `SWARM_RUNTIME_KEY` secrets from one new production value before retrying. Confirm the
+same value on both sides after any restore. The deployment can only inspect secret names and types.
+
+- Put `DEEPSEEK_API_KEY` on `agentkit-swarm-runtime` as a production secret. Before the runtime confirms
+  the credential is configured, a plan reports `blockedBy: runtime_unavailable`. New starts are refused
+  before approval, reservation or dispatch. This check makes no provider call. The subscriber's OpenCode
+  Go credential is never shared. Private work still requires a separately approved model.
+- For GitHub, use the [production App setup](../apps/swarm-github/README.md) on
+  `agentkit-swarm-github-production`. Set the App and client IDs and the two secrets there. Without all
+  four bindings the deploy disables GitHub connections, draft publishing and automatic CI repair. Redeploy
+  after provisioning. Verify access loss with a signed webhook on the production gateway before enabling
+  [issue triggers](adr/0070-github-events-start-swarm-runs.md). Issue starts require a reviewed flag change
+  and the production webhook secret. A GitHub connection never authorizes a trigger by itself.
+- For search, configure [the runtime](../apps/swarm-runtime/README.md) only after accepting the provider terms.
+  For previews, use a new isolated domain, route and independent label key on both the runtime and preview
+  Worker. Never route production traffic to the staging domain. Follow the [preview guide](../apps/swarm-preview/README.md).
+- Check `server_info`, the console and a research `swarm_preview`. Confirm the simulated ledger, one active run
+  per person, up to ten issues per request and the existing daily caps of USD 20 per person and USD 100 total.
+  Model, search and compute costs are real. No production customer charges or staging-only admin controls
+  are enabled by this deployment.
+
+To roll back, stop new work, cancel or drain outstanding runs and disable dependent gateway switches
+together as described below. Remove the service bindings before retiring dependencies. Keep the signing
+pair and any Durable Object classes that hold existing state. Rolling back only the gateway does not stop
+an active run.
+
 ## Swarm on staging
 
 Four Workers make up Swarm: the GitHub Worker, the sandbox, the runtime and the gateway.
@@ -77,7 +120,7 @@ pnpm check:swarm:staging    # only reads: what exists and what is missing before
 - **Order.** Each Worker is bound only to Workers before it, so a first deploy needs no second pass.
   [`scripts/deploy-swarm.mjs`](../scripts/deploy-swarm.mjs) accepts staging only. It needs Docker and
   `CLOUDFLARE_API_TOKEN` with the right to edit Workers and Containers. `--dry-run` prints its plan.
-- **CI deploys only the gateway**, never the other three. After a change to them, run the first command.
+- **Staging CI deploys only the gateway**, never the other three. After a change to them, run the first command.
   When the change adds a price version, run it before the merge ([order](#swarm-deployment-order)).
 - **A missing Worker is safe.** Cloudflare refuses a gateway bound to a Worker that does not exist
   ([service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)).

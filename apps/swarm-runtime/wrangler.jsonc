@@ -52,6 +52,13 @@
     },
     "production": {
       "name": "agentkit-swarm-runtime",
+      "vars": { "SWARM_VERIFY": "on" },
+      // Production already has a gateway. The production deploy verifies its entrypoint before binding it.
+      "services": [
+        { "binding": "SANDBOX", "service": "agentkit-swarm-sandbox-production", "entrypoint": "SandboxService" },
+        { "binding": "GITHUB", "service": "agentkit-swarm-github-production", "entrypoint": "GitHubDelivery" },
+        { "binding": "GATEWAY", "service": "agentkit-mcp", "entrypoint": "SwarmGatewayTools" }
+      ],
       "durable_objects": {
         "code_update_strategy": { "mode": "deferred", "max_delay": 28800 },
         "bindings": [

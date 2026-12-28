@@ -36,12 +36,10 @@ describe('the Swarm limits of the hosted gateway', () => {
     expect(config.swarmLimitsClientId).toBe('agentkit-mcp-approvals');
   });
 
-  it('take several issues in one request only on staging, where only the owner can start a run', () => {
-    for (const shipped of [wrangler, wrangler.env.production]) {
-      expect(shipped?.vars).toBeDefined();
-      expect(shipped?.vars).not.toHaveProperty('SWARM_ISSUES_PER_RUN');
-    }
-    expect(wrangler.env.staging?.vars).toMatchObject({ SWARM_ISSUES_PER_RUN: '10', SWARM_OWNER_ONLY: 'true' });
+  it('allows ten issues on both hosted gateways without changing local defaults', () => {
+    expect(wrangler.vars).not.toHaveProperty('SWARM_ISSUES_PER_RUN');
+    expect(production.SWARM_ISSUES_PER_RUN).toBe('10');
+    expect(staging).toMatchObject({ SWARM_ISSUES_PER_RUN: '10', SWARM_OWNER_ONLY: 'true' });
   });
 
   it('applies G2 only on owner-restricted staging within both existing daily caps', () => {

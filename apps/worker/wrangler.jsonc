@@ -212,11 +212,29 @@
         "SCHEDULED_RUN_BUDGET": "paid",
         "SWARM_MAX_USD_PER_OWNER_DAY": "20",
         "SWARM_MAX_USD_PER_DAY": "100",
+        // Only after the production Workers and authorization server pass the deployment checks.
+        // The deploy leaves GitHub and CI repair off until the separate production App is provisioned.
+        "SWARM_ENABLED": "true",
+        "SWARM_SKILLS_ENABLED": "true",
+        "SWARM_TOOLS_ENABLED": "true",
+        "SWARM_LIVE_OUTPUT_ENABLED": "true",
+        "SWARM_ISSUES_PER_RUN": "10",
+        "SWARM_GITHUB_ENABLED": "true",
+        "SWARM_CI_FIX_ENABLED": "true",
         "SWARM_LIMITS_CLIENT_ID": "agentkit-mcp-approvals",
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
         "BUILD_WITH_AK_AUDIENCE": "https://agentkit.best/api/build-with-ak"
       },
-      // Same Worker secrets as staging, put with `wrangler secret put <name> --env production`.
+      "services": [
+        { "binding": "SWARM_RUNTIME", "service": "agentkit-swarm-runtime" },
+        { "binding": "SWARM_GITHUB", "service": "agentkit-swarm-github-production", "entrypoint": "GitHubConnection" },
+        {
+          "binding": "SWARM_GITHUB_STATUS",
+          "service": "agentkit-swarm-github-production",
+          "entrypoint": "GitHubStatus"
+        }
+      ],
+      // Use independent production secrets. Never copy a staging credential.
       "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "agentkit-mcp-artifacts-production" }],
       // Created once with `wrangler d1 create agentkit-mcp-production` (docs/release-and-deploy.md, "Production deploy").
       "d1_databases": [
