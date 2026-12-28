@@ -151,17 +151,24 @@ describe('Node sandbox threads', () => {
   });
 
   it("admits one run per owner at a time and still runs another owner's", async () => {
-    const releases: (() => void)[] = [];
+    // The other thread can finish before the first one reaches its broker on a busy host.
+    let entered!: (release: () => void) => void;
+    const ready = new Promise<() => void>((resolve) => {
+      entered = resolve;
+    });
     const held: Broker = {
-      call: () => new Promise<BrokerAnswer>((resolve) => releases.push(() => resolve({ ok: true, value: 1 }))),
+      call: () => new Promise<BrokerAnswer>((resolve) => entered(() => resolve({ ok: true, value: 1 }))),
     };
     const first = run('return await call("s", "t", {});', { broker: held, owner: 'owner-a' });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const again = await run('return 2;', { owner: 'owner-a' });
-    expect(again.status === 'error' && again.error.code).toBe('runtime_busy');
-    const other = await run('return 3;', { owner: 'owner-b' });
-    expect(other.status === 'ok' && other.result).toBe('3');
-    for (const release of releases) release();
+    const release = await ready;
+    try {
+      const again = await run('return 2;', { owner: 'owner-a' });
+      expect(again.status === 'error' && again.error.code).toBe('runtime_busy');
+      const other = await run('return 3;', { owner: 'owner-b' });
+      expect(other.status === 'ok' && other.result).toBe('3');
+    } finally {
+      release();
+    }
     expect((await first).status).toBe('ok');
   });
 });
