@@ -1691,7 +1691,7 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     vi.setSystemTime(Date.now() + MINUTE);
     const fallback = start(SNAPSHOTS_ON);
     expect(await fallback.snapshot()).toMatchObject({ snapshotId: 'snapshot-2' });
-    fallback.basis['snapshot-1'] = 'deletion-unavailable';
+    fallback.basis['unremoved-child'] = 'snapshot-1';
     container.lose();
     vi.setSystemTime(Date.now() + 24 * 60 * MINUTE);
     await fallback.alarm();

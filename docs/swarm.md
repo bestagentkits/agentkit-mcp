@@ -105,12 +105,12 @@ The staging gateway can opt in with `SWARM_G2_LIMITS_ENABLED=true`. It requires 
 issuer and resource URL. Leaving the flag unset preserves today's defaults. Check a fresh preview before
 starting work.
 
-| Limit | Default | G2 trial |
-| --- | ---: | ---: |
-| Simultaneous runs per owner | 1 | 2 |
-| One assignment | 2 hours | 2 hours |
-| Team deadline | 8 hours | 12 hours |
-| Attempts per assignment, including the first | 2 | 4 |
+| Limit                                        | Default | G2 trial |
+| -------------------------------------------- | ------: | -------: |
+| Simultaneous runs per owner                  |       1 |        2 |
+| One assignment                               | 2 hours |  2 hours |
+| Team deadline                                | 8 hours | 12 hours |
+| Attempts per assignment, including the first |       2 |        4 |
 
 The trial keeps the existing issue limit, three active workers per team and all spending checks. It does
 not extend a two-hour tool grant or authorize an automatic paid rerun. Previous approvals keep the agreed
