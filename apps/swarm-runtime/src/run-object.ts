@@ -198,7 +198,12 @@ export class SwarmRun extends DurableObject<Env> {
     const known = read.run.assignments.flatMap((a) => [...a.artifacts, a.checkpoint?.patch]);
     const ref = known.find((artifact) => artifact?.id === artifactId);
     const content = ref ? await this.content.get(ref.id, ref.sha256) : null;
-    return content ? { ok: true, content } : gone;
+    if (!content) return gone;
+    // The gateway records this permanent refusal without retrying or receiving any of the patch.
+    if (ref?.kind === 'patch' && !canKeepPatch(content)) {
+      return refuse('checkpoint_invalid', 'The saved change may contain credentials');
+    }
+    return { ok: true, content };
   }
 
   /** Asks the sandbox directly, so that neither the agent nor its container notices. */

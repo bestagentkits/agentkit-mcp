@@ -7076,6 +7076,27 @@ describe('files', () => {
     expect(await client.submit(retry)).toMatchObject(refusal('checkpoint_invalid'));
   });
 
+  it('refuses a legacy patch before handing bytes to the gateway, after checking access', async () => {
+    world.model = (context) =>
+      toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'the output' });
+    const run = coding();
+    await submit(run);
+    const done = await ended(run.runId);
+    await quiet(run.runId);
+    const patch = done.assignments[0]?.checkpoint?.patch;
+    if (!patch) throw new Error('Expected the portable patch');
+    const token = ['npm', 's'.repeat(36)].join('_');
+    const stored = vi.spyOn(ContentStore.prototype, 'get').mockResolvedValueOnce(encode(token));
+    const other: RunAccess = { as: 'owner', owner: 'owner-2' };
+    expect(await files.readFile(other, run.runId, patch.id)).toMatchObject(refusal('not_found'));
+    expect(stored).not.toHaveBeenCalled();
+    const answer = await files.readFile(owner, run.runId, patch.id);
+    expect(answer).toMatchObject({ ok: false, error: { code: 'checkpoint_invalid', retryable: false } });
+    expect(answer).not.toHaveProperty('content');
+    expect(JSON.stringify(answer).includes(token)).toBe(false);
+    expect(stored).toHaveBeenCalledOnce();
+  });
+
   it('hands out a result, then deletes everything and says so each time', async () => {
     world.model = (context) =>
       toolResult(context) ? say('Done') : use('write_file', { path: 'a.txt', content: 'the output' });

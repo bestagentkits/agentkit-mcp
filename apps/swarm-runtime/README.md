@@ -356,7 +356,8 @@ times; if it stays so, the run fails.
   successful save can be lost.
 - **A patch that may contain a credential:** the runtime checks the entire patch before saving it
   and when loading a previous checkpoint. It also checks earlier patches before sharing them with
-  another assignment or sending them to GitHub, even on a retry. If a save fails the previous checkpoint stays.
+  another assignment, the gateway or GitHub, even on a retry. The gateway records a refused file
+  without fetching it again. If a save fails the previous checkpoint stays.
   Remove the credential and save again. A change to an existing credential can leave it in the
   removed lines too. See [sandbox recovery and limits](../swarm-sandbox/README.md).
   Automatic saves use at most half of the 200 MB that a run can store, so that its results still fit.
