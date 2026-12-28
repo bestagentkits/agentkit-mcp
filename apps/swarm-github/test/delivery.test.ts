@@ -812,6 +812,20 @@ describe('update', () => {
     expect(github.requests.some((label) => label.startsWith('PATCH '))).toBe(false);
   });
 
+  it('abandons the CI repair when the run stops during the final draft checks', async () => {
+    const { github, delivery, next, head } = await opened();
+    const { update } = next({ 'fix.txt': 'ok\n' });
+    const mayPublish = vi.fn(() => false).mockReturnValueOnce(true);
+    expect(await delivery().update(update, mayPublish)).toMatchObject({
+      ok: false,
+      reason: 'stopped',
+      offerPatch: true,
+    });
+    expect(mayPublish).toHaveBeenCalledTimes(2);
+    expect(github.requests.some((label) => label.startsWith('PATCH '))).toBe(false);
+    expect(github.git(['-C', github.remote, 'rev-parse', BRANCH])).toBe(head);
+  });
+
   it.each(['base', 'marker', 'branch', 'head', 'history'])(
     'leaves the saved patch when the %s changes during a CI repair',
     async (change) => {

@@ -67,7 +67,7 @@ export const FAILURE_REASONS = {
   },
   stopped: {
     code: 'cancelled',
-    message: 'The run was stopped before the pull request was opened',
+    message: 'The run no longer allows this change on GitHub',
     offerPatch: true,
   },
   refused: {

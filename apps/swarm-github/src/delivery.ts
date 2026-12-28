@@ -161,7 +161,8 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       const commit = await writeCommit(access, base, plan, { parent: previousHead, message });
       await access.confirmPublishing(request.userId, mayPublish);
       await checkDraft();
-      if (request.review) await access.confirmPublishing(request.userId, mayPublish);
+      // Base, draft and review checks take several requests. A stop or a revoked grant wins.
+      await access.confirmPublishing(request.userId, mayPublish);
       await access.advanceBranch(branch, commit);
       return { headSha: commit, changed: true };
     });
