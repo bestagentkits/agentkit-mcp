@@ -8,6 +8,7 @@ import {
   type Micros,
   type OwnerWord,
   type PeerMessage,
+  type PiObservation,
   type Result,
   refuse,
   type Sandbox,
@@ -30,6 +31,7 @@ import { destroyWorkspace, type Env, fundWorkspace, startPreview, stopPreview } 
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
 import { type CatalogModel, resolveModel, sessionHeaders } from './models.js';
+import { observePi } from './pi-progress.js';
 import { causeOf, type PreviewOwner } from './previews.js';
 import { type RunPort, runPort } from './run-port.js';
 import { installTools, messagesText, type ToolHost } from './tools.js';
@@ -252,7 +254,8 @@ class Driver extends LifecycleCapability {
  */
 export class SwarmAgent extends DurableObject<Env> {
   private readonly ledger = new CallLedger(this.ctx.storage.sql);
-  private watching: string | null = null;
+  private watching: { operation: string; progress: AbortController } | null = null;
+  private detached?: string;
   private reporting = false;
   private destroyed = false;
   private sandbox: Promise<Sandbox> | null = null;
@@ -492,7 +495,7 @@ export class SwarmAgent extends DurableObject<Env> {
     }
     if ((await this.harness.pending()).some((pending) => pending.operationId === operation)) {
       if (!this.stopping(attempt)) await this.passOn(operation);
-      this.watch(operation);
+      this.watch(attempt, operation);
       return this.later(attempt);
     }
     return this.report(attempt, operation);
@@ -516,6 +519,7 @@ export class SwarmAgent extends DurableObject<Env> {
   }
 
   private async abortWork(attempt: AttemptDispatch): Promise<void> {
+    this.watching?.progress.abort();
     this.hurry?.();
     await this.openSession(attempt);
     await this.harness.session().abort();
@@ -608,21 +612,57 @@ export class SwarmAgent extends DurableObject<Env> {
     return false;
   }
 
-  private watch(operation: string): void {
-    if (this.watching === operation) return;
-    this.watching = operation;
+  /** Observations never hold up the attempt on a failed link. The run fences and deduplicates them. */
+  private async observe(
+    attempt: AttemptDispatch | undefined,
+    observation: PiObservation,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (
+      !attempt ||
+      this.detached === attempt.dispatchId ||
+      this.destroyed ||
+      this.terminated() ||
+      this.stopping(attempt) ||
+      this.attempt()?.dispatchId !== attempt.dispatchId
+    )
+      return;
+    const more = await cutOff(1_000, signal, () => this.run(attempt).observe(refOf(attempt), observation)).catch(
+      () => null,
+    );
+    if (more === false && this.attempt()?.dispatchId === attempt.dispatchId) {
+      this.detached = attempt.dispatchId;
+      this.watching?.progress.abort();
+    }
+  }
+
+  private watch(attempt: AttemptDispatch, operation: string): void {
+    if (this.watching?.operation === operation) return;
+    this.watching?.progress.abort();
+    const progress = new AbortController();
+    this.watching = { operation, progress };
     const wait = this.harness
       .wait(operation)
       .then(() => this.driver.kick())
       .catch(() => {})
       .finally(() => {
-        this.watching = null;
+        progress.abort();
+        if (this.watching?.progress === progress) this.watching = null;
       });
     this.driver.keepAlive(wait);
+    // The pending operation, not its observer, owns the lifetime. A cold start rejoins from a fresh snapshot.
+    if (!this.stopping(attempt) && this.detached !== attempt.dispatchId) {
+      void observePi(
+        () => this.harness.session().watch({ min: 1, max: 1 }),
+        progress.signal,
+        (taskId) => this.observe(attempt, { taskId, status: 'generating' }, progress.signal),
+      );
+    }
   }
 
   /** Runs beside the timer, so the lease is renewed while a last checkpoint is saved. */
   private report(attempt: AttemptDispatch, operation: string | null): LifecycleJobOutcome {
+    this.watching?.progress.abort();
     this.reporting = true;
     const work = this.conclude(attempt, operation)
       .catch(() => {}) // The next step tries again.
@@ -1217,15 +1257,6 @@ export class SwarmAgent extends DurableObject<Env> {
       this.endRefused(answer.error, 0);
       return 'stopped';
     };
-    /** As `answered`, and note the use of the tool once the run agrees. */
-    const permitted = async <T>(tool: string, ask: Ask<Result<T>>): Promise<Result<T> | 'stopped'> => {
-      const allowed = await answered(ask);
-      if (allowed !== 'stopped' && allowed.ok) {
-        const attempt = current();
-        await this.run(attempt).activity(refOf(attempt), `Using ${tool}`, { phase: 'tool', tool });
-      }
-      return allowed;
-    };
     return {
       web: this.webTools(stopped),
       callTool: async (callId, alias, args) => {
@@ -1254,9 +1285,10 @@ export class SwarmAgent extends DurableObject<Env> {
           () => false,
         );
       },
-      allow: (tool, capability) => permitted(tool, (run, ref) => run.authorize(ref, capability)),
-      readInput: (tool, name) => permitted(tool, (run, ref) => run.readInput(ref, name)),
-      readResult: (tool, file) => permitted(tool, (run, ref) => run.readResultFile(ref, file)),
+      allow: (capability) => answered((run, ref) => run.authorize(ref, capability)),
+      readInput: (name) => answered((run, ref) => run.readInput(ref, name)),
+      readResult: (file) => answered((run, ref) => run.readResultFile(ref, file)),
+      observe: (observation, signal) => this.observe(this.attempt(), observation, signal),
       sendMessage: async (callId, draft, waits) => {
         const { kv } = this.ctx.storage;
         const dispatchId = this.attempt()?.dispatchId;

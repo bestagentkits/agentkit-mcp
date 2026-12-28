@@ -190,6 +190,24 @@ remain subject to their own policies.
 To withdraw an approval, stop new private requests in the gateway, cancel affected runs and check
 deletion evidence before rolling back the runtime. The shipped runtime accepts no private requests.
 
+## Progress in the run timeline
+
+While a Pi operation is pending, the agent watches the current generation with a one-entry window.
+It reads the current state again after a restart and reconnects once if the watch closes unexpectedly.
+Pi can fold updates together. A gap says nothing about whether the agent is idle. The existing wait and
+heartbeat still decide when the operation ends, including when a watch is unavailable. Cancellation
+detaches the observer.
+
+- An `activity` event with `data.phase` of `model` and `data.status` of `generating` marks an observed
+  generation. For `tool`, the runtime reports the installed tool name and `started`, `completed` or
+  `failed`. These events omit arguments, outputs, model text, provider diagnostics and call IDs.
+- At most 256 of these events are stored per attempt. A replay uses the same Pi task number internally,
+  so it adds no second start or result. Observations never renew a lease or charge the run.
+- When an attempt waits, finishes or is lost, its state or loss event includes `openMicros` if the
+  ledger has calls, `actualMicros` if any settled and token counts when measured. These are cumulative
+  snapshots. Never add them together. The run ledger can settle an open cost later. A wait includes
+  `wait` and, for a reply, the other assignment's `dependencyId`.
+
 ## Live output
 
 The operation `output` shows what the commands of an assignment print, also while one runs. It takes the run, the

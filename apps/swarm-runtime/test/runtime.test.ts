@@ -30,6 +30,7 @@ import {
   fauxToolCall,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
+import { PiSession } from 'agents/harness/pi';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import sandboxSource from '../../swarm-sandbox/src/sandbox.ts?raw';
 import { SwarmAgent } from '../src/agent-object.js';
@@ -314,6 +315,69 @@ describe('a run', () => {
     expect(done.spend.unknownMicros).toBe(0);
     expect(transcript(world.requests[0])).toContain('Fix the reported issue');
     expect(world.requests).toHaveLength(1);
+  });
+
+  it('projects a live Pi generation and one safe start and result for each tool task', async () => {
+    const answer = gate();
+    world.model = async () => {
+      if (world.requests.length === 1) await answer.wait();
+      if (world.requests.length < 3) return use('shell', { command: 'private command', timeoutSeconds: 1 });
+      return say('private final answer');
+    };
+    world.exec = async () => ({
+      exitCode: world.requests.length === 1 ? 1 : 0,
+      output: 'private output',
+      truncated: false,
+      timedOut: false,
+    });
+    const run = coding();
+    await submit(run);
+    await asked(1);
+    await until(
+      async () => (await events(run.runId)).some(({ data }) => data.status === 'generating'),
+      Boolean,
+      'the live Pi generation before a response',
+    );
+    answer.open();
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    const timeline = await events(run.runId);
+    const progress = timeline.filter(({ type }) => type === 'activity');
+    expect(progress.filter(({ data }) => data.phase === 'tool').map(({ text, data }) => [text, data])).toEqual([
+      ['Using shell', { phase: 'tool', tool: 'shell', status: 'started' }],
+      ['Failed shell', { phase: 'tool', tool: 'shell', status: 'failed' }],
+      ['Using shell', { phase: 'tool', tool: 'shell', status: 'started' }],
+      ['Completed shell', { phase: 'tool', tool: 'shell', status: 'completed' }],
+    ]);
+    const attemptId = await lastAttempt(run.runId);
+    expect(progress.every((event) => event.attemptId === attemptId && event.assignmentId === 'issue-1')).toBe(true);
+    expect(JSON.stringify(progress)).not.toMatch(/private|taskId|callId/);
+    expect(timeline.find((event) => event.data.state === 'succeeded')).toMatchObject({
+      attemptId,
+      data: { actualMicros: done.spend.actualMicros, openMicros: 0 },
+    });
+  });
+
+  it('finishes through wait when Pi cannot open a watch and hides its diagnostic', async () => {
+    const watch = vi.spyOn(PiSession.prototype, 'watch').mockRejectedValue(new Error('private watch error'));
+    const answer = gate();
+    world.model = async () => {
+      await answer.wait();
+      return say('Done');
+    };
+    const run = request();
+    await submit(run);
+    await asked(1);
+    await until(
+      () => watch.mock.calls.length,
+      (calls) => calls >= 2,
+      'bounded reconnect',
+    );
+    answer.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(world.requests).toHaveLength(1);
+    expect(watch).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(await events(run.runId))).not.toContain('private watch error');
   });
 
   it('continues after the client disconnects while submitting', async () => {
@@ -731,6 +795,8 @@ describe('what the owner says', () => {
     expect(writes).toBe(2);
     expect(toolResult(world.requests[1] as TranscriptContext)).toContain('Written');
     expect((await inspect(run.runId)).counts).toEqual({ toolCalls: { max: 1, used: 1 } });
+    const writesSeen = (await events(run.runId)).filter(({ data }) => data.tool === 'write_file');
+    expect(writesSeen.map(({ data }) => data.status)).toEqual(['started', 'completed']);
     first.open();
   });
 
@@ -1750,7 +1816,9 @@ describe('the provider', () => {
       const done = await ended(run.runId);
       expect(done.assignments[0]).toMatchObject({ state: 'succeeded', summary: 'Done at last', attempts: 1 });
       expect(sent).toHaveLength(3);
-      const said = (await events(run.runId)).flatMap(({ type, text }) => (type === 'activity' ? [text] : []));
+      const said = (await events(run.runId)).flatMap(({ type, text, data }) =>
+        type === 'activity' && !data.status ? [text] : [],
+      );
       expect(said).toHaveLength(2);
       for (const text of said) {
         expect(text).toMatch(

@@ -380,6 +380,9 @@ export class SwarmRun extends DurableObject<Env> {
   activity(...args: Parameters<SwarmCoordinator['activity']>) {
     return this.coordinator.activity(...args);
   }
+  observe(...args: Parameters<SwarmCoordinator['observe']>) {
+    return this.coordinator.observe(...args);
+  }
   beginCall(...args: Parameters<SwarmCoordinator['beginCall']>) {
     const granted = this.coordinator.beginCall(...args);
     const [{ attemptId }, { kind }] = args;

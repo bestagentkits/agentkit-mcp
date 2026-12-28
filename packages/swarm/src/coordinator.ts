@@ -19,6 +19,8 @@ import {
   type MessageDraft,
   MessageDraftSchema,
   type Overlap,
+  type PiObservation,
+  PiObservationSchema,
   type PreviewView,
   type RepositoryTarget,
   type RunAccess,
@@ -79,6 +81,9 @@ const RECHECK_MS = 5_000;
 const LATEST_REVIEW_MS = 10 * 60_000;
 /** How many agents may wait for each other's replies in a row, so that no wait depends on many others. */
 const MAX_WAIT_CHAIN = 2;
+
+/** Per attempt, including reconnects and every tool in a parallel round. */
+const MAX_OBSERVATIONS = 256;
 /** How long an assignment may be ready or wait for money before the owner is told what it waits for. */
 const STARVED_MS = 30 * 60_000;
 /** Overlapping files that a run shows. */
@@ -107,6 +112,9 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS swarm_event (
      run_id TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, type TEXT NOT NULL,
      assignment_id TEXT, attempt_id TEXT, text TEXT, data TEXT NOT NULL, PRIMARY KEY (run_id, seq))`,
+  `CREATE TABLE IF NOT EXISTS swarm_observation (
+     run_id TEXT NOT NULL, attempt_id TEXT NOT NULL, task_id INTEGER NOT NULL, stage TEXT NOT NULL,
+     PRIMARY KEY (run_id, attempt_id, task_id, stage))`,
   `CREATE TABLE IF NOT EXISTS swarm_call (
      run_id TEXT NOT NULL, call_id TEXT NOT NULL, attempt_id TEXT NOT NULL, assignment_id TEXT NOT NULL,
      kind TEXT NOT NULL, state TEXT NOT NULL, reserved INTEGER NOT NULL, actual INTEGER NOT NULL, usage TEXT,
@@ -785,6 +793,45 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
   }
 
+  /** Optional telemetry never renews a lease or books costs. False when the observer should detach. */
+  observe(ref: AttemptRef, observation: PiObservation): boolean {
+    const value = PiObservationSchema.safeParse(observation).data;
+    if (!value) return false;
+    return this.sql.transaction(() => {
+      const attempt = this.attempt(ref.attemptId);
+      const run = attempt && this.run(attempt.run_id);
+      if (!attempt || !run || this.isExpired(run) || attempt.fence !== ref.fence) return false;
+      if (attempt.due_at !== null && attempt.due_at <= this.now()) return false;
+      if (!this.mayWork(run, attempt).ok) return false;
+      const { taskId, status } = value;
+      const keys = [run.run_id, attempt.attempt_id] as const;
+      const [count] = this.sql.all<{ n: number }>(
+        'SELECT COUNT(*) AS n FROM swarm_observation WHERE run_id = ? AND attempt_id = ?',
+        ...keys,
+      );
+      const n = count?.n ?? 0;
+      if (n >= MAX_OBSERVATIONS) return false;
+      // A late start cannot reopen a completed task. A replay cannot change its outcome.
+      const stage = status === 'generating' ? 'model' : status === 'started' ? 'start' : 'end';
+      const seen = this.sql.all<{ stage: string }>(
+        'SELECT stage FROM swarm_observation WHERE run_id = ? AND attempt_id = ? AND task_id = ?',
+        ...keys,
+        taskId,
+      );
+      if (seen.some((row) => row.stage === stage || (stage === 'start' && row.stage === 'end'))) return true;
+      this.sql.all('INSERT INTO swarm_observation VALUES (?, ?, ?, ?)', ...keys, taskId, stage);
+      if (value.status === 'generating') {
+        this.emit(run.run_id, 'activity', { attempt, text: 'Generating a response', data: { phase: 'model', status } });
+      } else {
+        const { tool } = value;
+        const text =
+          status === 'started' ? `Using ${tool}` : status === 'completed' ? `Completed ${tool}` : `Failed ${tool}`;
+        this.emit(run.run_id, 'activity', { attempt, text, data: { phase: 'tool', tool, status } });
+      }
+      return n + 1 < MAX_OBSERVATIONS;
+    });
+  }
+
   /**
    * Whether this attempt may use a capability right now. Unlike {@link authorize} it renews no lease and
    * changes nothing, so that looking at what an agent serves neither counts as its work nor keeps it alive.
@@ -1377,7 +1424,10 @@ export class SwarmCoordinator implements SwarmRuntime {
         park.for === 'budget'
           ? swarmError('budget_exhausted', 'The rest of the budget does not cover the next step')
           : null;
-      this.setAssignment(run.run_id, attempt.assignment_id, waiting[park.for], reason);
+      this.setAssignment(run.run_id, attempt.assignment_id, waiting[park.for], reason, attempt, {
+        wait: park.for,
+        ...(question && { dependencyId: question.recipient }),
+      });
       this.advance(run.run_id);
       return DONE;
     });
@@ -1407,11 +1457,11 @@ export class SwarmCoordinator implements SwarmRuntime {
           this.post(attempt, 'terminate');
           const isFollowed = outcome.status === 'succeeded' && this.following(run.run_id, attempt.assignment_id);
           const stopped = isFollowed ? null : this.endReason(run.run_id, attempt.assignment_id);
-          if (stopped) this.setAssignment(run.run_id, attempt.assignment_id, 'cancelled', stopped);
+          if (stopped) this.setAssignment(run.run_id, attempt.assignment_id, 'cancelled', stopped, attempt);
           else if (outcome.status === 'failed') {
             const { code, message } = outcome.error;
-            this.setAssignment(run.run_id, attempt.assignment_id, 'failed', swarmError(code, message));
-          } else this.setAssignment(run.run_id, attempt.assignment_id, 'succeeded', null);
+            this.setAssignment(run.run_id, attempt.assignment_id, 'failed', swarmError(code, message), attempt);
+          } else this.setAssignment(run.run_id, attempt.assignment_id, 'succeeded', null, attempt);
         }
         this.advance(run.run_id);
         return DONE;
@@ -2010,7 +2060,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       attempt.run_id,
       attempt.assignment_id,
     );
-    this.emit(attempt.run_id, 'attempt.lost', { attempt, text: message });
+    this.emit(attempt.run_id, 'attempt.lost', { attempt, text: message, data: this.attemptTotals(attempt) });
     this.setAssignment(attempt.run_id, attempt.assignment_id, 'recovering', swarmError('attempt_lost', message));
   }
 
@@ -2173,7 +2223,42 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.emit(runId, 'run.state', { data: { state, reason: reason?.code ?? null } });
   }
 
-  private setAssignment(runId: string, id: string, state: AssignmentState, reason: SwarmError | null): void {
+  /** Cumulative ledger snapshot at this transition. Keep absent measurements distinct from zero. */
+  private attemptTotals(attempt: AttemptRow): SwarmEvent['data'] {
+    const [row] = this.sql.all<{
+      actualMicros: number | null;
+      openMicros: number | null;
+      inputUnits: number | null;
+      cachedInputUnits: number | null;
+      outputUnits: number | null;
+    }>(
+      `SELECT SUM(CASE WHEN state = 'settled' THEN actual END) AS actualMicros,
+         SUM(CASE WHEN state IN ('held', 'unknown') THEN reserved ELSE 0 END) AS openMicros,
+         SUM(json_extract(usage, '$.inputUnits')) AS inputUnits, SUM(json_extract(usage, '$.cachedInputUnits')) AS cachedInputUnits,
+         SUM(json_extract(usage, '$.outputUnits')) AS outputUnits
+       FROM swarm_call WHERE run_id = ? AND attempt_id = ?`,
+      attempt.run_id,
+      attempt.attempt_id,
+    );
+    if (!row) return {};
+    const { actualMicros, openMicros, inputUnits, cachedInputUnits, outputUnits } = row;
+    return {
+      ...(actualMicros !== null && { actualMicros }),
+      ...(openMicros !== null && { openMicros }),
+      ...(inputUnits !== null && { inputUnits }),
+      ...(cachedInputUnits !== null && { cachedInputUnits }),
+      ...(outputUnits !== null && { outputUnits }),
+    };
+  }
+
+  private setAssignment(
+    runId: string,
+    id: string,
+    state: AssignmentState,
+    reason: SwarmError | null,
+    attempt?: AttemptRow,
+    wait?: { wait: WaitKind; dependencyId?: string },
+  ): void {
     const before = this.assignment(runId, id);
     this.sql.all(
       'UPDATE swarm_assignment SET state = ?, reason = ?, updated_at = ? WHERE run_id = ? AND id = ?',
@@ -2184,7 +2269,11 @@ export class SwarmCoordinator implements SwarmRuntime {
       id,
     );
     if (before.state !== state) {
-      this.emit(runId, 'assignment.state', { assignmentId: id, data: { state, reason: reason?.code ?? null } });
+      this.emit(runId, 'assignment.state', {
+        assignmentId: id,
+        attempt,
+        data: { state, reason: reason?.code ?? null, ...wait, ...(attempt && this.attemptTotals(attempt)) },
+      });
     }
     if (!isTerminalAssignmentState(state)) return;
     for (const steer of this.strandedSteers(runId, id)) this.dropMessage(steer);
@@ -2270,6 +2359,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       'assignment',
       'attempt',
       'event',
+      'observation',
       'effect',
       'artifact',
       'approval',

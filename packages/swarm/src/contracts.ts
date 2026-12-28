@@ -780,6 +780,40 @@ export const ActivityTagSchema = z
   .strict();
 export type ActivityTag = z.infer<typeof ActivityTagSchema>;
 
+/** Private runtime input. The numeric task id is stable across Pi replays and never leaves the coordinator. */
+const taskId = z.number().int().nonnegative().safe();
+export const PiObservationSchema = z.union([
+  z.object({ taskId, status: z.literal('generating') }).strict(),
+  z
+    .object({
+      taskId,
+      status: z.enum(['started', 'completed', 'failed']),
+      // Only names installed by the runtime. Model-supplied names, aliases and call ids are private.
+      tool: z.enum([
+        'web_search',
+        'web_fetch',
+        'shell',
+        'write_file',
+        'preview_start',
+        'preview_stop',
+        'read_file',
+        'diff',
+        'checkpoint',
+        'tool_describe',
+        'tool_call',
+        'read_input',
+        'skill_read',
+        'read_result',
+        'send_message',
+        'read_messages',
+        'request_approval',
+        'finish',
+      ]),
+    })
+    .strict(),
+]);
+export type PiObservation = z.infer<typeof PiObservationSchema>;
+
 /** One persisted step. `seq` starts at 1 and has no gaps, so a reader resumes from its last one. */
 export const SwarmEventSchema = z
   .object({
