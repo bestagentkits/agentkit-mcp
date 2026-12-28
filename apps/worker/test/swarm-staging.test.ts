@@ -388,7 +388,7 @@ esac
       answers: gatewayIsNew + '\n' + idle,
     });
     expect(status).toBe(0);
-    expect(calls.at(-2)).toContain("FROM swarm_runs WHERE phase <> 'ended'");
+    expect(calls.at(-2)).toContain("FROM swarm_runs WHERE phase NOT IN ('ended', 'reconciling')");
     expect(deploys).toEqual(['swarm-runtime wrangler deploy --env staging --config wrangler.generated.jsonc']);
     expect(existsSync(file('apps/swarm-runtime/wrangler.generated.jsonc'))).toBe(false);
   });

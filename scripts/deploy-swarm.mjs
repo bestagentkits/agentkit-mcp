@@ -434,7 +434,7 @@ async function updateIdleRuntime(configs, env) {
       'staging',
       '--remote',
       '--command',
-      "SELECT COUNT(*) AS open_runs FROM swarm_runs WHERE phase <> 'ended'",
+      "SELECT COUNT(*) AS open_runs FROM swarm_runs WHERE phase NOT IN ('ended', 'reconciling')",
     ],
     env,
   );

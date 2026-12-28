@@ -6139,7 +6139,7 @@ paths:
       tags:
         - decisions
       summary: "Replace the owner's rerank model providers and keys (bring your own key)"
-      description: "Up to 3 providers, tried in order: `openrouter`, `openai_compatible` (an https `baseUrl` on a public host; private networks are refused whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says) or `workers_ai` (the owner's Cloudflare `accountId` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's `key` keeps the one stored at the same position only while its provider, `baseUrl` and `accountId` are unchanged (400 `invalid_request` otherwise). With `revision` the change applies only while the stored revision still matches (409 `conflict` otherwise). Saving clears `lastFailure`. Only a person signed in directly may change it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
+      description: "Up to 3 providers, tried in order: `openrouter`, `openai_compatible` (an https `baseUrl` on a public host; private networks are refused whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says) or `workers_ai` (the owner's Cloudflare `accountId` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's `key` keeps the one stored at the same position only while its provider, `baseUrl` and `accountId` are unchanged (400 `invalid_request` otherwise). With `revision` the change applies only while the stored revision still matches (409 `conflict` otherwise). Also pass `providerVersion` from the last read to guard against deletion and recreation. Saving clears `lastFailure`. Only a person signed in directly may change it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -6252,6 +6252,12 @@ paths:
           schema:
             type: integer
             minimum: 1
+        - name: providerVersion
+          in: query
+          required: false
+          description: "Opaque provider version last read. Detects deletion and recreation even if the revision is unchanged."
+          schema:
+            type: string
       responses:
         "204":
           description: "No content"
@@ -42854,6 +42860,14 @@ components:
     DecisionProviderView:
       type: object
       properties:
+        providerVersion:
+          anyOf:
+            - type: string
+              format: uuid
+              pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            - type: string
+              const: empty
+          description: "Opaque identity of this revision, distinct across deletion and recreation. Pass it back with revision."
         configured:
           type: boolean
           description: "The owner has stored a provider config that the gateway can read"
@@ -42942,6 +42956,7 @@ components:
             - type: "null"
           description: "The last rerank failure since the config was last saved, or null: a reason code only, never provider error text"
       required:
+        - providerVersion
         - configured
         - available
         - providers
@@ -53202,6 +53217,14 @@ components:
           minimum: 500
           maximum: 10000
           description: "Longest wait for the providers of one route, fallbacks included"
+        providerVersion:
+          description: "The opaque version last read, to guard against deletion and recreation"
+          anyOf:
+            - type: string
+              format: uuid
+              pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            - type: string
+              const: empty
         providers:
           minItems: 1
           maxItems: 3

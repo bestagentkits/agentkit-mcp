@@ -155,7 +155,15 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'PUT',
     path: /^\/api\/v1\/decisions\/provider$/,
-    fields: ['providers', 'revision', 'rerankByDefault', 'maxCallsPerDay', 'maxCandidates', 'timeoutMs'],
+    fields: [
+      'providers',
+      'revision',
+      'providerVersion',
+      'rerankByDefault',
+      'maxCallsPerDay',
+      'maxCandidates',
+      'timeoutMs',
+    ],
   },
   { method: 'DELETE', path: /^\/api\/v1\/decisions\/provider$/, fields: [] },
   {
@@ -1152,7 +1160,9 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     if (
       method === 'DELETE' &&
       target.pathname === '/api/v1/decisions/provider' &&
-      (!target.searchParams.has('workersAiIndex') || !target.searchParams.has('revision'))
+      (!target.searchParams.has('workersAiIndex') ||
+        !target.searchParams.has('revision') ||
+        !target.searchParams.has('providerVersion'))
     ) {
       return fail(c, 400, 'invalid_request', 'Select a Workers AI provider and revision');
     }
@@ -1181,6 +1191,15 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
           'field_not_allowed',
           `The console may send only ${change.fields?.join(', ')} to this route; make other changes through the management API`,
         );
+      }
+      if (method === 'PUT' && target.pathname === '/api/v1/decisions/provider') {
+        try {
+          const edit: unknown = JSON.parse(text);
+          if (!edit || typeof edit !== 'object' || !('revision' in edit) || !('providerVersion' in edit))
+            return fail(c, 400, 'invalid_request', 'Refresh the provider settings before saving');
+        } catch {
+          return fail(c, 400, 'invalid_request', 'Invalid provider settings');
+        }
       }
       body = text;
     }

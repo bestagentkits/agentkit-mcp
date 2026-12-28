@@ -5,6 +5,7 @@ import { workersAiUpdate } from '../src/app/pages/workers-ai.js';
 const account = 'a'.repeat(32);
 const model = '@cf/meta/llama-3.1-8b-instruct';
 const view: DecisionProviderView = {
+  providerVersion: crypto.randomUUID(),
   available: true,
   configured: true,
   providers: [
@@ -35,6 +36,7 @@ describe('Workers AI dashboard', () => {
         { provider: 'workers_ai', accountId: account, model: 'updated' },
       ],
       revision: 3,
+      providerVersion: view.providerVersion,
       maxCandidates: 7,
       maxCallsPerDay: 42,
       rerankByDefault: false,

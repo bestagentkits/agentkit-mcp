@@ -25,6 +25,7 @@ const KEY_SLOT = 'decision-providers';
 const KEY_PURPOSE = 'decision_provider_keys';
 
 interface ProviderRow {
+  change_id: string;
   config: string;
   key_id: string;
   iv: string;
@@ -35,7 +36,7 @@ interface ProviderRow {
   last_failure_at: number | null;
 }
 
-const COLUMNS = 'config, key_id, iv, ciphertext, revision, updated_at, last_failure, last_failure_at';
+const COLUMNS = 'change_id, config, key_id, iv, ciphertext, revision, updated_at, last_failure, last_failure_at';
 
 /** The coarse reason and minute of the owner's last failed rerank: never provider error text. */
 export interface ProviderFailure {
@@ -45,6 +46,7 @@ export interface ProviderFailure {
 
 /** A stored provider config: its settings (null when they no longer parse) and its sealed keys. */
 export interface StoredProviders {
+  providerVersion: string;
   settings: RerankSettings | null;
   envelope: EncryptedCredential;
   revision: number;
@@ -81,6 +83,7 @@ function storedOf(row: ProviderRow | null | undefined): StoredProviders | null {
     settings,
     envelope: { keyId: row.key_id, iv: row.iv, ciphertext: row.ciphertext },
     revision: row.revision,
+    providerVersion: row.change_id,
     updatedAt: iso(row.updated_at),
     lastFailure: failureOf(row),
   };
@@ -169,7 +172,11 @@ export async function recordProviderFailure(
 }
 
 /** The non-secret status of an owner's providers, as the management API and MCP show it. */
+export const ProviderVersion = z.union([z.uuid(), z.literal('empty')]);
 export const DecisionProviderView = z.object({
+  providerVersion: ProviderVersion.describe(
+    'Opaque identity of this revision, distinct across deletion and recreation. Pass it back with revision.',
+  ),
   configured: z.boolean().describe('The owner has stored a provider config that the gateway can read'),
   available: z
     .boolean()
@@ -211,6 +218,7 @@ export function providerView(
     ...limits,
     usedToday,
     revision: stored?.revision ?? 0,
+    providerVersion: stored?.providerVersion ?? 'empty',
     updatedAt: stored?.updatedAt ?? null,
     lastFailure: settings ? (stored?.lastFailure ?? null) : null,
   };
@@ -233,6 +241,7 @@ export async function writeProviders(
   change: { settings: RerankSettings; keys: readonly string[]; keysReplaced: number },
   expectedRevision: number | undefined,
   now: number,
+  providerVersion?: string,
 ): Promise<ProviderWriteResult> {
   const owner = principal.subject;
   const envelope = await vault.sealData({ keys: [...change.keys] }, { owner, connectionId: KEY_SLOT }, KEY_PURPOSE);
@@ -249,7 +258,8 @@ export async function writeProviders(
              ciphertext = excluded.ciphertext, revision = decision_providers.revision + 1,
              change_id = excluded.change_id, updated_at = excluded.updated_at,
              last_failure = NULL, last_failure_at = NULL
-             WHERE ? IS NULL OR decision_providers.revision = ?
+             WHERE (? IS NULL OR decision_providers.revision = ?)
+               AND (? IS NULL OR decision_providers.change_id = ?)
            RETURNING ${COLUMNS}`,
         )
         .bind(
@@ -265,6 +275,8 @@ export async function writeProviders(
           owner,
           expected,
           expected,
+          providerVersion ?? null,
+          providerVersion ?? null,
         ),
     ],
     event: {
@@ -300,10 +312,11 @@ export async function deleteProviders(
   audit: AuditSink,
   principal: Principal,
   revision?: number,
+  providerVersion?: string,
 ): Promise<boolean> {
   const owner = principal.subject;
-  const match = 'owner = ? AND (? IS NULL OR revision = ?)';
-  const params = [owner, revision ?? null, revision ?? null];
+  const match = 'owner = ? AND (? IS NULL OR revision = ?) AND (? IS NULL OR change_id = ?)';
+  const params = [owner, revision ?? null, revision ?? null, providerVersion ?? null, providerVersion ?? null];
   const [result] = await recordWithChange(db, audit, principal, {
     statements: [db.prepare(`DELETE FROM decision_providers WHERE ${match} RETURNING owner`).bind(...params)],
     event: { action: DECISION_PROVIDER_DELETE_ACTION, outcome: 'success', target: 'decision_provider' },

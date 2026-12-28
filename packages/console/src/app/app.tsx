@@ -373,9 +373,9 @@ function Shell({
               <span class="visually-hidden">Signed in as </span>
               <span class="who-id">{session.subject}</span>
             </span>
-            <button type="button" class="ghost" onClick={signOut}>
+            <button type="button" class="ghost sign-out" title="Sign out" onClick={signOut}>
               <Icon name="sign-out" />
-              Sign out
+              <span>Sign out</span>
             </button>
           </div>
         </header>

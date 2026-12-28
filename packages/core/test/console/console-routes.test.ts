@@ -501,13 +501,38 @@ describe('console API proxy', () => {
     const path = '/console/api/v1/decisions/provider';
     const key = btoa('synthetic-personal-token');
     const provider = { provider: 'workers_ai', accountId: 'a'.repeat(32), model: '@cf/example', key };
-    const put = await req(h, 'PUT', path, { headers, body: JSON.stringify({ providers: [provider], revision: 0 }) });
+    const save = (revision: number, providerVersion?: string, model = provider.model) =>
+      req(h, 'PUT', path, {
+        headers,
+        body: JSON.stringify({ providers: [{ ...provider, model }], revision, providerVersion }),
+      });
+    const remove = (revision: number, version: string) =>
+      req(h, 'DELETE', `${path}?workersAiIndex=0&revision=${revision}&providerVersion=${version}`, { headers });
+    const read = async () =>
+      (await (await req(h, 'GET', path, { headers })).json()) as { providerVersion: string; revision: number };
+    const empty = await read();
+    expect(empty).toMatchObject({ configured: false, revision: 0, providerVersion: 'empty' });
+    expect((await save(0)).status).toBe(400);
+    const put = await save(0, empty.providerVersion);
     expect(put.status).toBe(200);
     expect(await put.text()).not.toContain(key);
+    const first = await read();
+    expect(first.revision).toBe(1);
     expect((await req(h, 'DELETE', path, { headers })).status).toBe(400);
-    expect((await req(h, 'DELETE', path + '?workersAiIndex=0&revision=2', { headers })).status).toBe(409);
-    expect((await req(h, 'DELETE', path + '?workersAiIndex=0&revision=1', { headers })).status).toBe(204);
-    expect(await (await req(h, 'GET', path, { headers })).json()).toMatchObject({ configured: false, revision: 0 });
+    expect((await req(h, 'DELETE', `${path}?workersAiIndex=0&revision=1`, { headers })).status).toBe(400);
+    expect((await remove(2, first.providerVersion)).status).toBe(409);
+    expect((await remove(1, first.providerVersion)).status).toBe(204);
+    expect((await save(0, empty.providerVersion, '@cf/new')).status).toBe(200);
+    const second = await read();
+    expect(second.revision).toBe(1);
+    expect(second.providerVersion).not.toBe(first.providerVersion);
+    // A tab still showing the original entry, or no entry, cannot change the replacement.
+    expect((await save(0, empty.providerVersion)).status).toBe(409);
+    expect((await save(1, first.providerVersion)).status).toBe(409);
+    expect((await remove(1, first.providerVersion)).status).toBe(409);
+    expect(await read()).toMatchObject({ providerVersion: second.providerVersion, providers: [{ model: '@cf/new' }] });
+    expect((await save(1, second.providerVersion)).status).toBe(200);
+    expect((await read()).revision).toBe(2);
   });
 
   it('replays only the changes its pages make; any other change is refused before the API', async () => {

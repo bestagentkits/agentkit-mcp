@@ -30,7 +30,15 @@ export function workersAiUpdate(
   }));
   providers.splice(index, 1, { provider: 'workers_ai', model, accountId, ...(token && { key: token }) });
   const { revision, maxCallsPerDay, maxCandidates, timeoutMs, rerankByDefault } = view;
-  return { providers, revision, maxCallsPerDay, maxCandidates, timeoutMs, rerankByDefault };
+  return {
+    providers,
+    providerVersion: view.providerVersion,
+    revision,
+    maxCallsPerDay,
+    maxCandidates,
+    timeoutMs,
+    rerankByDefault,
+  };
 }
 
 function Editor({
@@ -143,11 +151,19 @@ export function WorkersAIPage() {
   const settings = useResource(() => client.get('GET /decisions/provider'), []);
   const change = useChange<string>();
   const busy = change.busy !== null || settings.loading || !settings.result?.ok;
-  const update = async (index: number, revision: number, body?: NonNullable<ReturnType<typeof workersAiUpdate>>) => {
+  const update = async (
+    index: number,
+    view: DecisionProviderView,
+    body?: NonNullable<ReturnType<typeof workersAiUpdate>>,
+  ) => {
     const result = await change.run(body ? 'Save Workers AI' : 'Remove Workers AI', async () => {
       const response = body
         ? await client.put('PUT /decisions/provider', {}, body)
-        : await client.del('DELETE /decisions/provider', {}, { workersAiIndex: index, revision });
+        : await client.del(
+            'DELETE /decisions/provider',
+            {},
+            { workersAiIndex: index, revision: view.revision, providerVersion: view.providerVersion },
+          );
       if (!response.ok) return response;
       return {
         ...response,
@@ -202,12 +218,12 @@ export function WorkersAIPage() {
                 {indices.length ? (
                   indices.map((index) => (
                     <Editor
-                      key={view.revision + '-' + index}
+                      key={`${view.providerVersion}-${index}`}
                       index={index}
                       view={view}
                       busy={busy}
-                      save={(body) => void update(index, view.revision, body)}
-                      remove={() => void update(index, view.revision)}
+                      save={(body) => void update(index, view, body)}
+                      remove={() => void update(index, view)}
                     />
                   ))
                 ) : (
