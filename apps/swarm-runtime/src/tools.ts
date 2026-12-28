@@ -50,6 +50,7 @@ export interface ToolHost {
    */
   delivered(messages: readonly PeerMessage[]): string;
   workspace(): Promise<Sandbox>;
+  prepareTests?(sandbox: Sandbox, signal: AbortSignal): Promise<boolean>;
   /** Call a connected tool through the gateway, which checks the run again. */
   callTool(callId: string, alias: string, args: Record<string, unknown>): Promise<ToolAnswer | 'stopped'>;
   /** Run `command` as the server of the preview, and say what came of it. */
@@ -191,7 +192,21 @@ export function installTools(
             }
             // An abandoned call goes on in the background, but must not start anything.
             if (signal.aborted) return { refusal: STOPPED };
-            return { opened: (await open?.()) as Opened };
+            const opened = (await open?.()) as Opened;
+            if (
+              open &&
+              (spec.name === 'shell' || spec.name === 'write_file' || spec.name === 'preview_start') &&
+              !signal.aborted
+            ) {
+              const prepared = await host.prepareTests?.(opened as Sandbox, signal);
+              if (prepared && spec.capability && !signal.aborted && !host.stopped()) {
+                const grant = await host.allow(spec.name, spec.capability);
+                if (grant === 'stopped') return { refusal: STOPPED };
+                if (!grant.ok) return { refusal: refused(grant.error) };
+              }
+              if (signal.aborted || host.stopped()) return { refusal: STOPPED };
+            }
+            return { opened };
           });
           if (!ready) return { text: NOTHING_RAN, isError: true };
           if (ready.refusal) return ready.refusal;
@@ -618,6 +633,7 @@ export function installTools(
       tool(
         {
           name: 'finish',
+          timeoutMs: () => 2 * IO_TIMEOUT_MS,
           description: `End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done. In checks, name each check you ran and its result, one per line. In gaps, name what is missing in the work or was not checked, one per line.${profile === 'research' ? ' In contradictions, name where sources disagree, one per line, with their ids.' : ''}`,
           parameters: obj({
             summary: str(),

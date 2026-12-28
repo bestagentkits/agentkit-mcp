@@ -772,6 +772,19 @@ describe('update', () => {
     return { github, delivery, next, head: sent.pullRequest.headSha };
   }
 
+  it('binds the latest verification to the fix commit and preserves the original pull request marker', async () => {
+    const { github, delivery, next } = await opened();
+    const { update } = next({ 'new.txt': 'ok\n' });
+    const line = 'Verification: TEST_FAILED. Base ' + update.target.baseSha + ', patch ' + update.patchSha256 + '.';
+    const revision = { ...update, evidence: [line, 'untrusted note'] };
+    const result = await delivery().update(revision);
+    expect(result).toMatchObject({ ok: true, changed: true });
+    const message = github.show('-s', '--format=%B', BRANCH);
+    expect(message).toContain(line);
+    expect(message).not.toContain('untrusted note');
+    expect(await delivery().update(revision)).toEqual(result);
+  });
+
   it('adds one commit with exactly the new change on the head of the draft, also when repeated', async () => {
     const { github, delivery, next, head } = await opened();
     const { wanted, update } = next({ 'test/total.test.ts': 'ok\n' });

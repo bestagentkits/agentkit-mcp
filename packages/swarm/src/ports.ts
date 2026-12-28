@@ -291,6 +291,8 @@ export interface SandboxSpec {
   capabilities: readonly Capability[];
 }
 export interface SandboxCommand {
+  /** Runtime-only. Suppress live content and withhold repository access during automatic checks. */
+  verification?: { packages: boolean; cacheScope?: string };
   argv: readonly string[];
   cwd?: string;
   timeoutMs: number;
@@ -310,6 +312,8 @@ export interface Sandbox {
    */
   readonly origin: 'attached' | 'parked' | 'snapshot' | 'patch' | 'fresh';
   readonly imageDigest: string | null;
+  /** The adapter isolates automatic commands from repository access and live output. */
+  readonly verificationV1?: true;
   /** Rejects with `cancelled` once an aborted command has ended, or when it was never started. */
   exec(command: SandboxCommand): Promise<SandboxCommandResult>;
   readFile(path: string): Promise<Uint8Array>;

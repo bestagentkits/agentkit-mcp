@@ -14,6 +14,7 @@ import {
   type RunLive,
   type RunRequest,
   type RunSnapshot,
+  SETUP_VERSIONS,
   type SwarmRuntime,
   WORKSPACE_PRICE_VERSION,
   WORKSPACE_SLICE_MS,
@@ -4150,6 +4151,58 @@ describe('the draft pull request', () => {
     expect(summary(run)).toBe('Fixed it');
   };
 
+  it.each([true, false])(
+    'automatic verification reports the actual checkout, not an agent claim (packages %s)',
+    async (packages) => {
+      world.verify = true;
+      works();
+      const run = publishing({
+        capabilities: [
+          'sandbox.exec',
+          'repo.read',
+          'repo.publish_draft',
+          ...(packages ? ['sandbox.packages' as const] : []),
+        ],
+      });
+      const executed: string[] = [];
+      world.exec = async ({ argv, verification }, files) => {
+        if (!verification) throw Error('expected an isolated command');
+        const respond = (output: string) => ({ exitCode: 0, output, truncated: false, timedOut: false });
+        if (argv[0] === 'node') {
+          executed.push(files.size ? 'patch' : 'base');
+          return respond(
+            JSON.stringify({
+              files: {
+                'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+                'package-lock.json': '{}',
+              },
+              tree: 'c'.repeat(40),
+              inputs: 'd'.repeat(64),
+              tests: 'e'.repeat(64),
+              platform: 'linux-x64',
+              versions: SETUP_VERSIONS,
+            }),
+          );
+        }
+        if (argv.includes('npm')) {
+          executed.push(argv.includes('ci') ? 'install' : 'test');
+          if (!argv.includes('ci')) return respond('# tests 3\n# pass 3\n# fail 0');
+        }
+        return respond('');
+      };
+      await submit(run);
+      const done = await ended(run.runId);
+      const [sent] = world.github.delivered;
+      expect(executed).toEqual(packages ? ['base', 'install', 'test', 'patch', 'install', 'test'] : ['base', 'patch']);
+      const evidence = packages ? 'TEST_PASSED' : 'NETWORK_BLOCKED';
+      expect(done.assignments[0]?.artifacts.some((a) => a.kind === 'test_report')).toBe(true);
+      expect(summary(done)).toContain(evidence);
+      expect(sent?.evidence[0]).toContain(evidence);
+      expect(sent?.evidence[0]).toContain(sent?.patchSha256);
+      expect(sent?.evidence).not.toContain('npm test: passed');
+    },
+  );
+
   it('ends a successful run with the saved patch, the evidence, the gaps and the cost', async () => {
     works();
     const run = publishing();
@@ -4806,6 +4859,37 @@ describe('failing checks of the draft', () => {
   };
   const failingUntil = (updates: number) => () =>
     world.github.updates.length >= updates ? [{ name: 'test', outcome: 'passed' as const }] : failed;
+
+  it('automatic verification for the newest patch survives the following CI poll', async () => {
+    world.verify = true;
+    works();
+    const run = fixing();
+    world.github.checks = failingUntil(1);
+    world.exec = async ({ argv }) => {
+      const output =
+        argv[0] === 'node'
+          ? JSON.stringify({
+              files: { 'sample.test.js': '' },
+              tree: 'c'.repeat(40),
+              inputs: 'd'.repeat(64),
+              tests: 'e'.repeat(64),
+              platform: 'linux-x64',
+              versions: SETUP_VERSIONS,
+            })
+          : argv.includes('--test')
+            ? '# tests 1\n# pass 1\n# fail 0'
+            : '';
+      return { output, exitCode: 0, truncated: false, timedOut: false };
+    };
+    await submit(run);
+    const done = await ended(run.runId);
+    const update = world.github.updates[0];
+    expect(done.state).toBe('completed');
+    expect(update?.evidence[0]).toContain('TEST_PASSED');
+    expect(update?.evidence[0]).toContain(update?.patchSha256);
+    expect(summary(done)).toContain(update?.patchSha256);
+    expect(summary(done)).not.toContain(world.github.delivered[0]?.patchSha256);
+  });
 
   it('takes feedback on the exact head with no CI and keeps it out of summaries, events and logs', async () => {
     works();

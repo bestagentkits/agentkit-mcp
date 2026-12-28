@@ -65,7 +65,7 @@ export function createSandboxProvider(options: {
   return {
     async open({ key, target, installationId, capabilities }, checkpoint, { attachOnly = false } = {}) {
       const patch = checkpoint?.patch && !attachOnly ? await loadPatch(checkpoint.patch) : null;
-      const { origin, imageDigest } = unwrap(
+      const { origin, imageDigest, verificationV1 } = unwrap(
         await service.open(key, {
           target,
           installationId,
@@ -78,6 +78,7 @@ export function createSandboxProvider(options: {
       return {
         origin,
         imageDigest,
+        verificationV1,
         async exec({ signal, ...command }) {
           if (signal?.aborted) throw new SandboxError('cancelled', 'The command was not started');
           const commandId = crypto.randomUUID();

@@ -104,7 +104,18 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       const request = checked(UpdateRequestSchema, input);
       const { target, installationId, patch, previousHead } = request;
       const changes = await checkedChanges(patch, request.patchSha256);
-      const message = commitMessage(request.review ? 'Address requested changes' : 'Fix failing checks', request);
+      // The PR description belongs to the opening patch and may have since been edited by a person.
+      // Attach only an allowlisted verdict bound to this commit, never untrusted log or tool text.
+      const title = request.review ? 'Address requested changes' : 'Fix failing checks';
+      const status =
+        /^Verification: (TEST_PASSED|TEST_FAILED|BASELINE_FAILED|NOT_VERIFIED|DEPENDENCY_FAILED|NETWORK_BLOCKED|RUNTIME_MISSING)\. Base ([a-f0-9]{40}), patch ([a-f0-9]{64})\.$/.exec(
+          request.evidence[0] ?? '',
+        );
+      const verified = status && status[2] === target.baseSha && status[3] === request.patchSha256;
+      const message = commitMessage(
+        verified ? title + '\n\n' + status[0] + ' See the test report on the run.' : title,
+        request,
+      );
       const branch = branchName(request);
 
       const access = await Access.open(this.github, installationId, target.repositoryId);

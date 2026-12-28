@@ -12,6 +12,7 @@ import {
   type WorkspaceRpc,
   type WorkspaceTimeRpc,
 } from './protocol.js';
+import { registryRead } from './registry-cache.js';
 import type { SandboxEnv } from './sandbox.js';
 
 export { SwarmSandbox } from './sandbox.js';
@@ -90,7 +91,14 @@ async function answer<T extends object>(call: Promise<Result<T>>): Promise<Resul
 /** Receives every request of a container. Its Durable Object sets `props`; the container cannot. */
 export class OutboundGateway extends WorkerEntrypoint<SandboxEnv, EgressPolicy> {
   fetch(request: Request): Promise<Response> {
-    return forward(request, this.ctx.props, this.env.REPOSITORY_CREDENTIALS, (allowed) => this.send(allowed));
+    return forward(request, this.ctx.props, this.env.REPOSITORY_CREDENTIALS, (allowed) =>
+      registryRead(
+        allowed,
+        this.ctx.props.cacheScope,
+        (request) => this.send(request),
+        () => caches.open('swarm-registry-v1'),
+      ),
+    );
   }
 
   protected send(request: Request): Promise<Response> {

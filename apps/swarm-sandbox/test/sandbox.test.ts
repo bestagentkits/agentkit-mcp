@@ -367,11 +367,22 @@ describe.skipIf(process.platform !== 'linux')('the output of a workspace', () =>
 describe.skipIf(process.platform !== 'linux')('a workspace', () => {
   test('starts at the pinned commit, without internet and with its own policy', async () => {
     const sandbox = start();
-    expect(await sandbox.open(request())).toEqual({ ok: true, origin: 'fresh', imageDigest: DIGEST });
+    expect(await sandbox.open(request())).toEqual({
+      ok: true,
+      origin: 'fresh',
+      imageDigest: DIGEST,
+      verificationV1: true,
+    });
     expect(container.started).toEqual([
       expect.objectContaining({ image: container.images.workspace, enableInternet: false }),
     ]);
-    expect([...container.policies.keys()]).toEqual(['github.com', 'registry.npmjs.org', 'registry.yarnpkg.com']);
+    expect([...container.policies.keys()]).toEqual([
+      'github.com',
+      'registry.npmjs.org',
+      'registry.yarnpkg.com',
+      'pypi.org',
+      'files.pythonhosted.org',
+    ]);
     const repository = { repositoryId: 1, repository: 'example/fixture', installationId: null };
     expect(container.policies.get('registry.npmjs.org')).toEqual({ repository, packages: false });
     const head = await sandbox.exec(command(['git', 'rev-parse', 'HEAD']));
@@ -635,6 +646,27 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     await sandbox.writeFile('.gitignore', bytes('cache/\n'));
     await sandbox.exec(command(['git', 'init', '-q', 'cache/nested']));
     expect(await sandbox.diff()).toMatchObject({ ok: true });
+  });
+
+  test('an automatic install never receives repository authority and private command output stays out of the live stream', async () => {
+    const sandbox = start();
+    await sandbox.open(request({ capabilities: ['repo.read', 'sandbox.exec', 'sandbox.packages'] }));
+    const history: unknown[] = [];
+    const capture = container.interceptOutboundHttps.bind(container);
+    vi.spyOn(container, 'interceptOutboundHttps').mockImplementation(async (host, handler) => {
+      if (host === 'github.com') history.push(handler.props);
+      await capture(host, handler);
+    });
+    const result = await sandbox.exec({ ...sh('printf synthetic_private_manifest'), verification: { packages: true } });
+    expect(result).toMatchObject({ ok: true, output: 'synthetic_private_manifest' });
+    expect(JSON.stringify(await watch(sandbox))).not.toContain('synthetic_private_manifest');
+    expect(history).toMatchObject([
+      { repository: null, packages: true },
+      { repository: { repositoryId: 1 }, packages: true },
+    ]);
+    await sandbox.open(request({ capabilities: ['repo.read', 'sandbox.exec'] }));
+    await sandbox.exec({ ...sh('true'), verification: { packages: true } });
+    expect(history.at(-2)).toMatchObject({ repository: null, packages: false });
   });
 
   test('limits output and rejects limits out of range', async () => {

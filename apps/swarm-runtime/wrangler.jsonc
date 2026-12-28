@@ -37,6 +37,7 @@
   "env": {
     "staging": {
       "name": "agentkit-swarm-runtime-staging",
+      "vars": { "SWARM_VERIFY": "on" },
       "services": [
         { "binding": "SANDBOX", "service": "agentkit-swarm-sandbox-staging", "entrypoint": "SandboxService" },
         { "binding": "GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubDelivery" }

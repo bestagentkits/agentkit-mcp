@@ -66,7 +66,8 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | Enterprise-Managed Authorization (not yet verified with a real IdP) | `EMA_ENABLED`                 |   off   |    off     |
 
 Swarm on staging is for testing and only the operator can start runs. Runs with a real model have completed
-there, including ten issues that each got a draft pull request.
+there, including ten issues that each got a draft pull request. For coding runs, see how to
+[verify a patch against its base commit](docs/swarm-verification.md).
 
 The roadmap lives in the
 [v1.0 epic (#1)](https://github.com/bestagentkits/agentkit-mcp/issues/1) and

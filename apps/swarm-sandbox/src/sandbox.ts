@@ -45,6 +45,7 @@ export interface SandboxEnv {
   /** Optional: without it only public repositories can be checked out. */
   REPOSITORY_CREDENTIALS?: RepositoryCredentials;
   NATIVE_SNAPSHOTS?: string;
+  SWARM_PACKAGE_CACHE?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
   SNAPSHOT_API_TOKEN?: string;
 }
@@ -57,6 +58,12 @@ const COMMAND_ENV = {
   LANG: 'C.UTF-8',
   NODE_EXTRA_CA_CERTS: CA,
   GIT_SSL_CAINFO: CA,
+  PIP_CERT: CA,
+  SSL_CERT_FILE: CA,
+  PIP_DISABLE_PIP_VERSION_CHECK: '1',
+  UV_PYTHON_DOWNLOADS: 'never',
+  npm_package_config_node_gyp_nodedir: '/usr/local',
+  YARN_ENABLE_TELEMETRY: '0',
   GIT_TERMINAL_PROMPT: '0',
   // These would call addresses the workspace may not reach.
   npm_config_audit: 'false',
@@ -233,19 +240,10 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         installationId,
         capabilities: request.capabilities,
       };
-      // Rules can be replaced but not removed, so every host has one and the gateway decides.
-      const gateway = this.ctx.exports.OutboundGateway({
-        props: {
-          repository: target && { repositoryId: target.repositoryId, repository: target.repository, installationId },
-          packages: request.capabilities.includes('sandbox.packages'),
-        },
-      });
-      for (const host of [REPOSITORY_HOST, ...PACKAGE_HOSTS]) {
-        await this.answered(container.interceptOutboundHttps(host, gateway));
-      }
+      await this.bindNetwork(ledger);
       if (container.running && ledger.ready && (await this.responds())) {
         await this.ctx.storage.put('ledger', ledger);
-        return { origin: 'attached' as const, imageDigest: ledger.imageDigest };
+        return { origin: 'attached' as const, imageDigest: ledger.imageDigest, verificationV1: true as const };
       }
       if (installationId !== null && !this.env.REPOSITORY_CREDENTIALS) {
         throw new SandboxError('invalid_request', 'This sandbox cannot read repositories through GitHub');
@@ -260,8 +258,32 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         ready: true,
         parked: parked && { at: parked.at, chunks: parked.chunks },
       } satisfies Ledger);
-      return { origin, imageDigest: ledger.imageDigest };
+      return { origin, imageDigest: ledger.imageDigest, verificationV1: true as const };
     });
+  }
+
+  /** Older rules cannot be removed. Replace every rule, including the repository broker, on each grant change. */
+  private async bindNetwork(
+    { target, installationId, capabilities }: Ledger,
+    verification?: ExecRequest['verification'],
+  ) {
+    const packages =
+      capabilities.includes('sandbox.exec') &&
+      capabilities.includes('sandbox.packages') &&
+      (verification?.packages ?? true);
+    const scoped = packages && this.env.SWARM_PACKAGE_CACHE === 'on' && verification?.cacheScope;
+    const gateway = this.ctx.exports.OutboundGateway({
+      props: {
+        repository: verification
+          ? null
+          : target && { repositoryId: target.repositoryId, repository: target.repository, installationId },
+        packages,
+        ...(scoped && /^[a-f0-9]{64}$/.test(scoped) ? { cacheScope: scoped } : {}),
+      },
+    });
+    for (const host of [REPOSITORY_HOST, ...PACKAGE_HOSTS]) {
+      await this.answered(this.container().interceptOutboundHttps(host, gateway));
+    }
   }
 
   exec(request: ExecRequest): Promise<Result<SandboxCommandResult>> {
@@ -271,7 +293,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     const { generation } = this;
     return this.operation(async () => {
       if (this.commands.get(commandId) === 'unpaid') throw paidTimeOver();
-      const { capabilities } = await this.readyLedger();
+      const ledger = await this.readyLedger();
+      const { capabilities } = ledger;
       if (!capabilities.includes('sandbox.exec')) {
         throw new SandboxError('capability_denied', 'This workspace may not run commands');
       }
@@ -295,6 +318,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       live.begin(Date.now());
       if (generation === this.generation) this.live = live;
       try {
+        if (request.verification) {
+          await this.bindNetwork(ledger, request.verification);
+          const waiting = this.commands.get(commandId);
+          if (waiting === 'unpaid') throw paidTimeOver();
+          if (waiting === 'cancelled') throw commandCancelled();
+        }
         finished = await this.run(argv, {
           cwd: directory,
           timeoutMs,
@@ -307,7 +336,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           },
           // A lost command may still print after its end, which must not mix with the next one.
           onOutput: (bytes) => {
-            if (!ended) live.write(bytes, Date.now());
+            if (!ended && !request.verification) live.write(bytes, Date.now());
           },
         });
       } catch (error) {
@@ -319,6 +348,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         throw error;
       } finally {
         ended = true;
+        if (request.verification && generation === this.generation) await this.bindNetwork(ledger);
         live.finish(finished?.exitCode ?? null, Date.now());
         // Not awaited, because no command may wait for its display. After a `destroy` nothing may stay.
         if (generation === this.generation) {
