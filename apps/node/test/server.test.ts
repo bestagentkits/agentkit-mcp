@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ensureSchema } from '@agentkit-mcp/core';
@@ -196,7 +196,9 @@ describe('Node server', () => {
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
     tempDirs.push(dir);
     const target = join(dir, 'elsewhere');
-    writeFileSync(target, '', { mode: 0o644 });
+    writeFileSync(target, '');
+    // Creation honors the caller's umask. Establish the mode that the gateway must preserve.
+    chmodSync(target, 0o644);
     const linked = join(dir, 'linked.db');
     symlinkSync(target, linked);
     await expect(createNodeGateway({ ...BASE_ENV, DATABASE_PATH: linked })).rejects.toThrow(/must not be symlinks/);
@@ -211,7 +213,8 @@ describe('Node server', () => {
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
     tempDirs.push(dir);
     const path = join(dir, 'gateway.db');
-    writeFileSync(path, '', { mode: 0o644 });
+    writeFileSync(path, '');
+    chmodSync(path, 0o644);
     const gateway = await createNodeGateway({ ...BASE_ENV, DATABASE_PATH: path });
     gateway.close();
     expect(statSync(path).mode & 0o777).toBe(0o600);
