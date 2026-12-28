@@ -485,9 +485,14 @@ export class KitLeaseClient {
     known?: (identity: string, releaseDigest: string) => VerifiedRelease | undefined,
     /**
      * Manifest reads this call may make; each read takes one. Bindings past the budget are left
-     * out and counted in `skipped`, so a large kit is read over several calls.
+     * out and counted in `skipped`, so a large kit is read over several calls. `reservePerRead`
+     * keeps that many fetches unspent for each manifest read, for the caller's follow-up reads of
+     * that release (its SKILL.md), so every call can finish what it starts instead of spending the
+     * whole budget on manifests.
      */
-    budget?: { fetches: number; skipped: number },
+    budget?: { fetches: number; skipped: number; reservePerRead?: number },
+    /** Bindings the caller will not use (for example a release it cannot build): left out unread. */
+    skip?: (identity: string, releaseDigest: string) => boolean,
   ): Promise<BoundRelease[]> {
     if (!lease.packages.some((p) => samePackage(p, pkg))) {
       throw new KitLeaseError('entitlement_required', 'The lease does not name the requested kit release');
@@ -502,17 +507,23 @@ export class KitLeaseClient {
       throw new KitLeaseError('lease_unavailable', 'SkillX answered bindings for another kit release');
     }
     const out: BoundRelease[] = [];
+    const reservePerRead = Math.max(0, budget?.reservePerRead ?? 0);
+    let reserved = 0;
     for (const entry of answer.bindings) {
       if (typeof entry?.binding !== 'string' || !DIGEST.test(String(entry.releaseDigest))) continue;
       let manifest = known?.(entry.identity, entry.releaseDigest) ?? null;
       if (!manifest) {
+        if (skip?.(entry.identity, entry.releaseDigest)) continue;
         const rejectedAt = this.rejected.get(`${entry.identity}@${entry.releaseDigest}`);
         if (rejectedAt !== undefined && this.now() - rejectedAt < REJECTED_MANIFEST_MS) continue;
-        if (budget && budget.fetches <= 0) {
+        if (budget && budget.fetches - reserved < 1 + reservePerRead) {
           budget.skipped++;
           continue;
         }
-        if (budget) budget.fetches--;
+        if (budget) {
+          budget.fetches--;
+          reserved += reservePerRead;
+        }
         manifest = await this.manifest(lease, entry.identity, entry.releaseDigest);
       }
       if (!manifest) continue;

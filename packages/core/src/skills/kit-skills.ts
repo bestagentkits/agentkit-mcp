@@ -253,7 +253,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     principal: Principal,
     token: string,
     candidate: LeasePackage & { channel: KitChannel; version: string },
-    budget: { fetches: number; skipped: number },
+    budget: { fetches: number; skipped: number; reservePerRead: number },
   ): Promise<boolean> {
     const owner = principal.subject;
     const lease = await leaseFor(principal, token, candidate);
@@ -264,11 +264,24 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
       if (release) known.set(`${row.identity}@${row.releaseDigest}`, release);
     }
     const skippedBefore = budget.skipped;
+    let unbuildableBound = 0;
     const bound = (
-      await leases.boundReleases(lease, candidate, (identity, digest) => known.get(`${identity}@${digest}`), budget)
+      await leases.boundReleases(
+        lease,
+        candidate,
+        (identity, digest) => known.get(`${identity}@${digest}`),
+        budget,
+        // A release already known to be unbuildable is not read again, so it spends no budget.
+        (identity, digest) => {
+          if (!unbuildable.has(`${identity}@${digest}`)) return false;
+          unbuildableBound++;
+          return true;
+        },
+      )
     ).filter((b) => b.state === 'published');
     let complete = budget.skipped === skippedBefore;
-    if (bound.length === 0 && complete) return false;
+    // Bound but unbuildable releases still mean the bindings are published: keep this candidate.
+    if (bound.length === 0 && complete && unbuildableBound === 0) return false;
     const keep: string[] = [];
     const add: KitEntryRow[] = [];
     // Skills whose manifest was not read this time keep their older entry until the next run.
@@ -352,7 +365,9 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
       return;
     }
     if (stored.some((s) => s.kitId === NO_KIT_MARKER)) await dropKits(db, owner, [NO_KIT_MARKER]);
-    const budget = { fetches: KIT_FETCHES_PER_SYNC, skipped: 0 };
+    // Each new manifest read keeps one fetch for its SKILL.md, so a kit with more new skills than the
+    // budget still saves some on every sync instead of re-reading the same manifests forever.
+    const budget = { fetches: KIT_FETCHES_PER_SYNC, skipped: 0, reservePerRead: 1 };
     let transient: unknown;
     for (const kit of owned) {
       let synced = false;
