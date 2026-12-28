@@ -838,6 +838,136 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await content(sandbox, 'new.txt')).toBe('two\n');
   });
 
+  test('verifies an empty save and removes every stale chunk after a shorter save', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('x'.repeat(1_100_000)));
+    await sandbox.stop();
+    expect(storage.data.has('patch:1')).toBe(true);
+    const restarted = start();
+    expect(await restarted.open(request())).toMatchObject({ origin: 'parked' });
+    await restarted.writeFile('kept.txt', bytes('kept\n'));
+    await restarted.stop();
+    expect([...storage.data.keys()].filter((key) => key.startsWith('patch:'))).toEqual([]);
+    expect(storage.data.get('ledger')).toMatchObject({
+      parked: { chunks: 0, bytes: 0, sha256: createHash('sha256').digest('hex') },
+    });
+    expect(await start().open(request())).toMatchObject({ origin: 'parked' });
+  });
+
+  test.each([
+    'missing',
+    'altered',
+    'truncated',
+    'wrong type',
+    'bad count',
+    'missing hash',
+    'missing size',
+    'lost integrity data',
+  ])('refuses a %s parked copy after a restart and can use a verified earlier checkpoint', async (damage) => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('earlier\n'));
+    const earlier = saved(await change(sandbox));
+    await sandbox.writeFile('kept.txt', bytes('parked\n'));
+    await sandbox.stop();
+    const { parked } = storage.data.get('ledger') as { parked: Record<string, unknown> };
+    const part = storage.data.get('patch:0') as Uint8Array;
+    if (damage === 'missing') storage.data.delete('patch:0');
+    if (damage === 'altered')
+      storage.data.set('patch:0', bytes(new TextDecoder().decode(part).replace('+parked', '+forged')));
+    if (damage === 'truncated') storage.data.set('patch:0', part.slice(0, -1));
+    if (damage === 'wrong type') storage.data.set('patch:0', 'wrong');
+    if (damage === 'bad count') parked.chunks = 0;
+    if (damage === 'missing hash') delete parked.sha256;
+    if (damage === 'missing size') delete parked.bytes;
+    if (damage === 'lost integrity data') {
+      delete parked.bytes;
+      delete parked.sha256;
+    }
+    const restarted = start();
+    const refused = { ok: false, error: { code: 'checkpoint_invalid' } };
+    expect(await restarted.open(request())).toMatchObject(refused);
+    expect(await restarted.open(request({ ...earlier, patch: part }))).toMatchObject(refused);
+    expect(container.started).toHaveLength(1);
+    expect(await restarted.open(request(earlier))).toMatchObject({ origin: 'patch' });
+    expect(await content(restarted, 'kept.txt')).toBe('earlier\n');
+  });
+
+  test('will not skip a missing part of a large patch, including a legacy one', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('x'.repeat(2_200_000)));
+    await sandbox.stop();
+    storage.data.delete('patch:1');
+    expect(await start().open(request())).toMatchObject({ error: { code: 'checkpoint_invalid' } });
+    const { parked } = storage.data.get('ledger') as { parked: Record<string, unknown> };
+    delete parked.version;
+    delete parked.sha256;
+    delete parked.bytes;
+    expect(await start().open(request())).toMatchObject({ error: { code: 'checkpoint_invalid' } });
+    expect(container.started).toHaveLength(1);
+  });
+
+  test('opens an older save as a patch without claiming verified recovery', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('legacy\n'));
+    await sandbox.stop();
+    const { parked } = storage.data.get('ledger') as { parked: Record<string, unknown> };
+    delete parked.version;
+    delete parked.sha256;
+    delete parked.bytes;
+    const restarted = start();
+    expect(await restarted.open(request())).toMatchObject({ origin: 'patch' });
+    expect(await content(restarted, 'kept.txt')).toBe('legacy\n');
+    await restarted.stop();
+    expect(await start().open(request())).toMatchObject({ origin: 'parked' });
+  });
+
+  test('blocks a credential before saving or taking a snapshot and keeps the previous clean patch', async () => {
+    const sandbox = start(SNAPSHOTS_ON);
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('safe\n'));
+    await sandbox.stop();
+    const clean = storage.data.get('patch:0');
+    await sandbox.open(request());
+    const token = ['ghp', 's'.repeat(24)].join('_');
+    await sandbox.writeFile('kept.txt', bytes(`${token}\n`));
+    expect(await sandbox.snapshot()).toMatchObject({ snapshotId: null });
+    expect(container.snapshots.size).toBe(0);
+    for (const result of [await sandbox.diff(), await sandbox.stop()]) {
+      expect(result).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
+      expect(JSON.stringify(result).includes(token)).toBe(false);
+    }
+    expect(storage.data.get('patch:0')).toEqual(clean);
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls).includes(token)).toBe(false);
+    container.lose();
+    const restarted = start();
+    expect(await restarted.open(request())).toMatchObject({ origin: 'patch' });
+    expect(await content(restarted, 'kept.txt')).toBe('safe\n');
+  });
+
+  test('checks old and supplied patches for credentials before starting a container', async () => {
+    const sandbox = start();
+    await sandbox.open(request());
+    await sandbox.writeFile('kept.txt', bytes('ordinary\n'));
+    await sandbox.stop();
+    const { parked } = storage.data.get('ledger') as { parked: Record<string, unknown> };
+    delete parked.version;
+    delete parked.sha256;
+    delete parked.bytes;
+    const token = ['npm', 't'.repeat(36)].join('_');
+    const bad = bytes(
+      new TextDecoder().decode(storage.data.get('patch:0') as Uint8Array).replace('+ordinary', `+${token}`),
+    );
+    storage.data.set('patch:0', bad);
+    const result = await start().open(request(saved(bad)));
+    expect(result).toMatchObject({ error: { code: 'checkpoint_invalid' } });
+    expect(JSON.stringify(result).includes(token)).toBe(false);
+    expect(container.started).toHaveLength(1);
+  });
+
   test('reports the saved work as a patch once something may have happened since', async () => {
     const sandbox = start();
     await sandbox.open(request());
@@ -1744,6 +1874,15 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     expect(container.snapshots.size).toBe(0);
   });
 
+  /** Start the timeout clock after the preflight Git diff, which takes real time. */
+  async function delayedSnapshot(sandbox: SwarmSandbox, delay: number) {
+    const taking = vi.fn(after(delay));
+    container.before.snapshotContainer = taking;
+    const taken = sandbox.snapshot();
+    await vi.waitFor(() => expect(taking).toHaveBeenCalledOnce());
+    return { taken };
+  }
+
   test.each([
     ['deletes', false],
     ['deletes at once, when the workspace is gone,', true],
@@ -1751,8 +1890,7 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     const sandbox = start(SNAPSHOTS_ON);
     await sandbox.open(request());
     fakeWaits();
-    container.before.snapshotContainer = after(6 * MINUTE);
-    const taken = sandbox.snapshot();
+    const { taken } = await delayedSnapshot(sandbox, 6 * MINUTE);
     expect(await settled(taken, 5 * MINUTE - 5_000)).toBe('still waiting');
     expect(await settled(taken, 10_000)).toEqual({ ok: true, snapshotId: null });
     const destroy = async () => expect(await settled(sandbox.destroy(), MINUTE)).toEqual({ ok: true });
@@ -1767,8 +1905,8 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     const sandbox = start(SNAPSHOTS_ON);
     await sandbox.open(request());
     fakeWaits();
-    container.before.snapshotContainer = after(6 * MINUTE);
-    expect(await settled(sandbox.snapshot(), 6 * MINUTE)).toMatchObject({ snapshotId: null });
+    const { taken } = await delayedSnapshot(sandbox, 6 * MINUTE);
+    expect(await settled(taken, 6 * MINUTE)).toMatchObject({ snapshotId: null });
     expect(await settled(sandbox.destroy(), MINUTE)).toEqual({ ok: true });
     sandbox.refusals = 1;
     await settled(never(), 2 * MINUTE);
@@ -1784,11 +1922,11 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     sandbox.basis['snapshot-2'] = 'snapshot-1';
     await sandbox.open(request());
     fakeWaits();
-    container.before.snapshotContainer = after(6 * MINUTE);
-    expect(await settled(sandbox.snapshot(), 6 * MINUTE)).toMatchObject({ snapshotId: null });
+    const { taken } = await delayedSnapshot(sandbox, 6 * MINUTE);
+    expect(await settled(taken, 6 * MINUTE)).toMatchObject({ snapshotId: null });
     // The late id comes while the next snapshot is being taken, which must not drop it.
-    container.before.snapshotContainer = after(2 * MINUTE);
-    expect(await settled(sandbox.snapshot(), 3 * MINUTE)).toMatchObject({ snapshotId: 'snapshot-2' });
+    const newer = await delayedSnapshot(sandbox, 2 * MINUTE);
+    expect(await settled(newer.taken, 3 * MINUTE)).toMatchObject({ snapshotId: 'snapshot-2' });
     vi.useRealTimers();
     await sandbox.destroy();
     await sandbox.alarm();

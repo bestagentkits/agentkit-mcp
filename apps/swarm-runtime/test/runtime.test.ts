@@ -33,7 +33,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import sandboxSource from '../../swarm-sandbox/src/sandbox.ts?raw';
 import { SwarmAgent } from '../src/agent-object.js';
-import { ContentStore, MAX_ARTIFACT_BYTES } from '../src/artifacts.js';
+import { ContentStore, describeArtifact, MAX_ARTIFACT_BYTES } from '../src/artifacts.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
 import { PRIVATE_MODELS, resolveModel, worstCase } from '../src/models.js';
@@ -2792,6 +2792,63 @@ describe('tools', () => {
     const saves = async (runId: string) =>
       (await events(runId)).filter(({ type }) => type === 'checkpoint.saved').length;
 
+    it('refuses unsafe automatic and explicit patches before storage and preserves the last checkpoint', async () => {
+      const run = coding();
+      world.autosaveMs = 0;
+      const token = [`ey${'J'}abcde`, 'payload', 'signature'].join('.');
+      let kept = new Map<string, string>();
+      let failure = '';
+      let copies = -1;
+      let snapshots = -1;
+      world.model = async (context) => {
+        const { length } = world.requests;
+        if (length === 1) return write('a.txt');
+        if (length === 2) {
+          // An older sandbox still returns a diff containing a credential.
+          world.diffText = `+secret: ${token}`;
+          return write('b.txt');
+        }
+        if (length === 3) return use('checkpoint', { summary: 'Unsafe' });
+        failure = toolResult(context) ?? '';
+        kept = await patchOf(await inspect(run.runId));
+        snapshots = world.snapshots;
+        copies = await runInDurableObject(
+          runStub(run.runId),
+          (_run, state) => state.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM swarm_content').one().n,
+        );
+        world.diffText = null;
+        return use('finish', { summary: 'Done', completed: 'yes' });
+      };
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(kept).toEqual(new Map([['a.txt', 'a.txt']]));
+      expect([snapshots, copies]).toEqual([1, 1]);
+      expect(failure).toContain('possible credentials');
+      expect(failure.includes(token)).toBe(false);
+      expect(JSON.stringify(await events(run.runId)).includes(token)).toBe(false);
+      expect([...(await patchOf(done)).keys()]).toEqual(['a.txt', 'b.txt']);
+    });
+
+    it('withholds a previously stored credential even when its patch checksum matches', async () => {
+      const run = coding();
+      world.model = never;
+      await submit(run);
+      await asked(1);
+      const stub = runStub(run.runId);
+      const result = await runInDurableObject(stub, async (object, { storage }) => {
+        const { attempt_id, fence } = storage.sql
+          .exec<{ attempt_id: string; fence: number }>('SELECT attempt_id, fence FROM swarm_attempt')
+          .one();
+        const content = new TextEncoder().encode(['akgw', 't'.repeat(16)].join('_'));
+        const ref = await describeArtifact(attempt_id, { kind: 'patch', mediaType: 'text/x-diff', content });
+        new ContentStore(storage).put(ref.id, content);
+        return (object as SwarmRun).getArtifact({ attemptId: attempt_id, fence }, ref);
+      });
+      expect(result).toMatchObject({ ok: false, error: { code: 'checkpoint_invalid' } });
+      await command(run.runId, { kind: 'revoke' });
+      await ended(run.runId);
+    });
+
     it('so a container that is lost without any checkpoint call loses none of it', async () => {
       world.autosaveMs = 0;
       const seen: string[] = [];
@@ -4850,6 +4907,23 @@ describe('the draft pull request', () => {
     expect(world.requests).toHaveLength(2);
   });
 
+  it('checks legacy patch bytes again before retrying a draft delivery', async () => {
+    works();
+    const run = publishing();
+    const token = ['akgw', 't'.repeat(16)].join('_');
+    world.github.onDeliver = async () => {
+      // The retry reads the queued bytes, which an older runtime had accepted.
+      vi.spyOn(ContentStore.prototype, 'get').mockResolvedValueOnce(new TextEncoder().encode(token));
+      return noDelivery('unavailable', 'GitHub did not answer');
+    };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(summary(done)).toContain('saved change may contain credentials');
+    expect(JSON.stringify(done).includes(token)).toBe(false);
+    expect(world.github.delivered).toHaveLength(1);
+    expect((await patchOf(done)).get('a.txt')).toBe('fix');
+  });
+
   it('says so when the saved change is damaged or GitHub was disconnected meanwhile', async () => {
     works();
     world.github.onDeliver = async () => {
@@ -5558,6 +5632,26 @@ describe('failing checks of the draft', () => {
     expect(world.github.updates).toEqual([]);
   });
 
+  it('checks a legacy fix again before retrying a push to the draft', async () => {
+    works();
+    const run = fixing();
+    world.github.checks = failingUntil(1);
+    const token = ['akgw', 's'.repeat(16)].join('_');
+    let calls = 0;
+    world.github.onUpdate = async () => {
+      calls++;
+      vi.spyOn(ContentStore.prototype, 'get').mockResolvedValueOnce(new TextEncoder().encode(token));
+      return noDelivery('unavailable', 'GitHub did not answer');
+    };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(summary(done)).toContain('saved fix may contain credentials');
+    expect(JSON.stringify(done).includes(token)).toBe(false);
+    expect(calls).toBe(1);
+    expect(world.github.updates).toEqual([]);
+    expect(world.github.opened).toBe(1);
+  });
+
   it('never says that a push whose answer was lost did not happen', async () => {
     works();
     world.github.checks = () => failed;
@@ -5811,6 +5905,10 @@ describe('the closing review', () => {
     const read = () =>
       runInDurableObject(runStub(run.runId), (object) => (object as SwarmRun).readResultFile(agent, file));
     expect((await read()).ok).toBe(true);
+    // Even an authorized reviewer may not get an unsafe patch from an older runtime.
+    const token = ['akgw', 's'.repeat(16)].join('_');
+    vi.spyOn(ContentStore.prototype, 'get').mockResolvedValueOnce(new TextEncoder().encode(token));
+    expect(await read()).toMatchObject({ ok: false, error: { code: 'invalid_request' } });
     await command(run.runId, { kind: 'revoke' });
     expect((await read()).ok).toBe(false);
     reading.open();

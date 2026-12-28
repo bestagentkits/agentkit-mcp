@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./credentials": "./src/credentials.ts",
     "./node-sqlite": "./src/node-sqlite.ts",
     "./testing": "./src/testing.ts"
   },

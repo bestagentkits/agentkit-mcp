@@ -333,9 +333,14 @@ times; if it stays so, the run fails.
   way.
 - **A container that disappears:** the runtime starts another one from the last save and tells the agent what is
   gone. Besides the agent's own checkpoints, the runtime saves changed work after a tool call, before the next
-  model request, when the last save is more than 5 minutes old. So a loss costs at most about 5 minutes of
-  changes and the command that was running. The agent waits at most 30 seconds for such a save. One that fails
-  or takes longer does not disturb the work; the next one is tried 5 minutes later.
+  model request, when the last save is more than 5 minutes old. The agent waits at most 30 seconds
+  for this automatic save. If it fails, the next try is 5 minutes later. Changes since the last
+  successful save can be lost.
+- **A patch that may contain a credential:** the runtime checks the entire patch before saving it
+  and when loading a previous checkpoint. It also checks earlier patches before sharing them with
+  another assignment or sending them to GitHub, even on a retry. If a save fails the previous checkpoint stays.
+  Remove the credential and save again. A change to an existing credential can leave it in the
+  removed lines too. See [sandbox recovery and limits](../swarm-sandbox/README.md).
   Automatic saves use at most half of the 200 MB that a run can store, so that its results still fit.
 - **Stop one assignment:** what it saved is kept and nothing starts it again. Work that needs its result is
   blocked. A draft pull request that is already open stays open; close it on GitHub if you do not want it.
