@@ -120,7 +120,7 @@ const RepositoryPick = z
       .min(1)
       .max(LISTED)
       .optional()
-      .describe('Instead of `issue`: an agent and draft each. `after`: issues it needs.'),
+      .describe('Replaces `issue`. One agent each. `after` lists prerequisite issues.'),
     baseBranch: RepositoryTargetSchema.shape.baseBranch.optional().describe('Defaults to the default branch.'),
     continueRun: RunId.optional().describe('A finished run to go on from.'),
     secondDraft: z.literal(true).optional().describe('If the person wants another draft.'),

@@ -50732,7 +50732,7 @@ components:
                   type: integer
                   exclusiveMinimum: 0
                 issues:
-                  description: "Instead of `issue`: an agent and draft each. `after`: issues it needs."
+                  description: "Replaces `issue`. One agent each. `after` lists prerequisite issues."
                   minItems: 1
                   maxItems: 49
                   type: array
@@ -50922,7 +50922,7 @@ components:
                   type: integer
                   exclusiveMinimum: 0
                 issues:
-                  description: "Instead of `issue`: an agent and draft each. `after`: issues it needs."
+                  description: "Replaces `issue`. One agent each. `after` lists prerequisite issues."
                   minItems: 1
                   maxItems: 49
                   type: array
