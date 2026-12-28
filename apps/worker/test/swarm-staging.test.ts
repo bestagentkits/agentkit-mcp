@@ -393,6 +393,16 @@ esac
     expect(existsSync(file('apps/swarm-runtime/wrangler.generated.jsonc'))).toBe(false);
   });
 
+  it('updates only the GitHub Worker on idle staging and refuses while work is active', () => {
+    const answers = gatewayIsNew + '\n' + idle;
+    const ready = run(['--github-only'], { docker: 1, answers });
+    expect(ready.status).toBe(0);
+    expect(ready.deploys).toEqual(['swarm-github wrangler deploy --env staging']);
+    const busy = run(['--github-only'], { answers: answers.replace('open_runs":0', 'open_runs":1') });
+    expect(busy.status).toBe(1);
+    expect(busy.deploys).toEqual([]);
+  });
+
   it('refuses the runtime update without the gateway entrypoint or a confirmed zero count', () => {
     for (const answers of [
       idle,

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Deploy the Swarm Workers to staging, or check whether staging is ready for a run:
-// `node scripts/deploy-swarm.mjs --env staging [--dry-run|--check|--runtime-only]`.
+// `node scripts/deploy-swarm.mjs --env staging [--dry-run|--check|--runtime-only|--github-only]`.
 //
 // Without a flag it deploys the GitHub Worker, the sandbox and the runtime, in this order, because
 // Cloudflare refuses a Worker bound to one that does not exist. No Worker binds back, so the order also
@@ -15,7 +15,7 @@
 // The preview Worker is optional. It comes last, because it binds the runtime, and it is deployed only when
 // its domain (the variable PREVIEW_DOMAIN) and its secret are already set on it. Nothing here adds a route.
 //
-// `--runtime-only` updates an existing staging runtime after the gateway deploy, only while idle.
+// `--runtime-only` and `--github-only` update a single staging Worker after the gateway deploy, only while idle.
 // `--check` only reads: which Workers, bindings, variables and secrets exist, and what is missing before
 // the first run. It exits 1 while something is missing. `--dry-run` prints the plan and runs nothing.
 //
@@ -29,7 +29,7 @@ import { pathToFileURL } from 'node:url';
 import { parseJsonc } from './lib/jsonc.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const USAGE = 'Usage: node scripts/deploy-swarm.mjs --env staging [--dry-run|--check|--runtime-only]';
+const USAGE = 'Usage: node scripts/deploy-swarm.mjs --env staging [--dry-run|--check|--runtime-only|--github-only]';
 const DOCS = 'docs/release-and-deploy.md, section "Swarm on staging"';
 
 const GITHUB = 'agentkit-swarm-github-staging';
@@ -130,7 +130,8 @@ export function parseArgs(argv) {
     const arg = argv[i];
     if (arg === '--env') env = argv[++i];
     else if (arg.startsWith('--env=')) env = arg.slice('--env='.length);
-    else if (['--dry-run', '--check', '--runtime-only'].includes(arg) && mode === 'deploy') mode = arg.slice(2);
+    else if (['--dry-run', '--check', '--runtime-only', '--github-only'].includes(arg) && mode === 'deploy')
+      mode = arg.slice(2);
     else throw new Error(`Unexpected argument: ${arg}. ${USAGE}`);
   }
   if (env !== 'staging') {
@@ -415,15 +416,15 @@ async function deployPreview(env) {
 }
 
 // A recurring CI update must never bootstrap an unbound runtime or interrupt a known run.
-async function updateIdleRuntime(configs, env) {
+async function updateIdleWorker(configs, env, mode) {
   const gateway = configs[GATEWAY.dir].env.staging;
   const db = gateway.d1_databases?.find(({ binding }) => binding === 'DB');
   if (gateway.name !== GATEWAY.name || db?.database_name !== 'agentkit-mcp-staging') {
-    throw new Error('Unexpected staging gateway or database. Runtime deploy skipped.');
+    throw new Error('Unexpected staging gateway or database. Worker deploy skipped.');
   }
   const serving = readWorker(GATEWAY.name, env);
   if (!serving?.entrypoints.includes(TOOLS_BINDING.entrypoint)) {
-    throw new Error('Cannot confirm the staging gateway entrypoint. Runtime deploy skipped.');
+    throw new Error('Cannot confirm the staging gateway entrypoint. Worker deploy skipped.');
   }
   const answer = wranglerJson(
     [
@@ -445,8 +446,9 @@ async function updateIdleRuntime(configs, env) {
     result.results?.length !== 1 ||
     result.results[0]?.open_runs !== 0
   ) {
-    throw new Error('Could not confirm zero open staging runs. Runtime deploy skipped.');
+    throw new Error('Could not confirm zero open staging runs. Worker deploy skipped.');
   }
+  if (mode === 'github-only') return deployWorker(WORKERS[0], env);
   return deployRuntime(configs[RUNTIME_WORKER.dir], env, gateway.vars, serving);
 }
 
@@ -478,7 +480,7 @@ async function main(argv) {
   }
   const env = { ...process.env, CLOUDFLARE_ACCOUNT_ID: account };
   if (mode === 'check') return check(env);
-  if (mode === 'runtime-only') return updateIdleRuntime(configs, env);
+  if (mode === 'runtime-only' || mode === 'github-only') return updateIdleWorker(configs, env, mode);
 
   if (spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0) {
     throw new Error('Docker does not answer. Start it and retry: the sandbox image is built on this machine.');

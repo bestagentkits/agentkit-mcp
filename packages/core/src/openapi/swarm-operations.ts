@@ -462,6 +462,7 @@ const SwarmLimitsLowered = SwarmLimits.extend({
 }) satisfies z.ZodType<LimitsLoweredView>;
 
 const SwarmGitHub = z.object({
+  installUrl: z.string().optional().describe('Verified GitHub installation page for this App, when known on GET'),
   available: z.boolean().describe('Whether this gateway can reach its GitHub App'),
   account: z
     .object({

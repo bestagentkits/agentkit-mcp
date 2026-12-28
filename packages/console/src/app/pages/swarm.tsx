@@ -307,6 +307,7 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
         </div>
       ) : null}
       <ProvidersPanel now={now} onChanged={reload} />
+      <GitHubPanel back={back} now={now} enabled={session.swarmGitHub === true} />
       {waiting.length > 0 ? (
         <Panel
           title={waiting.length === 1 ? 'Waiting for your approval' : `Waiting for your approval (${waiting.length})`}
@@ -410,7 +411,6 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           </ul>
         </Panel>
       ) : null}
-      {session.swarmGitHub ? <GitHubPanel back={back} now={now} /> : null}
       {session.swarmGitHubTriggers ? (
         <Panel title="Work from GitHub">
           <p>

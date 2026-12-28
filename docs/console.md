@@ -50,6 +50,24 @@ A page the session may not open is shown as locked with the scope it needs. A fe
 does not serve is shown as off or unavailable. Data that could not be read is shown as unknown,
 offline or stale, with when it was last read, and is never filled in.
 
+## Set up the Swarm GitHub App
+
+Open **Swarm → GitHub App** at `/console/swarm/github`. The setup panel is visible
+with the console's Swarm management grant even if GitHub work is off.
+
+- **Gateway operators** can open the prefilled registration form, copy the callback
+  and webhook URLs for this gateway and check the repository permissions.
+  Follow the [isolated Worker setup](../apps/swarm-github/README.md#set-up).
+  Configure credentials in the correct Worker and redeploy the gateway. Never
+  reuse a staging App in production.
+- **Repository owners** can use **Install GitHub App** when GitHub returns the
+  verified installation link. Select only the repositories needed. Use **Manage
+  repository access** to change an existing installation.
+- **Contributors** choose **Connect GitHub** to authorize an account with push
+  access. Installation and sign-in are separate. The gateway checks access
+  again when starting work. If installation is unavailable, ask the operator
+  which App to install.
+
 ## Cloudflare and model keys
 
 Open **Cloudflare** (`/console/cloudflare`) to configure Cloudflare Workers AI for

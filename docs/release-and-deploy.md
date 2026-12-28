@@ -123,7 +123,9 @@ pnpm check:swarm:staging    # only reads: what exists and what is missing before
 - **Staging CI** updates the gateway on every push to `dev`. When that push changes
   `apps/swarm-runtime/` or `packages/swarm/`, CI also runs
   `node scripts/deploy-swarm.mjs --env staging --runtime-only` before smoke tests.
-  This requires the gateway's `SwarmGatewayTools` entrypoint and remote D1 read access.
+  Changes under `apps/swarm-github/` update the isolated GitHub Worker with
+  `--github-only` before a runtime update. Both checks require the gateway's
+  `SwarmGatewayTools` entrypoint and remote D1 read access.
   A run still starting or running, an unknown phase, or an unreadable count stops
   the runtime deploy. A run in `reconciling` has finished executing and only the
   simulated ledger remains unsettled (see `swarm/store.ts`). Let existing work finish,

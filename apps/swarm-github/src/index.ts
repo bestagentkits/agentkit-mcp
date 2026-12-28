@@ -76,6 +76,9 @@ export class RepositoryCredentials extends WorkerEntrypoint<GitHubEnv> {
 
 /** For the gateway only: it names the person, and this Worker believes it. It can read, never write. */
 export class GitHubConnection extends WorkerEntrypoint<GitHubEnv> implements GitHubConnectionRpc {
+  installUrl() {
+    return new Connection(github(this.env)).installUrl();
+  }
   authorizeUrl(request: AuthorizeRequest) {
     return new Connection(github(this.env)).authorizeUrl(request);
   }
