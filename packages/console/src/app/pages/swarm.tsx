@@ -291,6 +291,14 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           busy={runs.loading || approvals.loading || controls.loading || limits.loading}
         />
       </div>
+      <div class="actions">
+        <a data-native href="#swarm-providers-title">
+          Model providers
+        </a>
+        <a data-native href="#swarm-github-app-title">
+          GitHub App
+        </a>
+      </div>
       {change.last ? (
         <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
       ) : null}
@@ -306,7 +314,6 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           </button>
         </div>
       ) : null}
-      <ProvidersPanel now={now} onChanged={reload} />
       {waiting.length > 0 ? (
         <Panel
           title={waiting.length === 1 ? 'Waiting for your approval' : `Waiting for your approval (${waiting.length})`}
@@ -387,6 +394,8 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
         }}
       </Resource>
       <SpendingPanel limits={limits} now={now} onChanged={reload} />
+      <ProvidersPanel now={now} onChanged={reload} />
+      <GitHubPanel back={back} now={now} enabled={session.swarmGitHub === true} />
       {stoppedApps.length > 0 ? (
         <Panel title="Stopped apps">
           <p>These apps cannot start runs until you allow them again.</p>
@@ -410,7 +419,6 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           </ul>
         </Panel>
       ) : null}
-      {session.swarmGitHub ? <GitHubPanel back={back} now={now} /> : null}
       {session.swarmGitHubTriggers ? (
         <Panel title="Work from GitHub">
           <p>

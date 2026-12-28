@@ -289,6 +289,7 @@ const ISSUE_TITLES = {
 };
 /** GitHub, for a person with two accounts. Its sign-in page is answered by the browser test. */
 const github = {
+  installUrl: async () => 'https://github.com/apps/swarm-fixture/installations/new',
   authorizeUrl: async ({ state }) => ({ ok: true, url: `https://github.com/login/oauth/authorize?state=${state}` }),
   identify: async ({ code }) => {
     const [userId, login] = people[code] ?? [];

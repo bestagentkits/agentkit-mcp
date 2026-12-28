@@ -199,6 +199,13 @@ jobs:
         run: |
           pnpm deploy:staging
           [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if git diff --quiet "$BEFORE" HEAD -- apps/swarm-github/; then
+            echo "Swarm GitHub Worker unchanged."
+          else
+            status=$?
+            [ "$status" -eq 1 ] || exit "$status"
+            node scripts/deploy-swarm.mjs --env staging --github-only
+          fi
           if git diff --quiet "$BEFORE" HEAD -- apps/swarm-runtime/ packages/swarm/; then
             echo "Swarm runtime unchanged."
           else

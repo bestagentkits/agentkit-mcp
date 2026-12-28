@@ -26,6 +26,18 @@ function open(credentials: ConstructorParameters<typeof GitHub>[0] = app) {
   return { github, connection, signIn };
 }
 
+it('uses only the public install page of its own App and caches it across reads', async () => {
+  const { github, connection } = open();
+  for (let i = 0; i < 2; i++) {
+    expect(await connection.installUrl()).toBe('https://github.com/apps/agentkit-test/installations/new');
+  }
+  expect(github.requests).toEqual(['GET /app']);
+  expect(await open(null).connection.installUrl()).toBeNull();
+  const bad = open();
+  bad.github.fault = () => () => Response.json({ html_url: 'https://example.org/apps/agentkit-test' });
+  expect(await bad.connection.installUrl()).toBeNull();
+});
+
 it('sends a person to GitHub with a one-time state and a PKCE challenge', async () => {
   const { github, signIn } = open();
   const url = new URL((await signIn(ADA)).url);

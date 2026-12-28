@@ -59,6 +59,35 @@ async function createHarness(connector?: GitHubConnector | null) {
 }
 
 describe('connecting GitHub', () => {
+  it('exposes a validated App link only for console owners and tolerates an old or unreachable Worker', async () => {
+    const url = 'https://github.com/apps/swarm-example/installations/new';
+    const installUrl = vi.fn(async (): Promise<string | null> => url);
+    const h = await createHarness({ ...createGitHubFake().connector, installUrl });
+    expect((await h.service.github(agent())).ok).toBe(false);
+    expect(installUrl).not.toHaveBeenCalled();
+    expect(value(await h.service.github(owner()))).toEqual({ available: true, account: null, installUrl: url });
+    for (const invalid of [
+      `${url}?x=1`,
+      url.replace('github.com', 'github.com.example'),
+      'javascript:alert(1)',
+      null,
+    ]) {
+      installUrl.mockResolvedValueOnce(invalid);
+      expect(value(await h.service.github(owner()))).toEqual({ available: true, account: null });
+    }
+    installUrl.mockRejectedValueOnce(new Error('Unknown RPC method'));
+    expect(value(await h.service.github(owner()))).toEqual({ available: true, account: null });
+    vi.useFakeTimers();
+    try {
+      installUrl.mockImplementationOnce(() => new Promise(() => {}));
+      const pending = h.service.github(owner());
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(value(await pending)).toEqual({ available: true, account: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the user id, login and time of the person who signed in, and forgets them on request', async () => {
     const h = await createHarness();
     expect(value(await h.service.github(owner()))).toEqual({ available: true, account: null });

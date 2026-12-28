@@ -32537,6 +32537,9 @@ components:
     SwarmGitHub:
       type: object
       properties:
+        installUrl:
+          description: "Verified GitHub installation page for this App, when known on GET"
+          type: string
         available:
           type: boolean
           description: "Whether this gateway can reach its GitHub App"

@@ -2039,9 +2039,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'github.read', viewer);
       if (!github) return notFound('connection');
+      const installUrl = await github.installUrl();
       // So that the page says what a connection allows on this gateway.
       const web = offered.ciFix ? await webNow() : null;
       return ok({
+        ...(installUrl && { installUrl }),
         ...(await github.view(viewer.owner)),
         ...(offered.ciFix && { fixesChecks: true as const }),
         ...(web?.ok && web.reviewFeedback && { reviewFeedback: true as const }),

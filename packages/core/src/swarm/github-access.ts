@@ -21,6 +21,8 @@ export interface GitHubAccessOptions {
 export const REVIEW_GRANT = 2;
 
 export interface GitHubView {
+  /** Returned only on the owner's settings page, when this App has a verified GitHub URL. */
+  installUrl?: string;
   /** Whether this gateway can connect GitHub at all. */
   available: boolean;
   /** `updatesDraft`: agents may push fixes to their drafts. On unless the connect request said no. */
@@ -122,6 +124,7 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
   }
 
   return {
+    installUrl: () => connector?.installUrl?.() ?? null,
     view,
 
     async limitRepository(owner: string, name: string): Promise<SwarmResult<LimitRepository>> {

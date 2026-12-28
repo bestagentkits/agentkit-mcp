@@ -252,6 +252,12 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     });
     await page.goto(unconnected.message.match(/http\S+/)?.[0] ?? '');
     check(await focused('GitHub'), 'the link of the agent opens at the place that connects GitHub');
+    const install = page.getByRole('link', { name: 'Install GitHub App', exact: true });
+    await install.waitFor();
+    check(
+      (await install.getAttribute('href')) === 'https://github.com/apps/swarm-fixture/installations/new',
+      'the owner gets the verified App installation link',
+    );
     await shoot('swarm-github');
     await pressed('Connect GitHub');
     await page.getByText('GitHub was not connected.', { exact: false }).waitFor();
@@ -468,7 +474,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('heading', { name: 'Needs you' }).waitFor();
     const groups = await page.locator('main .panel h2').allTextContents();
     check(
-      groups.join() === 'Waiting for your approval,Needs you,Spending,GitHub,Work from GitHub',
+      groups.join() === 'Waiting for your approval,Needs you,Spending,Model providers,GitHub App,Work from GitHub',
       `runs that need the person come first (${groups.join(', ')})`,
     );
     await shoot('swarm-list');
