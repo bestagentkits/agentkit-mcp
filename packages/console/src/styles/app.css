@@ -1458,6 +1458,14 @@ button.danger:hover:not(:disabled) {
 
 /* Place and progress each need the full width of a phone. */
 @media (max-width: 30rem) {
+  .swarm-inbox .swarm-card-head {
+    flex-wrap: wrap;
+  }
+
+  .swarm-inbox .swarm-card-head a {
+    flex-basis: 100%;
+  }
+
   .swarm-files .kv {
     grid-template-columns: 1fr;
   }

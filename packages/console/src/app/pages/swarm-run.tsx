@@ -1,6 +1,6 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { Fragment } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, KeyValues, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { holds } from '../format.js';
 import { href, segment } from '../router.js';
@@ -33,6 +33,7 @@ import {
 } from '../swarm.js';
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
 import { hasGraph } from '../swarm-graph.js';
+import { viewedResult } from '../swarm-inbox.js';
 import { canSteer, checksNote, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
 import { AgentExtras } from './swarm-detail.js';
 import { FilesPanel } from './swarm-files.js';
@@ -327,6 +328,11 @@ function RunDetail({ id, files }: RunPageProps) {
     [readable, id, run && contentStateOf(run, now)],
     60_000,
   );
+  useEffect(() => {
+    if (run?.runId === id && result.result?.ok && feed.connection === 'ended') {
+      viewedResult(session, run, result.result.data, Date.now());
+    }
+  }, [session, id, run, result.result, feed.connection]);
   const send = async (label: string, success: string, body: Command) => {
     setDone(success);
     const answer = await change.run(label, () => client.post('POST /swarm/runs/{runId}/commands', { runId: id }, body));

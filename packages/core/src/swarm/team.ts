@@ -543,12 +543,15 @@ export function outcomeOf(
   const finished = tasks.filter(({ state }) => state === 'finished').length;
   const what = pieces.some(({ issue }) => issue !== null) ? 'issues' : 'tasks';
   const reviewed = done ? 'The closing review is done' : 'Not reviewed';
+  const caution = snapshot?.overlaps?.length
+    ? ' Some patches change the same files. Review the overlaps before merging.'
+    : '';
   const why = !done && review && isTerminalAssignmentState(review.state) ? review.reason?.message : undefined;
   const label = new Map(
     pieces.map(({ id, number, issue }) => [id, nameOf({ number, task: issue === null ? '' : null })]),
   );
   return {
-    message: `${finished} of ${tasks.length} ${what} finished. ${reviewed}.${allows && open.length > 0 ? ` Nothing new starts until the person ${allows}, in the gateway console.` : ''}`,
+    message: `${finished} of ${tasks.length} ${what} finished. ${reviewed}.${caution}${allows && open.length > 0 ? ` Nothing new starts until the person ${allows}, in the gateway console.` : ''}`,
     tasks,
     review: {
       done,

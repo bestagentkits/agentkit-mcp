@@ -389,6 +389,20 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(head).toMatchObject({ ok: true, output: `${baseSha}\n` });
   });
 
+  test('a connected coding checkout loses repository and package routes before any agent command, including after attach', async () => {
+    const sandbox = start();
+    const open = request({ capabilities: ['repo.read', 'sandbox.exec', 'tools.read'] });
+    for (const attachOnly of [false, true]) {
+      expect(await sandbox.open({ ...open, attachOnly })).toMatchObject({ ok: true });
+      expect(container.policies.get('github.com')).toEqual({ repository: null, packages: false });
+      expect(container.policies.get('registry.npmjs.org')).toEqual({ repository: null, packages: false });
+      expect(await sandbox.exec(command(['git', 'rev-parse', 'HEAD']))).toMatchObject({
+        ok: true,
+        output: baseSha + '\n',
+      });
+    }
+  });
+
   test('attaches while it runs and takes over changed capabilities', async () => {
     const sandbox = start();
     await sandbox.open(request());
@@ -1729,6 +1743,21 @@ describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
     expect(await content(next, 'package-lock.json')).toBe(lock);
     expect(await next.exec(command(check))).toMatchObject({ ok: true, exitCode: 0 });
     expect(await change(next)).toEqual(patch);
+  });
+
+  test('a restored coding snapshot never receives a repository route, even temporarily', async () => {
+    const sandbox = start(SNAPSHOTS_ON);
+    const capabilities = ['repo.read', 'sandbox.exec', 'tools.read'] as const;
+    await sandbox.open(request({ capabilities: [...capabilities] }));
+    await sandbox.writeFile('kept.txt', bytes('changed\n'));
+    const patch = await change(sandbox);
+    const { snapshotId } = (await sandbox.snapshot()) as { snapshotId: string };
+    container.lose();
+    const policies = vi.spyOn(container, 'interceptOutboundHttps');
+    const restored = await sandbox.open(request({ ...saved(patch, { snapshotId }), capabilities: [...capabilities] }));
+    expect(restored).toMatchObject({ origin: 'snapshot', offlineCheckout: true });
+    expect(policies.mock.calls.length).toBeGreaterThan(0);
+    for (const [, handler] of policies.mock.calls) expect(handler.props).toEqual({ repository: null, packages: false });
   });
 
   test('restore only when they are known, of this image and equal to the patch', async () => {

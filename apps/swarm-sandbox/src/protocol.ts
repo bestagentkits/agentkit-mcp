@@ -114,7 +114,9 @@ export interface PreviewRequest {
 
 /** One workspace. Failures are values, because an error class does not survive a service binding. */
 export interface WorkspaceRpc {
-  open(request: OpenRequest): Promise<Result<Pick<Sandbox, 'origin' | 'imageDigest' | 'verificationV1'>>>;
+  open(
+    request: OpenRequest,
+  ): Promise<Result<Pick<Sandbox, 'origin' | 'imageDigest' | 'verificationV1'> & { offlineCheckout?: true }>>;
   exec(request: ExecRequest): Promise<Result<SandboxCommandResult>>;
   cancel(commandId: string): Promise<void>;
   readFile(path: string): Promise<Result<{ content: Uint8Array }>>;

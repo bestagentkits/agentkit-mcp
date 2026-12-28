@@ -240,10 +240,16 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         installationId,
         capabilities: request.capabilities,
       };
+      const confined = ledger.capabilities.includes('tools.read');
       await this.bindNetwork(ledger);
       if (container.running && ledger.ready && (await this.responds())) {
         await this.ctx.storage.put('ledger', ledger);
-        return { origin: 'attached' as const, imageDigest: ledger.imageDigest, verificationV1: true as const };
+        return {
+          origin: 'attached' as const,
+          imageDigest: ledger.imageDigest,
+          verificationV1: true as const,
+          ...(confined && { offlineCheckout: true as const }),
+        };
       }
       if (installationId !== null && !this.env.REPOSITORY_CREDENTIALS) {
         throw new SandboxError('invalid_request', 'This sandbox cannot read repositories through GitHub');
@@ -258,7 +264,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         ready: true,
         parked: parked && { at: parked.at, chunks: parked.chunks },
       } satisfies Ledger);
-      return { origin, imageDigest: ledger.imageDigest, verificationV1: true as const };
+      return {
+        origin,
+        imageDigest: ledger.imageDigest,
+        verificationV1: true as const,
+        ...(confined && { offlineCheckout: true as const }),
+      };
     });
   }
 
@@ -266,17 +277,20 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private async bindNetwork(
     { target, installationId, capabilities }: Ledger,
     verification?: ExecRequest['verification'],
+    checkout = false,
   ) {
     const packages =
+      !capabilities.includes('tools.read') &&
       capabilities.includes('sandbox.exec') &&
       capabilities.includes('sandbox.packages') &&
       (verification?.packages ?? true);
     const scoped = packages && this.env.SWARM_PACKAGE_CACHE === 'on' && verification?.cacheScope;
     const gateway = this.ctx.exports.OutboundGateway({
       props: {
-        repository: verification
-          ? null
-          : target && { repositoryId: target.repositoryId, repository: target.repository, installationId },
+        repository:
+          verification || (capabilities.includes('tools.read') && !checkout)
+            ? null
+            : target && { repositoryId: target.repositoryId, repository: target.repository, installationId },
         packages,
         ...(scoped && /^[a-f0-9]{64}$/.test(scoped) ? { cacheScope: scoped } : {}),
       },
@@ -892,11 +906,18 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       await this.boot({ image });
       if (target) {
         const url = `https://${REPOSITORY_HOST}/${target.repository}.git`;
-        await this.script(
-          CHECKOUT,
-          [url, target.baseSha],
-          'The repository could not be checked out at the base commit',
-        );
+        // Only pristine image checkout gets this route. Restored snapshots and patches never do.
+        const confined = ledger.capabilities.includes('tools.read');
+        try {
+          if (confined) await this.bindNetwork(ledger, undefined, true);
+          await this.script(
+            CHECKOUT,
+            [url, target.baseSha],
+            'The repository could not be checked out at the base commit',
+          );
+        } finally {
+          if (confined) await this.bindNetwork(ledger);
+        }
       } else await this.script('git init -q .', [], 'The workspace could not be created');
       if (patch.byteLength === 0) return untouched ? ('parked' as const) : ('fresh' as const);
       await this.script(APPLY, [baseOf(ledger)], 'The saved patch does not apply to the base commit', patch);

@@ -50857,7 +50857,7 @@ components:
             type: string
             maxLength: 512
         tools:
-          description: "Reads. Keep preview grantRef."
+          description: "Reads. Coding needs preview grantRef and returns patches only."
           type: array
           items:
             type: object
@@ -51047,7 +51047,7 @@ components:
             type: string
             maxLength: 512
         tools:
-          description: "Reads. Keep preview grantRef."
+          description: "Reads. Coding needs preview grantRef and returns patches only."
           type: array
           items:
             type: object

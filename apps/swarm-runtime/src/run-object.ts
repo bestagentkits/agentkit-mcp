@@ -3,11 +3,11 @@ import {
   type ArtifactRef,
   type AttemptExecutor,
   type AttemptRef,
-  changedPaths,
   DEEPSEEK_PRICE_VERSION,
   type OutputCursor,
   type PreviewCommand,
   type PurgeEvidence,
+  patchFiles,
   type Result,
   type RunAccess,
   type RunCommand,
@@ -448,7 +448,7 @@ export class SwarmRun extends DurableObject<Env> {
     artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array; isAutomatic?: boolean },
   ): Promise<Result<{ artifact: ArtifactRef }>> {
     const stored = await describeArtifact(ref.attemptId, artifact);
-    const paths = artifact.kind === 'patch' ? changedPaths(artifact.content) : [];
+    const paths = artifact.kind === 'patch' ? patchFiles(artifact.content) : [];
     try {
       // The run may have been deleted meanwhile, so its consent and the bytes are one step.
       return this.ctx.storage.transactionSync((): Result<{ artifact: ArtifactRef }> => {

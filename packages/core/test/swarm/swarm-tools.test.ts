@@ -262,6 +262,55 @@ describe('connected tools of a run', () => {
     expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
   });
 
+  it.each(['rest', 'mcp'])(
+    'requires a coding preview for a patch-only %s read and checks the grant at dispatch',
+    async (kind) => {
+      const { h, preview } = kind === 'rest' ? await setupRestRead() : { h: await setup(), preview: undefined };
+      const read = kind === 'rest' ? { connection: 'billing', tool: 'read' } : ECHO;
+      const repository = {
+        provider: 'github',
+        repositoryId: 7,
+        repository: 'acme/shop',
+        issue: null,
+        baseBranch: 'main',
+        baseSha: 'a'.repeat(40),
+      };
+      const coding = { goal: 'Check the login code', profile: 'coding', repository, tools: [read] };
+      const quote = await h.api('POST', '/swarm/quotes', h.agent, coding);
+      expect(quote.status).toBe(200);
+      expect(quote.json.plan.join(' ')).toContain('Patch only');
+      expect(quote.json.terms.capabilities).toEqual(['repo.read', 'sandbox.exec', 'tools.read']);
+      const { alias, grantRef, grantExpiresAt } = quote.json.terms.tools[0];
+      expect(grantRef).toEqual(expect.any(String));
+      const pinned = { ...read, grantRef };
+      const work = { ...coding, idempotencyKey: 'code-read', tools: [pinned] };
+      expect((await h.start({ ...work, tools: [read] })).json.code).toBe('tool_not_usable');
+      expect((await h.start({ ...work, repository: { ...repository, baseSha: 'b'.repeat(40) } })).json.code).toBe(
+        'tool_not_usable',
+      );
+      expect((await h.start({ ...work, goal: 'Change the billing code' })).json.code).toBe('tool_not_usable');
+      expect((await h.start(h.work([pinned]))).json.code).toBe('tool_not_usable');
+      if (preview) {
+        const research = (await preview()).json.terms.tools[0];
+        expect((await h.start({ ...work, tools: [{ ...read, grantRef: research.grantRef }] })).json.code).toBe(
+          'tool_not_usable',
+        );
+      }
+      expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
+      const started = await h.start(work);
+      expect(started.json.status).toBe('started');
+      const id = started.json.run.runId;
+      expect(JSON.stringify(started.json)).not.toContain(grantRef);
+      expect((await h.start(work)).json.run.runId).toBe(id);
+      expect((await h.call(id, alias, { path: 'repository-data' })).isError).toBe(true);
+      expect(await h.count('SELECT tool_calls AS n FROM swarm_runs')).toBe(0);
+      expect((await h.call(id, alias)).isError).toBe(false);
+      h.later(grantExpiresAt - Date.now() + 1);
+      expect((await h.call(id, alias)).isError).toBe(true);
+      expect(await h.count('SELECT tool_calls AS n FROM swarm_runs')).toBe(1);
+    },
+  );
+
   it('refuses everything that is not a plain read tool of a connection of the caller', async () => {
     const h = await setup();
     for (const tool of [

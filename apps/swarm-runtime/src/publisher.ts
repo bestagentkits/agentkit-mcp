@@ -791,10 +791,13 @@ function newDelivery(ref: AttemptRef, terms: PublishTerms, work: PublishWork, pa
   };
 }
 
-function overlapText({ title, paths }: PublishTerms['overlaps'][number]): string {
+function overlapText({ title, paths, sameLocation }: PublishTerms['overlaps'][number]): string {
   const shown = paths.slice(0, OVERLAP_PATHS).join(', ');
   const rest = paths.length > OVERLAP_PATHS ? ` and ${paths.length - OVERLAP_PATHS} more` : '';
-  return `"${title}" in the same run also changes ${shown}${rest}. The two changes were made apart, so check them together.`;
+  const note = sameLocation
+    ? 'Both patches edit the same lines or insert at the same position. Check for conflicts before merging.'
+    : 'The two changes were made apart, so check them together.';
+  return `"${title}" in the same run also changes ${shown}${rest}. ${note}`;
 }
 
 /** The summary of finished work whose draft is open, with what is left to say about its checks. */

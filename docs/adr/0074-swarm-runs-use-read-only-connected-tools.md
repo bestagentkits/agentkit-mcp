@@ -26,12 +26,12 @@ to stay a party that receives an authorized request and holds nothing that can b
 2. **Only reads.** A tool is taken when both its risk and its effect are `read` and the policy lets the
    caller invoke it without asking. Built-in modules, shared connections, device routes, code mode,
    workflows, functions, batches and service principals cannot be used.
-3. **No web tools beside them.** Only the research profile takes tools, and such a run has no web
+3. **No web tools beside them.** A research run with tools has no web
    capability. Untrusted pages together with private data would let a page decide where the data goes. A
    tool of an MCP server whose annotations say `openWorldHint: true` is refused. That is only what the server
    says about itself: agents have no web tools, but a connected server itself may reach outside. A REST
    operation carries the hint by construction and is taken: it calls only the host its owner configured.
-   Coding runs take none.
+   ADR 0075 restricts coding reads to checks without arguments and delivery by patch.
 4. **The gateway calls.** The runtime has `tool_describe(alias)` and `tool_call(alias, arguments)`. It calls
    the gateway's `SwarmGatewayTools` entrypoint over a service binding with the run id, the assignment, an
    alias and the arguments. Owner, client, connection and tool come from the gateway's run row, where who
@@ -67,4 +67,4 @@ to stay a party that receives an authorized request and holds nothing that can b
   arguments, so a connected server can learn what another one answered when both are in one run. The request
   lists every tool of the run so the owner can decide.
 - The model provider receives what the tools answer.
-- Write tools and coding runs with tools need their own decision.
+- Write tools remain out of scope. [ADR 0075](0075-connected-coding-reads.md) covers coding reads.

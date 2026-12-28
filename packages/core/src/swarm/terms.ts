@@ -80,7 +80,9 @@ const skillsField = z
   .refine((uris) => new Set(uris).size === uris.length, 'Each skill once')
   .optional()
   .describe('Skill URIs, sent to the model. Left out: named ones. []: none.');
-const toolsField = ConnectedToolsInput.optional().describe('Reads. Keep preview grantRef.');
+const toolsField = ConnectedToolsInput.optional().describe(
+  'Reads. Coding needs preview grantRef and returns patches only.',
+);
 const repositoryFits = (input: { profile: string; repository?: unknown }) =>
   (input.profile === 'coding') === (input.repository !== undefined);
 const REPOSITORY_ISSUE = {
@@ -134,9 +136,14 @@ const RepositoryPick = z
   });
 export type RepositoryPick = z.infer<typeof RepositoryPick>;
 
-const toolsFit = (input: { profile: string; tools?: unknown }) =>
-  input.profile === 'research' || input.tools === undefined;
-const TOOLS_ISSUE = { path: ['tools'], message: 'connected tools are for research only' };
+const toolsFit = (input: { profile: string; tools?: unknown; repository?: object | undefined }) =>
+  input.profile === 'research' ||
+  input.tools === undefined ||
+  (!!input.repository && !('continueRun' in input.repository) && !('secondDraft' in input.repository));
+const TOOLS_ISSUE = {
+  path: ['tools'],
+  message: 'coding tools need a fresh repository checkout and only return patches',
+};
 
 /** What the service takes: a repository by name with GitHub connections on, a full target without. */
 export type WorkInput = Omit<PreviewInput, 'repository'> & {
@@ -310,10 +317,15 @@ export function firstGrantExpiry({ tools }: Pick<SwarmTerms, 'tools'>): number {
 }
 
 /** What a person reads about connected tools before a run starts, and nothing without any. */
-export function toolLines({ tools, model }: Pick<SwarmTerms, 'tools' | 'model'>): string[] {
+export function toolLines({ tools, model, profile }: Pick<SwarmTerms, 'tools' | 'model' | 'profile'>): string[] {
   if (!tools) return [];
   return [
     `Connected tools for the agent, read only: ${tools.map(({ connection, tool }) => `${connection}/${tool}`).join(', ')}. What they answer goes to the AI model, ${modelInWords(model)}, and is kept with the run. The agents have no web tools, but a connected server itself may reach outside. Removing the app's access at your account does not end these calls; stopping the run does.`,
+    ...(profile === 'coding'
+      ? [
+          'Patch only. Calls take no arguments. No package downloads, live preview or pull request. Check the patch for private data before sharing it.',
+        ]
+      : []),
     ...tools.flatMap(({ connection, tool, grantExpiresAt }) =>
       grantExpiresAt === undefined
         ? []
@@ -374,10 +386,17 @@ export function termsOf(
     goal: input.goal,
     instructions: work.instructions,
     ...(work.repository && { acceptanceChecks: CODING_CHECKS }),
-    ...(work.installationId !== null && offered.ciFix && offered.reviewFeedback && { reviewFeedback: true as const }),
+    ...(!pins &&
+      work.installationId !== null &&
+      offered.ciFix &&
+      offered.reviewFeedback && { reviewFeedback: true as const }),
     profile: input.profile,
     // Tools instead of the web, never with it: a tool result and a web request are a way out for data.
-    capabilities: pins ? ['tools.read'] : capabilitiesOf(input.profile, work.installationId !== null, offered),
+    capabilities: pins
+      ? input.profile === 'coding'
+        ? ['repo.read', 'sandbox.exec', 'tools.read']
+        : ['tools.read']
+      : capabilitiesOf(input.profile, work.installationId !== null, offered),
     ...(pins ? { tools: pins } : {}),
     model: preset.model,
     privacy: input.privacy,
@@ -462,6 +481,21 @@ function namedRepository(repository: WorkInput['repository']) {
     ...(continueRun ? { continueRun } : {}),
   };
 }
+
+/** A coding read is for this job and pinned checkout only. Never bind the references to themselves. */
+export const codingGrantScope = (
+  input: WorkInput,
+  repository: SwarmTerms['repository'],
+  installationId: number | null,
+) =>
+  hashed({
+    request: askedFor(
+      { ...input, tools: input.tools?.map(({ connection, tool }) => ({ connection, tool })) },
+      { capMicros: null },
+    ),
+    repository,
+    installationId,
+  });
 
 /** What the caller asked for. A cap left out means the one the request already has. */
 const askedFor = (input: WorkInput, { capMicros, ...stored }: Pick<PresetTerms, 'capMicros'> & CountLimits) => ({

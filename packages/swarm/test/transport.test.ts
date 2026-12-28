@@ -259,7 +259,7 @@ describe('files over HTTP', () => {
     expect(accepts([1, 2, 3, 4, 5].map((n) => ({ ...big, id: `i${n}`, name: `${n}.txt` })))).toBe(false);
   });
 
-  it('takes connected tools only with their capability and never beside the web or a shell', () => {
+  it('takes connected tools only for offline research or a confined coding checkout', () => {
     const tool = { alias: 'hub_search', description: 'Search', inputSchema: { type: 'object' } };
     const accepts = (change: object) =>
       RunRequestSchema.safeParse({
@@ -275,6 +275,22 @@ describe('files over HTTP', () => {
     expect(accepts({ capabilities: [] })).toBe(false);
     for (const web of ['web.search', 'web.fetch']) expect(accepts({ capabilities: ['tools.read', web] })).toBe(false);
     expect(accepts({ profile: 'coding', assignments: [exampleAssignment('issue-1')] })).toBe(false);
+    const coding = {
+      profile: 'coding',
+      assignments: [exampleAssignment('issue-1')],
+      capabilities: ['repo.read', 'sandbox.exec', 'tools.read'],
+    };
+    expect(accepts(coding)).toBe(true);
+    for (const cap of [
+      'repo.publish_draft',
+      'repo.update_draft',
+      'web.search',
+      'web.fetch',
+      'sandbox.packages',
+      'sandbox.preview',
+    ]) {
+      expect(accepts({ ...coding, capabilities: [...coding.capabilities, cap] })).toBe(false);
+    }
     expect(accepts({ tools: [tool, tool] })).toBe(false);
     expect(accepts({ tools: Array.from({ length: 11 }, (_, i) => ({ ...tool, alias: `t${i}` })) })).toBe(false);
     expect(accepts({ tools: [{ ...tool, server: 'hub' }] })).toBe(false);

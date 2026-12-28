@@ -36,6 +36,15 @@ function service(overrides: Partial<SandboxServiceRpc> = {}) {
   } as unknown as SandboxServiceRpc;
 }
 
+test('a coding read never receives a sandbox from before offline checkout support', async () => {
+  const rpc = service();
+  const provider = createSandboxProvider({ service: rpc, loadPatch: async () => null });
+  await expect(
+    provider.open({ ...SPEC, capabilities: ['tools.read', 'repo.read', 'sandbox.exec'] }, null),
+  ).rejects.toThrow('offline checkout');
+  expect(rpc.exec).not.toHaveBeenCalled();
+});
+
 test('sends the approved installation, the checkpoint and its patch', async () => {
   const rpc = service();
   const loadPatch = vi.fn(async () => new Uint8Array([1]));

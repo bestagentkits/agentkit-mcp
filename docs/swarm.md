@@ -92,6 +92,13 @@ Migration 0085 leaves existing rules without a monthly limit. Earlier reservatio
 cannot be reconstructed. Before rolling back to an older gateway, disable issue starts and end active
 triggered runs. Keep starts disabled until the gateway enforces both limits again.
 
+## Review after reconnecting
+
+The Console run inbox uses the signed-in owner's stored runs. Check decisions and blocked work first,
+then open the final results. The updates filter hides a result only after this tab has displayed the
+current revision. A changed cost or another device brings it back. This tab keeps no run details in
+browser storage. The inbox does not send a push notification.
+
 ## Several issues in one run
 
 `SWARM_ISSUES_PER_RUN` ([configuration](configuration.md)) opens it; why it works this way is in
@@ -106,6 +113,9 @@ triggered runs. Keep starts disabled until the gateway enforces both limits agai
   one. This is an upper bound: fewer may be able to work side by side. A single chain gets one.
 - **Warnings:** the plan names issues whose quoted text mentions the same file, or a file and its test. The
   text is other people's and may be wrong or silent about files, so nothing is reordered.
+  During delivery the runtime compares actual patches on the same repository and base. Check overlapping
+  lines and insertions at the same position first. These are review warnings. Only a merge check
+  can establish whether the changes conflict.
 - **Loops:** when the newest calls go round (up to six in a round) with the same answers, the agent is told at
   the sixth round and its work ends with `no_progress` at the twelfth. A change in the workspace, a command that
   only sleeps, words of the owner and going on after a wait start the count again.
@@ -172,16 +182,21 @@ of the caller's own connected servers that only read, for example "check the ope
 
 - A run with tools starts like any other: the owner is asked only where their spending limits require it.
   The plan names the tools and says that what they answer goes to the model provider and is kept with the run.
-- Such a run is research only. Its agents have no web tools, but a connected server itself may reach outside;
+- A coding run with tools returns a patch for the owner to inspect. Each read must accept empty arguments.
+  Preview the same work on a fresh checkout and send every returned `grantRef` at start. The grant binds the
+  work, installation, repository and revision. A different goal, new commit or changed tool needs a new preview.
+  No package downloads, live preview, automatic continuation or draft publication are available in this mode.
+  See [ADR 0075](adr/0075-connected-coding-reads.md).
+- Agents using connected tools have no web tools. A connected server itself may reach outside.
   a tool of an MCP server that says it reaches the open world (`openWorldHint`) is refused.
 - For an API Vault REST operation, preview and start check the active environment. If it requires approval
   or denies the call, the gateway returns `tool_not_usable` before spending. The gateway checks again
   on every call, including calls made after a policy change.
-- Preview returns a `grantRef` and `grantExpiresAt` for each eligible cloud API Vault operation. Copy
+- Preview returns a `grantRef` and `grantExpiresAt` for each eligible cloud API Vault operation and each coding read. Copy
   `connection`, `tool` and `grantRef` into `tools` at start and on retries. This pins the operation and its
   environment to the preview. The grant expires with the preview's access token or after two hours, whichever
   comes first. A pending spending request expires with it. A running agent can still use its other tools.
-  A reference gives no extra access and never contains a credential. Existing calls by name alone still
+  A reference gives no extra access and never contains a credential. Research calls by name alone still
   resolve the current operation at start. Device leases and `akvault://` references cannot be used.
 - No file is stored for an answer: one that is binary or too large is left out or refused.
 - The gateway makes every call itself, with the owner's credential, at most 100 for a run. It stops with

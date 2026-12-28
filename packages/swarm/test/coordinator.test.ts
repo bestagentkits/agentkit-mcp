@@ -12,10 +12,12 @@ import {
   CONTRACT_LIMITS,
   changedPaths,
   MAX_MICROS,
+  patchFiles,
   RunSnapshotSchema,
   refuse,
   reviewReserve,
   SwarmEventSchema,
+  sharedEdit,
 } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { createFakeRuntime, exampleAssignment, exampleRun, type ScriptStep } from '../src/testing.js';
@@ -1467,7 +1469,7 @@ describe('deleting a run', () => {
     expect(code(t.runtime.sendMessage(ref, { id: 'm', kind: 'question', to: 'next', text: 'Tabs?' }))).toBe('ok');
     t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1, worstTokens: 1 });
     t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });
-    t.runtime.saveArtifact(ref, artifact, ['src/a.ts']);
+    t.runtime.saveArtifact(ref, artifact, [{ path: 'src/a.ts', edits: [[3, 4]] }]);
     t.runtime.previewChanged(ref.attemptId, { state: 'ready' });
     t.runtime.markDelivering(ref);
     t.runtime.followDraft(ref, 'waiting', 'A private goal is done');
@@ -1831,6 +1833,100 @@ describe('the closing review', () => {
       ],
     });
     expect((await t.run()).overlaps).toEqual(overlaps);
+  });
+
+  it('uses only the last saved patches and keeps their text and sensitive names out of the comparison', async () => {
+    const sql = openNodeSyncSql();
+    const t = setup([HANG], sql);
+    await t.start(reviewed({ github: { installationId: 1, userId: 2 } }));
+    const secret = `ghp_${'x'.repeat(36)}`;
+    const save = (id: string, digest: string, line: number) => {
+      const ref = refOf(t, id);
+      const patch = { ...patchOf(digest), sha256: digest.repeat(64) };
+      const diff = [
+        'diff --git a/src/helper.ts b/src/helper.ts',
+        `@@ -${line} +${line} @@`,
+        '-private patch text',
+        `+new private text ${digest}`,
+        `diff --git a/${secret} b/${secret}`,
+        'diff --git "a/fake\\nnotice" "b/fake\\nnotice"',
+      ].join('\n');
+      const files = patchFiles(new TextEncoder().encode(diff));
+      expect(code(t.runtime.saveArtifact(ref, patch, files))).toBe('ok');
+      expect(code(t.runtime.saveCheckpoint(ref, { ...savedWork(id), patch }))).toBe('ok');
+    };
+    save('a', 'a', 5);
+    t.runtime.finish(refOf(t, 'a'), { status: 'succeeded', summary: 'First' });
+    save('b', 'b', 5);
+    expect(t.runtime.publishTerms(refOf(t, 'b'))).toMatchObject({
+      overlaps: [{ title: 'Assignment a', paths: ['src/helper.ts'], sameLocation: true }],
+    });
+    // A later checkpoint moved the edit. It still needs a shared-file warning.
+    save('b', 'c', 6);
+    const terms = t.runtime.publishTerms(refOf(t, 'b'));
+    expect(terms.ok && terms.overlaps).toEqual([{ title: 'Assignment a', paths: ['src/helper.ts'] }]);
+    t.runtime.finish(refOf(t, 'b'), { status: 'succeeded', summary: 'Second' });
+    await t.settle();
+    t.runtime.finish(refOf(t, 'review'), { status: 'succeeded', summary: 'Reviewed' });
+    await t.settle();
+    const done = await t.run();
+    expect(done.overlaps).toEqual([{ path: 'src/helper.ts', assignmentIds: ['a', 'b'] }]);
+    expect(view(done, 'review').summary).toBe('Reviewed');
+    const seen = JSON.stringify([
+      done,
+      terms,
+      await t.events(),
+      t.executor.dispatched,
+      sql.all('SELECT * FROM swarm_patch_edit'),
+    ]);
+    for (const forbidden of [secret, 'fake', 'private patch text', 'new private text'])
+      expect(seen).not.toContain(forbidden);
+  });
+
+  it.each([{ repositoryId: 2 }, { baseSha: 'b'.repeat(40) }])(
+    'does not link files from another repository or base %o',
+    async (other) => {
+      const b = exampleAssignment('b');
+      if (!b.target) throw new Error('Expected a coding assignment');
+      Object.assign(b.target, other);
+      const t = setup(({ assignment: { id, target } }) =>
+        id === 'review'
+          ? [HANG]
+          : [
+              { do: 'artifact', artifact: patchOf(id), changedPaths: ['src/main.ts'] },
+              { do: 'checkpoint', checkpoint: { ...savedWork(id), baseSha: target?.baseSha ?? null } },
+              DONE,
+            ],
+      );
+      await t.start(reviewed({ assignments: [exampleAssignment('a'), b, exampleAssignment('review')] }));
+      const run = await t.run();
+      expect(states(run)).toMatchObject({ a: 'succeeded', b: 'succeeded' });
+      expect(run.overlaps).toEqual([]);
+    },
+  );
+
+  it('prioritizes a shared edit during parallel delivery, dropping a failed delivery from the comparison', async () => {
+    const t = setup([HANG]);
+    await t.start(reviewed({ github: { installationId: 1, userId: 2 } }));
+    for (const id of ['a', 'b']) {
+      const ref = refOf(t, id);
+      const patch = { ...patchOf(id), sha256: id.repeat(64) };
+      const paths = Array.from({ length: 110 }, (_, i) => `src/other-${i}.ts`);
+      expect(code(t.runtime.saveArtifact(ref, patch, [...paths, { path: 'src/z.ts', edits: [[9, 10]] }]))).toBe('ok');
+      expect(code(t.runtime.saveCheckpoint(ref, { ...savedWork(id), patch }))).toBe('ok');
+      expect(code(t.runtime.markDelivering(ref))).toBe('ok');
+    }
+    const run = await t.run();
+    expect(run.overlaps).toHaveLength(100);
+    expect(run.overlaps?.[0]?.path).toBe('src/z.ts');
+    expect(view(run, 'a').summary).toContain('edit the same lines');
+    const terms = t.runtime.publishTerms(refOf(t, 'b'));
+    expect(terms.ok && terms.overlaps[0]?.paths[0]).toBe('src/z.ts');
+    const { error } = refuse('provider_unavailable', 'Failed to open a draft');
+    expect(code(t.runtime.finish(refOf(t, 'a'), { status: 'failed', error }))).toBe('ok');
+    expect(view(await t.run(), 'a').state).toBe('failed');
+    expect((await t.run()).overlaps).toEqual([]);
+    expect(t.runtime.publishTerms(refOf(t, 'b'))).toMatchObject({ overlaps: [] });
   });
 
   it('tells a later draft which earlier one changes the same file', async () => {
@@ -2876,6 +2972,18 @@ describe('stopping one assignment', () => {
 });
 
 describe('reading a patch', () => {
+  it('matches actual deletions and insertions, ignoring the context around edits', () => {
+    const get = (hunk: string) =>
+      patchFiles(new TextEncoder().encode(`diff --git a/file b/file\n${hunk}`))[0]?.edits ?? [];
+    const a = get('@@ -2,5 +2,4 @@\n context\n-old\n-older\n+new\n context\n end\n@@ -9,0 +9 @@\n+extra');
+    expect(sharedEdit(a, get('@@ -4 +4 @@\n-old\n+other'))).toBe(true);
+    expect(sharedEdit(a, get('@@ -5 +5 @@\n-context\n+other'))).toBe(false);
+    expect(sharedEdit(a, get('@@ -9 +9,2 @@\n context\n+also here'))).toBe(true);
+    expect(sharedEdit(a, get('@@ -10,0 +10 @@\n+nearby'))).toBe(false);
+    expect(sharedEdit(get('@@ -0,0 +1 @@\n+new'), get('@@ -0,0 +1 @@\n+other'))).toBe(true);
+    expect(sharedEdit(a, get('Binary files differ'))).toBe(false);
+  });
+
   it('names each changed file once, whatever its name or content', () => {
     const patch = [
       'diff --git a/src/a.ts b/src/a.ts',
