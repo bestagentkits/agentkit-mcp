@@ -188,6 +188,8 @@ export interface Env {
   SWARM_OWNER_ONLY?: string;
   /** How many issues or tasks one Swarm request may hold, 1 to 10; 1 when unset. */
   SWARM_ISSUES_PER_RUN?: string;
+  /** Explicit G2 operating limits on staging only, off by default. */
+  SWARM_G2_LIMITS_ENABLED?: string;
   /** Service binding to the Swarm runtime Worker. */
   SWARM_RUNTIME?: ServiceBinding;
   /** `true` lets a person connect GitHub and coding runs name a repository (needs `SWARM_ENABLED` and the `SWARM_GITHUB` binding); off when unset. */
@@ -386,6 +388,8 @@ function appFor(env: Env): Promise<App> {
     env.SWARM_MAX_USD_PER_DAY,
     env.SWARM_LIMITS_CLIENT_ID,
     env.SWARM_ISSUES_PER_RUN,
+    env.SWARM_G2_LIMITS_ENABLED,
+    env.DEPLOY_ENV,
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,
     env.LOCAL_TRACE_RETENTION_DAYS,

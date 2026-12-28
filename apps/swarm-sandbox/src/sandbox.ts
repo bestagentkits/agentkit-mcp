@@ -45,6 +45,8 @@ export interface SandboxEnv {
   /** Optional: without it only public repositories can be checked out. */
   REPOSITORY_CREDENTIALS?: RepositoryCredentials;
   NATIVE_SNAPSHOTS?: string;
+  DEPLOY_ENV?: string;
+  SWARM_G2_LIMITS_ENABLED?: string;
   SWARM_PACKAGE_CACHE?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
   SNAPSHOT_API_TOKEN?: string;
@@ -100,6 +102,11 @@ const END_BEFORE_MS = 60_000;
 /** An unused workspace nobody destroyed removes itself after this time, and so does its receipt after that. */
 const RETENTION_MS = 14 * 24 * 60 * 60_000;
 
+// Unknown capture times on older records cannot establish remaining retention.
+function snapshotDeadline(ledger?: Ledger): number {
+  return ledger?.snapshots.reduce((deadline, item) => Math.min(deadline, item.expiresAt ?? 0), Infinity) ?? Infinity;
+}
+
 /** What exists for this workspace, and so what `destroy` has to remove. */
 interface Ledger {
   target: RepositoryTarget | null;
@@ -113,7 +120,8 @@ interface Ledger {
    * long nothing can have changed since.
    */
   parked: { at: number; chunks: number; untouched?: true } | null;
-  snapshots: { id: string; imageDigest: string }[];
+  // One deadline for a chain. A child snapshot cannot extend the lifetime of its parent.
+  snapshots: { id: string; imageDigest: string; expiresAt?: number }[];
 }
 
 /** `usedMs` and `platformMs` are without the container that runs now. */
@@ -426,6 +434,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const ledger = await this.readyLedger();
       const { imageDigest } = ledger;
       if (!this.snapshotsEnabled() || !imageDigest) return { snapshotId: null };
+      const days = this.env.DEPLOY_ENV === 'staging' && this.env.SWARM_G2_LIMITS_ENABLED === 'true' ? 3 : 1;
+      const expiresAt = Math.min(Date.now() + days * 86_400_000, snapshotDeadline(ledger));
+      if (expiresAt <= Date.now()) return { snapshotId: null };
       let taken = undefined as Promise<{ id: string }> | undefined;
       try {
         // Not repeated: a restore compares a snapshot with its patch anyway, so an inexact one is never used.
@@ -437,12 +448,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           },
           { repeat: false },
         );
-        ledger.snapshots.push({ id, imageDigest });
+        ledger.snapshots.push({ id, imageDigest, expiresAt });
         await this.ctx.storage.put('ledger', ledger);
-        return { snapshotId: id };
+        return { snapshotId: expiresAt > Date.now() ? id : null };
       } catch {
         void taken
-          ?.then(({ id }) => this.serial(() => this.recordLate(ledger, { id, imageDigest })))
+          ?.then(({ id }) => this.serial(() => this.recordLate(ledger, { id, imageDigest, expiresAt })))
           .catch(() => console.warn('a native snapshot could not be recorded'));
         console.warn('native snapshot failed; recovery uses the patch');
         return { snapshotId: null };
@@ -601,9 +612,11 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   async alarm(): Promise<void> {
     const { generation } = this;
     const now = Date.now();
+    let snapshotDue = Number.POSITIVE_INFINITY;
     // A `destroy` that came meanwhile has its own alarm.
     const setAlarm = async (time: number) => {
-      if (generation === this.generation) await this.ctx.storage.setAlarm(this.beforePaidEnd(time));
+      if (generation === this.generation)
+        await this.ctx.storage.setAlarm(this.beforePaidEnd(Math.min(time, snapshotDue)));
     };
     await this.observe();
     const saving = this.paidLeft() <= SAVE_BEFORE_MS;
@@ -613,6 +626,25 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     await setAlarm(now + RETRY_MS);
     try {
       if (await this.ctx.storage.get('destroying')) return await this.serial(() => this.cleanUp());
+      const ledger = await this.ctx.storage.get<Ledger>('ledger');
+      snapshotDue = snapshotDeadline(ledger);
+      if (snapshotDue <= now) {
+        // Let cancellation and paid shutdown proceed even if the snapshot API is unavailable.
+        snapshotDue = now + RETRY_MS;
+        if (!saving && this.busy === 0) {
+          await this.serial(async () => {
+            const current = await this.ctx.storage.get<Ledger>('ledger');
+            if (current && snapshotDeadline(current) <= Date.now()) {
+              try {
+                await this.removeSnapshots(current);
+                snapshotDue = Number.POSITIVE_INFINITY;
+              } catch {
+                // Deletion is idempotent. The next alarm retries the remaining IDs.
+              }
+            }
+          });
+        }
+      }
       const used = await this.ctx.storage.get<number>('lastUsed');
       const lastUsed = used ?? now;
       const running = this.ctx.container?.running === true;
@@ -835,7 +867,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       // Keeps when the container last answered.
       if (this.meter && this.meter.startedAt !== null) await this.ctx.storage.put('meter', this.meter);
       await this.ctx.storage.delete('saveAttempts');
-      await this.ctx.storage.setAlarm(this.beforePaidEnd(now + this.idleMs));
+      const expiry = snapshotDeadline(await this.ctx.storage.get<Ledger>('ledger'));
+      if (generation !== this.generation) throw stopped();
+      await this.ctx.storage.setAlarm(this.beforePaidEnd(Math.min(now + this.idleMs, Math.max(now, expiry))));
     };
     try {
       const value = await this.serial(async () => {
@@ -932,9 +966,10 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
    * Only a snapshot this workspace took itself, of the same image. The platform would restore any
    * snapshot of the class, so this check is what keeps workspaces apart.
    */
-  private canUseSnapshot({ snapshots, imageDigest }: Ledger, checkpoint: Checkpoint): boolean {
+  private canUseSnapshot(ledger: Ledger, checkpoint: Checkpoint): boolean {
+    const { snapshots, imageDigest } = ledger;
     const own = snapshots.find(({ id }) => id === checkpoint.snapshotId);
-    if (!this.snapshotsEnabled() || !own || !imageDigest) return false;
+    if (!this.snapshotsEnabled() || !own || !imageDigest || Date.now() >= snapshotDeadline(ledger)) return false;
     return own.imageDigest === imageDigest && checkpoint.imageDigest === imageDigest;
   }
 
@@ -1029,17 +1064,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       await this.ctx.storage.put('meter', this.meter);
     }
     const ledger = await this.ctx.storage.get<Ledger>('ledger');
-    // Newest first, because a snapshot cannot be deleted while a later one builds on it. A refused one does
-    // not hold up the others: an id that came late is listed as the newest although a later snapshot may
-    // build on it. It is tried again in the next round.
-    for (const { id } of ledger?.snapshots.toReversed() ?? []) {
-      if (!ledger || !(await this.deleteSnapshot(id))) continue;
-      ledger.snapshots = ledger.snapshots.filter((snapshot) => snapshot.id !== id);
-      await this.ctx.storage.put('ledger', ledger);
-    }
-    if (ledger?.snapshots.length) {
-      throw new SandboxError('sandbox_unavailable', 'A snapshot is not deleted yet; cleanup continues by itself');
-    }
+    if (ledger) await this.removeSnapshots(ledger);
     // Everything but the record of the time goes. It has no content, answers how long the containers ran,
     // and refuses a paid start that comes too late.
     const keys = [...(await this.ctx.storage.list()).keys()].filter((key) => key !== 'meter');
@@ -1047,11 +1072,32 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     await this.ctx.storage.setAlarm(this.meter.keptUntil);
   }
 
+  private async removeSnapshots(ledger: Ledger) {
+    // If a shorter window or a late ID cut the chain short, deleting that entry first must
+    // never make any surviving parent eligible for restore again. Persist this with each removal.
+    const deadline = snapshotDeadline(ledger);
+    for (const item of ledger.snapshots) item.expiresAt = deadline;
+    // Newest first, because a snapshot cannot be deleted while a later one builds on it. A refused one does
+    // not hold up the others: an id that came late is listed as the newest although a later snapshot may
+    // build on it. It is tried again in the next round.
+    for (const { id } of ledger.snapshots.toReversed()) {
+      if (!(await this.deleteSnapshot(id))) continue;
+      ledger.snapshots = ledger.snapshots.filter((snapshot) => snapshot.id !== id);
+      await this.ctx.storage.put('ledger', ledger);
+    }
+    if (ledger.snapshots.length) {
+      throw new SandboxError('sandbox_unavailable', 'A snapshot is not deleted yet; cleanup continues by itself');
+    }
+  }
+
   /** A snapshot whose id came after the wait for it had ended. */
   private async recordLate(before: Ledger, snapshot: Ledger['snapshots'][number]): Promise<void> {
     const ledger = await this.ctx.storage.get<Ledger>('ledger');
     if (ledger) {
-      await this.ctx.storage.put('ledger', { ...ledger, snapshots: [...ledger.snapshots, snapshot] });
+      ledger.snapshots.push(snapshot);
+      await this.ctx.storage.put('ledger', ledger);
+      const alarm = await this.ctx.storage.getAlarm();
+      await this.ctx.storage.setAlarm(Math.min(alarm ?? Infinity, Math.max(Date.now(), snapshotDeadline(ledger))));
       return;
     }
     // The workspace is gone, so its removal goes on with what was missing.

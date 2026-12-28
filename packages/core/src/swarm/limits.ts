@@ -10,6 +10,8 @@ export const SWARM_LIMITS = {
   runningRunsPerOwner: 1,
   maxConcurrentWorkers: 1,
   maxAttempts: 2,
+  /** Staging only. Three retries follow the first attempt. A single task still has two hours. */
+  g2: { runningRunsPerOwner: 2, maxAttempts: 4, teamRunMs: 12 * HOUR_MS },
   maxTurns: 200,
   /**
    * No preset for the tokens or the tool calls of a run: money, turns and time bound it already, and a
@@ -94,6 +96,10 @@ export const SWARM_LIMITS = {
   contentBatch: 10,
   contentStepsPerRead: 2,
 } as const;
+
+/** The same owner bound applies to the quote, atomic admission and refusals. */
+export const runningRunsPerOwner = (g2Limits = false) =>
+  g2Limits ? SWARM_LIMITS.g2.runningRunsPerOwner : SWARM_LIMITS.runningRunsPerOwner;
 
 /** How long the gateway keeps what a run produced. The operator's settings; each has a preset. */
 export interface RetentionSettings {

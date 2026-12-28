@@ -754,6 +754,23 @@ describe('Files over MCP and REST', () => {
     });
     // One issue at a time, unless the operator says otherwise.
     expect(parse({}).swarmIssuesPerRun).toBeUndefined();
+    const staging = {
+      DEPLOY_ENV: 'staging',
+      OAUTH_ISSUER: 'https://staging.agentkit.best',
+      MCP_RESOURCE_URL: 'https://staging.mcp.agentkit.best/mcp',
+    };
+    expect(parse({ ...staging, SWARM_ISSUES_PER_RUN: '10' }).swarmG2LimitsEnabled).toBeUndefined();
+    const enabled = { ...staging, SWARM_G2_LIMITS_ENABLED: 'true' };
+    expect(parse(enabled).swarmG2LimitsEnabled).toBe(true);
+    const outside: Record<string, string>[] = [
+      { DEPLOY_ENV: 'production' },
+      { SWARM_ENABLED: 'false' },
+      { MCP_RESOURCE_URL: 'https://mcp.agentkit.best/mcp' },
+      { OAUTH_ISSUER: 'https://agentkit.best' },
+    ];
+    for (const change of outside) {
+      expect(() => parse({ ...enabled, ...change })).toThrow('SWARM_G2_LIMITS_ENABLED');
+    }
     expect(SWARM_LIMITS.issuesPerRun).toBe(1);
     expect(parse({ SWARM_ISSUES_PER_RUN: '10' }).swarmIssuesPerRun).toBe(10);
     expect(parse({}).swarmLimitsClientId).toBe(ACCOUNT_PAGE);

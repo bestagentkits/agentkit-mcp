@@ -69,8 +69,8 @@ To lower a spending limit, use [`swarm_limits`](references/budget.md#limits) whe
 
 ## What it can do today
 
-- One run at a time, in at most one repository. No schedules.
-- It works at most 2 hours, with several issues or research tasks at most 8. Results stay readable until the time in `content.availableUntil`: name it, never one from memory.
+- At most one repository per run. No schedules.
+- One task gets at most 2 hours. Teams get 8 hours by default or 12 on staging if enabled. Results last until the time in `content.availableUntil`: name it, never one from memory.
 - Costs are simulated, but limits count. They cover AI model and workspace time.
 - [Private runs](references/files.md#private-runs) are refused: no model is approved for them yet.
 - Coding can end in a [draft pull request](references/planning.md). No merges, no messages. [Files](references/files.md) work where the gateway stores them. Offer only what `swarm_result` lists as `ready`.

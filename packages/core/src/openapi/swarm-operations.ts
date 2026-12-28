@@ -147,6 +147,7 @@ const SwarmTerms = z.object({
     ),
   priceVersion: z.string(),
   maxDurationMs: count(),
+  maxAttempts: count().optional().describe('Attempts per assignment including the first. Earlier terms allow two.'),
   maxTokens: count().optional().describe('Model tokens of the whole run; absent without such a limit'),
   maxToolCalls: count().optional().describe('Tool calls of the whole run; absent without such a limit'),
 });
@@ -662,7 +663,7 @@ const REPOSITORY_ERRORS = [
   'coding_unavailable',
 ] as const;
 const REPOSITORY_NOTE = `With \`SWARM_GITHUB_ENABLED\`, \`repository\` names a repository the connected GitHub account may push to; the gateway looks up its latest commit and the issue. The answer quotes the issue, so naming a repository always takes \`${SCOPES.swarmRun}\`. \`continueRun\` hands the saved work of a finished run of the same caller to the agents of its unfinished issues.`;
-const SEVERAL_NOTE = `\`issues\` of a repository, or \`tasks\` for research, give each one an agent of its own and a closing review at the end: up to ${SWARM_LIMITS.team.workers} work at once, for at most ${SWARM_LIMITS.team.runMs / 3_600_000} hours. How many one request may hold is \`limits.perRequest\` of a quote. A list that cannot be used as it is gets one 409 \`request_not_usable\` with every entry in \`problems\` and, where that is enough, a \`correctedCall\`; so does an issue that an earlier run already opened a pull request for.`;
+const SEVERAL_NOTE = `\`issues\` of a repository, or \`tasks\` for research, give each one an agent of its own and a closing review at the end: up to ${SWARM_LIMITS.team.workers} work at once, normally for at most ${SWARM_LIMITS.team.runMs / 3_600_000} hours. The optional staging preset allows ${SWARM_LIMITS.g2.teamRunMs / 3_600_000} hours and ${SWARM_LIMITS.g2.maxAttempts} attempts per assignment. See the quote limits for this request. How many one request may hold is \`limits.perRequest\` of a quote. A list that cannot be used as it is gets one 409 \`request_not_usable\` with every entry in \`problems\` and, where that is enough, a \`correctedCall\`; so does an issue that an earlier run already opened a pull request for.`;
 /** What the runtime may answer to a change of a run. */
 const COMMAND_ERRORS = [
   ...RUN_ERRORS,
@@ -716,7 +717,7 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/runs',
     operationId: 'startSwarmRun',
     summary: 'Start a run within the limits, or ask the person first when it does not fit theirs',
-    description: `Starts the run and answers 200 when it fits the limits of the person and of the gateway. When \`capMicros\` passes a limit of the person, or less than ${usd(SWARM_LIMITS.defaultCapMicros)} (or their limit for each run, if smaller) is left of their day, it starts nothing and answers 202 \`approval_required\`: once they approved it on the console, or made room, the same call starts it. Repeating it with the same \`idempotencyKey\` never starts or holds twice. At most ${SWARM_LIMITS.runningRunsPerOwner} run works per person. Tool approval modes play no part. A limit of the gateway is never passed. Without \`capMicros\` the run may spend what the limits leave, or without any limit. ${REPOSITORY_NOTE} ${SEVERAL_NOTE} The commit of an approved request stays; the push permission is checked again when the run starts.`,
+    description: `Starts the run and answers 200 when it fits the limits of the person and of the gateway. When \`capMicros\` passes a limit of the person, or less than ${usd(SWARM_LIMITS.defaultCapMicros)} (or their limit for each run, if smaller) is left of their day, it starts nothing and answers 202 \`approval_required\`: once they approved it on the console, or made room, the same call starts it. Repeating it with the same \`idempotencyKey\` never starts or holds twice. The default is ${SWARM_LIMITS.runningRunsPerOwner} active run per person. The optional staging preset allows ${SWARM_LIMITS.g2.runningRunsPerOwner}. Tool approval modes play no part. A limit of the gateway is never passed. Without \`capMicros\` the run may spend what the limits leave, or without any limit. ${REPOSITORY_NOTE} ${SEVERAL_NOTE} The commit of an approved request stays; the push permission is checked again when the run starts.`,
     body: 'SwarmStartRequest',
     ok: { 200: 'SwarmStart', 202: 'SwarmStart' },
     buckets: ['tool_call', 'api_mutation'],

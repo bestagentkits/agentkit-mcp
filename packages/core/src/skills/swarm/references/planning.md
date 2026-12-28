@@ -88,11 +88,13 @@ Without a tool that can read GitHub, say that this app needs a GitHub connection
 
 `blockedBy` tells why a start would be refused now. For a repository, the last two can come as a refusal with the same code instead:
 
-- `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, say that [cancelling a private run deletes everything](deletion.md#cancel-a-run), attached files included, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits, normally at most 2 hours, or 8 with several issues or research tasks. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service.
+- `run_limit`: another run is still working. Say which one, from `swarm_status`. Offer to wait or to cancel it, say that [cancelling a private run deletes everything](deletion.md#cancel-a-run), attached files included, and let the person choose. If it is not in your list, it was started from another app or sign-in, and you can neither follow nor cancel it: the person does that there or in the console, or waits. A staging team can have up to 12 hours, so check the deadline. Otherwise the wait is normally at most 2 hours, or 8 with several issues or research tasks. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service.
 - `emergency_stopped`: the owner stopped Swarm, or all their agents. Only they can allow new runs, in the console.
 - `app_stopped`: the person stopped this app. Only they can allow it again, on the Swarm page of the console.
 
 ## Limits
+
+These are the defaults. Check the quote for the actual limits. A staging gateway can allow two runs per person, four attempts per assignment including the first, and up to 12 hours for a team. A single task still has two hours. A retry shares the original budget and never renews a tool grant.
 
 | Limit | Value |
 | --- | --- |

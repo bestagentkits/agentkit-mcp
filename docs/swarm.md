@@ -99,6 +99,26 @@ then open the final results. The updates filter hides a result only after this t
 current revision. A changed cost or another device brings it back. This tab keeps no run details in
 browser storage. The inbox does not send a push notification.
 
+## Optional G2 operating limits
+
+The staging gateway can opt in with `SWARM_G2_LIMITS_ENABLED=true`. It requires Swarm and the staging
+issuer and resource URL. Leaving the flag unset preserves today's defaults. Check a fresh preview before
+starting work.
+
+| Limit | Default | G2 trial |
+| --- | ---: | ---: |
+| Simultaneous runs per owner | 1 | 2 |
+| One assignment | 2 hours | 2 hours |
+| Team deadline | 8 hours | 12 hours |
+| Attempts per assignment, including the first | 2 | 4 |
+
+The trial keeps the existing issue limit, three active workers per team and all spending checks. It does
+not extend a two-hour tool grant or authorize an automatic paid rerun. Previous approvals keep the agreed
+limits. Turning it off blocks admission on larger terms. Cancel active work separately if it must stop.
+The sandbox has a [separate setting for snapshot expiry](../apps/swarm-sandbox/README.md#native-snapshots).
+Private work still cannot create native snapshots. Runtime records and owner file retention are unchanged.
+Enabling the trial does not change evaluation deadlines or authorize promotion.
+
 ## Several issues in one run
 
 `SWARM_ISSUES_PER_RUN` ([configuration](configuration.md)) opens it; why it works this way is in

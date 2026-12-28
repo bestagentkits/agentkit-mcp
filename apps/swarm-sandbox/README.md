@@ -8,7 +8,9 @@ because its container scheduling policy cannot be changed back and the gateway d
 > **Hardly tested on Cloudflare.** Everything below was proven with `wrangler dev` and local Docker. One
 > trial on Cloudflare covered deploying, opening, commands, saving and restoring a patch, a killed
 > container, the idle stop and the time count. Staging Swarm runs have since done real agent work in it.
-> Native snapshots and private repositories are untested there.
+> A temporary staging application using the pinned image restored a synthetic file from a native snapshot
+> after stopping its container. The snapshot was deleted and its disappearance verified. This does not
+> establish expiry on hosted customer workspaces or private repository support.
 
 ## Use it from another Worker
 
@@ -259,6 +261,14 @@ Off by default and in beta at Cloudflare. They restore installed packages too. T
 `NATIVE_SNAPSHOTS` to `on`, set `CLOUDFLARE_ACCOUNT_ID`, and add the secret `SNAPSHOT_API_TOKEN` with the
 permission Workers Containers Write. All three are required, because a Worker can create a snapshot but
 only the API can delete it. Check them on staging first.
+
+Each saved chain expires 24 hours from the first capture by default. A staging sandbox with both
+`DEPLOY_ENV=staging` and `SWARM_G2_LIMITS_ENABLED=true` may retain a new chain for up to three days.
+The sandbox has its own configuration. Neither variable enables snapshots. Existing deadlines are
+stored with the IDs and cannot be extended by a later capture. Missing deadlines count as expired.
+At expiry, restore uses the authorized patch, even while a provider deletion is still pending. The
+alarm deletes children first and retries failures. Destruction still initiates immediate removal.
+To roll back, stop new captures and keep deletion credentials until every chain is gone.
 
 A crash between creating a snapshot and recording it leaves one behind. Its name starts with `swarm-`,
 and Cloudflare deletes it after 30 days.

@@ -1646,6 +1646,63 @@ describe.skipIf(process.platform !== 'linux')('the time of a workspace', () => {
 });
 
 describe.skipIf(process.platform !== 'linux')('native snapshots', () => {
+  test.each([
+    ['default', {}, 1],
+    ['production', { DEPLOY_ENV: 'production', SWARM_G2_LIMITS_ENABLED: 'true' }, 1],
+    ['staging G2', { DEPLOY_ENV: 'staging', SWARM_G2_LIMITS_ENABLED: 'true' }, 3],
+  ] as const)(
+    '%s snapshot expiry survives restart, rejects restore and removes the chain without deleting the patch',
+    async (_name, flags, days) => {
+      const env = { ...SNAPSHOTS_ON, ...flags };
+      const sandbox = start(env);
+      await sandbox.open(request());
+      await sandbox.writeFile('kept.txt', bytes('changed\n'));
+      const patch = await change(sandbox);
+      const expiry = Date.now() + days * 24 * 60 * MINUTE;
+      expect(await sandbox.snapshot()).toMatchObject({ snapshotId: 'snapshot-1' });
+      vi.setSystemTime(Date.now() + MINUTE);
+      const { snapshotId } = (await sandbox.snapshot()) as { snapshotId: string };
+      container.lose();
+      const restarted = start(env);
+      await restarted.alarm();
+      expect(storage.alarm).toBe(expiry);
+      vi.setSystemTime(expiry);
+      const restored = await restarted.open(request(saved(patch, { snapshotId })));
+      expect(restored).toMatchObject({ origin: 'patch' });
+      expect(await restarted.snapshot()).toMatchObject({ snapshotId: null });
+      restarted.basis['snapshot-2'] = 'snapshot-1';
+      restarted.refusals = 1;
+      await restarted.alarm();
+      expect(restarted.deleted).toEqual([]);
+      expect(storage.alarm).toBe(expiry + MINUTE);
+      vi.setSystemTime(expiry + MINUTE);
+      await restarted.alarm();
+      expect(restarted.deleted).toEqual(['snapshot-2', 'snapshot-1']);
+      expect(await content(restarted, 'kept.txt')).toBe('changed\n');
+    },
+  );
+
+  test('a failed parent deletion cannot revive its longer G2 deadline after a shorter-lived child is gone', async () => {
+    const stage = start({ ...SNAPSHOTS_ON, DEPLOY_ENV: 'staging', SWARM_G2_LIMITS_ENABLED: 'true' });
+    await stage.open(request());
+    await stage.writeFile('kept.txt', bytes('changed\n'));
+    const patch = await change(stage);
+    const { snapshotId } = (await stage.snapshot()) as { snapshotId: string };
+    vi.setSystemTime(Date.now() + MINUTE);
+    const fallback = start(SNAPSHOTS_ON);
+    expect(await fallback.snapshot()).toMatchObject({ snapshotId: 'snapshot-2' });
+    fallback.basis['snapshot-1'] = 'deletion-unavailable';
+    container.lose();
+    vi.setSystemTime(Date.now() + 24 * 60 * MINUTE);
+    await fallback.alarm();
+    expect(fallback.deleted).toEqual(['snapshot-2']);
+    expect(storage.alarm).toBe(Date.now() + MINUTE);
+    const restarted = start(SNAPSHOTS_ON);
+    expect(await restarted.open(request(saved(patch, { snapshotId })))).toMatchObject({ origin: 'patch' });
+    await restarted.alarm();
+    expect(restarted.deleted).toEqual(['snapshot-1']);
+  });
+
   test('are off by default and without the means to delete them', async () => {
     for (const env of [{}, { NATIVE_SNAPSHOTS: 'on' }, { ...SNAPSHOTS_ON, NATIVE_SNAPSHOTS: 'off' }]) {
       const sandbox = start(env);

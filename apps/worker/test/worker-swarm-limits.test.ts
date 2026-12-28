@@ -44,6 +44,12 @@ describe('the Swarm limits of the hosted gateway', () => {
     expect(wrangler.env.staging?.vars).toMatchObject({ SWARM_ISSUES_PER_RUN: '10', SWARM_OWNER_ONLY: 'true' });
   });
 
+  it('never opts a deployment into the staging trial by default', () => {
+    for (const target of [wrangler, wrangler.env.staging, wrangler.env.production]) {
+      expect(target?.vars?.SWARM_G2_LIMITS_ENABLED).not.toBe('true');
+    }
+  });
+
   it('are left out of the local defaults, where the operator chooses', () => {
     expect(Object.keys(wrangler.vars).filter((name) => name.startsWith('SWARM_MAX'))).toEqual([]);
   });
@@ -63,6 +69,7 @@ describe('starts at the same moment on D1', () => {
   };
   const races = limitRaces(open);
   const triggers = triggerRaces(open);
+  it('reserve two G2 slots across clients and stop both without affecting other owners', races.twoSlots, 60_000);
   it('never pass a limit with caps the callers named', races.namedCaps, 60_000);
   it('never pass a limit with caps the gateway offers', races.offeredCaps, 60_000);
   it('hold once for the same call', races.sameCall, 60_000);

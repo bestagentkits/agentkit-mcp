@@ -44,6 +44,7 @@ import {
   DEFAULT_RETENTION,
   type ModelPreset,
   type RetentionSettings,
+  runningRunsPerOwner,
   SWARM_CONTENT_COST,
   SWARM_DUE_COST,
   SWARM_LIMITS,
@@ -164,6 +165,7 @@ export interface SwarmServiceDeps {
   operatorLimits?: OperatorLimits;
   /** How many issues or tasks one request may hold. The operator's setting. */
   issuesPerRun?: number;
+  g2Limits?: boolean;
   /** The model of new requests. Defaults to the shipped preset. */
   preset?: ModelPreset;
   /** The one owner whose runs use their own OpenCode Go subscription. Personal data: never log or answer it. */
@@ -471,7 +473,9 @@ interface Viewer {
  */
 export function createSwarmService(deps: SwarmServiceDeps) {
   const { db, audit, runtime, now } = deps;
-  const store = createSwarmStore(db, { events: deps.events === true });
+  const g2Limits = deps.g2Limits === true;
+  const ownerSlots = runningRunsPerOwner(g2Limits);
+  const store = createSwarmStore(db, { events: deps.events === true, g2Limits });
   const github = deps.github && createGitHubAccess(db, now, deps.github);
   const billing = deps.billing ?? new SimulatedLedger(db, now);
   const retention = deps.retention ?? DEFAULT_RETENTION;
@@ -494,6 +498,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const hasPreviews = deps.previewDomain !== undefined;
   const offered = {
+    g2Limits,
     previews: hasPreviews,
     ciFix: deps.ciFix === true,
     skills: deps.skills !== undefined,
@@ -1208,7 +1213,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       );
       if (!chosen.ok) return stopped ?? chosen;
       const { terms } = chosen.value;
-      const full = (await store.working(viewer.owner)).length >= SWARM_LIMITS.runningRunsPerOwner;
+      const full = (await store.working(viewer.owner)).length >= ownerSlots;
       const shownTerms = termsView(terms, false);
       // A run with tools reaches no web, so nothing is said about searching it.
       const lines = [
@@ -1230,9 +1235,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             ? 'run_limit'
             : null,
         limits: {
-          runningRuns: SWARM_LIMITS.runningRunsPerOwner,
+          runningRuns: ownerSlots,
           concurrentWorkers: workersOf(terms),
-          attempts: SWARM_LIMITS.maxAttempts,
+          attempts: terms.maxAttempts ?? SWARM_LIMITS.maxAttempts,
           maxDurationMs: terms.maxDurationMs,
           perRequest: issuesPerRun,
         },
@@ -1453,7 +1458,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             return ok(startedView(await current(run), viewer, !created, [...left, ...lines]));
           }
           if (await accessChanged(ready.value)) return lost();
-          if ((await store.working(owner)).length >= SWARM_LIMITS.runningRunsPerOwner) {
+          if ((await store.working(owner)).length >= ownerSlots) {
             return (await stoppedFor(owner, self.clientId)) ?? fail('run_limit', 'Another run is still running');
           }
         }

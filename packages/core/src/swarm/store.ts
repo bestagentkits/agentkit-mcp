@@ -19,7 +19,7 @@ import {
 import type { JobOrigin, JobPrincipal } from '../tasks/job-store.js';
 import { REVIEW_GRANT } from './github-access.js';
 import { accessUnchanged } from './github-installation.js';
-import { DEFAULT_RETENTION, SWARM_LIMITS } from './limits.js';
+import { DEFAULT_RETENTION, runningRunsPerOwner, SWARM_LIMITS } from './limits.js';
 import {
   type Allowance,
   allCostSql,
@@ -346,7 +346,7 @@ export function stopRunsStatements(
 }
 
 /** SQL for runs, approvals and the emergency stop. Every statement names the owner it acts for. */
-export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } = {}) {
+export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; g2Limits?: boolean } = {}) {
   /**
    * The statements that tell the owner's webhooks about a run about to move, for the same batch and
    * before the update; none while MCP Events are off. The scheduled run delivers them.
@@ -605,7 +605,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               run.installationId,
               approval?.termsDigest ?? null,
               own.version,
-              SWARM_LIMITS.runningRunsPerOwner,
+              runningRunsPerOwner(options.g2Limits),
               own.perRunMicros,
               day.from,
               day.to,
