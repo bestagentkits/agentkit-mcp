@@ -1256,8 +1256,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const self = jobPrincipal(principal);
       const key = input.idempotencyKey;
       const { owner } = viewer;
-      const existing = await store.runByKey(self, key);
-      if (existing) {
+      /** The run this call started before, if it did. */
+      const before = async (): Promise<SwarmResult<StartView> | null> => {
+        const existing = await store.runByKey(self, key);
+        if (!existing) return null;
         return (await repeats(input, existing.requestDigest, presetTermsOf(existing.request)))
           ? ok(
               startedView(
@@ -1268,7 +1270,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
               ),
             )
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
-      }
+      };
+      const repeated = await before();
+      if (repeated) return repeated;
       const closed = closedTo(owner);
       if (closed) return refused(principal, 'run.start', closed);
       const checkingAt = now();
@@ -1453,7 +1457,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       };
       const outcome = await attempts();
       await drop();
-      return outcome;
+      if (outcome.ok && outcome.value.status === 'started') return outcome;
+      // The same call may have started the run between two reads of this one, and used up the limit that
+      // refused it or asked for an approval.
+      return (await before()) ?? outcome;
     },
 
     async status(principal: Principal | undefined, runId: string): Promise<SwarmResult<RunView>> {
