@@ -5588,6 +5588,27 @@ describe('failing checks of the draft', () => {
     expect(summary(done)).toBe('Fixed it\n\nThe checks of the draft pull request passed.');
   });
 
+  it('keeps the original receipt when recovery finds a different draft for the same assignment', async () => {
+    const run = await pending();
+    const key = `${run.runId}/issue-1`;
+    const original = world.github.pulls.get(key) ?? expect.fail();
+    expect(original).toMatch(/\/pull\/1$/);
+    world.github.pulls.set(key, original.replace(/\/1$/, '/2'));
+    await runInDurableObject(runStub(run.runId), async (_run, state) => {
+      for (const [name, value] of state.storage.kv.list<{ ci?: unknown }>({ prefix: 'delivery:' })) {
+        const { ci: _, ...stored } = value;
+        state.storage.kv.put(name, stored);
+      }
+    });
+    world.github.checks = failingUntil(1);
+    const done = await ended(run.runId);
+    expect(summary(done)).toContain('were not followed');
+    expect(done.assignments[0]?.effects).toMatchObject([{ kind: 'pull_request', state: 'applied', receipt: original }]);
+    expect(world.github.looks).toHaveLength(1);
+    expect(world.github.updates).toEqual([]);
+    expect(world.requests).toHaveLength(2);
+  });
+
   it('goes on with a fix after it waited for an approval', async () => {
     works();
     const first = world.model as NonNullable<typeof world.model>;

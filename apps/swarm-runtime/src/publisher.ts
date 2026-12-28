@@ -294,10 +294,14 @@ export class Publisher {
     work: PublishWork,
   ): Promise<Result<Published>> {
     const final = this.stored(terms.assignmentId)?.final;
+    const url = final?.state === 'published' ? final.url : '';
     const service = this.service();
     const seen = service && (await createGitHubDelivery(service).reconcile(identityOf(delivery)));
-    if (seen?.ok && seen.pullRequest) return this.opened(ref, terms, delivery, seen.pullRequest, work);
-    return { ok: true, state: 'published', url: final?.state === 'published' ? final.url : '', note: NEVER_FOLLOWED };
+    const pull = seen?.ok && seen.pullRequest;
+    // Another draft can reuse the branch and marker. Only the original receipt grants a repair target.
+    if (pull && pull.url === url && url.endsWith(`/pull/${pull.number}`))
+      return this.opened(ref, terms, delivery, pull, work);
+    return { ok: true, state: 'published', url, note: NEVER_FOLLOWED };
   }
 
   /** Record the draft and, when its checks are followed, start to do so. */
