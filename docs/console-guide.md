@@ -222,9 +222,12 @@ balance there.
    its time limit and its privacy. For code, **Base commit** shows the exact starting point and **Checks requested**
    shows what each agent should verify. Choose **Approve** or **Decline**, then tell your agent to go ahead. The
    approval is for exactly the terms shown and changes no limit. It ends when you lower one of your limits, or one for the app that asked.
-4. Open the run to see what each agent last did, what was spent and reserved, the timeline and the
-   result. **What it needs from you** comes first: answer a request, or raise the limit of the run to
-   continue. When a run has several tasks, **Tasks** counts them by state and shows for each what it does
+4. Open the run for each agent’s activity, the timeline and the result. **Metered** shows the cost
+   of measured usage. **Simulated charge** stays within your limit even when the measured cost exceeds it.
+   Older results may show an **Estimated charge** instead. Reserved and unconfirmed amounts affect the
+   remaining budget while they are pending. AgentKit collects no payment.
+   **What it needs from you** comes first. Answer a request or raise the limit to continue.
+   When a run has several tasks, **Tasks** counts them by state and shows for each what it does
    or waits for, its draft pull request and its cost. Work that waits for another task or is blocked by one
    links to it, and the timeline can show one task alone.
    Where tasks depend on each other, **Messages** on a task shows what it and the others told each other,

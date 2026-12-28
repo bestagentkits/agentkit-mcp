@@ -1,6 +1,6 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import type { SessionView } from './api.js';
-import { formatMoney, groupRuns, isContentGone, neededFrom, spendLabel } from './swarm.js';
+import { budgetMoney, groupRuns, isContentGone, neededFrom, spendLabel } from './swarm.js';
 
 // The owner-scoped run list is the durable record, even on a new device. A tab remembers only
 // which final revisions it actually displayed. No goals, outputs or browser storage.
@@ -11,6 +11,9 @@ const revision = (run: SwarmRunView) =>
     run.lastSeq,
     run.content.state,
     run.spend.actualMicros,
+    run.spend.chargedMicros,
+    run.spend.capMicros,
+    run.spend.remainingMicros,
     run.spend.heldMicros,
     run.spend.unknownMicros,
   ].join('/');
@@ -75,7 +78,7 @@ export function runInbox(session: SessionView, runs: SwarmRunView[], now: number
 }
 
 export function inboxBudget(spend: SwarmRunView['spend']) {
-  const left = spend.remainingMicros === null ? '' : ` · ${formatMoney(spend.remainingMicros)} left`;
-  const unknown = spend.unknownMicros > 0 ? ` · up to ${formatMoney(spend.unknownMicros)} unsettled` : '';
-  return `Simulated · ${spendLabel(spend)}${left}${unknown}`;
+  const left = spend.remainingMicros === null ? '' : ` · ${budgetMoney(spend.remainingMicros)} left`;
+  const unknown = spend.unknownMicros > 0 ? ` · up to ${budgetMoney(spend.unknownMicros)} unsettled` : '';
+  return `Simulation only · ${spendLabel(spend)}${left}${unknown}`;
 }

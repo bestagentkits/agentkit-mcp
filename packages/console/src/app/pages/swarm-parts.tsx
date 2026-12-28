@@ -5,9 +5,9 @@ import type { InputEvent } from '../components.js';
 import { formatTime, relativeTime } from '../format.js';
 import {
   boundText,
+  budgetMoney,
   countAmounts,
   diffLineKind,
-  formatCap,
   formatMoney,
   limitCovers,
   parseCap,
@@ -115,9 +115,9 @@ export function Plan({ lines }: { lines: readonly string[] }) {
   );
 }
 
-/** Spent, reserved and left of the limit. What is unknown is said, never counted as free. */
+/** A reservation limits new work until it settles. It is separate from the simulated charge. */
 export function Budget({ spend, profile, counts }: Pick<SwarmRunView, 'spend' | 'profile' | 'counts'>) {
-  const { capMicros, unknownMicros, remainingMicros, workspaceMicros } = spend;
+  const { capMicros, heldMicros, unknownMicros, remainingMicros, workspaceMicros } = spend;
   const split = spendSplit(spend);
   return (
     <>
@@ -129,7 +129,7 @@ export function Budget({ spend, profile, counts }: Pick<SwarmRunView, 'spend' | 
           value={capMicros - remainingMicros}
           aria-label="Limit in use"
         >
-          {formatMoney(capMicros - remainingMicros)} of {formatCap(capMicros)}
+          {budgetMoney(capMicros - remainingMicros)} of {budgetMoney(capMicros)}
         </meter>
       )}
       <dl class="swarm-amounts">
@@ -141,18 +141,15 @@ export function Budget({ spend, profile, counts }: Pick<SwarmRunView, 'spend' | 
         ))}
       </dl>
       {split ? <p class="meta">{split}</p> : null}
-      {unknownMicros > 0 ? (
+      {heldMicros > 0 || unknownMicros > 0 ? (
         <p class="meta">
-          {formatMoney(unknownMicros)} may or may not have been spent: nobody could confirm it. It stays set aside until
-          that is known.
+          Reserved and unconfirmed amounts are pending estimates. They stay separate from the simulated charge.
         </p>
       ) : null}
-      {spend.simulated ? (
-        <p class="meta">
-          {capMicros !== null && workspaceMicros !== undefined && profile === 'coding' ? `${limitCovers(true)} ` : ''}
-          These are test prices. AgentKit charges nothing.
-        </p>
-      ) : null}
+      <p class="meta">
+        {capMicros !== null && workspaceMicros !== undefined && profile === 'coding' ? `${limitCovers(true)} ` : ''}
+        These are test prices. AgentKit charges nothing.
+      </p>
     </>
   );
 }

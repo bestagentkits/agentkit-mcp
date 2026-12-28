@@ -208,8 +208,11 @@ không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn v�
    hiện ở **Waiting for your approval** kèm repository, issue, giới hạn chi phí, giới hạn thời gian và mức
    riêng tư. Chọn **Approve** hoặc **Decline**, rồi bảo agent tiếp tục. Bạn chỉ duyệt đúng những điều khoản
    đang hiển thị, và việc duyệt không đổi giới hạn nào. Phê duyệt hết hiệu lực khi bạn hạ giới hạn.
-4. Mở run để xem việc gần nhất của từng agent, số đã chi và đang giữ, timeline và kết quả. **What it
-   needs from you** nằm trên cùng: trả lời yêu cầu hoặc tăng giới hạn của run để chạy tiếp. Khi run có
+4. Mở run để xem hoạt động của từng agent, timeline và kết quả. **Metered** là chi phí theo mức sử dụng
+   đã ghi nhận. **Simulated charge** là số tiền mô phỏng, tối đa bằng hạn mức dù chi phí đo được cao hơn.
+   Kết quả cũ có thể chỉ có số ước tính **Estimated charge**. Phần giữ chỗ và phần chưa xác nhận làm giảm
+   ngân sách còn lại trong lúc chờ đối soát. AgentKit không thu tiền.
+   **What it needs from you** nằm trên cùng. Trả lời yêu cầu hoặc tăng hạn mức để chạy tiếp. Khi run có
    nhiều việc, **Tasks** đếm số việc theo trạng thái và cho biết mỗi việc đang làm hay đang chờ gì, draft
    pull request và chi phí của nó. Việc đang chờ hoặc bị chặn có link tới việc liên quan, và timeline có thể
    chỉ hiện một việc.

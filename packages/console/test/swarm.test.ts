@@ -92,6 +92,7 @@ describe('what a run used', () => {
   const capped = {
     capMicros: 1_000_000,
     actualMicros: 250_000,
+    chargedMicros: 250_000,
     heldMicros: 100_000,
     unknownMicros: 0,
     remainingMicros: 650_000,
@@ -99,17 +100,73 @@ describe('what a run used', () => {
   const open = { ...capped, capMicros: null, remainingMicros: null };
 
   it('is shown against its limit', () => {
-    expect(spendLabel(capped)).toBe('$0.25 spent, $0.10 reserved of $1.00');
+    expect(spendLabel(capped)).toBe('$0.25 metered · $0.25 charge of $1.00 · $0.10 reserved');
     expect(spendAmounts(capped)).toEqual([
-      ['Spent', '$0.25'],
+      ['Metered', '$0.25'],
+      ['Simulated charge', '$0.25'],
       ['Reserved', '$0.10'],
       ['Left', '$0.65'],
       ['Limit', '$1.00'],
     ]);
     expect(unsettledNote({ ...capped, unknownMicros: 20_000 })).toBe(
-      'This cost is not final: up to $0.12 more may be counted.',
+      'Up to $0.12 more may be counted when pending costs settle.',
     );
     expect(unsettledNote({ ...capped, heldMicros: 0 })).toContain('still being settled');
+  });
+
+  it('separates over-cap usage from the simulated charge and preserves a reported zero', () => {
+    const over = {
+      ...capped,
+      actualMicros: 6_000_000,
+      capMicros: 5_000_000,
+      chargedMicros: 5_000_000,
+      heldMicros: 0,
+      remainingMicros: 0,
+    };
+    expect(spendAmounts(over)).toEqual([
+      ['Metered', '$6.00'],
+      ['Simulated charge', '$5.00'],
+      ['Reserved', '$0.00'],
+      ['Left', '$0.00'],
+      ['Limit', '$5.00'],
+    ]);
+    expect(spendAmounts({ ...over, chargedMicros: 0 })[1]).toEqual(['Simulated charge', '$0.00']);
+    expect(spendLabel(over)).toContain('$6.00 metered · $5.00 charge of $5.00');
+  });
+
+  it('keeps unresolved usage separate and bounds pending estimates by the remaining chargeable amount', () => {
+    const pending = {
+      ...capped,
+      actualMicros: 990_001,
+      chargedMicros: 990_001,
+      heldMicros: 8_000,
+      unknownMicros: 2_000,
+      remainingMicros: 0,
+    };
+    expect(spendAmounts(pending)).toEqual([
+      ['Metered', '$0.990001'],
+      ['Simulated charge', '$0.990001'],
+      ['Reserved', '$0.008'],
+      ['Unconfirmed', '$0.002'],
+      ['Left', '$0.00'],
+      ['Limit', '$1.00'],
+    ]);
+    expect(unsettledNote(pending)).toBe('Up to $0.009999 more may be counted when pending costs settle.');
+    expect(unsettledNote({ ...pending, chargedMicros: 1_000_000 })).not.toContain('more');
+  });
+
+  it('labels a legacy estimate, caps it and keeps sub-cent differences visible', () => {
+    const { chargedMicros: _, ...older } = capped;
+    const legacy = { ...older, actualMicros: 123, capMicros: 1, remainingMicros: 0 } as SwarmRunView['spend'];
+    expect(spendAmounts(legacy).slice(0, 2)).toEqual([
+      ['Metered', '$0.000123'],
+      ['Estimated charge', '$0.000001'],
+    ]);
+    expect(spendLabel(legacy)).toContain('$0.000001 estimated charge of $0.000001');
+    expect(spendAmounts({ ...legacy, capMicros: null, remainingMicros: null })[1]).toEqual([
+      'Estimated charge',
+      '$0.000123',
+    ]);
   });
 
   it('is split into the AI model and the workspace once workspace time counts', () => {
@@ -121,9 +178,10 @@ describe('what a run used', () => {
   });
 
   it('is shown without an amount left when there is no limit', () => {
-    expect(spendLabel(open)).toBe('$0.25 spent, $0.10 reserved, no limit');
+    expect(spendLabel(open)).toBe('$0.25 metered · $0.25 charge, no limit · $0.10 reserved');
     expect(spendAmounts(open)).toEqual([
-      ['Spent', '$0.25'],
+      ['Metered', '$0.25'],
+      ['Simulated charge', '$0.25'],
       ['Reserved', '$0.10'],
       ['Limit', 'No limit'],
     ]);

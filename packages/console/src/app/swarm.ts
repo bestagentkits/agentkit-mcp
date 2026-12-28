@@ -26,19 +26,42 @@ export const formatCap = (micros: number): string => formatMoney(Math.ceil(micro
 
 type Spend = SwarmRunView['spend'];
 
-/** What a run used so far, in one line. */
-export function spendLabel({ actualMicros, heldMicros, capMicros }: Spend): string {
-  const used = `${formatMoney(actualMicros)} spent, ${formatMoney(heldMicros)} reserved`;
-  return capMicros === null ? `${used}, no limit` : `${used} of ${formatCap(capMicros)}`;
+/** The budget compares amounts down to a micro-dollar, including limits smaller than a cent. */
+export function budgetMoney(micros: number): string {
+  const fraction = String(micros % 1_000_000)
+    .padStart(6, '0')
+    .replace(/0+$/, '')
+    .padEnd(2, '0');
+  return `$${Math.floor(micros / 1_000_000)}.${fraction}`;
 }
 
-/** The amounts of a run by name. Without a limit nothing is "left". */
-export const spendAmounts = ({ capMicros, actualMicros, heldMicros, remainingMicros }: Spend): [string, string][] => [
-  ['Spent', formatMoney(actualMicros)],
-  ['Reserved', formatMoney(heldMicros)],
-  ...(remainingMicros === null ? [] : [['Left', formatMoney(remainingMicros)] as [string, string]]),
-  ['Limit', capMicros === null ? 'No limit' : formatCap(capMicros)],
-];
+/** Only older responses lack a simulated charge. Holds and uncertain usage never enter the estimate. */
+function simulatedCharge({ actualMicros, chargedMicros, capMicros }: Spend): number {
+  const amount = chargedMicros ?? actualMicros;
+  return capMicros === null ? amount : Math.min(amount, capMicros);
+}
+
+/** The inbox adds the simulation notice, remaining amount and any uncertainty. */
+export function spendLabel(spend: Spend): string {
+  const { actualMicros, chargedMicros, heldMicros, capMicros } = spend;
+  const charge = chargedMicros == null ? 'estimated charge' : 'charge';
+  const limit = capMicros === null ? ', no limit' : ` of ${budgetMoney(capMicros)}`;
+  return `${budgetMoney(actualMicros)} metered · ${budgetMoney(simulatedCharge(spend))} ${charge}${limit} · ${budgetMoney(heldMicros)} reserved`;
+}
+
+/** Keep the measured cost separate from the amount counted against the person's limit. */
+export function spendAmounts(spend: Spend): [string, string][] {
+  const { capMicros, actualMicros, chargedMicros, heldMicros, unknownMicros, remainingMicros } = spend;
+  const rows: [string, string][] = [
+    ['Metered', budgetMoney(actualMicros)],
+    [chargedMicros == null ? 'Estimated charge' : 'Simulated charge', budgetMoney(simulatedCharge(spend))],
+    ['Reserved', budgetMoney(heldMicros)],
+  ];
+  if (unknownMicros > 0) rows.push(['Unconfirmed', budgetMoney(unknownMicros)]);
+  if (remainingMicros !== null) rows.push(['Left', budgetMoney(remainingMicros)]);
+  rows.push(['Limit', capMicros === null ? 'No limit' : budgetMoney(capMicros)]);
+  return rows;
+}
 
 /** The token and tool call limits a person approves, by name. Only those that were set. */
 export const countLimits = ({ maxTokens, maxToolCalls }: { maxTokens?: number; maxToolCalls?: number }) => [
@@ -58,11 +81,12 @@ export const countAmounts = ({ tokens, toolCalls }: NonNullable<SwarmRunView['co
 };
 
 /** Why the cost of a finished run is not final. Without a limit nothing bounds what was never reported. */
-export function unsettledNote({ capMicros, heldMicros, unknownMicros }: Spend): string {
+export function unsettledNote(spend: Spend): string {
+  const { capMicros, heldMicros, unknownMicros } = spend;
   if (capMicros === null) return 'The final cost is not known.';
-  const open = heldMicros + unknownMicros;
+  const open = Math.min(heldMicros + unknownMicros, capMicros - simulatedCharge(spend));
   return open > 0
-    ? `This cost is not final: up to ${formatMoney(open)} more may be counted.`
+    ? `Up to ${budgetMoney(open)} more may be counted when pending costs settle.`
     : 'The final cost is still being settled.';
 }
 
@@ -76,7 +100,7 @@ export const limitCovers = (hasWorkspace: boolean): string =>
 export const spendSplit = ({ modelMicros, workspaceMicros }: Spend): string | null =>
   modelMicros === undefined || !workspaceMicros
     ? null
-    : `AI model ${formatMoney(modelMicros)}, workspace ${formatMoney(workspaceMicros)}.`;
+    : `AI model ${budgetMoney(modelMicros)}, workspace ${budgetMoney(workspaceMicros)}.`;
 
 /** `1 hour 30 minutes`, the way a limit is said. */
 export function limitLabel(ms: number): string {

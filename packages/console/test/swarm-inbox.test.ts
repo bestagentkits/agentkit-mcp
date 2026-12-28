@@ -10,6 +10,7 @@ const spend = {
   heldMicros: 200_000,
   unknownMicros: 50_000,
   actualMicros: 300_000,
+  chargedMicros: 300_000,
   simulated: true,
 } as SwarmRunView['spend'];
 const run = (state: SwarmRunView['state'], ...states: SwarmRunView['assignments'][number]['state'][]) =>
@@ -67,6 +68,8 @@ describe('returning to Swarm', () => {
     expect(runInbox(session, [settled], 1000).blocked).toHaveLength(1);
     viewedResult(session, done, result(settled), 1000);
     expect(runInbox(session, [settled], 1000).history).toHaveLength(1);
+    const adjusted = { ...settled, spend: { ...settled.spend, chargedMicros: 0 } };
+    expect(runInbox(session, [adjusted], 1000).blocked).toHaveLength(1);
   });
 
   it('never clears an update for a missing, mismatched, expired, stale or still collecting outcome', () => {
@@ -81,8 +84,11 @@ describe('returning to Swarm', () => {
 
   it('distinguishes simulated spend, reservations and unsettled usage, never promising a balance without a cap', () => {
     expect(inboxBudget(spend)).toBe(
-      'Simulated · $0.30 spent, $0.20 reserved of $1.00 · $0.45 left · up to $0.05 unsettled',
+      'Simulation only · $0.30 metered · $0.30 charge of $1.00 · $0.20 reserved · $0.45 left · up to $0.05 unsettled',
     );
     expect(inboxBudget({ ...spend, capMicros: null, remainingMicros: null })).not.toContain('left');
+    expect(inboxBudget({ ...spend, chargedMicros: 0, unknownMicros: 1 })).toContain(
+      '$0.00 charge of $1.00 · $0.20 reserved · $0.45 left · up to $0.000001 unsettled',
+    );
   });
 });
