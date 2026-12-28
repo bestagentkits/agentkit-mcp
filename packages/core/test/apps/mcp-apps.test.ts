@@ -14,9 +14,12 @@ import {
   servedViews,
 } from '../../src/apps/mcp-apps.js';
 import type { Principal } from '../../src/auth/verifier.js';
+import { swarmRunUrl } from '../../src/modules/swarm/tools.js';
 import { r2Fixture } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, payload } from '../gateway/gateway-harness.js';
 import { RESOURCE } from '../helpers.js';
+import { SWARM_ON } from '../swarm/swarm-harness.js';
+import { createSurface } from '../swarm/swarm-surface-harness.js';
 
 const MANAGE = 'mcp:manage';
 const ALL = 'mcp:discover mcp:invoke observability:read skills:read';
@@ -1018,7 +1021,7 @@ describe('MCP Apps Swarm run view', () => {
   it('opens as one line, is linked from the two tools that report a run and needs swarm:read', async () => {
     const { root, view } = await show(run);
     expect(root.textContent).toBe(
-      'Swarm waiting at its spending limit: Compare three sources of a long question... (0.03 USD of 5.00 USD)Show details',
+      'Swarm waiting at its spending limit: Compare three sources of a long question... (Simulated charge 0.03 USD of 5.00 USD)Show details',
     );
     expect(view.tools).toEqual(['swarm_status', 'swarm_result']);
     expect(view.allowed(principal('swarm:run'))).toBe(false);
@@ -1038,11 +1041,100 @@ describe('MCP Apps Swarm run view', () => {
     expect(view.appTools).toEqual(['swarm_status', 'swarm_result']);
   });
 
+  it('keeps every micro-dollar visible and separates metered usage from the simulated budget', async () => {
+    const spend = {
+      actualMicros: 4469,
+      capMicros: 5,
+      chargedMicros: 5,
+      heldMicros: 2,
+      unknownMicros: 1,
+      remainingMicros: 0,
+    };
+    const { root, posted } = await show({ ...run, spend, runUrl: 'https://outside.invalid/' });
+    expect(root.textContent).toContain('Simulated charge 0.000005 USD of 0.000005 USD');
+    openDetails(root);
+    for (const field of [
+      'Metered0.004469 USD',
+      'Reserved0.000002 USD',
+      'Unconfirmed0.000001 USD',
+      'Remaining0.00 USD',
+      'AgentKit charges nothing.',
+    ])
+      expect(root.textContent).toContain(field);
+    expect(root.textContent).not.toContain('outside.invalid');
+    expect(posted.some((message) => ['tools/call', 'ui/open-link'].includes(message.method ?? ''))).toBe(false);
+  });
+
+  it('preserves zero and estimates missing charges from metered usage alone, even in recent runs', async () => {
+    const list = await show({
+      runs: [
+        { ...run, spend: { actualMicros: 4469, capMicros: 4300, unknownMicros: 500, heldMicros: 1000 } },
+        { ...run, spend: { actualMicros: 1, capMicros: null, unknownMicros: 500, heldMicros: 1000 } },
+        { ...run, spend: { actualMicros: 200, chargedMicros: 0, capMicros: null } },
+        { ...run, spend: { heldMicros: 3500 } },
+      ],
+    });
+    openDetails(list.root);
+    expect(list.root.textContent).toContain('Estimated simulated charge 0.0043 USD of 0.0043 USD');
+    expect(list.root.textContent).toContain('Estimated simulated charge 0.000001 USD');
+    expect(list.root.textContent).toContain('Simulated charge 0.00 USD');
+    expect(list.root.textContent).not.toMatch(/NaN|0.0035 USD|0.0002 USD/);
+    click(drillButtons(list.root)[0]);
+    expect(list.posted.at(-1)).toMatchObject({ method: 'tools/call', params: { name: 'swarm_status' } });
+  });
+
+  it('links only to the configured gateway origin with a valid run path', () => {
+    const id = `swr_${'e'.repeat(32)}`;
+    for (const origin of ['https://example.test:8443', 'http://127.0.0.1:8787', 'http://[::1]']) {
+      expect(swarmRunUrl(`${origin}/prefix/mcp`, id)).toBe(`${origin}/console/swarm/${id}`);
+    }
+    for (const bad of [
+      undefined,
+      '',
+      '//untrusted.test',
+      'https://user@example.test',
+      'http://example.test',
+      'ftp://localhost/mcp',
+      'https://example.test/mcp?q=x',
+      'https://example.test/#x',
+      `https://${'x'.repeat(2048)}`,
+    ]) {
+      expect(swarmRunUrl(bad, id)).toBeUndefined();
+    }
+    expect(swarmRunUrl(RESOURCE, `${id}/../other`)).toBeUndefined();
+  });
+
+  it('gives both App and text clients a signed-in link only after an authorized single-run read', async () => {
+    const s = await createSurface({ ...SWARM_ON, MCP_APPS_ENABLED: 'true' });
+    const runId = await s.started();
+    await s.later();
+    const apps = await connect(s, s.agent);
+    const plain = await connect(s, s.agent, { extensions: {} });
+    const other = await connect(s, await s.token('swarm:read', 'user-2'));
+    expect(await linkedViews(apps)).toMatchObject({ swarm_status: VIEW('swarm-run'), swarm_result: VIEW('swarm-run') });
+    expect(await linkedViews(plain)).toEqual({});
+    const runUrl = `https://gw.test/console/swarm/${runId}`;
+    for (const name of ['swarm_status', 'swarm_result']) {
+      const request = { name, arguments: { runId } };
+      for (const client of [apps, plain]) {
+        const answer = await client.callTool(request);
+        expect(answer.structuredContent).toMatchObject({ runId, runUrl });
+        expect(answer.content).toEqual([{ type: 'text', text: JSON.stringify(answer.structuredContent) }]);
+      }
+      const denied = await other.callTool(request);
+      expect(denied.isError).toBe(true);
+      expect(JSON.stringify(denied)).not.toContain(runUrl);
+    }
+    const list = await plain.callTool({ name: 'swarm_status', arguments: {} });
+    expect(payload(list).runs).toHaveLength(1);
+    expect(JSON.stringify(list)).not.toContain('runUrl');
+  });
+
   it('names a list of runs and a result in one line', async () => {
     const list = await show({ runs: [run, { ...run, finished: true, state: 'completed' }] });
     expect(list.root.textContent).toBe('Swarm: 2 runs, 1 not finishedShow details');
     const result = await show({ ...run, state: 'completed', goal: undefined, assignments: [], files: [] });
-    expect(result.root.textContent).toBe('Swarm completed result (0.03 USD of 5.00 USD)Show details');
+    expect(result.root.textContent).toBe('Swarm completed result (Simulated charge 0.03 USD of 5.00 USD)Show details');
   });
 });
 

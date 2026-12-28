@@ -193,6 +193,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       registerSwarmTools(server, principal, {
         load: () => load(services),
         audit: services.audit,
+        resourceUrl: services.config.consoleEnabled ? services.config.resourceUrl : undefined,
         reads: hasScope(principal, SCOPES.swarmRead),
         async task(id) {
           if (!services.config.mcpTasksEnabled || !services.db) return;

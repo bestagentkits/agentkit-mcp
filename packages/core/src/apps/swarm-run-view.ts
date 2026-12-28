@@ -16,14 +16,24 @@ var SWARM_STATES = {
 var SWARM_TONES = { completed: 'ok', failed: 'error', waiting_approval: 'warn', waiting_budget: 'warn', partial: 'warn',
   expired: 'warn', paused: 'unknown', cancelled: 'unknown' };
 function swarmState(state) { return SWARM_STATES[state] || String(state); }
-function swarmUsd(micros) { return (Math.floor(micros / 10000) / 100).toFixed(2) + ' USD'; }
+function swarmAmount(value) { return Number.isSafeInteger(value) && value >= 0; }
+function swarmUsd(micros) {
+  var fraction = String(micros % 1000000).padStart(6, '0').replace(/0+$/, '').padEnd(2, '0');
+  return Math.floor(micros / 1000000) + '.' + fraction + ' USD';
+}
 function swarmShort(value, ui) {
   var text = ui.text(value);
   return text.length > 40 ? text.slice(0, 40) + '...' : text;
 }
 function swarmSpend(spend) {
-  if (!spend || typeof spend.chargedMicros !== 'number') return '';
-  return swarmUsd(spend.chargedMicros) + (typeof spend.capMicros === 'number' ? ' of ' + swarmUsd(spend.capMicros) : '');
+  if (!spend) return '';
+  var estimated = spend.chargedMicros == null;
+  var charge = estimated ? spend.actualMicros : spend.chargedMicros;
+  if (!swarmAmount(charge)) return '';
+  var limited = swarmAmount(spend.capMicros);
+  var label = estimated ? 'Estimated simulated charge' : 'Simulated charge';
+  return label + ' ' + swarmUsd(limited ? Math.min(charge, spend.capMicros) : charge)
+    + (limited ? ' of ' + swarmUsd(spend.capMicros) : '');
 }
 `;
 
@@ -41,9 +51,11 @@ const SUMMARY = `
 const RENDER = `
   if (Array.isArray(data.runs)) {
     if (data.runs.length === 0) { ui.root.appendChild(ui.el('p', 'No run yet.', 'muted')); return; }
-    ui.root.appendChild(ui.table(['Goal', 'State', 'Cost', ''], data.runs.map(function (r) {
-      return [swarmShort(r.goal || 'deleted', ui), ui.badge(swarmState(r.state), SWARM_TONES[r.state]), swarmSpend(r.spend),
-        ui.button('Open', 'swarm_status', { runId: r.runId })];
+    ui.root.appendChild(ui.table(['Run', 'Details'], data.runs.map(function (r) {
+      var item = ui.el('div', swarmShort(r.goal || 'deleted', ui));
+      item.appendChild(ui.el('p', swarmSpend(r.spend), 'muted'));
+      item.appendChild(ui.badge(swarmState(r.state), SWARM_TONES[r.state]));
+      return [item, ui.button('Open', 'swarm_status', { runId: r.runId })];
     })));
     return;
   }
@@ -53,7 +65,17 @@ const RENDER = `
   if (data.stale) ui.root.appendChild(ui.el('p', 'The service did not answer: this is the last known state.', 'muted'));
   if (data.outcome) ui.root.appendChild(ui.el('p', data.outcome.message));
   var spend = data.spend || {};
-  ui.root.appendChild(ui.kv([['Run', data.runId], ['Cost (simulated)', swarmSpend(spend)], ['Time limit', ui.when(data.deadlineAt)]]));
+  var details = [['Run', data.runId]];
+  function amount(label, value) { if (swarmAmount(value)) details.push([label, swarmUsd(value)]); }
+  amount('Metered', spend.actualMicros);
+  var charge = swarmSpend(spend);
+  if (charge) details.push(['Budget', charge]);
+  amount('Reserved', spend.heldMicros);
+  amount('Unconfirmed', spend.unknownMicros);
+  amount('Remaining', spend.remainingMicros);
+  if (data.deadlineAt != null) details.push(['Time limit', ui.when(data.deadlineAt)]);
+  ui.root.appendChild(ui.kv(details));
+  if (data.spend) ui.root.appendChild(ui.el('p', 'Costs are simulated. AgentKit charges nothing.', 'muted'));
   if (data.assignments.length > 0) {
     ui.root.appendChild(ui.table(['Task', 'State', 'What came of it'], data.assignments.map(function (a) {
       return [(a.number ? a.number + '. ' : '') + ui.text(a.title), ui.text(a.state),
