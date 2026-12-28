@@ -119,6 +119,7 @@ const SCHEMA = [
      run_id TEXT NOT NULL, call_id TEXT NOT NULL, attempt_id TEXT NOT NULL, assignment_id TEXT NOT NULL,
      kind TEXT NOT NULL, state TEXT NOT NULL, reserved INTEGER NOT NULL, actual INTEGER NOT NULL, usage TEXT,
      at INTEGER NOT NULL, PRIMARY KEY (run_id, call_id))`,
+  'CREATE INDEX IF NOT EXISTS swarm_call_attempt ON swarm_call (attempt_id)',
   `CREATE TABLE IF NOT EXISTS swarm_effect (
      run_id TEXT NOT NULL, effect_key TEXT NOT NULL, attempt_id TEXT NOT NULL, assignment_id TEXT NOT NULL,
      kind TEXT NOT NULL, target TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT,
@@ -1708,7 +1709,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     if (isTerminalAssignmentState(this.assignment(runId, assignmentId).state)) return false;
     const attempt = this.liveAttempt(runId, assignmentId);
     if (attempt && attempt.state !== 'terminating') this.terminate(attempt);
-    this.setAssignment(runId, assignmentId, 'succeeded', null);
+    this.setAssignment(runId, assignmentId, 'succeeded', null, attempt);
     return true;
   }
 
@@ -2074,12 +2075,12 @@ export class SwarmCoordinator implements SwarmRuntime {
     const ended = this.endReason(run.run_id, assignment.id);
     // An open draft may have been found only while the agent was removed, after a stop or the time.
     if ((isGivenUp || ended) && this.settleFollowed(run.run_id, assignment.id)) return;
-    if (ended) this.setAssignment(run.run_id, assignment.id, 'cancelled', ended);
+    if (ended) this.setAssignment(run.run_id, assignment.id, 'cancelled', ended, attempt);
     // Destroyed only because the owner or the authority paused it: continue later, nothing counted.
-    else if (!attempt.lost) this.setAssignment(run.run_id, assignment.id, 'paused', null);
+    else if (!attempt.lost) this.setAssignment(run.run_id, assignment.id, 'paused', null, attempt, { wait: 'stop' });
     else if (assignment.losses >= this.request(run).limits.maxAttempts) {
       const reason = swarmError('attempt_lost', 'The agent was lost too many times; its last checkpoint is kept');
-      this.setAssignment(run.run_id, assignment.id, 'failed', reason);
+      this.setAssignment(run.run_id, assignment.id, 'failed', reason, attempt);
     }
   }
 
@@ -2269,10 +2270,21 @@ export class SwarmCoordinator implements SwarmRuntime {
       id,
     );
     if (before.state !== state) {
+      // A forced stop can end the attempt before windDown closes the assignment. The highest fence
+      // in swarm_attempt_run identifies that attempt even after it has acknowledged termination.
+      const source =
+        attempt ??
+        (before.attempts > 0 && isTerminalAssignmentState(state)
+          ? this.sql.all<AttemptRow>(
+              'SELECT * FROM swarm_attempt WHERE run_id = ? AND assignment_id = ? ORDER BY fence DESC LIMIT 1',
+              runId,
+              id,
+            )[0]
+          : undefined);
       this.emit(runId, 'assignment.state', {
         assignmentId: id,
-        attempt,
-        data: { state, reason: reason?.code ?? null, ...wait, ...(attempt && this.attemptTotals(attempt)) },
+        attempt: source,
+        data: { state, reason: reason?.code ?? null, ...wait, ...(source && this.attemptTotals(source)) },
       });
     }
     if (!isTerminalAssignmentState(state)) return;

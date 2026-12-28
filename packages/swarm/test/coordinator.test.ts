@@ -300,6 +300,38 @@ describe('controls', () => {
     expect(code(t.runtime.heartbeat(t.ref()))).toBe('stale_writer');
   });
 
+  it.each(['revoke', 'cancel', 'stop_assignment', 'pause'] as const)(
+    'reports only the latest attempt and its usage when %s forces termination',
+    async (kind) => {
+      const t = setup([HANG]);
+      t.executor.cooperative = false;
+      await t.start({ assignments: [exampleAssignment('a'), exampleAssignment('queued', ['a'])] });
+      // A previous attempt of this assignment paid for different work.
+      t.runtime.beginCall(t.ref(), { callId: 'old', kind: 'model', worstMicros: 100 });
+      t.runtime.settleCall(t.ref(), 'old', { status: 'settled', actualMicros: 35 });
+      await t.pass(LIMITS.attemptLeaseMs);
+      const ref = t.ref(1);
+      t.runtime.beginCall(ref, { callId: 'known', kind: 'model', worstMicros: 100 });
+      t.runtime.settleCall(ref, 'known', { status: 'settled', actualMicros: 55 });
+      t.runtime.beginCall(ref, { callId: 'pending', kind: 'model', worstMicros: 80 });
+      await t.command(kind === 'stop_assignment' ? { kind, assignmentId: 'a' } : { kind });
+      if (kind !== 'revoke') await t.pass(LIMITS.stopGraceMs);
+      const state = kind === 'pause' ? 'paused' : 'cancelled';
+      const events = (await t.events()).filter(
+        (event) => event.type === 'assignment.state' && event.data.state === state,
+      );
+      expect(events.filter((event) => event.assignmentId === 'a')).toMatchObject([
+        { attemptId: ref.attemptId, data: { actualMicros: 55, openMicros: 80 } },
+      ]);
+      if (kind === 'cancel' || kind === 'revoke') {
+        const queued = events.find((event) => event.assignmentId === 'queued');
+        expect(queued?.attemptId).toBeNull();
+        expect(queued?.data).not.toHaveProperty('actualMicros');
+      }
+      expect((await t.run()).spend).toMatchObject({ actualMicros: 90, unknownMicros: 80 });
+    },
+  );
+
   it('pauses and continues the same attempt', async () => {
     const t = setup([HANG, DONE]);
     await t.start();
