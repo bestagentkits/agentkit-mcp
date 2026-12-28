@@ -65,6 +65,7 @@ export default {
         runtime: (runId) => runtimeOf(env, runId),
         web: () => ({
           directModelConfigured: Boolean(env.DEEPSEEK_API_KEY?.trim()),
+          ...(env.GATEWAY && { personalModels: true }),
           search: webProvider(env)?.name ?? null,
           ...(env.GITHUB && { reviewFeedback: true as const }),
         }),

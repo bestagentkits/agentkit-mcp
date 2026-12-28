@@ -2784,7 +2784,7 @@ const DECISION_OPERATIONS: readonly Operation[] = [
     operationId: 'putDecisionProvider',
     tag: 'decisions',
     summary: "Replace the owner's rerank model providers and keys (bring your own key)",
-    description: `Up to ${MAX_RERANK_PROVIDERS} providers, tried in order: \`openrouter\`, \`openai_compatible\` (an https \`baseUrl\` on a public host; private networks are refused whatever \`UPSTREAM_ALLOW_PRIVATE_NETWORKS\` says) or \`workers_ai\` (the owner's Cloudflare \`accountId\` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's \`key\` keeps the one stored at the same position only while its provider, \`baseUrl\` and \`accountId\` are unchanged (400 \`invalid_request\` otherwise). With \`revision\` the change applies only while the stored revision still matches (409 \`conflict\` otherwise). Saving clears \`lastFailure\`. Only a person signed in directly may change it: a service principal or a delegated token is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
+    description: `Up to ${MAX_RERANK_PROVIDERS} providers, tried in order: \`openrouter\`, \`openai_compatible\` (an https \`baseUrl\` on a public host; private networks are refused whatever \`UPSTREAM_ALLOW_PRIVATE_NETWORKS\` says) or \`workers_ai\` (the owner's Cloudflare \`accountId\` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's \`key\` keeps the one stored at the same position only while its provider, \`baseUrl\` and \`accountId\` are unchanged (400 \`invalid_request\` otherwise). With \`revision\` the change applies only while the stored revision still matches (409 \`conflict\` otherwise). Also pass \`providerVersion\` from the last read to guard against deletion and recreation. Saving clears \`lastFailure\`. Only a person signed in directly may change it: a service principal or a delegated token is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
     access: 'manage',
     body: 'DecisionProviderUpdateRequest',
     ok: { 200: 'DecisionProviderView' },
@@ -2800,11 +2800,12 @@ const DECISION_OPERATIONS: readonly Operation[] = [
     path: '/decisions/provider',
     operationId: 'deleteDecisionProvider',
     tag: 'decisions',
-    summary: "Delete the owner's rerank model providers and their sealed keys",
-    description: `Routing is deterministic again afterwards. 404 \`not_found\` when nothing is stored. Only a person signed in directly may delete it: a service principal or a delegated token is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
+    summary: 'Delete one Workers AI provider or all rerank providers and their sealed keys',
+    query: ['workersAiIndex', 'revision', 'providerVersion'],
+    description: `Pass both \`workersAiIndex\` and \`revision\` to remove one Workers AI provider while retaining all other providers and their keys. Without any query parameters, all providers are deleted and routing is deterministic again. 404 \`not_found\` when nothing is stored. Only a person signed in directly may delete it: a service principal or a delegated token is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
     access: 'manage',
     ok: { 204: null },
-    errors: { 403: ['principal_not_allowed'], 404: ['not_found'], ...AUDIT_503 },
+    errors: { 403: ['principal_not_allowed'], 404: ['not_found'], 409: ['conflict'], ...AUDIT_503 },
   },
 ];
 
@@ -5778,6 +5779,21 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     schema: { type: 'string', enum: [...APPROVAL_STATUSES] },
+  },
+  providerVersion: {
+    name: 'providerVersion',
+    in: 'query',
+    required: false,
+    description:
+      'Opaque provider version last read. Detects deletion and recreation even if the revision is unchanged.',
+    schema: { type: 'string' },
+  },
+  workersAiIndex: {
+    name: 'workersAiIndex',
+    in: 'query',
+    required: false,
+    description: 'Zero-based position of the Workers AI provider to remove. Requires revision.',
+    schema: { type: 'integer', minimum: 0, maximum: MAX_RERANK_PROVIDERS - 1 },
   },
   revision: {
     name: 'revision',

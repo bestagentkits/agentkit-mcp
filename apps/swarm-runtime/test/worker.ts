@@ -115,6 +115,7 @@ export interface World {
   destroyed: string[];
   snapshots: number;
   /** The gateway that calls connected tools; `bound` false is a runtime without the binding. */
+  modelCredential: NonNullable<NonNullable<Env['GATEWAY']>['swarmModelCredential']>;
   gateway: { bound: boolean; calls: ToolCall[]; answer: (call: ToolCall) => ToolAnswer };
   github: {
     connected: boolean;
@@ -266,6 +267,7 @@ export function freshWorld(): World {
     stopped: [],
     destroyed: [],
     snapshots: 0,
+    modelCredential: async () => null,
     gateway: { bound: true, calls: [], answer: ({ alias }) => ({ text: `answer of ${alias}`, isError: false }) },
     github: {
       connected: true,
@@ -610,6 +612,10 @@ export class FakeSandbox
 
 /** The gateway's side of connected tools. */
 export class FakeGateway extends WorkerEntrypoint {
+  swarmModelCredential(request: Parameters<typeof world.modelCredential>[0]) {
+    return world.modelCredential(request);
+  }
+
   async call(call: ToolCall): Promise<ToolAnswer> {
     world.gateway.calls.push(call);
     return world.gateway.answer(call);

@@ -10,9 +10,11 @@ import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
 import { POLLED_ATTRIBUTE } from '../../observability/trace-store.js';
 import { fail, notFound, type SwarmResult, statusOf } from '../../swarm/failure.js';
+import { changeProvider, ProviderBody, providerSettings } from '../../swarm/providers.js';
 import { inputsFor } from '../../swarm/terms.js';
 import { GITHUB_WEBHOOK_PATH, receiveGitHubWebhook, TriggersUnavailable } from '../../swarm/triggers/route.js';
 import { TriggerInput } from '../../swarm/triggers/service.js';
+import { isPersonOnConsole } from '../../swarm/viewer.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import { auditRateLimited, type RateLimitBucket, rateLimitMessage } from '../gateway/rate-limit.js';
@@ -155,6 +157,22 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     c.header('Retry-After', String(limited.retryAfter));
     return c.json({ error: limited.error, message: rateLimitMessage(limited), retryAfter: limited.retryAfter }, 429);
   }
+
+  api.on(['GET', 'POST'], '/providers', async (c) => {
+    const { principal } = c.var;
+    const { config, db, audit } = services;
+    if (!isPersonOnConsole(principal, config.consoleOAuthClientId) || !hasScope(principal, SCOPES.swarmManage)) {
+      return apiError(c, 403, 'insufficient_scope', 'Sign in on the console with swarm:manage.');
+    }
+    if (!db) return apiError(c, 503, 'provider_unavailable', 'The credential store is unavailable.');
+    if (c.req.method === 'POST') {
+      const body = await change(c, ProviderBody);
+      if (body instanceof Response) return body;
+      const problem = await changeProvider(db, config, audit, principal, body);
+      if (problem) return apiError(c, problem.status, 'provider_unavailable', problem.message);
+    }
+    return c.json(await providerSettings(db, config, principal.subject));
+  });
 
   // Triggers are for the person on the console; the service refuses every other token.
   if (services.config.swarmGitHubTriggersEnabled) {

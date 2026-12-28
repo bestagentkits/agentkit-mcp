@@ -105,6 +105,7 @@ const RESPONSES = {
       ok: z.literal(true),
       search: z.string().min(1).max(64).nullable(),
       directModelConfigured: z.boolean().optional(),
+      personalModels: z.boolean().optional(),
       reviewFeedback: z.literal(true).optional(),
     }),
     failure,

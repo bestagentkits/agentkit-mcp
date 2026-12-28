@@ -55,9 +55,9 @@ Các tính năng này tắt mặc định trên instance tự host. Hai cột ho
 | Artifacts                                                                | `ARTIFACTS_ENABLED`           |   bật   |    bật     |
 | Quan sát hệ thống (hybrid observability)                                 | `OBSERVABILITY_ENABLED`       |   bật   |    bật     |
 | Tool Build with AK                                                       | `MODULES=build_with_ak`       |   bật   |    bật     |
-| Chia sẻ hạn mức subscription                                             | `SUBSCRIPTIONS_ENABLED`       |   bật   |    tắt     |
+| Chia sẻ hạn mức subscription                                             | `SUBSCRIPTIONS_ENABLED`       |   bật   |    bật     |
 | Gói SkillX bên cạnh skill có sẵn                                         | `SKILLX_PACKAGES`             |   tắt   |    tắt     |
-| Xếp hạng lại ngữ nghĩa bằng khóa model của chủ sở hữu                    | `DECISION_RERANK_ENABLED`     |   tắt   |    tắt     |
+| Xếp hạng lại ngữ nghĩa bằng khóa model của chủ sở hữu                    | `DECISION_RERANK_ENABLED`     |   bật   |    bật     |
 | Liên kết MCP Apps từ upstream                                            | `MCP_APPS_FEDERATION_ENABLED` |   tắt   |    tắt     |
 | Module Account và Contributor                                            | `MODULES=account,contributor` |   tắt   |    tắt     |
 | Enterprise-Managed Authorization (chưa kiểm chứng với IdP thật)          | `EMA_ENABLED`                 |   tắt   |    tắt     |

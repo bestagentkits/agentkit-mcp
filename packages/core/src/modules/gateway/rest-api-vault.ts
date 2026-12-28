@@ -122,6 +122,7 @@ export const ENVIRONMENT_FIELDS = Object.keys(EnvironmentView.shape);
 /** A stored operation as its manager sees it: the definition, never a credential. */
 export function operationView(operation: RestOperation) {
   return {
+    ...(operation.graphql ? { protocol: 'graphql' as const } : {}),
     name: operation.name,
     title: operation.title ?? null,
     description: operation.description ?? null,

@@ -454,6 +454,7 @@ export const stillRunnable = (
   offered: Offered = {},
 ): boolean =>
   terms.model.provider === preset.model.provider &&
+  terms.model.credentialId === preset.model.credentialId &&
   terms.model.model === preset.model.model &&
   terms.priceVersion === preset.priceVersion &&
   terms.capabilities.every(

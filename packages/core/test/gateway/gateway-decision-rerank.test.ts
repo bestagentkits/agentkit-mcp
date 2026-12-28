@@ -229,6 +229,21 @@ describe('decision rerank with the owner provider', () => {
 });
 
 describe('decision provider keys', () => {
+  it('removes only the chosen Workers AI entry and preserves the fallback key and limits', async () => {
+    const h = await setup();
+    const workers = { provider: 'workers_ai', accountId: ACCOUNT, model: '@cf/example', key: SECOND_KEY };
+    expect((await configure(h, { providers: [workers, openrouter()], maxCallsPerDay: 4 })).status).toBe(200);
+    const remove = (query: string) => h.api('DELETE', '/decisions/provider?' + query, h.manager);
+    expect((await remove('workersAiIndex=0')).status).toBe(400);
+    expect((await remove('workersAiIndex=1&revision=1')).status).toBe(409);
+    expect((await remove('workersAiIndex=0&revision=1')).status).toBe(204);
+    const read = await h.api('GET', '/decisions/provider', h.manager);
+    expect(read.json).toMatchObject({ revision: 2, maxCallsPerDay: 4, providers: [{ provider: 'openrouter' }] });
+    expect(h.provider.calls).toHaveLength(0);
+    await h.route({ rerank: true });
+    expect(h.provider.calls[0]?.authorization).toBe(`Bearer ${KEY}`);
+  });
+
   it('never returns, audits, logs or stores a key in clear', async () => {
     const logs: string[] = [];
     for (const method of ['log', 'info', 'warn', 'error', 'debug'] as const) {

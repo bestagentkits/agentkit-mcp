@@ -6139,7 +6139,7 @@ paths:
       tags:
         - decisions
       summary: "Replace the owner's rerank model providers and keys (bring your own key)"
-      description: "Up to 3 providers, tried in order: `openrouter`, `openai_compatible` (an https `baseUrl` on a public host; private networks are refused whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says) or `workers_ai` (the owner's Cloudflare `accountId` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's `key` keeps the one stored at the same position only while its provider, `baseUrl` and `accountId` are unchanged (400 `invalid_request` otherwise). With `revision` the change applies only while the stored revision still matches (409 `conflict` otherwise). Saving clears `lastFailure`. Only a person signed in directly may change it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
+      description: "Up to 3 providers, tried in order: `openrouter`, `openai_compatible` (an https `baseUrl` on a public host; private networks are refused whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says) or `workers_ai` (the owner's Cloudflare `accountId` and an API token), so inference is billed to the owner's own account. Keys are write-only, sealed at rest with the data keyring and never returned, logged or audited; omitting a provider's `key` keeps the one stored at the same position only while its provider, `baseUrl` and `accountId` are unchanged (400 `invalid_request` otherwise). With `revision` the change applies only while the stored revision still matches (409 `conflict` otherwise). Also pass `providerVersion` from the last read to guard against deletion and recreation. Saving clears `lastFailure`. Only a person signed in directly may change it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -6231,14 +6231,44 @@ paths:
       operationId: deleteDecisionProvider
       tags:
         - decisions
-      summary: "Delete the owner's rerank model providers and their sealed keys"
-      description: "Routing is deterministic again afterwards. 404 `not_found` when nothing is stored. Only a person signed in directly may delete it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
+      summary: "Delete one Workers AI provider or all rerank providers and their sealed keys"
+      description: "Pass both `workersAiIndex` and `revision` to remove one Workers AI provider while retaining all other providers and their keys. Without any query parameters, all providers are deleted and routing is deterministic again. 404 `not_found` when nothing is stored. Only a person signed in directly may delete it: a service principal or a delegated token is refused (403 `principal_not_allowed`). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before). Mounted only when the instance sets `DECISION_RERANK_ENABLED=true`; otherwise answered with 404."
       security:
         - bearerAuth:
             - "mcp:manage"
+      parameters:
+        - name: workersAiIndex
+          in: query
+          required: false
+          description: "Zero-based position of the Workers AI provider to remove. Requires revision."
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 2
+        - name: revision
+          in: query
+          required: false
+          description: "The revision last read; the change is refused with 409 `conflict` when it no longer matches"
+          schema:
+            type: integer
+            minimum: 1
+        - name: providerVersion
+          in: query
+          required: false
+          description: "Opaque provider version last read. Detects deletion and recreation even if the revision is unchanged."
+          schema:
+            type: string
       responses:
         "204":
           description: "No content"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
@@ -6268,6 +6298,14 @@ paths:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - not_found
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
         "429":
           "$ref": "#/components/responses/RateLimited"
         "500":
@@ -26888,6 +26926,143 @@ paths:
             - temporarily_unavailable
       x-required-scopes:
         - "api-vault:device"
+  /swarm/providers:
+    get:
+      operationId: getSwarmProviders
+      tags:
+        - swarm-owner
+      summary: "Show the selected provider and which personal keys are saved, without returning any key"
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmProviders"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+    post:
+      operationId: changeSwarmProvider
+      tags:
+        - swarm-owner
+      summary: "Verify and save, test, select or remove a personal Swarm model key"
+      description: "Only the console owner can manage their keys. Saving selects the verified key. OpenCode Go requires the configured subscriber. Selecting default restores the deployment preset. Replacing or removing a key invalidates existing references."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmProviderRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmProviders"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `provider_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - provider_unavailable
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `provider_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - provider_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /swarm/quotes:
     post:
       operationId: quoteSwarmRun
@@ -42685,6 +42860,14 @@ components:
     DecisionProviderView:
       type: object
       properties:
+        providerVersion:
+          anyOf:
+            - type: string
+              format: uuid
+              pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            - type: string
+              const: empty
+          description: "Opaque identity of this revision, distinct across deletion and recreation. Pass it back with revision."
         configured:
           type: boolean
           description: "The owner has stored a provider config that the gateway can read"
@@ -42773,6 +42956,7 @@ components:
             - type: "null"
           description: "The last rerank failure since the config was last saved, or null: a reason code only, never provider error text"
       required:
+        - providerVersion
         - configured
         - available
         - providers
@@ -46945,6 +47129,10 @@ components:
     OperationView:
       type: object
       properties:
+        protocol:
+          description: "GraphQL documents cannot be edited as REST templates"
+          type: string
+          const: graphql
         name:
           type: string
           description: "Tool name of the operation in the catalog"
@@ -51374,6 +51562,91 @@ components:
       type: object
       properties: {}
       additionalProperties: false
+    SwarmProviderRequest:
+      oneOf:
+        - type: object
+          properties:
+            action:
+              type: string
+              const: save
+            provider:
+              type: string
+              enum:
+                - deepseek
+                - opencode-go
+            apiKey:
+              type: string
+              minLength: 8
+              maxLength: 2048
+              pattern: "^[!-~]+$"
+          required:
+            - action
+            - provider
+            - apiKey
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: select
+            provider:
+              type: string
+              enum:
+                - deepseek
+                - opencode-go
+                - default
+          required:
+            - action
+            - provider
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: test
+            provider:
+              type: string
+              enum:
+                - deepseek
+                - opencode-go
+          required:
+            - action
+            - provider
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: remove
+            provider:
+              type: string
+              enum:
+                - deepseek
+                - opencode-go
+          required:
+            - action
+            - provider
+          additionalProperties: false
+    SwarmProviders:
+      type: object
+      properties:
+        selected:
+          type: string
+          enum:
+            - default
+            - deepseek
+            - opencode-go
+        openCodeAllowed:
+          type: boolean
+        deepseek:
+          type: boolean
+        openCodeGo:
+          type: boolean
+      required:
+        - selected
+        - openCodeAllowed
+        - deepseek
+        - openCodeGo
     SwarmTriggerRequest:
       type: object
       properties:
@@ -52944,6 +53217,14 @@ components:
           minimum: 500
           maximum: 10000
           description: "Longest wait for the providers of one route, fallbacks included"
+        providerVersion:
+          description: "The opaque version last read, to guard against deletion and recreation"
+          anyOf:
+            - type: string
+              format: uuid
+              pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            - type: string
+              const: empty
         providers:
           minItems: 1
           maxItems: 3

@@ -18,6 +18,19 @@ import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
 import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, MemoryRunLive } from '@agentkit-mcp/swarm/testing';
 import { SWARM_MODEL_PRESET } from '../packages/core/src/swarm/limits.ts';
 
+// The real save and connection test must never send the fixture to a provider.
+const network = globalThis.fetch;
+globalThis.fetch = (url, init) => {
+  const target = new URL(url instanceof Request ? url.url : url);
+  if (target.hostname === 'api.deepseek.com') {
+    if (target.pathname === '/models' && new Headers(init?.headers).get('authorization') === 'Bearer smoke-fixture') {
+      return Promise.resolve(Response.json({ data: [{ id: 'deepseek-flash' }] }));
+    }
+    return Promise.resolve(new Response(null, { status: 401 }));
+  }
+  return network(url, init);
+};
+
 const PATCH = `diff --git a/src/login.ts b/src/login.ts
 --- a/src/login.ts
 +++ b/src/login.ts
