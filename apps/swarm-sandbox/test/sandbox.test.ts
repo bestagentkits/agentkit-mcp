@@ -442,8 +442,8 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(container.policies.get('github.com')).toMatchObject({ repository: { installationId: 501 } });
     expect(await code(start(bound), { installationId: 502 })).toBe('state_conflict');
     expect(await code(start(bound), { installationId: null })).toBe('state_conflict');
-    // Work in a running workspace can still be saved once the binding is gone.
-    expect(await code(start(), { installationId: 501, attachOnly: true })).toBe('attached');
+    // Attaching can also resume normal work with prepaid time, so it needs the same check.
+    expect(await code(start(), { installationId: 501, attachOnly: true })).toBe('sandbox_unavailable');
     expect(await code(start(), { installationId: 501 })).toBe('sandbox_unavailable');
     expect(await code(start(bound), { installationId: 501 })).toBe('sandbox_unavailable');
   });
@@ -460,7 +460,9 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     const snapshotId = native ? ((await sandbox.snapshot()) as { snapshotId: string }).snapshotId : null;
     if (native) expect(snapshotId).toBeTruthy();
     const resume = request({ installationId, ...saved(patch, { snapshotId }) });
-    mayRestore.mockResolvedValueOnce(false);
+    expect(await sandbox.open({ ...resume, attachOnly: true })).toMatchObject({ origin: 'attached' });
+    mayRestore.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+    expect(await sandbox.open({ ...resume, attachOnly: true })).toMatchObject({ error: { code: 'access_revoked' } });
     expect(await sandbox.open(resume)).toMatchObject({ error: { code: 'access_revoked' } });
     container.lose();
     const restarting = start(env);

@@ -174,8 +174,9 @@ Before reopening an installed workspace or restoring a checkpoint, the sandbox c
 `mayRestore` on that same binding. The broker checks the current installation, permissions,
 selected repository ID and name with GitHub even if an earlier read token remains valid. An
 offline snapshot still needs this check. Missing support or an outage blocks recovery and
-preserves the checkpoint for retry. A stopping agent can still attach to a running workspace
-to save its work. Deploy the GitHub Worker before the sandbox and roll back in reverse order.
+preserves the checkpoint for retry. Attaching to a running workspace requires the same check,
+even when no new container can be started. Acknowledged patches remain in artifact storage.
+Deploy the GitHub Worker before the sandbox and roll back in reverse order.
 
 ## How work survives
 

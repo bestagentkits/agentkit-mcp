@@ -228,7 +228,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         throw new SandboxError('checkpoint_invalid', 'The checkpoint belongs to another base commit');
       }
       const known = await this.ctx.storage.get<Ledger>('ledger');
-      if (request.attachOnly && !(known?.ready && this.container().running && (await this.responds()))) throw stopped();
+      if (request.attachOnly && !(known?.ready && this.container().running)) throw stopped();
       if (known && !sameTarget(known.target, target)) {
         throw new SandboxError('state_conflict', 'This workspace belongs to another repository or commit');
       }
@@ -236,8 +236,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         throw new SandboxError('state_conflict', 'This workspace belongs to another GitHub installation');
       }
       // An offline restore never makes a Git request. Confirm the grant outside the container before
-      // reusing any repository content. A stopping agent can still attach to save acknowledged work.
-      if (!request.attachOnly && target && installationId !== null && (known || checkpoint)) {
+      // reusing any repository content. Even attachOnly hands back a fully functional workspace.
+      if (target && installationId !== null && (known || checkpoint)) {
         const broker = this.env.REPOSITORY_CREDENTIALS;
         let allowed: boolean | undefined;
         try {
