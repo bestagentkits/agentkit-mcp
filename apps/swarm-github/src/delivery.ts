@@ -127,7 +127,7 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       const access = await Access.open(this.github, installationId, target.repositoryId);
       const original = { ...request, patchSha256: request.openedPatchSha256 };
       const opened = await access.findPullRequest(branch, original);
-      if (!opened || (request.review && opened.number !== request.review.pullRequest))
+      if (!opened || opened.number !== (request.review?.pullRequest ?? request.pullRequest))
         throw new Failure('pull_request_missing');
       const head = await access.branchHead(branch);
       if (!head) throw new Failure('pull_request_closed');
@@ -142,14 +142,16 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
         return { headSha: head, changed: true };
       }
       const checkDraft = async () => {
+        await access.checkBase(target.baseBranch, target.baseSha);
         const draft = await access.checkDraft(opened.number);
+        access.requireDraft(draft, opened.number, previousHead, original);
         if (!request.review) return;
-        const current = await access.review(draft, opened.number, previousHead, original);
+        const current = await access.review(opened.number, previousHead);
         if (current?.id !== request.review.id || current.sha256 !== request.review.sha256) {
           throw new Failure('delivery_conflict', 'The requested review is no longer current or could not be confirmed');
         }
       };
-      if (request.review) await access.checkPerson(request.userId);
+      await access.checkPerson(request.userId);
       await checkDraft();
       const previous = await access.read(`/git/commits/${previousHead}`);
       if (!isCommitOf(previous.message, { ...request, patchSha256: request.previousPatchSha256 })) {
@@ -185,13 +187,15 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
       const access = await Access.open(this.github, installationId, repositoryId);
       if (userId !== undefined) await access.checkPerson(userId);
       const found = await access.read(`/pulls/${number}`, { 404: 'pull_request_missing' });
-      if (found.head?.repo?.id !== repositoryId || !found.head.ref.startsWith(BRANCH_PREFIX)) {
+      const draft = request.reviews ?? request.ci;
+      if (draft) {
+        access.requireDraft(found, number, draft.headSha, { ...draft, installationId });
+        await access.checkBase(draft.target.baseBranch, draft.target.baseSha);
+      } else if (found.head?.repo?.id !== repositoryId || !found.head.ref.startsWith(BRANCH_PREFIX)) {
         throw new Failure('pull_request_missing');
       }
       const pullRequest = access.describe(found);
-      const review = request.reviews
-        ? await access.review(found, number, request.reviews.headSha, { ...request.reviews, installationId })
-        : undefined;
+      const review = request.reviews ? await access.review(number, request.reviews.headSha) : undefined;
       const commit = `/commits/${pullRequest.headSha}`;
       const page = `per_page=${DELIVERY_LIMITS.checks}`;
       const [runs, statuses] = await Promise.all([
@@ -244,7 +248,7 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
         }),
       );
       return { pullRequest, ci: ci as typeof ci, checks, ...(review && { review }) };
-    });
+    }, false);
   }
 }
 
@@ -304,8 +308,8 @@ class Access {
     }
   }
 
-  /** A request to change an open draft must belong to the branch and the patch this run published. */
-  async review(
+  /** Only the exact draft, branch and opening patch may trigger or receive an automatic fix. */
+  requireDraft(
     pull: {
       number: number;
       state: string;
@@ -318,7 +322,7 @@ class Access {
     number: number,
     head: string,
     opened: ReconcileRequest,
-  ) {
+  ): void {
     if (
       pull.number !== number ||
       pull.state !== 'open' ||
@@ -331,6 +335,9 @@ class Access {
       !pull.body?.includes(`<!-- ${marker(opened)} -->`)
     )
       throw new Failure('pull_request_missing');
+  }
+
+  async review(number: number, head: string) {
     return latestReview(
       number,
       head,

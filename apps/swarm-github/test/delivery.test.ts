@@ -763,14 +763,88 @@ describe('update', () => {
         wanted: fixed,
         update: {
           ...deliverable(fixed),
+          pullRequest: sent.pullRequest.number,
           openedPatchSha256: first.patchSha256,
           previousHead: head,
           previousPatchSha256: previous.patchSha256,
         },
       };
     };
-    return { github, delivery, next, head: sent.pullRequest.headSha };
+    const { installationId, ...marker } = identity(first);
+    const inspection = {
+      installationId,
+      repositoryId: first.target.repositoryId,
+      userId: first.userId,
+      pullRequest: sent.pullRequest.number,
+      ci: { ...marker, headSha: sent.pullRequest.headSha },
+    };
+    return { github, delivery, next, head: sent.pullRequest.headSha, inspection };
   }
+
+  it('checks CI only for the exact draft, without requesting reviews', async () => {
+    const { github, delivery, inspection } = await opened();
+    github.advanceBase();
+    expect(await delivery().inspect(inspection)).toMatchObject({ ok: true });
+    const { ci } = inspection;
+    const before = github.requests.length;
+    for (const change of [{ assignmentId: 'other' }, { patchSha256: 'f'.repeat(64) }, { headSha: 'a'.repeat(40) }]) {
+      expect(await delivery().inspect({ ...inspection, ci: { ...ci, ...change } })).toMatchObject({
+        ok: false,
+        reason: 'pull_request_missing',
+      });
+    }
+    expect(await delivery().inspect({ ...inspection, reviews: ci })).toMatchObject({ reason: 'invalid_request' });
+    const draft = github.pulls[0] ?? expect.fail();
+    draft.base = 'release';
+    expect(await delivery().inspect(inspection)).toMatchObject({ reason: 'pull_request_missing', offerPatch: false });
+    expect(github.requests.slice(before).join()).not.toContain('check-runs');
+    expect(github.requests.join()).not.toContain('/reviews');
+  });
+
+  it('rejects a legacy repair without a number and a copied marker on a different draft', async () => {
+    const { github, delivery, next } = await opened();
+    const { update } = next({ 'fix.txt': 'ok\n' });
+    const { pullRequest: _, ...legacy } = update;
+    expect(await delivery().update(legacy)).toMatchObject({ reason: 'invalid_request' });
+    const draft = github.pulls[0] ?? expect.fail();
+    draft.number++;
+    expect(await delivery().update(update)).toMatchObject({ reason: 'pull_request_missing', offerPatch: true });
+    expect(github.requests.some((label) => label.startsWith('PATCH '))).toBe(false);
+  });
+
+  it.each(['base', 'marker', 'branch', 'head', 'history'])(
+    'leaves the saved patch when the %s changes during a CI repair',
+    async (change) => {
+      const { github, delivery, next, head } = await opened();
+      const { update } = next({ 'fix.txt': 'ok\n' });
+      const result = await delivery().update(update, () => {
+        const draft = github.pulls[0] ?? expect.fail();
+        if (change === 'base') draft.base = 'release';
+        if (change === 'marker') draft.body = 'Another patch';
+        if (change === 'branch') draft.head = 'main';
+        if (change === 'history') github.rewriteBase();
+        if (change === 'head') {
+          github.fault = (label) =>
+            label === 'GET /pulls/100'
+              ? () =>
+                  Response.json({
+                    ...draft,
+                    head: { ref: BRANCH, repo: { id: REPOSITORY_ID }, sha: 'f'.repeat(40) },
+                    base: { ref: draft.base },
+                  })
+              : undefined;
+        }
+        return true;
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        reason: change === 'history' ? 'base_moved' : 'pull_request_missing',
+        offerPatch: true,
+      });
+      expect(github.requests.some((label) => label.startsWith('PATCH '))).toBe(false);
+      expect(github.git(['-C', github.remote, 'rev-parse', BRANCH])).toBe(head);
+    },
+  );
 
   it('binds the latest verification to the fix commit and preserves the original pull request marker', async () => {
     const { github, delivery, next } = await opened();

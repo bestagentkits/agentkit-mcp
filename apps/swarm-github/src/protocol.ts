@@ -97,8 +97,8 @@ export const FAILURE_REASONS = {
   },
   pull_request_missing: {
     code: 'not_found',
-    message: 'No pull request of this Worker has this number',
-    offerPatch: false,
+    message: 'The pull request is missing or no longer matches the original draft',
+    offerPatch: true,
   },
   patch_invalid: {
     code: 'checkpoint_invalid',
@@ -234,13 +234,20 @@ export const UpdateRequestSchema = DeliverRequestSchema.extend({
   /** The head that the caller last put there, and the patch that made it. Nothing else is built upon. */
   previousHead: commitSha,
   previousPatchSha256: identity.patchSha256,
+  /** CI fixes name the exact draft. Review fixes already carry its number in the review. */
+  pullRequest: z.number().int().positive().optional(),
   /** A fix requested by a reviewer belongs only to that review of that draft. */
   review: z
     .object({ id: z.number().int().positive(), sha256: identity.patchSha256, pullRequest: z.number().int().positive() })
     .strict()
     .optional(),
-});
+}).refine(
+  ({ review, pullRequest }) => (review ? pullRequest === undefined : pullRequest !== undefined),
+  'Name the original pull request once, either directly or in the review',
+);
 export type UpdateRequest = z.infer<typeof UpdateRequestSchema>;
+
+const DraftSchema = ReconcileRequestSchema.omit({ installationId: true }).extend({ headSha: commitSha });
 
 export const InspectRequestSchema = z
   .object({
@@ -254,15 +261,22 @@ export const InspectRequestSchema = z
       .string()
       .regex(/^[0-9a-f]{40}$/)
       .optional(),
-    /** Read change requests only for this exact draft. The marker names the patch that opened it. */
-    reviews: ReconcileRequestSchema.omit({ installationId: true }).extend({ headSha: commitSha }).optional(),
+    /** Follow checks on this exact draft without reading reviewer text. */
+    ci: DraftSchema.optional(),
+    /** Also read change requests for this exact draft. The marker names the patch that opened it. */
+    reviews: DraftSchema.optional(),
   })
   .strict()
-  .refine(
-    ({ reviews, userId, repositoryId }) =>
-      !reviews || (userId !== undefined && reviews.target.repositoryId === repositoryId),
-    'Review feedback requires the publisher and the same repository',
-  );
+  .refine(({ reviews, ci, userId, repositoryId, baseSha }) => {
+    const draft = reviews ?? ci;
+    return (
+      !draft ||
+      (!(reviews && ci) &&
+        userId !== undefined &&
+        draft.target.repositoryId === repositoryId &&
+        (baseSha === undefined || draft.target.baseSha === baseSha))
+    );
+  }, 'Following a draft requires one target, its publisher and the same repository and base');
 export type InspectRequest = z.infer<typeof InspectRequestSchema>;
 
 export interface PullRequest {

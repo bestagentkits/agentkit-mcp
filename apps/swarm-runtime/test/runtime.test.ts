@@ -4948,6 +4948,12 @@ describe('failing checks of the draft', () => {
     world.verify = true;
     works();
     const run = fixing();
+    const headSha = world.github.head;
+    const inspections: unknown[] = [];
+    world.github.review = (request) => {
+      inspections.push(request.ci);
+      return undefined;
+    };
     world.github.checks = failingUntil(1);
     world.exec = async ({ argv }) => {
       const output =
@@ -4969,6 +4975,16 @@ describe('failing checks of the draft', () => {
     const done = await ended(run.runId);
     const update = world.github.updates[0];
     expect(done.state).toBe('completed');
+    const opened = world.github.delivered[0];
+    expect(inspections[0]).toEqual({
+      runId: run.runId,
+      assignmentId: 'issue-1',
+      target: opened?.target,
+      patchSha256: opened?.patchSha256,
+      headSha,
+    });
+    expect(update).toMatchObject({ pullRequest: 1, previousHead: headSha });
+    expect(update).not.toHaveProperty('review');
     expect(update?.evidence[0]).toContain('TEST_PASSED');
     expect(update?.evidence[0]).toContain(update?.patchSha256);
     expect(summary(done)).toContain(update?.patchSha256);
@@ -5245,6 +5261,21 @@ describe('failing checks of the draft', () => {
     return run;
   };
   const draft = 'Fixed it\n\nThe draft pull request is open at https://github.com/';
+
+  it('does not hand stale CI output to a replacement after the draft head changed', async () => {
+    const run = await pending();
+    await runInDurableObject(runStub(run.runId), async (_run, state) => {
+      for (const [key, value] of state.storage.kv.list<{ ci: object }>({ prefix: 'delivery:' })) {
+        const ci = { ...value.ci, rounds: 1, failing: failed };
+        state.storage.kv.put(key, { ...value, ci });
+      }
+    });
+    world.github.head = '0'.repeat(40);
+    const done = await ended(run.runId);
+    expect(summary(done)).toContain('original draft could no longer be confirmed');
+    expect(world.requests).toHaveLength(2);
+    expect(world.github.updates).toEqual([]);
+  });
 
   it('does not hand an edited review to the agent after the first answer was lost', async () => {
     const run = await pending(reviewed());

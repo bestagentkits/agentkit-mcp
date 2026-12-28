@@ -390,7 +390,7 @@ export class Publisher {
         );
       // Anything but the end of this very fix gets the agent the task again, so half a change is never pushed.
       if (work.fixedRound !== ci.rounds) {
-        // Handed to the agent again, perhaps much later, so the person's access is asked about again.
+        // A replacement must still have permission to work on this exact draft.
         const seen = await this.inspect(delivery, ci, !!ci.review);
         if (ci.review) {
           if (
@@ -410,9 +410,17 @@ export class Publisher {
             review: seen.review.text,
           };
         }
-        if (seen && !seen.ok && seen.reason === 'person_not_allowed') {
+        if (seen && !seen.ok) {
           return end(`Checks of the draft fail (${failed}) and were not fixed: ${seen.error.message}.`);
         }
+        if (
+          !seen ||
+          seen.pullRequest.number !== ci.number ||
+          seen.pullRequest.state !== 'open' ||
+          !seen.pullRequest.draft ||
+          seen.pullRequest.headSha !== ci.head
+        )
+          return end('The original draft could no longer be confirmed. The draft was left alone.');
         return { ok: true, state: 'fix', url: ci.url, round: ci.rounds, checks: ci.failing };
       }
       if (!work.patch || work.patch.sha256 === ci.patchSha256) {
@@ -534,7 +542,7 @@ export class Publisher {
         openedPatchSha256: request.patchSha256,
         previousHead: ci.head,
         previousPatchSha256: ci.patchSha256,
-        ...(ci.review && { review: { ...ci.review, pullRequest: ci.number } }),
+        ...(ci.review ? { review: { ...ci.review, pullRequest: ci.number } } : { pullRequest: ci.number }),
       },
       () => this.coordinator.authorize(ref, UPDATE).ok,
     );
@@ -593,21 +601,20 @@ export class Publisher {
     const service = this.service();
     if (!service) return null;
     const { installationId, userId, target } = request;
+    const draft = {
+      runId: request.runId,
+      assignmentId: request.assignmentId,
+      target,
+      headSha: head,
+      patchSha256: request.patchSha256,
+    };
     return createGitHubDelivery(service).inspect({
       installationId,
       repositoryId: target.repositoryId,
       pullRequest: number,
       userId,
       baseSha: target.baseSha,
-      ...(reviews && {
-        reviews: {
-          runId: request.runId,
-          assignmentId: request.assignmentId,
-          target,
-          headSha: head,
-          patchSha256: request.patchSha256,
-        },
-      }),
+      ...(reviews ? { reviews: draft } : { ci: draft }),
     });
   }
 
