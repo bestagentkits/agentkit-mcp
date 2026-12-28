@@ -2,9 +2,9 @@ import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-a
 import { formatTime, type Tone } from './format.js';
 import {
   agentStatus,
+  budgetMoney,
   canResume,
   diffsIn,
-  formatMoney,
   hasEnded,
   needsBudget,
   type OpenRequest,
@@ -143,11 +143,11 @@ const COUNTED: readonly { name: string; tone: Tone; labels: readonly string[] }[
   { name: 'unknown', tone: 'unknown', labels: ['Unknown'] },
 ];
 
-/** What a task cost, and what calls whose cost was never reported may add. */
+/** A task reports its own usage. Only the run knows the simulated charge after its shared limit. */
 export const costLabel = ({ actualMicros, unknownMicros = 0 }: Pick<Task, 'actualMicros' | 'unknownMicros'>) =>
   actualMicros === null
     ? null
-    : `Cost: ${formatMoney(actualMicros)}${unknownMicros > 0 ? `. Up to ${formatMoney(unknownMicros)} more may have been charged` : ''}`;
+    : `Metered ${budgetMoney(actualMicros)}${unknownMicros > 0 ? ` · up to ${budgetMoney(unknownMicros)} unconfirmed` : ''}`;
 
 /** What the person calls it. */
 export const nameOf = ({ number }: Pick<Task, 'number'>, run: SwarmRunView) =>

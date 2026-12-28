@@ -686,6 +686,21 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // The cost can settle after the end; the budget follows it.
     const resultOf = '**/console/api/v1/swarm/runs/*/result';
     const ended = await api(`/runs/${runId}/result`);
+    const reportReady = page.waitForEvent('download');
+    await pressed('Download report (JSON)');
+    const exported = await reportReady;
+    const specText = readFileSync(await exported.path(), 'utf8');
+    const spec = JSON.parse(specText);
+    const figures = Object.fromEntries(
+      spec.blocks.find((b) => b.type === 'stats').items.map((i) => [i.label, i.value]),
+    );
+    check(
+      exported.suggestedFilename() === 'swarm-report.json' &&
+        figures.Assignments === String(ended.assignments.length) &&
+        figures['Outputs available'] === '3' &&
+        ![runId, 'notes.txt', 'main-patch-1.patch', 'https://'].some((text) => specText.includes(text)),
+      'the optional report contains the current counts without links, file names or run identity',
+    );
     check(ended.filesUrl === `${runUrl}/files`, 'the browser link contains only the run path');
     await page.goto(ended.filesUrl);
     await files.getByText('main-patch-1.patch').waitFor();
@@ -1046,11 +1061,11 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     const texts = await Promise.all([12, 13, 14, 15, 16, 17, 18, 19, 20].map((issue) => cardOf(issue).textContent()));
     const expected = [
-      ['Done', 'Open the draft pull request', 'Cost: $0.12'],
-      ['Failed', 'The agent stopped making progress.', 'Cost: $0.08'],
-      ['Needs your answer', 'at the top of this page', 'Cost: $0.00'],
+      ['Done', 'Open the draft pull request', 'Metered $0.12'],
+      ['Failed', 'The agent stopped making progress.', 'Metered $0.08'],
+      ['Needs your answer', 'at the top of this page', 'Metered $0.00'],
       ['Waiting', 'Waiting for money.'],
-      ['Working', 'Cost: $0.04'],
+      ['Working', 'Metered $0.04'],
       ['Waiting', 'Waiting for its turn.'],
       ['Blocked', '#13 Import the old price list'],
       ['Blocked', '#13 Import the old price list'],
@@ -1121,7 +1136,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.goto(`${origin}/console/swarm/${team}`);
     await cardOf(12).getByText('Unknown', { exact: true }).waitFor();
     check(
-      (await tasks.locator('.swarm-tasks > li').count()) === 9 && !(await tasks.textContent()).includes('Cost'),
+      (await tasks.locator('.swarm-tasks > li').count()) === 9 && !/Cost:|Metered /.test(await tasks.textContent()),
       'fields that are missing or new leave the page whole, and no cost is made up',
     );
     await shoot('swarm-tasks-other-version', ['light']);
@@ -1163,15 +1178,17 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await cardOf(14).getByText('Done', { exact: true }).waitFor({ timeout: 20_000 });
     await pressed('Raise the limit to $1.00');
     await page.getByRole('heading', { name: 'Result' }).waitFor({ timeout: 30_000 });
-    const [spent, ...costs] = await page.evaluate(() => [
-      document.querySelector('.swarm-amount').textContent,
+    const [metered, ...costs] = await page.evaluate(() => [
+      [...document.querySelectorAll('.swarm-amount-name')].find((name) => name.textContent === 'Metered')
+        .nextElementSibling.textContent,
       ...[...document.querySelectorAll('.swarm-tasks > li')].map(
-        (card) => card.textContent.match(/Cost: \$([\d.]+)/)[1],
+        (card) => card.textContent.match(/Metered (\$[\d.]+)/)[1],
       ),
     ]);
+    const micros = (amount) => Math.round(Number(amount.slice(1)) * 1_000_000);
     check(
-      costs.length === 9 && `$${costs.reduce((sum, cost) => sum + Number(cost), 0).toFixed(2)}` === spent,
-      `the costs of the tasks add up to what the run spent (${spent})`,
+      costs.length === 9 && costs.reduce((sum, cost) => sum + micros(cost), 0) === micros(metered),
+      `the metered task costs add up to the measured run cost (${metered})`,
     );
     check(
       (await page.getByRole('region', { name: 'Result' }).locator('li').count()) === 6 &&

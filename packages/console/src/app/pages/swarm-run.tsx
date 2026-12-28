@@ -1,9 +1,10 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { Fragment } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, KeyValues, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { holds } from '../format.js';
 import { href, segment } from '../router.js';
+import { saveFile } from '../save-file.js';
 import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
 import {
   agentStatus,
@@ -34,6 +35,7 @@ import {
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
 import { hasGraph } from '../swarm-graph.js';
 import { viewedResult } from '../swarm-inbox.js';
+import { canReport, readReport } from '../swarm-report.js';
 import { canSteer, checksNote, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
 import { AgentExtras } from './swarm-detail.js';
 import { FilesPanel } from './swarm-files.js';
@@ -263,6 +265,50 @@ function Outcome({ outcome, tasks }: { outcome: NonNullable<SwarmResultView['out
         </p>
       ) : null}
     </>
+  );
+}
+
+function ReportDownload({ run }: { run: SwarmRunView }) {
+  const { client, onSignedOut, session } = useConsole();
+  const transfer = useRef<AbortController | null>(null);
+  const [working, setWorking] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useLayoutEffect(
+    () => () => {
+      transfer.current?.abort();
+      transfer.current = null;
+    },
+    [client, session, run.runId],
+  );
+  const download = async () => {
+    if (transfer.current) return;
+    const controller = new AbortController();
+    transfer.current = controller;
+    setWorking(true);
+    setFailed(false);
+    try {
+      const spec = await readReport(client, run, controller.signal);
+      if (controller.signal.aborted) return;
+      if (spec === 'signed_out') onSignedOut();
+      else if (!spec) setFailed(true);
+      else saveFile(JSON.stringify(spec, null, 2), 'application/json', 'swarm-report.json');
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      if (transfer.current === controller) {
+        transfer.current = null;
+        setWorking(false);
+      }
+    }
+  };
+  return (
+    <div class="swarm-controls">
+      <p class="meta">Save counts of assignments, draft PRs and outputs for AK Render. Nothing is uploaded.</p>
+      <button type="button" onClick={download} disabled={working}>
+        {working ? 'Preparing report…' : 'Download report (JSON)'}
+      </button>
+      {failed ? <p role="alert">Report unavailable. Refresh the run and check your access.</p> : null}
+    </div>
   );
 }
 
@@ -560,6 +606,13 @@ function RunDetail({ id, files }: RunPageProps) {
                   {data.outcome ? <Outcome outcome={data.outcome} tasks={tasks} /> : null}
                   <ResultOf result={data} run={run} tasks={tasks} />
                   {data.spendSettled ? null : <p class="meta">{unsettledNote(data.spend)}</p>}
+                  {!busy &&
+                  feed.connection === 'ended' &&
+                  run.runId === id &&
+                  result.result?.ok &&
+                  canReport(run, data, now) ? (
+                    <ReportDownload key={id} run={run} />
+                  ) : null}
                 </>
               )}
             </Resource>
