@@ -99,6 +99,18 @@ then open the final results. The updates filter hides a result only after this t
 current revision. A changed cost or another device brings it back. This tab keeps no run details in
 browser storage. The inbox does not send a push notification.
 
+### Download a report for AK Render
+
+Open a finished run in the Console. Under **Result**, choose **Download report (JSON)**.
+The Console checks access and availability again, then saves `swarm-report.json` on your device.
+It includes assignment counts by status, draft PRs opened and outputs available at download time.
+The closing review counts as an assignment when present. Expired or deleted results cannot be exported.
+
+The Console sends nothing to AK Render. To create a visual report, import the JSON as a Page Spec in
+AK Render, validate it and choose whether to render it. The export omits names, links, run content
+and costs. Keep the original Markdown, patches and test evidence for review. Downloaded copies remain
+on your device when the run is deleted.
+
 ## Optional G2 operating limits
 
 The owner-only staging gateway opts in with `SWARM_G2_LIMITS_ENABLED=true`. It requires Swarm and the staging
