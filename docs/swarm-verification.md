@@ -24,15 +24,15 @@ only the agent's description of its checks.
 
 ### Troubleshooting / Xử lý sự cố
 
-| Result | What to do | Việc cần làm |
-| --- | --- | --- |
-| `TEST_PASSED` | Review coverage and the diff. | Xem phạm vi kiểm thử và phần mã thay đổi. |
-| `TEST_FAILED` | Reproduce the failure. Compare each check against the base. An unknown failure identity needs review. | Chạy lại lệnh lỗi, đối chiếu từng bước với bản gốc. Kiểm tra kỹ nếu chưa xác định được bài kiểm thử nào lỗi. |
-| `BASELINE_FAILED` | The same failures were already present. Inspect the original defect before merging. | Bản gốc đã gặp cùng lỗi. Kiểm tra lỗi có sẵn trước khi gộp mã. |
-| `DEPENDENCY_FAILED` | Check the manifest and matching lockfile. Commit a deliberate dependency update separately. | Đối chiếu tệp khai báo và tệp khóa phiên bản. Tách thay đổi thư viện thành bước riêng. |
-| `RUNTIME_MISSING` | Check the runtime pin and compiler against the image. Go and Rust need a supported image. | Kiểm tra phiên bản môi trường và trình biên dịch. Hiện chưa có ảnh hỗ trợ Go và Rust. |
-| `NETWORK_BLOCKED` | Check the package grant and public registry. Retry only once access is restored. | Kiểm tra quyền tải gói và kho công khai được phép. Chỉ thử lại sau khi khôi phục quyền truy cập. |
-| `NOT_VERIFIED` | Read the reason. Resolve ambiguous roots, conflicting locks, missing tests, timeout or cancellation. Run a fresh check. | Xem lý do. Chọn đúng thư mục, xử lý tệp khóa xung đột hoặc bổ sung bài kiểm thử. Nếu hết giờ hoặc bị hủy, chạy lại để xác minh. |
+| Result              | What to do                                                                                                              | Việc cần làm                                                                                                                    |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `TEST_PASSED`       | Review coverage and the diff.                                                                                           | Xem phạm vi kiểm thử và phần mã thay đổi.                                                                                       |
+| `TEST_FAILED`       | Reproduce the failure. Compare each check against the base. An unknown failure identity needs review.                   | Chạy lại lệnh lỗi, đối chiếu từng bước với bản gốc. Kiểm tra kỹ nếu chưa xác định được bài kiểm thử nào lỗi.                    |
+| `BASELINE_FAILED`   | The same failures were already present. Inspect the original defect before merging.                                     | Bản gốc đã gặp cùng lỗi. Kiểm tra lỗi có sẵn trước khi gộp mã.                                                                  |
+| `DEPENDENCY_FAILED` | Check the manifest and matching lockfile. Commit a deliberate dependency update separately.                             | Đối chiếu tệp khai báo và tệp khóa phiên bản. Tách thay đổi thư viện thành bước riêng.                                          |
+| `RUNTIME_MISSING`   | Check the runtime pin and compiler against the image. Go and Rust need a supported image.                               | Kiểm tra phiên bản môi trường và trình biên dịch. Hiện chưa có ảnh hỗ trợ Go và Rust.                                           |
+| `NETWORK_BLOCKED`   | Check the package grant and public registry. Retry only once access is restored.                                        | Kiểm tra quyền tải gói và kho công khai được phép. Chỉ thử lại sau khi khôi phục quyền truy cập.                                |
+| `NOT_VERIFIED`      | Read the reason. Resolve ambiguous roots, conflicting locks, missing tests, timeout or cancellation. Run a fresh check. | Xem lý do. Chọn đúng thư mục, xử lý tệp khóa xung đột hoặc bổ sung bài kiểm thử. Nếu hết giờ hoặc bị hủy, chạy lại để xác minh. |
 
 ## How the sandbox chooses commands
 
@@ -44,16 +44,16 @@ Unsupported workspace patterns or competing locks stop setup. CI files and `AGEN
 hints. The planner never copies a shell command from either file. A declared `make test` target can
 serve as a fallback. All project-defined scripts remain untrusted code inside the sandbox.
 
-| Inputs | Install and test behavior |
-| --- | --- |
-| Node, `package-lock.json` or `npm-shrinkwrap.json` | `npm ci`, including support for native builds with Python, Make and the C/C++ toolchain |
-| `pnpm-lock.yaml` | `pnpm install --frozen-lockfile` |
-| `yarn.lock` | Yarn Classic uses `--frozen-lockfile`. Yarn 4 uses `--immutable` through `yarn4`. |
-| `bun.lock` or `bun.lockb` | `bun install --frozen-lockfile` |
-| Node without external dependencies | A declared test script or discoverable Node tests can run without an install. Commit a lockfile before adding dependencies. |
-| `pyproject.toml` with `uv.lock` | `uv sync --frozen` with Python downloads disabled. Run tests with the project virtual environment. |
-| `requirements.txt` | Create `.venv`, then run pip and tests with its interpreter. Transitive versions may vary, so the plan marks this less reproducible. |
-| Python tests without dependencies | A fresh virtual environment and standard unittest discovery. Projects declaring pytest use that runner. |
+| Inputs                                             | Install and test behavior                                                                                                            |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Node, `package-lock.json` or `npm-shrinkwrap.json` | `npm ci`, including support for native builds with Python, Make and the C/C++ toolchain                                              |
+| `pnpm-lock.yaml`                                   | `pnpm install --frozen-lockfile`                                                                                                     |
+| `yarn.lock`                                        | Yarn Classic uses `--frozen-lockfile`. Yarn 4 uses `--immutable` through `yarn4`.                                                    |
+| `bun.lock` or `bun.lockb`                          | `bun install --frozen-lockfile`                                                                                                      |
+| Node without external dependencies                 | A declared test script or discoverable Node tests can run without an install. Commit a lockfile before adding dependencies.          |
+| `pyproject.toml` with `uv.lock`                    | `uv sync --frozen` with Python downloads disabled. Run tests with the project virtual environment.                                   |
+| `requirements.txt`                                 | Create `.venv`, then run pip and tests with its interpreter. Transitive versions may vary, so the plan marks this less reproducible. |
+| Python tests without dependencies                  | A fresh virtual environment and standard unittest discovery. Projects declaring pytest use that runner.                              |
 
 Use the [image](../apps/swarm-sandbox/Dockerfile) and [pins](../packages/swarm/src/setup-plan-pins.ts)
 together. A package manager installed in the image grants no network authority. The runtime checks
@@ -72,11 +72,11 @@ most one retry within the phase. Resolve identical setup failures before retryin
 
 ## Rollout and rollback
 
-| Setting | Worker | Behavior |
-| --- | --- | --- |
-| `SWARM_VERIFY=on` | Runtime | Opt into automatic verification for eligible coding assignments. A sandbox without the verification capability leaves a gap. |
+| Setting                  | Worker  | Behavior                                                                                                                                                     |
+| ------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SWARM_VERIFY=on`        | Runtime | Opt into automatic verification for eligible coding assignments. A sandbox without the verification capability leaves a gap.                                 |
 | `SWARM_PACKAGE_CACHE=on` | Sandbox | Experimental broker cache for eligible public archives during reproducible installs with an owner and non-private workspace. Leave off pending measurements. |
-| `NATIVE_SNAPSHOTS=on` | Sandbox | Separate workspace recovery feature. Keep off pending restore, cost and isolation evidence. |
+| `NATIVE_SNAPSHOTS=on`    | Sandbox | Separate workspace recovery feature. Keep off pending restore, cost and isolation evidence.                                                                  |
 
 Deploy the sandbox before the runtime in the [Swarm deployment order](release-and-deploy.md#swarm-deployment-order).
 Review the target environment independently. Deploying the gateway alone does not deploy these Workers.
@@ -131,9 +131,9 @@ provisioned or benchmarked. Private-network or specialized compute needs a separ
 [#246](https://github.com/bestagentkits/agentkit-mcp/issues/246). An unavailable capability must produce
 a gap. Never silently dispatch code to a different service.
 
-| Candidate | Capability negotiation and tenancy | Cancellation and evidence | Cost to compare |
-| --- | --- | --- | --- |
-| Current [SandboxProvider](../packages/swarm/src/ports.ts) | Per-attempt key, approved target and capabilities. Require `verificationV1` and a known image. | Abort the command and destroy the keyed workspace. Compare the saved patch and phase evidence above. | Meter workspace time including setup, storage, traffic and provider overhead separately. |
-| CloudHarness | Inspect `workspace_capabilities`, lease and hard expiry. An owner-bound workspace under one trusted operator domain needs additional isolation for mutually untrusted users. | Map bounded `exec_run`, `operation_cancel` and `workspace_close`. Prove process cleanup and translate captured output and artifact snapshots to the same report. | Measure executor lifetime, retained artifacts, network and operational overhead. |
-| Dewee DevBox | Require an explicit DevBox contract for image, principal, workspace and network controls. Workflow-level access alone does not establish shell isolation. | Verify per-command abort, teardown and redacted exit records independently of workflow cancellation. These guarantees remain unverified. | Obtain compute and retention rates. Session token usage alone cannot price a verified task. |
-| Self-hosted Docker | A dedicated operator must enforce per-attempt isolation, pinned images, egress policy and host separation. Never expose the Docker socket to a checkout. | A supervisor must fence retries, terminate processes, remove private storage and emit the same checkpoint and test evidence. | Include reserved hosts, idle capacity, images, storage, traffic and maintenance. |
+| Candidate                                                 | Capability negotiation and tenancy                                                                                                                                           | Cancellation and evidence                                                                                                                                        | Cost to compare                                                                             |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Current [SandboxProvider](../packages/swarm/src/ports.ts) | Per-attempt key, approved target and capabilities. Require `verificationV1` and a known image.                                                                               | Abort the command and destroy the keyed workspace. Compare the saved patch and phase evidence above.                                                             | Meter workspace time including setup, storage, traffic and provider overhead separately.    |
+| CloudHarness                                              | Inspect `workspace_capabilities`, lease and hard expiry. An owner-bound workspace under one trusted operator domain needs additional isolation for mutually untrusted users. | Map bounded `exec_run`, `operation_cancel` and `workspace_close`. Prove process cleanup and translate captured output and artifact snapshots to the same report. | Measure executor lifetime, retained artifacts, network and operational overhead.            |
+| Dewee DevBox                                              | Require an explicit DevBox contract for image, principal, workspace and network controls. Workflow-level access alone does not establish shell isolation.                    | Verify per-command abort, teardown and redacted exit records independently of workflow cancellation. These guarantees remain unverified.                         | Obtain compute and retention rates. Session token usage alone cannot price a verified task. |
+| Self-hosted Docker                                        | A dedicated operator must enforce per-attempt isolation, pinned images, egress policy and host separation. Never expose the Docker socket to a checkout.                     | A supervisor must fence retries, terminate processes, remove private storage and emit the same checkpoint and test evidence.                                     | Include reserved hosts, idle capacity, images, storage, traffic and maintenance.            |
