@@ -474,7 +474,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('heading', { name: 'Needs you' }).waitFor();
     const groups = await page.locator('main .panel h2').allTextContents();
     check(
-      groups.join() === 'Waiting for your approval,Needs you,Spending,GitHub,Work from GitHub',
+      groups.join() === 'Waiting for your approval,Needs you,Spending,Model providers,GitHub App,Work from GitHub',
       `runs that need the person come first (${groups.join(', ')})`,
     );
     await shoot('swarm-list');
