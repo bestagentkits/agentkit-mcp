@@ -88,10 +88,12 @@
         "CONSOLE_OAUTH_CLIENT_ID": "bwak_3MuM7mgEu1_jMgZ0VA9ZF8tsBpwNsgN8pdJLQ9ig_CM", // gitleaks:allow (a public OAuth client id, not a secret)
         // Device-managed subscription quota (ADR 0027, docs/subscriptions.md): the subscription_*
         // tools, /api/v1/subscriptions and the device pairing API, with every decision pinned to
-        // CONSOLE_OAUTH_CLIENT_ID above (startup refuses the flag without it). Staging only;
+        // CONSOLE_OAUTH_CLIENT_ID above (startup refuses the flag without it).
         // SUBSCRIPTION_SCHEDULING_ENABLED and SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED stay unset (off).
         "SUBSCRIPTIONS_ENABLED": "true",
-        // Swarm with coding runs (ADR 0049) is on here and unset in production. Turn both off together, and
+        // Owner-configured providers, including Cloudflare Workers AI. Inference is opt-in.
+        "DECISION_RERANK_ENABLED": "true",
+        // Swarm with coding runs (ADR 0049). Turn both off together, and
         // cancel the running runs first; see docs/release-and-deploy.md, "Swarm on staging".
         "SWARM_ENABLED": "true",
         "SWARM_GITHUB_ENABLED": "true",
@@ -212,6 +214,10 @@
         "SCHEDULED_RUN_BUDGET": "paid",
         "SWARM_MAX_USD_PER_OWNER_DAY": "20",
         "SWARM_MAX_USD_PER_DAY": "100",
+        // Device-managed quota reporting. Hosted OpenCode Go key storage and scheduling remain off.
+        "SUBSCRIPTIONS_ENABLED": "true",
+        // Owner-configured providers, including Cloudflare Workers AI. Inference is opt-in.
+        "DECISION_RERANK_ENABLED": "true",
         // Only after the production Workers and authorization server pass the deployment checks.
         // The deploy leaves GitHub and CI repair off until the separate production App is provisioned.
         "SWARM_ENABLED": "true",

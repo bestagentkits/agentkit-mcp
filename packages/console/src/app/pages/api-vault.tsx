@@ -1,5 +1,6 @@
 import { useState } from 'preact/hooks';
 import type { ApiResult } from '../api.js';
+import { type Draft, definition, object, stringValue } from '../api-vault-draft.js';
 import {
   CREDENTIAL_TYPES,
   type CredentialType,
@@ -31,8 +32,9 @@ import {
   useNow,
 } from '../components.js';
 import { connectionTone, formatDuration, holds, outcomeTone, type Tone } from '../format.js';
-import { href, segment } from '../router.js';
+import { href, navigate, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
+import { VaultEditor } from './api-vault-editor.js';
 import { PAGE_SIZE, pageOffset } from './connections.js';
 
 const MANAGE = 'mcp:manage';
@@ -63,6 +65,7 @@ export function ApiVaultPage({ query }: { query: URLSearchParams }) {
   const { client, session } = useConsole();
   const now = useNow();
   const manage = holds(session.scopes, MANAGE);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const offset = pageOffset(query, 'offset');
   const probe = useApiVaultProbe(manage);
   const list = useResource(
@@ -92,7 +95,34 @@ export function ApiVaultPage({ query }: { query: URLSearchParams }) {
       {off ? (
         <OffNotice />
       ) : (
-        <Panel title="REST collections" id="collections">
+        <Panel
+          title="REST collections"
+          id="collections"
+          actions={
+            probe.result?.ok ? (
+              <div class="actions">
+                <button class="primary" type="button" onClick={() => setDraft({ kind: 'create' })}>
+                  New collection
+                </button>
+                <button type="button" onClick={() => setDraft({ kind: 'import' })}>
+                  Import
+                </button>
+              </div>
+            ) : null
+          }
+        >
+          {draft ? (
+            <VaultEditor
+              draft={draft}
+              close={() => setDraft(null)}
+              saved={(data) => {
+                setDraft(null);
+                const id = stringValue(object(object(data)?.connection)?.id);
+                if (id) navigate(href(`/api-vault/${segment(id)}`));
+                else list.reload();
+              }}
+            />
+          ) : null}
           <Resource state={list} now={now} label="collections">
             {(data) => (
               <>
@@ -100,7 +130,7 @@ export function ApiVaultPage({ query }: { query: URLSearchParams }) {
                   caption={`Collections ${data.items.length === 0 ? 0 : offset + 1} to ${offset + data.items.length} of ${data.total}`}
                   rows={data.items}
                   rowKey={(item) => item.id}
-                  empty="No REST collection yet. Add one with the management API, the ak CLI or an agent's api_collections tool."
+                  empty="No REST collections yet. Create a collection or import a definition."
                   columns={[
                     {
                       header: 'Name',
@@ -314,13 +344,14 @@ export function ApiCollectionPage({ id }: { id: string }) {
     load(() => client.get('GET /connections/{id}', { id })),
     [manage, id],
   );
+  const [offset, setOffset] = useState(0);
   const operations = useResource(
-    load(() => client.get('GET /connections/{id}/operations', { id }, { limit: 100 })),
-    [manage, id],
+    load(() => client.get('GET /connections/{id}/operations', { id }, { limit: 100, offset })),
+    [manage, id, offset],
   );
   const tools = useResource(
-    load(() => client.get('GET /connections/{id}/tools', { id }, { limit: 100 })),
-    [manage, id],
+    load(() => client.get('GET /connections/{id}/tools', { id }, { limit: 100, offset })),
+    [manage, id, offset],
   );
   const environments = useResource(
     load(() => client.get('GET /connections/{id}/environments', { id }, { limit: 100 })),
@@ -335,6 +366,7 @@ export function ApiCollectionPage({ id }: { id: string }) {
     [manage, id],
   );
   const change = useChange<unknown>();
+  const [draft, setDraft] = useState<Draft | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [diff, setDiff] = useState<{ version: number; view: DiffView | null } | null>(null);
   const [editing, setEditing] = useState<EnvironmentRow | null>(null);
@@ -352,6 +384,12 @@ export function ApiCollectionPage({ id }: { id: string }) {
     for (const resource of [connection, operations, tools, environments, versions, history]) resource.reload();
   };
   const busy = change.busy !== null;
+  const open = (next: Draft) => {
+    setPending(null);
+    setEditing(null);
+    change.clear();
+    setDraft(next);
+  };
   const run = async (label: string, send: () => Promise<ApiResult<unknown>>) => {
     const result = await change.run(label, send);
     if (result?.ok) reloadAll();
@@ -401,10 +439,44 @@ export function ApiCollectionPage({ id }: { id: string }) {
             <Status tone={connectionTone(data.connection.status, data.connection.enabled)}>
               {data.connection.enabled ? data.connection.status : 'disabled'}
             </Status>
+            {object(data.connection)?.kind === 'rest' ? (
+              <span class="actions">
+                <button type="button" disabled={busy} onClick={() => open({ kind: 'import', id })}>
+                  Import
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    open({ kind: 'toggle', id, name: data.connection.name, enabled: data.connection.enabled })
+                  }
+                >
+                  {data.connection.enabled ? 'Disable' : 'Enable'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => open({ kind: 'remove', id, name: data.connection.name })}
+                >
+                  Delete collection
+                </button>
+              </span>
+            ) : null}
             <RefreshButton busy={connection.loading} onClick={reloadAll} />
           </div>
         )}
       </Resource>
+      {draft && 'id' in draft && draft.id === id ? (
+        <VaultEditor
+          draft={draft}
+          close={() => setDraft(null)}
+          saved={() => {
+            setDraft(null);
+            if (draft.kind === 'remove') navigate(href('/api-vault'), true);
+            else reloadAll();
+          }}
+        />
+      ) : null}
       {connection.result && !connection.result.ok && connection.result.kind === 'unavailable' ? <OffNotice /> : null}
       {change.last ? (
         <ChangeOutcome
@@ -417,7 +489,17 @@ export function ApiCollectionPage({ id }: { id: string }) {
         <PendingChange pending={pending} busy={busy} onConfirm={confirm} onCancel={() => setPending(null)} />
       ) : null}
 
-      <Panel title="Operations" id="operations">
+      <Panel
+        title="Operations"
+        id="operations"
+        actions={
+          operations.result?.ok ? (
+            <button type="button" class="primary" disabled={busy} onClick={() => open({ kind: 'operation', id })}>
+              New endpoint
+            </button>
+          ) : null
+        }
+      >
         <p class="meta">
           A new or changed operation is quarantined until a person approves its definition, from a client other than the
           one that wrote it. Agents cannot approve. In Automatic mode an API that an agent adds as a new collection runs
@@ -446,6 +528,37 @@ export function ApiCollectionPage({ id }: { id: string }) {
                     { header: 'Risk', render: (row) => row.risk },
                     { header: 'State', render: (row) => <Status tone={stateTone(row.state)}>{row.state}</Status> },
                     {
+                      header: 'Actions',
+                      render: (row) => {
+                        const original = definition(data, 'name', row.name);
+                        if (!original) return null;
+                        return (
+                          <span class="actions">
+                            {original.protocol ? (
+                              <span class="meta">GraphQL</span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                aria-label={`Edit endpoint ${row.name}`}
+                                onClick={() => open({ kind: 'operation', id, original })}
+                              >
+                                Edit
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`Delete endpoint ${row.name}`}
+                              onClick={() => open({ kind: 'operation', id, original, remove: true })}
+                            >
+                              Delete
+                            </button>
+                          </span>
+                        );
+                      },
+                    },
+                    {
                       header: 'Review',
                       render: (row) =>
                         row.fingerprint ? (
@@ -466,11 +579,33 @@ export function ApiCollectionPage({ id }: { id: string }) {
                             Approve
                           </button>
                         ) : (
-                          <span class="meta">approved</span>
+                          <span class="meta">{row.state === 'active' ? 'approved' : '—'}</span>
                         ),
                     },
                   ]}
                 />
+                {offset > 0 || view.nextOffset !== null ? (
+                  <nav class="filters" aria-label="Endpoint pages">
+                    {offset > 0 ? (
+                      <button
+                        type="button"
+                        disabled={operations.loading}
+                        onClick={() => setOffset(Math.max(0, offset - 100))}
+                      >
+                        Previous page
+                      </button>
+                    ) : null}
+                    {view.nextOffset !== null ? (
+                      <button
+                        type="button"
+                        disabled={operations.loading}
+                        onClick={() => setOffset(view.nextOffset ?? 0)}
+                      >
+                        Next page
+                      </button>
+                    ) : null}
+                  </nav>
+                ) : null}
                 {view.dropped > 0 ? (
                   <p class="meta">{view.dropped} operations could not be read by this console version.</p>
                 ) : null}
@@ -480,7 +615,17 @@ export function ApiCollectionPage({ id }: { id: string }) {
         </Resource>
       </Panel>
 
-      <Panel title="Environments" id="environments">
+      <Panel
+        title="Environments"
+        id="environments"
+        actions={
+          environments.result?.ok ? (
+            <button type="button" disabled={busy} onClick={() => open({ kind: 'environment', id })}>
+              New environment
+            </button>
+          ) : null
+        }
+      >
         <p class="meta">Credentials are sealed on the gateway: this page shows only whether one is set.</p>
         <Resource state={environments} now={now} label="environments">
           {(data) => {
@@ -510,6 +655,30 @@ export function ApiCollectionPage({ id }: { id: string }) {
                     header: 'Actions',
                     render: (row) => (
                       <span class="actions">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          aria-label={`Edit environment ${row.name}`}
+                          onClick={() => {
+                            const original = definition(data, 'id', row.id);
+                            if (original) open({ kind: 'environment', id, original });
+                          }}
+                        >
+                          Edit
+                        </button>
+                        {!row.active ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={`Delete environment ${row.name}`}
+                            onClick={() => {
+                              const original = definition(data, 'id', row.id);
+                              if (original) open({ kind: 'environment', id, original, remove: true });
+                            }}
+                          >
+                            Delete
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           disabled={busy}

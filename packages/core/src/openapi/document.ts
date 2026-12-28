@@ -2800,11 +2800,12 @@ const DECISION_OPERATIONS: readonly Operation[] = [
     path: '/decisions/provider',
     operationId: 'deleteDecisionProvider',
     tag: 'decisions',
-    summary: "Delete the owner's rerank model providers and their sealed keys",
-    description: `Routing is deterministic again afterwards. 404 \`not_found\` when nothing is stored. Only a person signed in directly may delete it: a service principal or a delegated token is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
+    summary: 'Delete one Workers AI provider or all rerank providers and their sealed keys',
+    query: ['workersAiIndex', 'revision'],
+    description: `Pass both \`workersAiIndex\` and \`revision\` to remove one Workers AI provider while retaining all other providers and their keys. Without any query parameters, all providers are deleted and routing is deterministic again. 404 \`not_found\` when nothing is stored. Only a person signed in directly may delete it: a service principal or a delegated token is refused (403 \`principal_not_allowed\`). ${DURABLE_AUDIT} ${RERANK_ONLY}`,
     access: 'manage',
     ok: { 204: null },
-    errors: { 403: ['principal_not_allowed'], 404: ['not_found'], ...AUDIT_503 },
+    errors: { 403: ['principal_not_allowed'], 404: ['not_found'], 409: ['conflict'], ...AUDIT_503 },
   },
 ];
 
@@ -5778,6 +5779,13 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     schema: { type: 'string', enum: [...APPROVAL_STATUSES] },
+  },
+  workersAiIndex: {
+    name: 'workersAiIndex',
+    in: 'query',
+    required: false,
+    description: 'Zero-based position of the Workers AI provider to remove. Requires revision.',
+    schema: { type: 'integer', minimum: 0, maximum: MAX_RERANK_PROVIDERS - 1 },
   },
   revision: {
     name: 'revision',

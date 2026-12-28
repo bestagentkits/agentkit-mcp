@@ -1686,6 +1686,67 @@ describe('the provider', () => {
   const answer = (status: number, message = 'secret provider detail') =>
     Response.json({ error: { message, type: 'error' } }, { status });
 
+  const personal = { provider: 'deepseek', model: 'deepseek-flash', credentialId: 'credential-123' };
+
+  it('redeems a personal model key on each turn without persisting it or using an operator key', async () => {
+    world.providerKey = false;
+    const run = request({ model: personal });
+    const lookup = vi.fn(async () => ({ apiKey: 'personal-example' }));
+    world.modelCredential = lookup;
+    const sent: (string | null)[] = [];
+    world.fetch = async (input, init) => {
+      const out = new Request(input as RequestInfo, init as RequestInit);
+      sent.push(out.headers.get('authorization'));
+      expect(new URL(out.url).host).toBe('api.deepseek.com');
+      expect(await out.text()).not.toContain(personal.credentialId);
+      return sent.length === 1 ? streamed({ name: 'read_messages', args: {} }) : streamed('Done');
+    };
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Done');
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenCalledWith({
+      runId: run.runId,
+      owner: run.principal.owner,
+      credentialId: personal.credentialId,
+      provider: personal.provider,
+    });
+    expect(sent).toEqual(['Bearer personal-example', 'Bearer personal-example']);
+    const kept = [
+      JSON.stringify(await events(run.runId)),
+      await dump(runStub(run.runId)),
+      await dump(await agentStub(run.runId)),
+      logged.join('\n'),
+    ];
+    for (const place of kept) expect(place).not.toContain('personal-example');
+  });
+
+  it.each(['revoked', 'unavailable'])('refuses a %s personal key even with an operator key', async (reason) => {
+    const run = request({ model: personal });
+    world.modelCredential = async () => {
+      if (reason === 'unavailable') throw new Error('private detail');
+      return null;
+    };
+    const send = vi.fn(async () => streamed('unexpected'));
+    world.fetch = send;
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.reason?.code).toBe('credential_missing');
+    expect(JSON.stringify(done)).not.toContain('private detail');
+    expect(done.spend).toMatchObject({ actualMicros: 0, heldMicros: 0, unknownMicros: 0 });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('rejects personal model requests without a binding and still enforces subscriber checks', async () => {
+    world.gateway.bound = false;
+    expect(await client.submit(request({ model: personal }))).toMatchObject({
+      ok: false,
+      error: { code: 'credential_missing' },
+    });
+    world.gateway.bound = true;
+    const model = { ...personal, provider: 'opencode-go', model: 'deepseek-v4.1-flash' };
+    expect(await client.submit(request({ model }))).toMatchObject({ ok: false, error: { code: 'provider_denied' } });
+  });
+
   it('gets the key from the runtime, and the answer is priced from its usage', async () => {
     let authorization: string | null = null;
     world.fetch = async (input, init) => {

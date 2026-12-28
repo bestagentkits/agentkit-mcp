@@ -27,6 +27,7 @@ import {
 import { type SwarmFailureCode, statusOf } from '../swarm/failure.js';
 import { GITHUB_SIGN_IN_TTL_MS, type GitHubView, type LimitRepository } from '../swarm/github-access.js';
 import { SWARM_LIMITS } from '../swarm/limits.js';
+import { ProviderBody } from '../swarm/providers.js';
 import type {
   ApprovalView,
   ControlsView,
@@ -490,6 +491,13 @@ export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmGitHubConnectRequest: GitHubConnectBody,
   SwarmGitHubSignInRequest: GitHubSignInBody,
   SwarmEmptyRequest: EmptyBody,
+  SwarmProviderRequest: ProviderBody,
+  SwarmProviders: z.object({
+    selected: z.enum(['default', 'deepseek', 'opencode-go']),
+    openCodeAllowed: z.boolean(),
+    deepseek: z.boolean(),
+    openCodeGo: z.boolean(),
+  }),
   SwarmTriggerRequest: TriggerInput,
 };
 const triggerKinds = z.enum(TRIGGER_KINDS);
@@ -688,6 +696,27 @@ const ONLY_WITH_GITHUB = 'Only with `SWARM_GITHUB_ENABLED`.';
 const ONLY_WITH_TRIGGERS = 'Only with `SWARM_GITHUB_TRIGGERS_ENABLED`.';
 
 export const SWARM_OPERATIONS: readonly Operation[] = [
+  {
+    ...person,
+    method: 'get',
+    path: '/swarm/providers',
+    operationId: 'getSwarmProviders',
+    summary: 'Show the selected provider and which personal keys are saved, without returning any key',
+    ok: { 200: 'SwarmProviders' },
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/providers',
+    operationId: 'changeSwarmProvider',
+    summary: 'Verify and save, test, select or remove a personal Swarm model key',
+    description:
+      'Only the console owner can manage their keys. Saving selects the verified key. OpenCode Go requires the configured subscriber. Selecting default restores the deployment preset. Replacing or removing a key invalidates existing references.',
+    body: 'SwarmProviderRequest',
+    ok: { 200: 'SwarmProviders' },
+    buckets: ['api_mutation'],
+    errors: { 502: ['provider_unavailable'], 503: ['provider_unavailable'] },
+  },
   {
     ...agent(SCOPES.swarmRead),
     method: 'post',

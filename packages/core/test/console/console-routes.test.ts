@@ -373,6 +373,70 @@ describe('console session', () => {
 });
 
 describe('console API proxy', () => {
+  it('tests and edits REST definitions without invoking them or granting the editor approval', async () => {
+    const h = await createGatewayHarness({ ...ON, API_VAULT_ENABLED: 'true' }, {}, { consoleAssets: ASSETS });
+    const { cookie, csrf } = await signIn(h, await h.token(MANAGE));
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const send = (method: string, path: string, body?: unknown) =>
+      req(h, method, `/console/api/v1/connections${path}`, {
+        headers,
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    const collection = {
+      kind: 'rest',
+      name: 'orders',
+      environment: { name: 'dev', baseUrl: 'https://api.example.com' },
+    };
+    const document = JSON.stringify({
+      openapi: '3.0.3',
+      info: { title: 'orders', version: '1', description: 'x'.repeat(65536) },
+      servers: [{ url: collection.environment.baseUrl }],
+      paths: { '/orders': { get: { operationId: 'list_orders', responses: { '200': { description: 'OK' } } } } },
+    });
+    expect((await send('POST', '', { document })).status).toBe(413);
+    const preview = await send('POST', '/rest-import/preview', { format: 'auto', document });
+    expect(preview.status).toBe(200);
+    const { digest } = (await preview.json()) as { digest: string };
+    const tested = await send('POST', '/rest-import/apply?dryRun=true', {
+      name: 'orders',
+      format: 'auto',
+      document,
+      digest,
+    });
+    expect(await tested.json()).toMatchObject({ dryRun: true });
+    const created = await send('POST', '', collection);
+    expect(created.status).toBe(201);
+    const {
+      connection: { id },
+    } = (await created.json()) as { connection: { id: string } };
+    const base = `/${id}`;
+    const path = `${base}/operations`;
+    const operation = { name: 'list_orders', method: 'GET', risk: 'read', path: '/orders' };
+    const body = { operations: [operation] };
+    expect(await (await send('POST', `${path}?dryRun=true`, body)).json()).toMatchObject({ dryRun: true });
+    expect(await (await send('GET', path)).json()).toMatchObject({ items: [] });
+    expect((await send('POST', path, { ...body, approve: true })).status).toBe(403);
+    expect((await send('POST', path, body)).status).toBe(201);
+    const tools = (await (await send('GET', `${base}/tools`)).json()) as {
+      items: { fingerprint: string; state: string }[];
+    };
+    expect(tools.items[0]?.state).toBe('quarantined');
+    expect(
+      (await send('PATCH', `${base}/tools/list_orders`, { approve: true, fingerprint: tools.items[0]?.fingerprint }))
+        .status,
+    ).toBe(403);
+    expect((await send('PUT', `${path}/list_orders`, { ...operation, path: '/v2/orders' })).status).toBe(200);
+    const envPath = `${base}/environments`;
+    const env = await send('POST', envPath, { ...collection.environment, name: 'test' });
+    expect(env.status).toBe(201);
+    const { environment } = (await env.json()) as { environment: { id: string } };
+    const envUrl = `${envPath}/${environment.id}`;
+    expect((await send('PATCH', envUrl, { invoke: 'deny' })).status).toBe(200);
+    expect((await send('DELETE', envUrl)).ok).toBe(true);
+    expect((await send('DELETE', `${path}/list_orders`)).ok).toBe(true);
+    expect((await send('DELETE', base)).ok).toBe(true);
+  });
+
   it('replays reads with the session token and needs a session', async () => {
     const h = await harness();
     const manage = await h.token(MANAGE);
@@ -428,6 +492,22 @@ describe('console API proxy', () => {
     const ok = await req(h, 'POST', path, { headers: { cookie, origin: ORIGIN, 'x-console-csrf': csrf } });
     expect(ok.status).toBe(200);
     expect(((await ok.json()) as { ok: boolean }).ok).toBe(true);
+  });
+
+  it('proxies versioned Workers AI changes but refuses to remove the whole provider chain', async () => {
+    const h = await createGatewayHarness({ ...ON, DECISION_RERANK_ENABLED: 'true' }, {}, { consoleAssets: ASSETS });
+    const { cookie, csrf } = await signIn(h, await h.token(MANAGE, 'user-1', 'ak-cli'));
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const path = '/console/api/v1/decisions/provider';
+    const key = btoa('synthetic-personal-token');
+    const provider = { provider: 'workers_ai', accountId: 'a'.repeat(32), model: '@cf/example', key };
+    const put = await req(h, 'PUT', path, { headers, body: JSON.stringify({ providers: [provider], revision: 0 }) });
+    expect(put.status).toBe(200);
+    expect(await put.text()).not.toContain(key);
+    expect((await req(h, 'DELETE', path, { headers })).status).toBe(400);
+    expect((await req(h, 'DELETE', path + '?workersAiIndex=0&revision=2', { headers })).status).toBe(409);
+    expect((await req(h, 'DELETE', path + '?workersAiIndex=0&revision=1', { headers })).status).toBe(204);
+    expect(await (await req(h, 'GET', path, { headers })).json()).toMatchObject({ configured: false, revision: 0 });
   });
 
   it('replays only the changes its pages make; any other change is refused before the API', async () => {

@@ -295,12 +295,19 @@ export async function writeProviders(
  * The record is guarded on the row existing before the delete, so deleting nothing records
  * nothing. Returns whether a row was deleted.
  */
-export async function deleteProviders(db: SqlDatabase, audit: AuditSink, principal: Principal): Promise<boolean> {
+export async function deleteProviders(
+  db: SqlDatabase,
+  audit: AuditSink,
+  principal: Principal,
+  revision?: number,
+): Promise<boolean> {
   const owner = principal.subject;
+  const match = 'owner = ? AND (? IS NULL OR revision = ?)';
+  const params = [owner, revision ?? null, revision ?? null];
   const [result] = await recordWithChange(db, audit, principal, {
-    statements: [db.prepare('DELETE FROM decision_providers WHERE owner = ? RETURNING owner').bind(owner)],
+    statements: [db.prepare(`DELETE FROM decision_providers WHERE ${match} RETURNING owner`).bind(...params)],
     event: { action: DECISION_PROVIDER_DELETE_ACTION, outcome: 'success', target: 'decision_provider' },
-    guard: { sql: 'EXISTS (SELECT 1 FROM decision_providers WHERE owner = ?)', params: [owner] },
+    guard: { sql: `EXISTS (SELECT 1 FROM decision_providers WHERE ${match})`, params },
     before: true,
     applied: (results) => batchRows<{ owner: string }>(results[0]).length > 0,
   });

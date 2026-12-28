@@ -50,6 +50,19 @@ A page the session may not open is shown as locked with the scope it needs. A fe
 does not serve is shown as off or unavailable. Data that could not be read is shown as unknown,
 offline or stale, with when it was last read, and is never filled in.
 
+## Cloudflare and model keys
+
+Open **Cloudflare** (`/console/cloudflare`) to configure Cloudflare Workers AI for
+Decision Layer reranking. Use an account ID and an API token scoped to Workers AI
+Read on that account. Choose a chat model available on the account. If enabled for
+a decision, the provider sees the task and top candidates and may bill that account.
+The gateway stores tokens encrypted. To disable access immediately, revoke the
+token at Cloudflare.
+
+Hosted Swarm runs use the platform's own Workers and sandbox bindings. Never enter
+a deployment token or global API key. To choose a model for a run, use
+[Swarm → Model providers](swarm.md#choose-a-model-provider).
+
 ## Changes the console makes
 
 The gateway's proxy replays reads and exactly the changes the pages use, listed in `CONSOLE_CHANGES`

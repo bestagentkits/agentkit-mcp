@@ -29,8 +29,9 @@ import { SwarmTriggersPage } from './pages/swarm-triggers.js';
 import { TelemetryPage } from './pages/telemetry.js';
 import { ToolExplorerPage } from './pages/tools.js';
 import { TracePage, TracesPage } from './pages/traces.js';
+import { WorkersAIPage } from './pages/workers-ai.js';
 import { href, onLinkClick, type Route, useLocation } from './router.js';
-import { SignIn } from './sign-in.js';
+import { loginHref, SignIn } from './sign-in.js';
 import { ConsoleContext, type ConsoleContextValue } from './state.js';
 import { applyTheme, readTheme, THEME_CHOICES, type ThemeChoice } from './theme.js';
 
@@ -92,6 +93,7 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         scope: MANAGE,
         icon: 'connections',
       },
+      { label: 'Cloudflare', path: '/cloudflare', pages: ['workers_ai'], scope: MANAGE, icon: 'connections' },
       { label: 'Access & Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
     ],
   },
@@ -165,6 +167,7 @@ export const TITLES: Record<Route['page'], string> = {
   connection: 'Connection',
   connection_new: 'Add a connection',
   setup: 'Finish setup',
+  workers_ai: 'Cloudflare Workers AI',
   api_vault: 'API Vault',
   api_collection: 'REST collection',
   api_credential_request: 'Credential request',
@@ -281,6 +284,17 @@ function Shell({
     [client, session, capabilities, onSignedOut],
   );
   const supported = capabilities?.auth.scopesSupported;
+  const [renewable, setRenewable] = useState<readonly string[]>([]);
+  useEffect(() => {
+    if (holds(session.scopes, MANAGE_SWARM) && holds(session.scopes, MANAGE_SUBSCRIPTIONS)) return;
+    let active = true;
+    client.signInOptions().then((result) => {
+      if (active && result.ok && result.data.authorizationServer) setRenewable(result.data.scopes);
+    });
+    return () => {
+      active = false;
+    };
+  }, [client, session.scopes]);
   const swarmOff =
     capabilities !== undefined &&
     !capabilities.modules.some(({ id, enabled }) => id === 'swarm' && enabled) &&
@@ -372,7 +386,12 @@ function Shell({
                 .filter((item) => navListed(item, capabilities?.modules))
                 .map((item) => (
                   <li key={item.path}>
-                    <NavLink item={item} route={route} lock={navLock(item, session.scopes, supported)} />
+                    <NavLink
+                      item={item}
+                      route={route}
+                      renewable={renewable}
+                      lock={navLock(item, session.scopes, supported)}
+                    />
                   </li>
                 ));
               return section.group ? (
@@ -403,7 +422,38 @@ function Shell({
   );
 }
 
-function NavLink({ item, route, lock }: { item: NavItem; route: Route; lock: string | null }) {
+export function renewLink(item: NavItem, lock: string | null, renewable: readonly string[]) {
+  if (
+    (item.scope !== MANAGE_SWARM && item.scope !== MANAGE_SUBSCRIPTIONS) ||
+    lock !== `needs ${item.scope}` ||
+    !renewable.includes(item.scope)
+  )
+    return null;
+  return loginHref(href(item.path), '');
+}
+
+function NavLink({
+  item,
+  route,
+  lock,
+  renewable,
+}: {
+  item: NavItem;
+  route: Route;
+  lock: string | null;
+  renewable: readonly string[];
+}) {
+  const renew = renewLink(item, lock, renewable);
+  if (renew)
+    return (
+      <a class="nav-link" href={renew} data-native="true">
+        <Icon name={item.icon} />
+        <span class="nav-label">
+          {item.label}
+          <small>Sign in again to enable</small>
+        </span>
+      </a>
+    );
   if (lock) {
     return (
       <span class="nav-locked" aria-disabled="true">
@@ -456,6 +506,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <ConnectionNewPage />;
     case 'connection':
       return <ConnectionPage id={route.id} query={query} />;
+    case 'workers_ai':
+      return <WorkersAIPage />;
     case 'api_vault':
       return <ApiVaultPage query={query} />;
     case 'api_collection':

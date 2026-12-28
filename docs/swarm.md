@@ -33,6 +33,21 @@ tried on Cloudflare is listed in each Worker's README.
 For coding assignments, see [Verify a Swarm patch](swarm-verification.md) for supported stacks,
 verification outcomes, troubleshooting in English and Vietnamese, and rollback.
 
+## Choose a model provider
+
+Open **Console → Swarm → Model providers** with the console's own `swarm:manage` grant.
+Sign in again if the session predates Swarm. Save a personal DeepSeek key for
+`deepseek-flash`. The configured OpenCode Go subscriber (`SWARM_OPENCODE_OWNER`) can
+also save a key for `deepseek-v4.1-flash`. A subscription is never shared across owners.
+The connection check reads the model list or usage. It generates no text and cannot
+guarantee sufficient credit. Actual runs use the selected provider's account and can
+incur charges even while AgentKit's ledger is simulated.
+
+Choose default to use the deployment preset for new work. Replacing or deleting a key
+can interrupt runs using it. Stop those runs first. Keys are write-only, encrypted by
+the gateway, and require the runtime's private gateway binding for personal runs.
+See [ADR 0076](adr/0076-personal-swarm-models.md).
+
 ## When GitHub access ends
 
 With `SWARM_GITHUB_ENABLED`, [configure the App webhook](../apps/swarm-github/README.md#set-up) to

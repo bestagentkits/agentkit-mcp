@@ -36,6 +36,7 @@ import { type InboxItem, inboxBudget, runInbox } from '../swarm-inbox.js';
 import { isPreviewOpen } from '../swarm-preview.js';
 import { GitHubPanel } from './swarm-github.js';
 import { Ago, APP_STOPPED, ConfirmButton, MANAGE_SWARM, Plan, STOP_APP, StopApp } from './swarm-parts.js';
+import { ProvidersPanel } from './swarm-providers.js';
 import { SpendingPanel } from './swarm-spending.js';
 
 const REFRESH_MS = 30_000;
@@ -305,6 +306,7 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           </button>
         </div>
       ) : null}
+      <ProvidersPanel now={now} onChanged={reload} />
       {waiting.length > 0 ? (
         <Panel
           title={waiting.length === 1 ? 'Waiting for your approval' : `Waiting for your approval (${waiting.length})`}

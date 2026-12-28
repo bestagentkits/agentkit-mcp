@@ -2871,6 +2871,22 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0088_swarm_model_credentials',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_model_credentials (
+        owner TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        id TEXT NOT NULL UNIQUE,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        selected INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (owner, provider)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS swarm_selected_model ON swarm_model_credentials (owner) WHERE selected = 1',
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

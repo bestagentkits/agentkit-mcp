@@ -391,7 +391,8 @@ export const RunRequestSchema = z
     goal: z.string().min(1).max(CONTRACT_LIMITS.goalChars),
     profile: z.enum(Object.keys(PROFILE_CAPABILITIES) as [ExecutionProfile, ...ExecutionProfile[]]),
     capabilities: z.array(z.enum(CAPABILITIES)).max(CAPABILITIES.length),
-    model: z.object({ provider: id, model: z.string().min(1).max(128) }).strict(),
+    /** A personal model names an opaque gateway record. Only the runtime binding can redeem it. */
+    model: z.object({ provider: id, model: z.string().min(1).max(128), credentialId: id.optional() }).strict(),
     privacy: z.enum(['standard', 'private']),
     assignments: z.array(AssignmentRequestSchema).min(1).max(CONTRACT_LIMITS.assignments),
     /** Files every assignment may read. A runtime without {@link RunFiles} never receives any. */

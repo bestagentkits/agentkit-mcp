@@ -12,6 +12,24 @@ Every example below uses the management API under `/api/v1`. The console
 `api_environments`, `api_policy`, ...) perform the same operations with the same checks
 ([ADR 0038](adr/0038-api-vault-interface-parity.md)).
 
+## Manage collections in the console
+
+1. In **API Vault**, select **New collection**. Enter a name, environment and public HTTPS base URL.
+   Or choose **Import** and paste a sanitized OpenAPI, Postman, cURL or AgentKit document. Check
+   the hosts, operations, conflicts and omissions before confirming. Existing definitions win conflicts.
+   An import applies only to the document and collection state identified by its preview digest.
+2. Open a collection. Use **Environments** to edit the base URL or variables, switch the active
+   environment, restrict calls, or set a sealed credential. Keep secrets out of headers, parameters,
+   imports and variables. Collection and operation names are stable identifiers.
+3. Select **New endpoint** or **Edit**. Choose the method and risk. For a path such as
+   `/orders/{id}`, add an `id` parameter with location `path`. Add fixed headers or query values as
+   needed. The body field takes a JSON Schema. Use the management API for GraphQL documents.
+4. **Test and preview** validates a definition with `dryRun=true` before saving. It never sends the
+   request to the upstream API. Review the effects, then confirm or return to editing. To test a live
+   request, approve the fingerprint from a different management client and use an authorized MCP client.
+5. To suspend a collection, choose **Disable**. To remove it, choose **Delete collection**, review the
+   preview and confirm deletion. Switch to another environment before deleting an active one.
+
 ## Rights you need
 
 | Step                                  | Token or person                                                              |

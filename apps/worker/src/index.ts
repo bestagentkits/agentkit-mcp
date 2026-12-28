@@ -24,6 +24,7 @@ import {
   type SqlDatabase,
   sqlAuditSink,
   stagingOperatorControl,
+  swarmModelCredential,
   swarmRuntimeOverBinding,
   type ToolAnswer,
   withSkillxSkills,
@@ -469,6 +470,18 @@ export async function callSwarmTool(env: Env, call: unknown, ctx?: WaitUntil): P
   const config = configFor(env);
   const services = servicesFor(env, env.DB, config);
   return withRequestContext(ctx, () => swarmModuleFor(env, config).callTool(services, call));
+}
+
+/** A single provider request over the runtime binding. Never expose a database or decryption error. */
+export async function getSwarmModelCredential(env: Env, request: Parameters<typeof swarmModelCredential>[2]) {
+  try {
+    if (!env.DB || !env.SWARM_RUNTIME) return null;
+    const config = configFor(env);
+    if (!config.swarmEnabled) return null;
+    return await swarmModelCredential(env.DB, config, request);
+  } catch {
+    return null;
+  }
 }
 
 /** Service-binding RPC only. No HTTP route, MCP tool, OAuth scope or runtime callback reaches it. */

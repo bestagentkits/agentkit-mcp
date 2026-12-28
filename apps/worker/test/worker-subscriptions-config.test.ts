@@ -3,11 +3,11 @@ import { parseConfig } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { describe, expect, it } from 'vitest';
 import worker, { type Env } from '../src/index.js';
-import { production, staging, type Vars, wrangler } from './wrangler-config.js';
+import { production, staging, wrangler } from './wrangler-config.js';
 
 /** Synthetic 32-byte keyring (every byte 7); never a real key. */
 const KEYRING = JSON.stringify({ k1: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))) });
-/** The Worker secrets the staging vars expect; synthetic values built at runtime. */
+/** The Worker secrets the hosted vars expect; synthetic values built at runtime. */
 const SECRETS = {
   DATA_ENCRYPTION_KEYS: KEYRING,
   AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: 's'.repeat(40),
@@ -24,63 +24,50 @@ const SERVICES = {
 const FLAGS = ['SUBSCRIPTIONS_ENABLED', 'SUBSCRIPTION_SCHEDULING_ENABLED', 'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED'];
 
 describe('subscription flags in wrangler.jsonc', () => {
-  it('turns subscriptions on for staging only, with scheduling and the OpenCode Go source off', () => {
-    expect(staging.SUBSCRIPTIONS_ENABLED).toBe('true');
-    for (const flag of FLAGS) {
-      expect(production[flag], `production ${flag}`).toBeUndefined();
-      expect(wrangler.vars[flag], `top-level ${flag}`).toBeUndefined();
-    }
-    expect(staging.SUBSCRIPTION_SCHEDULING_ENABLED).toBeUndefined();
-    expect(staging.SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED).toBeUndefined();
+  it('keeps the local defaults off', () => {
+    for (const flag of FLAGS) expect(wrangler.vars[flag]).toBeUndefined();
   });
-
-  it('passes the startup refusal rules with the staging vars, pinned to the console client', () => {
-    const config = parseConfig({ ...staging, ...SECRETS }, { version: '1' });
-    expect(config.subscriptionsEnabled).toBe(true);
-    expect(config.subscriptionSchedulingEnabled).toBe(false);
-    expect(config.subscriptionsOpenCodeGoGatewayEnabled).toBe(false);
-    expect(config.consoleOAuthClientId).toBe(staging.CONSOLE_OAUTH_CLIENT_ID);
-    // The same vars without the pinned decider client are refused at startup.
-    const { CONSOLE_OAUTH_CLIENT_ID: _pinned, ...unpinned } = staging;
-    expect(() => parseConfig({ ...unpinned, ...SECRETS }, { version: '1' })).toThrow(/CONSOLE_OAUTH_CLIENT_ID/);
-  });
-
-  it('serves the subscription routes with the staging vars and refuses them with the production vars', async () => {
-    const as = (vars: Vars): Env => ({
-      ...(vars as unknown as Env),
-      ...SECRETS,
-      ...SERVICES,
-      DB: openNodeSqlite(),
+  describe.each([
+    ['staging', staging],
+    ['production', production],
+  ] as const)('%s', (_, vars) => {
+    it('enables device reporting only with a pinned console', () => {
+      expect(vars.SUBSCRIPTIONS_ENABLED).toBe('true');
+      const config = parseConfig({ ...vars, ...SECRETS }, { version: '1' });
+      expect(config.subscriptionsEnabled).toBe(true);
+      expect(config.subscriptionSchedulingEnabled).toBe(false);
+      expect(config.subscriptionsOpenCodeGoGatewayEnabled).toBe(false);
+      expect(config.consoleOAuthClientId).toBe(vars.CONSOLE_OAUTH_CLIENT_ID);
+      const { CONSOLE_OAUTH_CLIENT_ID: _pinned, ...unpinned } = vars;
+      expect(() => parseConfig({ ...unpinned, ...SECRETS }, { version: '1' })).toThrow(/CONSOLE_OAUTH_CLIENT_ID/);
     });
-    const stagingRes = await worker.fetch(
-      new Request(new URL('/api/v1/subscriptions', staging.MCP_RESOURCE_URL)),
-      as(staging),
-    );
-    // On, the route asks for a token instead of answering subscriptions_disabled.
-    expect(stagingRes.status).toBe(401);
-    const productionRes = await worker.fetch(
-      new Request(new URL('/api/v1/subscriptions', production.MCP_RESOURCE_URL)),
-      as(production),
-    );
-    expect(productionRes.status).toBe(404);
-    expect(((await productionRes.json()) as { error: string }).error).toBe('subscriptions_disabled');
-  });
+    it('requires authorization and requests management without invocation or reporting', async () => {
+      const env = { ...(vars as unknown as Env), ...SECRETS, ...SERVICES, DB: openNodeSqlite() };
+      const get = (path: string) => worker.fetch(new Request(new URL(path, vars.MCP_RESOURCE_URL)), env);
+      expect((await get('/api/v1/subscriptions')).status).toBe(401);
+      expect((await get('/api/v1/decisions/provider')).status).toBe(401);
+      const response = await get('/console/session/options');
+      expect(response.status).toBe(200);
+      const options = (await response.json()) as { scopes: string[] };
+      expect(options.scopes).toEqual(['mcp:manage', 'observability:read', 'subscriptions:manage', 'swarm:manage']);
+    });
 
-  it('lists every gateway tool with its scopes in the staging capability document', async () => {
-    const env = { ...(staging as unknown as Env), ...SECRETS, ...SERVICES, DB: openNodeSqlite() };
-    const res = await worker.fetch(new Request(new URL('/api/v1/capabilities', staging.MCP_RESOURCE_URL)), env);
-    const document = (await res.json()) as {
-      modules: { id: string; status: string }[];
-      tools: { name: string; scopes: string[]; scopesAnyOf?: string[][] }[];
-    };
-    // More than eight gateway scopes are enforced on staging; the probe must still list its tools.
-    expect(document.modules.find((entry) => entry.id === 'gateway')?.status).not.toContain('could not be listed');
-    const tool = (name: string) => document.tools.find((entry) => entry.name === name);
-    expect(tool('subscription_usage')?.scopes).toEqual(['subscriptions:read']);
-    expect(tool('subscription_disconnect')?.scopes).toEqual(['subscriptions:manage']);
-    expect(tool('subscription_connect')?.scopesAnyOf).toHaveLength(4);
-    expect(tool('mcp_call_tool')?.scopes).toEqual(['mcp:invoke']);
-    expect(tool('observability_get_overview')?.scopes).toEqual(['observability:read']);
-    expect(tool('subscription_schedule')).toBeUndefined();
+    it('lists every gateway tool with its scopes in the hosted capability document', async () => {
+      const env = { ...(vars as unknown as Env), ...SECRETS, ...SERVICES, DB: openNodeSqlite() };
+      const res = await worker.fetch(new Request(new URL('/api/v1/capabilities', vars.MCP_RESOURCE_URL)), env);
+      const document = (await res.json()) as {
+        modules: { id: string; status: string }[];
+        tools: { name: string; scopes: string[]; scopesAnyOf?: string[][] }[];
+      };
+      // More than eight gateway scopes are enforced on the gateway; the probe must still list its tools.
+      expect(document.modules.find((entry) => entry.id === 'gateway')?.status).not.toContain('could not be listed');
+      const tool = (name: string) => document.tools.find((entry) => entry.name === name);
+      expect(tool('subscription_usage')?.scopes).toEqual(['subscriptions:read']);
+      expect(tool('subscription_disconnect')?.scopes).toEqual(['subscriptions:manage']);
+      expect(tool('subscription_connect')?.scopesAnyOf).toHaveLength(4);
+      expect(tool('mcp_call_tool')?.scopes).toEqual(['mcp:invoke']);
+      expect(tool('observability_get_overview')?.scopes).toEqual(['observability:read']);
+      expect(tool('subscription_schedule')).toBeUndefined();
+    });
   });
 });

@@ -240,6 +240,7 @@ export * as skillx from './skillx/index.js';
 export { ensureSchema, MIGRATIONS, type SqlDatabase, type SqlStatement, type SqlValue } from './store/sql.js';
 export type { GitHubConnector, GitHubStatusConnector } from './swarm/github-connection.js';
 export { stagingOperatorControl } from './swarm/operator-proof.js';
+export { swarmModelCredential } from './swarm/providers.js';
 export { type ServiceBinding, swarmRuntimeOverBinding, swarmRuntimeOverHttps } from './swarm/runtime-connection.js';
 export { type AttemptNews, abortAttempts, JOB_LEASE_MS, watchAttempt } from './tasks/job-runner.js';
 export * from './upstream/index.js';

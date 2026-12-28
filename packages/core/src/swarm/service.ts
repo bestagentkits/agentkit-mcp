@@ -54,6 +54,7 @@ import {
   SWARM_RUN_COST,
   SWARM_WRITES_COST,
 } from './limits.js';
+import { personalPreset } from './providers.js';
 import { createReconciler } from './reconciler.js';
 import {
   type ContentView,
@@ -448,7 +449,7 @@ export interface EventsPage {
 }
 
 /** What the runtime says it can reach on the web now; null for one that cannot say. */
-type WebNow = Result<WebAccess> | null;
+type WebNow = (Result<WebAccess> & { personal?: ModelPreset }) | null;
 
 interface Viewer {
   owner: string;
@@ -486,21 +487,26 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   const presetsOf = (owner: string): [ModelPreset, ...ModelPreset[]] =>
     deps.openCodeOwner && owner === deps.openCodeOwner ? [SWARM_OPENCODE_PRESET, preset] : [preset];
   /** Asked once for each request, so that what a person reads and what their terms say agree. */
-  const webNow = async (): Promise<WebNow> => (runtime.web ? runtime.web() : null);
+  const webNow = async (owner?: string): Promise<WebNow> => {
+    const [web, personal] = await Promise.all([runtime.web?.() ?? null, owner ? personalPreset(db, owner) : undefined]);
+    return personal ? { ...(web ?? { ok: true as const, search: null }), personal } : web;
+  };
   /**
    * The presets as a new run would get them now. The price list that counts paid searches only where
    * search is configured: a runtime from before it refuses every run under a list it does not know.
    */
   const presetsNow = (owner: string, web: WebNow): ModelPreset[] => {
-    const presets = presetsOf(owner);
+    const presets = web?.personal ? [web.personal] : presetsOf(owner);
     return web?.ok && web.search !== null
       ? presets.map((one) => ({ ...one, priceVersion: WEB_PRICE_VERSION }))
       : presets;
   };
   // A subscription is never a fallback for the public provider. Require a signed, positive
   // capability response before asking for consent, recording a run or reserving any budget.
-  const needsModel = (web: WebNow, provider: string) =>
-    deps.requireDirectModel && provider !== 'opencode-go' && !(web?.ok && web.directModelConfigured);
+  const needsModel = (owner: string, web: WebNow, model: ModelPreset['model']) =>
+    model.credentialId
+      ? !(web?.ok && web.personalModels) || (model.provider === 'opencode-go' && owner !== deps.openCodeOwner)
+      : deps.requireDirectModel && model.provider !== 'opencode-go' && !(web?.ok && web.directModelConfigured);
   const noModel = 'The model provider is not available on this gateway. Nothing was started or reserved.';
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const hasPreviews = deps.previewDomain !== undefined;
@@ -1207,7 +1213,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const pins = await pinsOf(principal, input, found.value.work.repository, found.value.work.installationId, true);
       if (!pins.ok) return stopped ?? pins;
       const { work, files } = found.value;
-      const web = await webNow();
+      const web = await webNow(viewer.owner);
       const today = presetsNow(viewer.owner, web)[0] ?? preset;
       const allowed =
         forRule || !input.repository ? offered : await forConnection(viewer.owner, web, !!plan.value.asks);
@@ -1224,7 +1230,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const shownTerms = termsView(terms, false);
       // A run with tools reaches no web, so nothing is said about searching it.
       const lines = [
-        ...(needsModel(web, today.model.provider) ? [noModel] : []),
+        ...(needsModel(viewer.owner, web, today.model) ? [noModel] : []),
         ...(shownTerms.plan ?? []),
         ...(terms.tools ? [] : webLines(input.profile, terms.priceVersion, web)),
       ];
@@ -1239,7 +1245,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           ? stopped.error.code === 'app_stopped'
             ? 'app_stopped'
             : 'emergency_stopped'
-          : needsModel(web, today.model.provider)
+          : needsModel(viewer.owner, web, today.model)
             ? 'runtime_unavailable'
             : full
               ? 'run_limit'
@@ -1331,9 +1337,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           if (asked && asked.limitsVersion !== allowance.owner.version) {
             asked = (await store.approvalByKey(self, key)) ?? asked;
           }
-          const web = await webNow();
-          const selected = asked?.terms.model ?? presetsOf(owner)[0].model;
-          if (needsModel(web, selected.provider)) return fail('runtime_unavailable', noModel);
+          const web = await webNow(owner);
+          const selected = web?.personal?.model ?? presetsOf(owner)[0].model;
+          if (asked && asked.terms.model.credentialId !== selected.credentialId) {
+            return fail('approval_mismatch', 'Your model key selection has changed. Request a new run.');
+          }
+          if (needsModel(owner, web, asked?.terms.model ?? selected)) return fail('runtime_unavailable', noModel);
           // Without the answer nobody can tell whether the approved prices are still those of today.
           if (asked && web && !web.ok && now() < asked.expiresAt) return failWith(web.error);
           const useless = asked && uselessReason(asked, allowance.owner.version, web);
@@ -1834,7 +1843,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const viewer = deciderGate(principal);
       if ('ok' in viewer) return refused(principal, 'approval.list', viewer);
       const waiting = await store.pendingApprovals(viewer.owner, page, now());
-      const web = waiting.length > 0 ? await webNow() : null;
+      const web = waiting.length > 0 ? await webNow(viewer.owner) : null;
       return ok({ approvals: waiting.map((approval) => approvalShown(approval, web, true)) });
     },
 
@@ -1875,7 +1884,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       const effective = decided.state === 'used' ? 'approved' : decided.state;
       return effective === decision
-        ? ok(approvalShown(decided, await webNow()))
+        ? ok(approvalShown(decided, await webNow(viewer.owner)))
         : fail('already_decided', `This request was already ${effective}`);
     },
 
@@ -2325,9 +2334,10 @@ function moveRefused(error: SwarmError): SwarmResult<never> {
 
 /** Terms and plan of a request. Titles and quoted issues are text of other people. */
 function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'terms' | 'plan'> {
-  const { tasks, drafts, tools, ...plain } = terms;
+  const { tasks, drafts, tools, model, ...plain } = terms;
   const rest = {
     ...plain,
+    model: { provider: model.provider, model: model.model },
     ...(tools
       ? {
           tools: tools.map(({ alias, connection, tool, grantRef, grantExpiresAt }) => ({
