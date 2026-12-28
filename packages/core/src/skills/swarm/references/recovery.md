@@ -80,4 +80,4 @@ A finished run never starts again: repeating its `swarm_start` only returns it. 
 2. Settle every unknown effect first.
 3. Run again only when the person asks for it. "Try again" is enough.
 4. Suggest what to change. The same goal that just ran out of time will do so again.
-5. Go through the start with a new `idempotencyKey`. Put what the old run already found into `instructions`: the new agent cannot see it. For an unfinished issue, name the old run in `continueRun` of `repository`: its saved work is then handed over.
+5. Go through the start with a new `idempotencyKey`. Put what the old run already found into `instructions`: the new agent cannot see it. For an unfinished issue, follow [the handover](several-issues.md#go-on-with-what-is-left). Use `repository.continueRun` only for eligible issues. Coding with connected reads needs a fresh preview and new grants. Never carry its patch into a new run automatically.

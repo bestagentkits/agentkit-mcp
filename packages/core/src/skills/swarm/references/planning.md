@@ -29,9 +29,9 @@ Without connected tools, `swarm_preview` says who receives the search terms and 
 
 ## Coding
 
-`profile` `coding` works on one GitHub repository in a sandbox: it reads code, runs commands and installs packages. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
+`profile` `coding` works on one GitHub repository in a sandbox. It can read code, run commands and usually install packages. With [connected reads](skills-and-tools.md#connected-tools), the agent edits and tests offline, without package downloads, live previews or draft pull requests. The change comes as a patch file, which you can [fetch](files.md#fetch-files) if the gateway stores files.
 
-When `capabilities` in the answer of `swarm_preview` has `repo.publish_draft`, a successful run also opens one draft pull request, or one for each issue. The person agreed to that when they connected GitHub, so do not ask again. Say it when you start the run: everyone who can read the repository sees the change, the title of the issue (without an issue the start of the goal) and the agent's summary, checks, open points and cost. It is never merged. Without that entry there is only the patch: say so when the person expects a pull request.
+When `terms.capabilities` in `swarm_preview` includes `repo.publish_draft`, a successful run can also open one draft pull request, or one for each issue. The person agreed to that when they connected GitHub, so do not ask again. Say it when you start the run: everyone who can read the repository sees the change, the title of the issue (without an issue the start of the goal) and the agent's summary, checks, open points and cost. It is never merged. Without that entry there is only the patch. If the person expects a pull request, ask whether a patch is enough before starting.
 
 Look at the input of `swarm_preview`: gateways take `repository` in one of two forms.
 
