@@ -187,7 +187,8 @@ describe('stopping every agent', () => {
   it('works when the limits of changes and of calls are used up', async () => {
     const h = await setup();
     const day = 86_400_000;
-    const start = Date.now() - (Date.now() % day);
+    const now = Date.now();
+    const start = now - (now % day);
     for (const bucket of ['api_mutation', 'tool_call']) {
       await h.db
         .prepare(
