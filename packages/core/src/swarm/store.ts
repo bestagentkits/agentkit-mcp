@@ -1254,6 +1254,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
                WHERE (${open}) < ? AND (${open} AND client_id = ?) < ?
                  AND (${stored}) < ? AND (${stored} AND client_id = ?) < ? AND ${allowed('?', '?')}
                  AND ${access.sql}
+                 AND NOT EXISTS (SELECT 1 FROM swarm_runs WHERE owner = ? AND client_id = ? AND grant_id = ? AND idempotency_key = ?)
                ON CONFLICT DO NOTHING`,
             )
             .bind(
@@ -1291,6 +1292,10 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean } 
               owner,
               clientId,
               ...access.params,
+              owner,
+              clientId,
+              grantId ?? '',
+              input.key,
             ),
         ],
         {

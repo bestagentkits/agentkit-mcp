@@ -503,6 +503,8 @@ export function installTools(
           if (!connected.some((each) => each.alias === alias)) return unknownTool(connected);
           const args = objectIn(String(given));
           if (!args) return { text: 'arguments must be a JSON object as text', isError: true };
+          if (profile === 'coding' && Object.keys(args).length > 0)
+            return { text: 'Coding reads only accept {}', isError: true };
           const answer = await host.callTool(callId, String(alias), args);
           return answer === 'stopped' ? STOPPED : answer;
         },

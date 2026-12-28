@@ -92,7 +92,7 @@ export const CI_FIX_ROUNDS = 2;
 /** What each profile may ever hold. A research grant cannot reach a shell or an external write. */
 export const PROFILE_CAPABILITIES = {
   research: ['web.search', 'web.fetch', 'tools.read'],
-  coding: CAPABILITIES.filter((capability) => capability !== 'tools.read'),
+  coding: CAPABILITIES,
 } as const satisfies Record<string, readonly Capability[]>;
 export type ExecutionProfile = keyof typeof PROFILE_CAPABILITIES;
 
@@ -397,7 +397,7 @@ export const RunRequestSchema = z
     /** Files every assignment may read. A runtime without {@link RunFiles} never receives any. */
     inputs: z.array(RunInputSchema).min(1).max(CONTRACT_LIMITS.inputs).optional(),
     /**
-     * Connected tools of a research run without web access. A runtime from before them refuses the field,
+     * Connected tools of a run without web access. A runtime from before them refuses the field,
      * so that it never runs such a request without them.
      */
     tools: z.array(RunToolSchema).min(1).max(CONTRACT_LIMITS.tools).optional(),
@@ -474,6 +474,16 @@ export const RunRequestSchema = z
     // A tool result and a web request together would be a way out for the person's data.
     if (run.tools && run.capabilities.some((c) => c === 'web.search' || c === 'web.fetch')) {
       issue('tools', 'a run with connected tools has no web access');
+    }
+    if (run.tools && run.profile === 'coding') {
+      const allowed = ['tools.read', 'repo.read', 'sandbox.exec'];
+      if (
+        !allowed.every((entry) => run.capabilities.some((c) => c === entry)) ||
+        run.capabilities.some((c) => !allowed.includes(c)) ||
+        run.assignments.some((a) => !a.target)
+      ) {
+        issue('tools', 'coding reads require a checkout, offline shell and patch-only delivery');
+      }
     }
     if (new Set(run.tools?.map((t) => t.alias)).size !== (run.tools?.length ?? 0)) {
       issue('tools', 'aliases must be unique');

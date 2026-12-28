@@ -5,7 +5,7 @@ import { WORKSPACE_SLICE_MS } from './workspace-meter.js';
 
 /**
  * What a finished or running run would earn under a tariff, next to what it cost. This is a simulation:
- * it only reads amounts that the run's ledger already holds, and nobody is charged by it. Wallets,
+ * it reads ledger amounts and optional operator costs, and nobody is charged by it. Wallets,
  * payments, refunds and settlement with money are private infrastructure and not part of this package.
  */
 
@@ -51,11 +51,22 @@ export interface AllocatedCost {
 /** `workers` is the time and storage of the Workers and Durable Objects that run the agents. */
 export type DirectPart = 'model' | 'workspace' | 'tools' | 'network' | 'storage' | 'workers';
 
+/** Optional, non-overlapping direct costs from an operator export. They never increase the simulated price. */
+export type InfrastructureCost = Record<'network' | 'storage' | 'workers', Micros | null>;
+
 export interface Margin {
   /** Negative when the run cost more than it would earn. */
   profitMicros: number;
   /** The profit as a part of the revenue, from 1 downwards. Null when there is no revenue. */
   share: number | null;
+}
+
+/** Deposits and reservations do not belong in revenue. A loss with no revenue has no percentage. */
+export function contribution(revenueMicros: number, costMicros: number): Margin {
+  if (![revenueMicros, costMicros].every((value) => Number.isSafeInteger(value) && value >= 0))
+    throw new RangeError('Expected amounts in whole micro-USD');
+  const profitMicros = revenueMicros - costMicros;
+  return { profitMicros, share: revenueMicros > 0 ? profitMicros / revenueMicros : null };
 }
 
 export interface SimulatedRun {
@@ -109,6 +120,7 @@ export function simulateTariff(
   tariff: ResourceTariff,
   run: { priceVersion: string; spend: RunSnapshot['spend']; usage: readonly AttemptUsage[] },
   allocated: AllocatedCost,
+  infrastructure: InfrastructureCost = { network: null, storage: null, workers: null },
 ): SimulatedRun {
   const { spend, usage } = run;
   if (run.priceVersion !== tariff.priceVersion) {
@@ -133,10 +145,14 @@ export function simulateTariff(
   const rest = settled - failureMicros;
   const usefulMicros = Math.min(rest, spend.capMicros ?? rest);
   const revenueMicros = Number((BigInt(usefulMicros) * BigInt(tariff.factorPercent)) / 100n);
-  const margin = (cost: number): Margin => {
-    const profitMicros = revenueMicros - cost;
-    return { profitMicros, share: revenueMicros > 0 ? profitMicros / revenueMicros : null };
-  };
+  const resources = ['network', 'storage', 'workers'] as const;
+  let directCost = settled + open;
+  for (const resource of resources) {
+    const cost = infrastructure[resource];
+    if (cost === null) continue;
+    if (!isMicros(cost)) throw new RangeError('Infrastructure cost must be whole micro-USD or null');
+    directCost += cost;
+  }
   const known = shared.filter((amount) => amount !== null);
   const isTimeComplete = usage.every((each) => each.workspace.isComplete);
   return {
@@ -145,16 +161,14 @@ export function simulateTariff(
       model,
       workspace,
       tools: tariff.countsTools || tools > 0 ? tools : null,
-      network: null,
-      storage: null,
-      workers: null,
+      network: infrastructure.network,
+      storage: infrastructure.storage,
+      workers: infrastructure.workers,
     },
     incomplete: [
       ...(isTimeComplete ? [] : (['workspace'] as const)),
       ...(tariff.countsTools ? [] : (['tools'] as const)),
-      'network',
-      'storage',
-      'workers',
+      ...resources.filter((key) => infrastructure[key] === null),
     ],
     modelUnits: {
       input: sum((each) => each.model.inputUnits),
@@ -166,9 +180,14 @@ export function simulateTariff(
     heldMicros: spend.heldMicros,
     unknownMicros: spend.unknownMicros,
     revenueMicros,
-    gross: margin(settled + open),
+    gross: contribution(revenueMicros, directCost),
     fullyLoaded:
-      known.length === shared.length ? margin(known.reduce((total, amount) => total + amount, settled + open)) : null,
+      known.length === shared.length
+        ? contribution(
+            revenueMicros,
+            known.reduce((total, amount) => total + amount, directCost),
+          )
+        : null,
   };
 }
 

@@ -514,6 +514,7 @@ export function outcomeOf(
   const { request, snapshot } = run;
   const views = new Map((snapshot?.assignments ?? []).map((view) => [view.id, view]));
   const pieces = piecesOfRun(request);
+  const patchOnly = request.profile === 'coding' && !!request.tools;
   const open: typeof pieces = [];
   const tasks = pieces.map((piece): OutcomeTask => {
     const view = views.get(piece.id);
@@ -535,7 +536,10 @@ export function outcomeOf(
       ),
       actualMicros: view?.actualMicros ?? 0,
       unknownMicros: view?.unknownMicros ?? 0,
-      next: nextOf(state, drafts, continues, allows),
+      next:
+        patchOnly && continues
+          ? 'Review any saved patch privately. To start fresh, preview the work again for new read grants.'
+          : nextOf(state, drafts, continues, allows),
     };
   });
   const review = views.get(request.closing?.assignmentId ?? '');
@@ -543,12 +547,15 @@ export function outcomeOf(
   const finished = tasks.filter(({ state }) => state === 'finished').length;
   const what = pieces.some(({ issue }) => issue !== null) ? 'issues' : 'tasks';
   const reviewed = done ? 'The closing review is done' : 'Not reviewed';
+  const caution = snapshot?.overlaps?.length
+    ? ' Some patches change the same files. Review the overlaps before merging.'
+    : '';
   const why = !done && review && isTerminalAssignmentState(review.state) ? review.reason?.message : undefined;
   const label = new Map(
     pieces.map(({ id, number, issue }) => [id, nameOf({ number, task: issue === null ? '' : null })]),
   );
   return {
-    message: `${finished} of ${tasks.length} ${what} finished. ${reviewed}.${allows && open.length > 0 ? ` Nothing new starts until the person ${allows}, in the gateway console.` : ''}`,
+    message: `${finished} of ${tasks.length} ${what} finished. ${reviewed}.${caution}${allows && open.length > 0 ? ` Nothing new starts until the person ${allows}, in the gateway console.` : ''}`,
     tasks,
     review: {
       done,
@@ -560,6 +567,6 @@ export function outcomeOf(
       const names = assignmentIds.map((id) => label.get(id) ?? id);
       return `${names.slice(0, -1).join(', ')} and ${names.at(-1)} ${names.length === 2 ? 'both' : 'all'} change ${path}`;
     }),
-    continueCall: continueCall(run.id, request, open),
+    continueCall: patchOnly ? null : continueCall(run.id, request, open),
   };
 }

@@ -38,6 +38,7 @@ import {
 import { describeIssues, type Result, refuse, type SwarmError, swarmError } from './errors.js';
 import { linkedGroup, Mailbox, MESSAGE_SCHEMA, type Member, type Question } from './messages.js';
 import { isMicros, type Micros } from './money.js';
+import { type Edit, type PatchFile, sharedEdit } from './patch-paths.js';
 import type {
   AttemptDispatch,
   AttemptExecutor,
@@ -51,6 +52,7 @@ import type {
   WorkResult,
 } from './ports.js';
 import { workspaceSliceMicros } from './prices.js';
+import { withoutJoinedSecrets } from './secrets.js';
 import { WORKSPACE_SLICE_MS, type WorkspaceMeter, WorkspaceMeterSchema, workspaceSliceId } from './workspace-meter.js';
 
 /**
@@ -152,7 +154,6 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS swarm_following (
      run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, phase TEXT NOT NULL,
      PRIMARY KEY (run_id, assignment_id))`,
-  // The files that a saved patch changes.
   // What a person may be told about the preview of an assignment. Its address and its secrets are not here.
   `CREATE TABLE IF NOT EXISTS swarm_preview (
      run_id TEXT NOT NULL, assignment_id TEXT NOT NULL, state TEXT NOT NULL, reason TEXT,
@@ -163,6 +164,10 @@ const SCHEMA = [
      PRIMARY KEY (run_id, assignment_id))`,
   `CREATE TABLE IF NOT EXISTS swarm_patch_path (
      run_id TEXT NOT NULL, artifact_id TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (run_id, artifact_id, path))`,
+  // Old checkpoints have paths but no coordinates. Both indexes are removed along with the artifacts.
+  `CREATE TABLE IF NOT EXISTS swarm_patch_edit (
+     run_id TEXT NOT NULL, artifact_id TEXT NOT NULL, path TEXT NOT NULL, edits TEXT NOT NULL,
+     PRIMARY KEY (run_id, artifact_id, path))`,
   ...MESSAGE_SCHEMA,
 ];
 
@@ -305,7 +310,7 @@ export interface PublishTerms {
   /** The run has a closing review that has not succeeded so far. */
   isUnreviewed: boolean;
   /** Other finished work that changes some of the same files. */
-  overlaps: { title: string; paths: string[] }[];
+  overlaps: { title: string; paths: string[]; sameLocation?: true }[];
 }
 
 /**
@@ -1187,7 +1192,8 @@ export class SwarmCoordinator implements SwarmRuntime {
       const assignment = assignments.find(({ id }) => id === attempt.assignment_id);
       if (!github || !assignment?.target) return refuse('capability_denied', 'This run has nowhere to publish');
       const { actualMicros, unknownMicros } = this.spend(run, assignment.id);
-      const shared = this.overlaps(run, assignment.id).filter((o) => o.assignmentIds.includes(assignment.id));
+      const { files, peers } = this.overlaps(run, assignment.id);
+      const shared = files.filter((o) => o.assignmentIds.includes(assignment.id));
       return {
         ok: true,
         runId: run.run_id,
@@ -1204,17 +1210,29 @@ export class SwarmCoordinator implements SwarmRuntime {
         isUnreviewed: this.isUnreviewed(run),
         overlaps: assignments
           .filter((other) => other !== assignment)
-          .map(({ id, title }) => ({
-            title,
-            paths: shared.filter((o) => o.assignmentIds.includes(id)).map((o) => o.path),
-          }))
+          .map(({ id, title }) => {
+            const paths = shared.filter((o) => o.assignmentIds.includes(id)).map((o) => o.path);
+            const first = peers.get(assignment.id)?.get(id);
+            // A short draft can show only the first few paths. Keep this pair's strongest evidence first.
+            return first
+              ? {
+                  title,
+                  paths: [first, ...paths.filter((path) => path !== first)].slice(0, MAX_OVERLAPS),
+                  sameLocation: true as const,
+                }
+              : { title, paths };
+          })
           .filter(({ paths }) => paths.length > 0),
       };
     });
   }
 
   /** `changedPaths` are the files that a patch changes. */
-  saveArtifact(ref: AttemptRef, artifact: ArtifactRef, changedPaths: readonly string[] = []): Result<object> {
+  saveArtifact(
+    ref: AttemptRef,
+    artifact: ArtifactRef,
+    changedPaths: readonly (string | PatchFile)[] = [],
+  ): Result<object> {
     const parsed = ArtifactRefSchema.safeParse(artifact);
     if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
     return this.asWriter(ref, (run, attempt) => {
@@ -1236,8 +1254,18 @@ export class SwarmCoordinator implements SwarmRuntime {
         body,
         this.now(),
       );
-      for (const path of changedPaths.slice(0, MAX_PATCH_PATHS)) {
+      for (const change of changedPaths.slice(0, MAX_PATCH_PATHS)) {
+        const path = typeof change === 'string' ? change : change.path;
+        if (kind !== 'patch' || !shareablePath(path)) continue;
         this.sql.all('INSERT OR IGNORE INTO swarm_patch_path VALUES (?, ?, ?)', run.run_id, id, path);
+        if (typeof change !== 'string' && change.edits.length)
+          this.sql.all(
+            'INSERT OR IGNORE INTO swarm_patch_edit VALUES (?, ?, ?, ?)',
+            run.run_id,
+            id,
+            path,
+            JSON.stringify(change.edits),
+          );
       }
       this.emit(run.run_id, 'artifact.saved', { attempt, data: { artifactId: id, kind, bytes } });
       return DONE;
@@ -2256,7 +2284,15 @@ export class SwarmCoordinator implements SwarmRuntime {
       'following',
       'starved',
     ];
-    for (const table of [...tables, 'assignment_control', 'assignment_end', 'patch_path', 'message', 'question']) {
+    for (const table of [
+      ...tables,
+      'assignment_control',
+      'assignment_end',
+      'patch_path',
+      'patch_edit',
+      'message',
+      'question',
+    ]) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
     this.sql.all(`UPDATE swarm_run SET purged = 1, request = '', reason = NULL WHERE run_id = ?`, run.run_id);
@@ -2496,23 +2532,60 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   /** Files that the saved patches of several finished assignments change; `alsoId` counts as finished. */
-  private overlaps(run: RunRow, alsoId?: string): Overlap[] {
-    const byPath = new Map<string, string[]>();
+  private overlaps(run: RunRow, alsoId?: string) {
+    type Change = { id: string; digest: string; edits: Edit[] };
+    const byPath = new Map<string, { path: string; changes: Change[] }>();
+    const peers = new Map<string, Map<string, string>>();
+    const note = (id: string, peer: string, path: string) => {
+      const touched = peers.get(id) ?? new Map<string, string>();
+      if (!touched.has(peer)) touched.set(peer, path);
+      peers.set(id, touched);
+    };
+    const review = this.review(run)?.id;
+    const targets = new Map(this.request(run).assignments.map(({ id, target }) => [id, target]));
     for (const row of this.assignments(run.run_id)) {
-      const isFinished = row.state === 'succeeded' || row.id === alsoId || this.isDelivering(run.run_id, row.id);
-      if (!isFinished || row.id === this.review(run)?.id) continue;
-      const paths = this.sql.all<{ path: string }>(
-        'SELECT path FROM swarm_patch_path WHERE run_id = ? AND artifact_id = ?',
+      const isFinished =
+        row.state === 'succeeded' ||
+        (!isTerminalAssignmentState(row.state) && (row.id === alsoId || this.isDelivering(run.run_id, row.id)));
+      if (!isFinished || row.id === review || !row.checkpoint) continue;
+      const target = targets.get(row.id);
+      const { patch, baseSha } = JSON.parse(row.checkpoint) as Checkpoint;
+      if (!target || !patch || baseSha !== target.baseSha) continue;
+      const paths = this.sql.all<{ path: string; edits: string | null }>(
+        `SELECT p.path, e.edits FROM swarm_patch_path p
+         JOIN swarm_artifact a ON a.run_id = p.run_id AND a.id = p.artifact_id
+         LEFT JOIN swarm_patch_edit e USING (run_id, artifact_id, path)
+         WHERE p.run_id = ? AND p.artifact_id = ? AND a.assignment_id = ?`,
         run.run_id,
-        this.savedPatch(row),
+        patch.id,
+        row.id,
       );
-      for (const { path } of paths) byPath.set(path, [...(byPath.get(path) ?? []), row.id]);
+      for (const { path, edits } of paths) {
+        if (!shareablePath(path)) continue;
+        const key = JSON.stringify([target.repositoryId, baseSha, path]);
+        const file = byPath.get(key) ?? { path, changes: [] as Change[] };
+        file.changes.push({ id: row.id, digest: patch.sha256, edits: edits ? JSON.parse(edits) : [] });
+        byPath.set(key, file);
+      }
     }
-    return [...byPath]
-      .filter(([, ids]) => ids.length > 1)
-      .map(([path, assignmentIds]) => ({ path, assignmentIds }))
-      .sort((a, b) => (a.path < b.path ? -1 : 1))
-      .slice(0, MAX_OVERLAPS);
+    const locations: Overlap[] = [];
+    const files: Overlap[] = [];
+    const sorted = [...byPath.values()]
+      .filter(({ changes }) => changes.length > 1)
+      .sort((a, b) => (a.path < b.path ? -1 : a.path === b.path ? 0 : 1));
+    for (const { path, changes } of sorted) {
+      let sameLocation = false;
+      for (const [i, a] of changes.entries()) {
+        for (const b of changes.slice(i + 1)) {
+          if (a.digest === b.digest || !sharedEdit(a.edits, b.edits)) continue;
+          sameLocation = true;
+          note(a.id, b.id, path);
+          note(b.id, a.id, path);
+        }
+      }
+      (sameLocation ? locations : files).push({ path, assignmentIds: changes.map((c) => c.id) });
+    }
+    return { files: [...locations, ...files].slice(0, MAX_OVERLAPS), peers };
   }
 
   private results(run: RunRow, ids: readonly string[]): WorkResult[] {
@@ -2750,7 +2823,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       ...(request.tools ? { tools: request.tools } : {}),
       inputs: request.inputs ?? [],
       ...(sources.length > 0 && { results: this.results(run, sources) }),
-      ...(isReview && { overlaps: this.overlaps(run) }),
+      ...(isReview && { overlaps: this.overlaps(run).files }),
       ...(canUseMessages && { linked: linked.map(({ id, title }) => ({ id, title })) }),
       checkpoint: checkpoint ? (JSON.parse(checkpoint) as Checkpoint) : null,
       wake: row.wake,
@@ -2791,6 +2864,17 @@ export class SwarmCoordinator implements SwarmRuntime {
     const parse = <T>(text: string | null) => (text ? (JSON.parse(text) as T) : null);
     const review = this.review(run);
     const kept = this.keptReview(run);
+    const overlaps = review ? this.overlaps(run) : null;
+    // Only the owner-facing summary changes. Peer results, paid reviews and the saved patches stay intact.
+    const summary = (row: AssignmentRow) => {
+      if (!overlaps?.peers.size || !(row.id === review?.id || overlaps.peers.has(row.id))) return row.summary;
+      const ids =
+        row.id === review?.id ? [...overlaps.peers.keys()] : [row.id, ...(overlaps.peers.get(row.id)?.keys() ?? [])];
+      const issues = [...new Set(ids.map((id) => requests.get(id)?.target?.issue).filter((n) => n != null))];
+      const names = issues.length === ids.length ? ` (${issues.map((n) => `#${n}`).join(', ')})` : '';
+      const warning = `Some patches${names} edit the same lines or insert at the same position. Compare them before merging. A Git conflict has not been confirmed.`;
+      return row.summary ? `${warning}\n\n${row.summary}` : warning;
+    };
     return {
       runId: run.run_id,
       state: run.state,
@@ -2810,7 +2894,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         reason: isTerminalAssignmentState(row.state)
           ? parse(row.reason)
           : (this.endReason(run.run_id, row.id) ?? parse(row.reason)),
-        summary: row.summary,
+        summary: summary(row),
         artifacts: this.artifacts(run.run_id, row.id),
         effects: this.sql.all<RunSnapshot['assignments'][number]['effects'][number]>(
           `SELECT kind, target, state, receipt FROM swarm_effect
@@ -2831,7 +2915,7 @@ export class SwarmCoordinator implements SwarmRuntime {
         updatedAt: row.updated_at,
       })),
       ...(kept && { reviewStartsAt: kept.startsAt, reviewReserveMicros: kept.reserveMicros }),
-      ...(review && { overlaps: this.overlaps(run) }),
+      ...(overlaps && { overlaps: overlaps.files }),
       ...(this.countsWorkspace(run) && { usage: this.usage(run.run_id) }),
       createdAt: run.created_at,
       updatedAt: run.updated_at,
@@ -2925,6 +3009,18 @@ export class SwarmCoordinator implements SwarmRuntime {
       ...(!isOver && retryAt && { retryAt }),
     };
   }
+}
+
+// Paths reach the closing review, the owner's summary and potentially another draft. No raw diff
+// content, credentials, control characters or markup may ride along in those notifications.
+function shareablePath(path: string) {
+  return (
+    path.length > 0 &&
+    path.length <= 240 &&
+    !path.includes('](') &&
+    /^[\p{L}\p{N}_./ +@()[\]-]+$/u.test(path) &&
+    withoutJoinedSecrets(path) === path
+  );
 }
 
 const GO_ON = 'What was saved is kept. To go on, continue it in a new run with a higher';

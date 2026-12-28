@@ -451,6 +451,58 @@ describe('a list of which only some have to run', () => {
     expect(run.plan?.join(' ')).not.toContain('Warning');
   });
 
+  it('reports shared files from the selected drafts on the same backlog with exact and adaptive selection', async () => {
+    const drafts = drafting();
+    const setup = () =>
+      harness((attempt) => {
+        const { id, target } = attempt.assignment;
+        if (id === 'review') return drafts(attempt);
+        const patch = {
+          id: `patch-${id}`,
+          kind: 'patch' as const,
+          mediaType: 'text/x-diff',
+          bytes: 10,
+          sha256: 'a'.repeat(64),
+        };
+        return [
+          { do: 'artifact', artifact: patch, changedPaths: ['src/shared.ts'] },
+          {
+            do: 'checkpoint',
+            checkpoint: {
+              id,
+              patch,
+              baseSha: target?.baseSha ?? null,
+              imageDigest: null,
+              snapshotId: null,
+              summary: '',
+              createdAt: 1,
+            },
+          },
+          ...drafts(attempt),
+        ];
+      });
+    const backlog = [1, 2, 3, 4];
+    for (const [key, limit, selected] of [
+      ['exact', {}, 4],
+      ['adaptive', { maxAssignments: 2 }, 2],
+    ] as const) {
+      const h = await setup();
+      const work = issues(key, backlog, { ...NOW, ...limit });
+      const { idempotencyKey: _, ...asked } = work;
+      const quote = value(await h.service.preview(agent(), asked));
+      expect(quote.plan?.join(' ')).not.toContain('Warning');
+      expect(quote.terms.later ?? []).toEqual(backlog.slice(selected));
+      const run = await h.run(work);
+      await h.finished(run.runId);
+      const { outcome } = value(await h.service.result(agent(), run.runId));
+      expect(outcome?.tasks.map((task) => task.number)).toEqual(backlog.slice(0, selected));
+      expect(outcome?.message).toContain('Some patches change the same files');
+      expect(outcome?.overlaps).toEqual([
+        key === 'adaptive' ? '#1 and #2 both change src/shared.ts' : '#1, #2, #3 and #4 all change src/shared.ts',
+      ]);
+    }
+  });
+
   it('warns about issues that name the same file or a file and its test, and changes nothing', async () => {
     const h = await frozen();
     const { idempotencyKey: _, ...asked } = issues('files', [2, 3, 4, { issue: 9, after: [2] }], NOW);
@@ -1142,6 +1194,31 @@ describe('what came of several issues', () => {
     const outcome = outcomeOf(run as unknown as Parameters<typeof outcomeOf>[0], []);
     expect(outcome.tasks[0]?.state).toBe('stopped');
     expect(outcome.continueCall).toMatchObject({ repository: { issues: [{ issue: 12 }] } });
+  });
+
+  it('offers fresh preview guidance instead of continuing a patch made with coding reads', () => {
+    const assignments = [12, 13].map((issue) => ({
+      id: String(issue),
+      title: 'Work',
+      instructions: 'Fix',
+      dependsOn: [],
+      target: { repository: 'owner/repo', baseBranch: 'main', issue },
+    }));
+    const request = { goal: 'Fix', profile: 'coding', assignments, tools: [{ alias: 'read' }] };
+    const snapshot = {
+      assignments: [
+        { id: '12', state: 'succeeded', attempts: 1, effects: [] },
+        { id: '13', state: 'failed', attempts: 1, effects: [] },
+      ],
+    };
+    // Only the outcome fields are relevant to this partial team.
+    const run = { id: 'run', state: 'partial', request, snapshot };
+    const outcome = outcomeOf(run as unknown as Parameters<typeof outcomeOf>[0], []);
+    expect(outcome.continueCall).toBeNull();
+    expect(outcome.tasks.map((t) => t.next)).toEqual([
+      'Read its result.',
+      expect.stringContaining('preview the work again'),
+    ]);
   });
 
   it('offers nothing when the person stopped every issue on its own', async () => {

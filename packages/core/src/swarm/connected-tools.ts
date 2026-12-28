@@ -11,6 +11,7 @@ import { detachedRequest } from '../modules/gateway/detached-request.js';
 import { hiddenReason, invokeTool, onlyReads } from '../modules/gateway/invoke-tool.js';
 import { REQUEST_CALL_TIMEOUT_MS } from '../modules/gateway/limits.js';
 import { enabledServer, isToolResult } from '../modules/gateway/meta-shared.js';
+import { validateArguments } from '../modules/gateway/schema-validate.js';
 import { logFailure } from '../observability/log-line.js';
 import { evaluatePolicy } from '../policy/evaluate.js';
 import type { EncryptedCredential } from '../upstream/credential-vault.js';
@@ -28,7 +29,12 @@ import type { ConnectedToolsInput, PinnedTool } from './tool-inputs.js';
 
 export interface ConnectedTools {
   /** Against what this caller may use now. All are taken or the request is refused. */
-  resolve(principal: Principal, asked: ConnectedToolsInput, preview?: boolean): Promise<SwarmResult<PinnedTool[]>>;
+  resolve(
+    principal: Principal,
+    asked: ConnectedToolsInput,
+    preview?: boolean,
+    codingScope?: string,
+  ): Promise<SwarmResult<PinnedTool[]>>;
   /** What the run keeps for its calls: the pins, and who asked, sealed. */
   seal(principal: Principal, pins: readonly PinnedTool[], runId: string): Promise<string>;
 }
@@ -51,9 +57,10 @@ async function vaultGrant(
   ctx: GatewayContext,
   principal: Principal,
   pin: PinnedTool,
-  environmentId: string,
+  environmentId: string | null,
   preview: boolean,
   reference?: string,
+  codingScope?: string,
 ): Promise<Pick<PinnedTool, 'grantRef' | 'grantExpiresAt'> | null> {
   const binding = {
     owner: principal.subject,
@@ -67,6 +74,7 @@ async function vaultGrant(
       environmentId,
       pin.tool,
       pin.fingerprint,
+      ...(codingScope ? ['coding', codingScope] : []),
     ]),
   };
   if (reference === undefined) {
@@ -107,6 +115,7 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
     asked: ConnectedToolsInput[number],
     taken: ReadonlySet<string>,
     preview: boolean,
+    codingScope?: string,
   ): Promise<SwarmResult<PinnedTool>> {
     const owner = principal.subject;
     const refused = (why: string) =>
@@ -156,8 +165,16 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
       description: capText(tool.description ?? '', CONTRACT_LIMITS.toolDescriptionChars),
       inputSchema: schema as Record<string, unknown>,
     };
-    if (asked.grantRef !== undefined || (preview && environment)) {
-      const grant = environment && (await vaultGrant(ctx, principal, pin, environment.id, preview, asked.grantRef));
+    if (codingScope) {
+      // A model reading a checkout must not send any of its contents as tool arguments.
+      if (!validateArguments(pin.inputSchema, {}).ok) return refused('requires arguments. Coding tools must accept {}');
+      if (!preview && !asked.grantRef) return refused('needs a grantRef from a preview of this coding work');
+      pin.inputSchema = { type: 'object', properties: {}, additionalProperties: false };
+    }
+    if (codingScope || asked.grantRef !== undefined || (preview && environment)) {
+      const grant =
+        (codingScope || environment) &&
+        (await vaultGrant(ctx, principal, pin, environment?.id ?? null, preview, asked.grantRef, codingScope));
       if (!grant) return refused('has no matching unexpired cloud API Vault grant');
       Object.assign(pin, grant);
     }
@@ -165,7 +182,7 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
   }
 
   return {
-    async resolve(principal, asked, preview = false) {
+    async resolve(principal, asked, preview = false, codingScope) {
       // A machine client has no person who owns the connections and reads what is asked for.
       if (principal.kind === 'service') return fail('tool_not_usable', 'A service client cannot give a run tools');
       for (const scope of [SCOPES.mcpDiscover, SCOPES.mcpInvoke]) {
@@ -173,7 +190,7 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
       }
       const pins: PinnedTool[] = [];
       for (const one of asked) {
-        const found = await resolveOne(principal, one, new Set(pins.map(({ alias }) => alias)), preview);
+        const found = await resolveOne(principal, one, new Set(pins.map(({ alias }) => alias)), preview, codingScope);
         if (!found.ok) return found;
         pins.push(found.value);
       }
@@ -302,6 +319,9 @@ export async function callConnectedTool(
     if (!pin)
       return deny('unknown_tool', `This run has no tool "${alias.slice(0, 64)}". Only its aliases can be called`);
     const { grantExpiresAt } = pin;
+    if (run.request.profile === 'coding' && (grantExpiresAt === undefined || Object.keys(args).length !== 0)) {
+      return deny('coding_arguments', 'A coding run can only call a previewed read with {}');
+    }
     if (grantExpiresAt !== undefined && ctx.now() >= grantExpiresAt)
       return deny('grant_expired', 'The API Vault grant for this tool expired. Do not retry');
     const connection = await ctx.connections.get(owner, pin.connectionId);
@@ -322,6 +342,10 @@ export async function callConnectedTool(
         newCall: true,
       },
     );
+    // A cancellation, stop or expiry while the server was answering also withholds the response.
+    if (grantExpiresAt !== undefined && ctx.now() >= grantExpiresAt)
+      return deny('grant_expired', 'The API Vault grant for this tool expired. Do not retry');
+    if (!(await mayDispatch())) return deny('run_stopped', 'This run no longer accepts tool calls. Do not retry');
     const text = textOf(result);
     const whole = `${JSON.stringify(result)}\n${text}`;
     // What this call sent, also escaped or encoded, and anything that looks like a credential.

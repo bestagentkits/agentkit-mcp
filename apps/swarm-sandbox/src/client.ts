@@ -65,7 +65,7 @@ export function createSandboxProvider(options: {
   return {
     async open({ key, target, installationId, capabilities }, checkpoint, { attachOnly = false } = {}) {
       const patch = checkpoint?.patch && !attachOnly ? await loadPatch(checkpoint.patch) : null;
-      const { origin, imageDigest, verificationV1 } = unwrap(
+      const { origin, imageDigest, verificationV1, offlineCheckout } = unwrap(
         await service.open(key, {
           target,
           installationId,
@@ -75,6 +75,9 @@ export function createSandboxProvider(options: {
           attachOnly,
         }),
       );
+      if (capabilities.includes('tools.read') && offlineCheckout !== true) {
+        throw new SandboxError('sandbox_unavailable', 'The sandbox did not confirm an offline checkout');
+      }
       return {
         origin,
         imageDigest,

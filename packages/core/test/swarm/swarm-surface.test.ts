@@ -1,17 +1,13 @@
-import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
-import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, type ScriptStep } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it, vi } from 'vitest';
-import { createR2ArtifactStorage } from '../../src/artifacts/storage.js';
 import { parseConfig } from '../../src/config.js';
 import { CONSOLE_CSP } from '../../src/console/routes.js';
-import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { SWARM_TOOL_SCOPES } from '../../src/modules/swarm/tools.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
-import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
-import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
+import { KEYRING, payload } from '../gateway/gateway-harness.js';
 import { RESOURCE, rpc } from '../helpers.js';
 import { checkOpenCode, isStatusOnly, questions, statusProbe } from './status-intent.js';
-import { ACCOUNT_PAGE, APPROVED_PRESET, CONSOLE, FINISH, flaky, SWARM_ON, text } from './swarm-harness.js';
+import { ACCOUNT_PAGE, APPROVED_PRESET, CONSOLE, FINISH, SWARM_ON, text } from './swarm-harness.js';
+import { createSurface, WORK } from './swarm-surface-harness.js';
 
 const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
 /** Estimated as characters / 4. Hosts read the listing in every session. */
@@ -36,64 +32,6 @@ const LISTS_MOST = {
   GATEWAY_CODE_MODE_ENABLED: 'true',
   GATEWAY_MONITORING_ENABLED: 'true',
 };
-const PATCH = { kind: 'patch', mediaType: 'text/x-diff', content: text('+ one line\n') } as const;
-const WORK = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
-
-async function createSurface(
-  settings: Record<string, string> = SWARM_ON,
-  preset = APPROVED_PRESET,
-  steps: readonly ScriptStep[] = FINISH,
-) {
-  let ahead = 0;
-  const now = () => Date.now() + ahead;
-  const sample = await new MemoryArtifactStore().put({ runId: 'sample', assignmentId: 'main' }, PATCH);
-  const script = settings.ARTIFACTS_ENABLED ? [{ do: 'artifact', artifact: sample } as const, ...steps] : steps;
-  const fake = createFakeRuntime({ sql: openNodeSyncSql(), script: () => script, now });
-  const files = settings.ARTIFACTS_ENABLED === 'true';
-  const outputs = new MemoryArtifactStore();
-  if (files) {
-    Object.defineProperty(fake.runtime, 'files', {
-      value: new MemoryRunFiles({ runtime: fake.runtime, outputs, now }),
-    });
-  }
-  const link = flaky(fake.runtime);
-  if (files) {
-    const { submit } = link.runtime;
-    link.runtime.submit = async (request) => {
-      await outputs.put({ runId: request.runId, assignmentId: 'main' }, PATCH);
-      return submit(request);
-    };
-  }
-  const { bucket, objects } = memoryR2Bucket();
-  const gateway = await createGatewayHarness(
-    settings,
-    {},
-    {
-      extraModules: [createSwarmModule({ runtime: link.runtime, now, preset })],
-      ...(files
-        ? {
-            artifactStorage: createR2ArtifactStorage(bucket),
-            consoleAssets: { index: '<!doctype html><html lang="en"></html>', files: {} },
-          }
-        : {}),
-    },
-  );
-  const agent = await gateway.token('swarm:read swarm:run');
-  const owner = await gateway.token('swarm:read swarm:manage', 'user-1', CONSOLE);
-  const later = async (ms = 3_000) => {
-    ahead += ms;
-    await fake.settle();
-  };
-  const names = async (bearer?: string) =>
-    (await (await gateway.mcp(bearer)).listTools()).tools
-      .map((tool) => tool.name)
-      .filter((name) => name.startsWith('swarm_'))
-      .sort();
-  const started = async (work: Record<string, unknown> = WORK): Promise<string> =>
-    (await gateway.api('POST', '/swarm/runs', agent, work)).json.run.runId;
-  return { ...gateway, agent, owner, later, names, started, link, objects };
-}
-
 /** A raw Tasks request; the SDK client has no method for one. */
 async function taskCall(s: Awaited<ReturnType<typeof createSurface>>, token: string, method: string, taskId: string) {
   const request = rpc(method, {

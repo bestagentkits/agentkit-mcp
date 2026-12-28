@@ -100,14 +100,15 @@ export function withPage(feed: RunFeed, page: SwarmEventsView, checkedAt: number
 }
 
 const FINAL_CODES = new Set(['expired', 'not_found']);
+const lostAccess = (failure: Failure) =>
+  failure.kind === 'signed_out' ||
+  failure.kind === 'denied' ||
+  failure.kind === 'missing' ||
+  FINAL_CODES.has(failure.code);
 
 /** Keep previous reads only through a temporary failure, never after loss of access. */
 export function withFailure(feed: RunFeed, failure: Failure): RunFeed {
-  const final =
-    failure.kind === 'signed_out' ||
-    failure.kind === 'denied' ||
-    failure.kind === 'missing' ||
-    FINAL_CODES.has(failure.code);
+  const final = lostAccess(failure);
   return {
     ...(final ? EMPTY_FEED : feed),
     connection: final ? 'lost' : 'reconnecting',
@@ -340,12 +341,20 @@ export async function readRuns(
     if (page >= pages || list.data.runs.length < RUNS_PAGE) break;
     list = await client.get('GET /swarm/runs', {}, { limit: RUNS_PAGE, offset: page * RUNS_PAGE });
   }
-  const runs = await Promise.all(
+  const refreshed = await Promise.all(
     [...listed.values()].map(async (run) => {
       if (run.finished) return run;
       const answer = await client.get('GET /swarm/runs/{runId}', { runId: run.runId });
-      return answer.ok ? answer.data : run;
+      if (answer.ok) return answer.data.runId === run.runId ? answer.data : null;
+      if (answer.kind === 'signed_out') return answer;
+      return answer.status === 410 || lostAccess(answer) ? null : { ...run, stale: true };
     }),
   );
+  const runs: SwarmRunView[] = [];
+  for (const item of refreshed) {
+    if (!item) continue;
+    if ('ok' in item) return item;
+    runs.push(item);
+  }
   return { ...list, data: { runs, more: list.data.runs.length === RUNS_PAGE } };
 }

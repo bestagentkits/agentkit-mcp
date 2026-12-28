@@ -1,4 +1,4 @@
-import type { SwarmApprovalView, SwarmRunView } from '@agentkit-mcp/core/console-api';
+import type { SwarmApprovalView } from '@agentkit-mcp/core/console-api';
 import { useEffect, useState } from 'preact/hooks';
 import {
   ChangeOutcome,
@@ -18,7 +18,6 @@ import {
   abilitiesLabel,
   canStopAll,
   countLimits,
-  groupRuns,
   isContentGone,
   limitAmount,
   limitCovers,
@@ -28,12 +27,12 @@ import {
   progressLabel,
   runStatus,
   runTitle,
-  spendLabel,
   splitRequests,
   stoppingLabel,
   titleOf,
 } from '../swarm.js';
 import { RUNS_PAGE, readRuns } from '../swarm-feed.js';
+import { type InboxItem, inboxBudget, runInbox } from '../swarm-inbox.js';
 import { isPreviewOpen } from '../swarm-preview.js';
 import { GitHubPanel } from './swarm-github.js';
 import { Ago, APP_STOPPED, ConfirmButton, MANAGE_SWARM, Plan, STOP_APP, StopApp } from './swarm-parts.js';
@@ -41,7 +40,8 @@ import { SpendingPanel } from './swarm-spending.js';
 
 const REFRESH_MS = 30_000;
 
-function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
+function RunCard({ item: { run, hint }, now }: { item: InboxItem; now: number }) {
+  const gone = isContentGone(run, now);
   const { label, tone } = runStatus(run);
   const { session } = useConsole();
   return (
@@ -49,13 +49,14 @@ function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
       <div class="swarm-card-head">
         <a href={href(`/swarm/${segment(run.runId)}`)}>{runTitle(run, now)}</a>
         <Status tone={tone}>{label}</Status>
-        {session.swarmPreview && isPreviewOpen(run) ? <Status tone="ok">Preview open</Status> : null}
+        {!gone && session.swarmPreview && isPreviewOpen(run) ? <Status tone="ok">Preview open</Status> : null}
       </div>
+      {hint ? <p>{hint}</p> : null}
       <p class="meta">
-        {run.repository ? `${run.repository} · ` : ''}
-        {isContentGone(run, now) ? 'Saved content no longer available' : progressLabel(run.assignments)}
+        {!gone && run.repository ? `${run.repository} · ` : ''}
+        {gone ? 'Saved content no longer available' : progressLabel(run.assignments)}
       </p>
-      <p class="meta">{spendLabel(run.spend)}</p>
+      <p class="meta">{inboxBudget(run.spend)}</p>
       <p class="meta">
         Updated <Ago value={run.updatedAt} now={now} />
         {run.stale ? ' · last known state, the service that runs it is not answering' : ''}
@@ -64,13 +65,13 @@ function RunCard({ run, now }: { run: SwarmRunView; now: number }) {
   );
 }
 
-function RunSection({ title, runs, now }: { title: string; runs: SwarmRunView[]; now: number }) {
+function RunSection({ title, runs, now }: { title: string; runs: InboxItem[]; now: number }) {
   if (runs.length === 0) return null;
   return (
     <Panel title={title}>
       <ul class="swarm-list">
-        {runs.map((run) => (
-          <RunCard key={run.runId} run={run} now={now} />
+        {runs.map((item) => (
+          <RunCard key={item.run.runId} item={item} now={now} />
         ))}
       </ul>
     </Panel>
@@ -215,6 +216,7 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
   const { client, session } = useConsole();
   const now = useNow();
   const [pages, setPages] = useState(1);
+  const [onlyUpdates, setOnlyUpdates] = useState(false);
   const runs = useResource(() => readRuns(client, pages), [], REFRESH_MS);
   // Read again rather than anew, so the runs already on the page stay while older ones load.
   useEffect(() => {
@@ -339,15 +341,38 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           {() => null}
         </Resource>
       ) : null}
-      <Resource state={runs} now={now} label="runs">
+      {/* The inbox must never fall back to an older list after its owner loses access. */}
+      <Resource state={{ ...runs, last: undefined }} now={now} label="runs">
         {(data) => {
-          const groups = groupRuns(data.runs);
-          if (data.runs.length === 0) return requests.length > 0 ? null : <EmptyState />;
+          if (data.runs.length === 0 && !data.more) return requests.length > 0 ? null : <EmptyState />;
+          const { needsYou, blocked, active, finished, history } = runInbox(session, data.runs, now);
+          const updates = needsYou.length + blocked.length + finished.length;
           return (
-            <>
-              <RunSection title="Needs you" runs={groups.needsYou} now={now} />
-              <RunSection title="Active" runs={groups.active} now={now} />
-              <RunSection title="Finished" runs={groups.finished} now={now} />
+            <section class="swarm-inbox" aria-label="Run inbox">
+              <div class="panel-head">
+                <h2>Run inbox</h2>
+                <button
+                  type="button"
+                  class={onlyUpdates ? 'primary' : ''}
+                  aria-pressed={onlyUpdates}
+                  onClick={() => setOnlyUpdates(!onlyUpdates)}
+                >
+                  Updates only
+                </button>
+              </div>
+              <p role="status">
+                {updates === 0
+                  ? 'No pending updates'
+                  : `Decisions ${needsYou.length} · Problems ${blocked.length} · Outcomes ${finished.length}`}
+                {data.more ? ` across ${data.runs.length} loaded runs` : ''}.
+              </p>
+              <p class="meta">
+                Sign in on another device to pick up here. Opening a finished run clears its update in this tab.
+              </p>
+              <RunSection title="Needs you" runs={needsYou} now={now} />
+              <RunSection title="Problems to review" runs={blocked} now={now} />
+              {!onlyUpdates ? <RunSection title="Active" runs={active} now={now} /> : null}
+              <RunSection title="Finished" runs={onlyUpdates ? finished : [...finished, ...history]} now={now} />
               {data.more ? (
                 <p>
                   <button type="button" disabled={runs.loading} onClick={() => setPages(pages + 1)}>
@@ -355,7 +380,7 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
                   </button>
                 </p>
               ) : null}
-            </>
+            </section>
           );
         }}
       </Resource>

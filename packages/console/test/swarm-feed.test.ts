@@ -426,8 +426,30 @@ describe('the runs list', () => {
       'active',
       'completed',
     ]);
+    expect(answer.ok && answer.data.runs[1]?.stale).toBe(true);
     expect(asked).not.toContain('c');
     expect(answer.ok && answer.data.more).toBe(false);
+  });
+
+  it('removes a vanished or unauthorized run instead of falling back to private details from the list', async () => {
+    const runs = ['403', '404', '410', 'wrong'].map((runId) => ({ runId, finished: false }));
+    const fetch = async (input: RequestInfo | URL) => {
+      const id = new URL(String(input), 'https://console.test').pathname.split('/').at(-1);
+      if (id === 'runs') return Response.json({ runs });
+      if (id === 'wrong') return Response.json({ runId: 'different' });
+      return Response.json({ error: 'unavailable' }, { status: Number(id) });
+    };
+    const answer = await readRuns(createClient({ fetch }));
+    expect(answer.ok && answer.data.runs).toEqual([]);
+  });
+
+  it('returns to sign-in when the session ends while refreshing a run', async () => {
+    const fetch = async (input: RequestInfo | URL) =>
+      new URL(String(input), 'https://console.test').pathname.endsWith('/runs')
+        ? Response.json({ runs: [{ runId: 'gone', finished: false }] })
+        : Response.json({ error: 'unauthorized' }, { status: 401 });
+    const answer = await readRuns(createClient({ fetch }));
+    expect(!answer.ok && answer.kind).toBe('signed_out');
   });
 
   it('reads older runs page by page, each run once, and knows when there are none left', async () => {

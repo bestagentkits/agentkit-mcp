@@ -203,6 +203,33 @@ describe('starting within the limits', () => {
     expect(value(answer).status).toBe('approval_required');
     expect(await h.rows('SELECT id FROM swarm_runs')).toEqual([]);
   });
+
+  it.each([
+    ['the operator', { perOwnerDayMicros: 7 * USD, perDayMicros: null }, null],
+    ['the owner', undefined, { perDayMicros: 7 * USD }],
+  ] as const)(
+    'answers a repeated start with its run when that used up the limit of %s',
+    async (_who, operator, limits) => {
+      const h = await createSwarmHarness(HANG);
+      if (limits) await lower(h, limits);
+      const over = (db: Harness['db']) => h.serviceOver(db, APPROVED_PRESET, undefined, operator);
+      const input = task('key-1', { capMicros: 5 * USD });
+      let runId = '';
+      // The same call gets through after this one saw no run, and before it reads the limits.
+      const slow = interrupting(
+        h.db,
+        (sql) => sql.includes('SELECT * FROM swarm_approvals'),
+        async () => {
+          runId = (await begin(over(h.db), input)).run.runId;
+        },
+      );
+      const again = await begin(over(slow.db), input);
+      expect(slow.state.fired).toBe(true);
+      expect(again).toMatchObject({ replayed: true, run: { runId } });
+      expect(await h.rows('SELECT id FROM swarm_runs')).toHaveLength(1);
+      expect(await h.rows('SELECT id FROM swarm_approvals')).toEqual([]);
+    },
+  );
 });
 
 describe('stopping an app', () => {

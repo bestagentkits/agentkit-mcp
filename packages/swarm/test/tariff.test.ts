@@ -281,3 +281,30 @@ describe('the price of a web search', () => {
     expect(webSearchMicros('unknown')).toBeNull();
   });
 });
+
+describe('operator infrastructure measurements', () => {
+  const costs = { network: 100, storage: 40, workers: 60 };
+  const allocated = { paymentFeesMicros: 100, operationsMicros: 100, supportMicros: 100 };
+  it('accounts for additional costs without repricing usage or changing the ledger', () => {
+    const run = ledger([{ model: 1_000 }]);
+    const original = structuredClone(run);
+    expect(simulateTariff(SIMULATED_TARIFF, run, allocated, costs)).toMatchObject({
+      direct: costs,
+      incomplete: [],
+      usefulMicros: 1_000,
+      revenueMicros: 3_000,
+      gross: { profitMicros: 1_800, share: 0.6 },
+      fullyLoaded: { profitMicros: 1_500, share: 0.5 },
+    });
+    expect(run).toEqual(original);
+    expect(simulateTariff(SIMULATED_TARIFF, run, NOT_KNOWN, { ...costs, network: null, storage: 0 })).toMatchObject({
+      direct: { network: null, storage: 0 },
+      incomplete: ['network'],
+      gross: { profitMicros: 1_940 },
+      fullyLoaded: null,
+    });
+  });
+  it.each([-1, 0.2, NaN, Number.MAX_SAFE_INTEGER])('rejects an invalid measured amount %o', (workers) => {
+    expect(() => simulateTariff(SIMULATED_TARIFF, ledger([]), allocated, { ...costs, workers })).toThrow(RangeError);
+  });
+});

@@ -173,6 +173,12 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
     if (run.request.privacy !== privacy) {
       return fail('invalid_request', `That run was ${run.request.privacy}; go on with the same privacy`);
     }
+    if (run.request.profile === 'coding' && run.request.tools) {
+      return fail(
+        'invalid_request',
+        'Patches made with connected reads need owner review. Start fresh without continueRun',
+      );
+    }
     const files = await content.view(run);
     const patches = files.filter(({ direction, kind }) => direction === 'output' && kind === 'patch');
     const saved = new Map<number, Saved>();

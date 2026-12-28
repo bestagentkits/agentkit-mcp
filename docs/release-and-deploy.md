@@ -59,6 +59,11 @@ set the flag (staging commits it in `apps/worker/wrangler.jsonc`). Until both ar
 runs end, and before rolling the gateway back to a version without the entrypoint, deploy the runtime without
 the binding (`npx wrangler deploy --env staging` in `apps/swarm-runtime`).
 
+For [coding reads](adr/0075-connected-coding-reads.md) on an existing gateway with this binding,
+deploy the sandbox first, then the runtime, then the updated gateway. The runtime requires confirmation
+of an offline checkout on each open and reattach. An older sandbox cannot provide it. Before rolling back
+the runtime or sandbox, disable connected tools and let affected runs finish or cancel them.
+
 ## Swarm on staging
 
 Four Workers make up Swarm: the GitHub Worker, the sandbox, the runtime and the gateway.

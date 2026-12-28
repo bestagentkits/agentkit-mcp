@@ -1,4 +1,5 @@
 import { z } from 'zod/v4';
+import { cancellation, directCost, type Observation, observations, outcomes, reportSource } from './cohort-outcomes.js';
 
 /** Local, read-only analysis of a reconciled snapshot. No prompt, repository, account or payment details. */
 const DAY = 86_400_000;
@@ -24,12 +25,23 @@ const task = z
     useful: z.boolean(),
     // Only customer-funded usage confirmed by settlement counts. Never infer it from a hold or a tariff.
     paid: z.boolean(),
+    cancellationReason: cancellation.optional(),
+    observations: observations.optional(),
   })
   .refine((t) => (t.endedAt === null ? t.state === 'working' : t.state !== 'working' && t.endedAt >= t.startedAt))
-  .refine((t) => !t.useful || t.state === 'completed');
+  .refine((t) => !t.useful || t.state === 'completed')
+  .refine((t) => !t.cancellationReason || t.state === 'cancelled')
+  .refine((t) => {
+    const measures = t.observations;
+    if (!measures) return true;
+    if (t.state === 'working' || (measures.pullRequest === 'accepted' && !t.useful)) return false;
+    if (measures.earnedMicros !== null && measures.earnedMicros > 0 !== t.paid) return false;
+    const cost = directCost(measures);
+    return cost === null || measures.platformPaidMicros === null || measures.platformPaidMicros <= cost;
+  });
 const snapshot = z
   .strictObject({
-    source: z.enum(['fixture', 'settled-export']),
+    source: reportSource,
     start: instant,
     asOf: instant,
     days: z.number().int().positive().max(366).default(30),
@@ -69,6 +81,8 @@ export function cohortReport(input: unknown) {
   const accounts = new Set<string>();
   const purchases = new Set<string>();
   const tasks = new Set<string>();
+  const measured: (Observation | undefined)[] = [];
+  const cancellations = { owner: 0, budget: 0, permission: 0, timeout: 0, other: 0, unknown: 0 };
   const timeToFirst: number[] = [];
   const activationsByChannel = { direct: 0, referral: 0, partner: 0, other: 0, unknown: 0 };
   let activated = 0;
@@ -101,10 +115,15 @@ export function cohortReport(input: unknown) {
       once(tasks, t.id);
       if (t.startedAt >= asOf || (t.endedAt !== null && t.endedAt >= asOf))
         throw new Error('Task outside the snapshot');
+      if (t.observations && t.observations.source !== source) throw new Error('Mixed observation sources');
       if (!eligible) continue;
       firstStart = Math.min(firstStart, t.startedAt);
       if (t.useful && t.endedAt !== null) first = Math.min(first, t.endedAt);
-      if (!inside(t.startedAt) || !t.paid) continue;
+      if (!inside(t.startedAt)) continue;
+      const ended = t.endedAt !== null && t.endedAt < end;
+      measured.push(ended ? t.observations : undefined);
+      if (ended && t.state === 'cancelled') cancellations[t.cancellationReason ?? 'unknown']++;
+      if (!t.paid) continue;
       sessions.add(t.session);
       paidTasks++;
       if (t.state === 'completed' && t.endedAt !== null && t.endedAt < end) completed++;
@@ -146,6 +165,8 @@ export function cohortReport(input: unknown) {
     returningPayers: ratio(returning, payers),
     repeatFunding: ratio(fundedAgain, payers),
     paidCompletion: ratio(completed, paidTasks),
+    cancellations,
+    outcomes: outcomes(measured),
     retention: retention.map(({ day, eligible, returned }) => ({ day, ...ratio(returned, eligible) })),
   };
 }

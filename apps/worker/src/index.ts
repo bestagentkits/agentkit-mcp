@@ -9,6 +9,7 @@ import {
   createStaticSkillProvider,
   createSwarmModule,
   DEFAULT_MODULES,
+  ensureSchema,
   type GatewayConfig,
   type GitHubConnector,
   type GitHubStatusConnector,
@@ -22,6 +23,7 @@ import {
   type SkillProvider,
   type SqlDatabase,
   sqlAuditSink,
+  stagingOperatorControl,
   swarmRuntimeOverBinding,
   type ToolAnswer,
   withSkillxSkills,
@@ -161,6 +163,9 @@ export interface Env {
   SUBSCRIPTION_SCHEDULING_ENABLED?: string;
   /** `true` serves Swarm, durable agent runs (needs the gateway module, `CONSOLE_OAUTH_CLIENT_ID`, `SWARM_RUNTIME_KEY` and the `SWARM_RUNTIME` binding); off when unset. */
   SWARM_ENABLED?: string;
+  /** Staging-only service binding for signed operator decisions, independent of gateway authentication. */
+  SWARM_OPERATOR_ENABLED?: string;
+  SWARM_OPERATOR_PUBLIC_JWK?: string;
   /** Secret: the key shared with the Swarm runtime Worker, at least 32 bytes. */
   SWARM_RUNTIME_KEY?: string;
   /** Days Swarm keeps goal, results and files of a run, 1 to 90; 30 when unset. */
@@ -191,7 +196,7 @@ export interface Env {
   SWARM_CI_FIX_ENABLED?: string;
   /** `true` lets runs be given skills. Deploy the runtime first. */
   SWARM_SKILLS_ENABLED?: string;
-  /** `true` lets a research run use the owner's read-only connected tools (needs `SWARM_ENABLED`); off when unset. */
+  /** `true` permits connected reads in research and offline patch-only coding runs (needs `SWARM_ENABLED`); off when unset. */
   SWARM_TOOLS_ENABLED?: string;
   SWARM_GITHUB_TRIGGERS_ENABLED?: string;
   SWARM_GITHUB_WEBHOOK_SECRET?: string;
@@ -460,6 +465,36 @@ export async function callSwarmTool(env: Env, call: unknown, ctx?: WaitUntil): P
   const config = configFor(env);
   const services = servicesFor(env, env.DB, config);
   return withRequestContext(ctx, () => swarmModuleFor(env, config).callTool(services, call));
+}
+
+/** Service-binding RPC only. No HTTP route, MCP tool, OAuth scope or runtime callback reaches it. */
+export async function applySwarmOperator(env: Env, proof: unknown, ctx?: WaitUntil) {
+  const unavailable = { ok: false, code: 'unavailable' } as const;
+  const { DB: db, SWARM_OPERATOR_PUBLIC_JWK: publicJwk } = env;
+  if (
+    !db ||
+    !publicJwk ||
+    !env.SWARM_RUNTIME ||
+    env.SWARM_OPERATOR_ENABLED !== 'true' ||
+    env.DEPLOY_ENV !== 'staging' ||
+    env.MCP_RESOURCE_URL !== 'https://staging.mcp.agentkit.best/mcp' ||
+    env.OAUTH_ISSUER !== 'https://staging.agentkit.best'
+  )
+    return unavailable;
+  try {
+    const config = configFor(env);
+    if (!config.swarmEnabled) return unavailable;
+    const swarm = swarmModuleFor(env, config);
+    const notify = swarm.endStoppedWork;
+    if (!notify) return unavailable;
+    await ensureSchema(db);
+    const services = servicesFor(env, db, config);
+    const apply = stagingOperatorControl({ db, publicJwk, endStopped: (owner) => notify(services, owner) });
+    return await withRequestContext(ctx, () => apply(proof));
+  } catch {
+    // No details cross the binding. After an ambiguous commit, retry the same request ID.
+    return unavailable;
+  }
 }
 
 /** The cron interval: with Swarm on, its scheduled pass goes first in every second run. */

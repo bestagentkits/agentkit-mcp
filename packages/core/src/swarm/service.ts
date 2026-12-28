@@ -105,6 +105,7 @@ import {
   planOfRun,
 } from './team.js';
 import {
+  codingGrantScope,
   digestOf,
   firstGrantExpiry,
   modelInWords,
@@ -824,12 +825,15 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   async function pinsOf(
     principal: Principal,
     input: WorkInput,
+    repository: SwarmTerms['repository'],
+    installationId: number | null,
     preview = false,
   ): Promise<SwarmResult<PinnedTool[] | undefined>> {
     if (!input.tools) return ok(undefined);
     if (!deps.tools)
       return fail('tools_unavailable', 'This gateway cannot give a run connected tools. Nothing was started');
-    return deps.tools.resolve(principal, input.tools, preview);
+    const scope = input.profile === 'coding' ? await codingGrantScope(input, repository, installationId) : undefined;
+    return deps.tools.resolve(principal, input.tools, preview, scope);
   }
   /**
    * Store the snapshots a run or a request is about to name, and add each to `copies`. They outlast the
@@ -911,7 +915,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       capFor(viewer.owner, input, capMicros),
     );
     if (!found.ok) return found;
-    const pins = await pinsOf(principal, input);
+    const pins = await pinsOf(principal, input, found.value.work.repository, found.value.work.installationId);
     if (!pins.ok) return pins;
     const { work, files } = found.value;
     const { installationId, userId } = work;
@@ -1188,7 +1192,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         capFor(viewer.owner, input, plan.value.capMicros),
       );
       if (!found.ok) return stopped ?? found;
-      const pins = await pinsOf(principal, input, true);
+      const pins = await pinsOf(principal, input, found.value.work.repository, found.value.work.installationId, true);
       if (!pins.ok) return stopped ?? pins;
       const { work, files } = found.value;
       const web = await webNow();
@@ -1256,8 +1260,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const self = jobPrincipal(principal);
       const key = input.idempotencyKey;
       const { owner } = viewer;
-      const existing = await store.runByKey(self, key);
-      if (existing) {
+      /** The run this call started before, if it did. */
+      const before = async (): Promise<SwarmResult<StartView> | null> => {
+        const existing = await store.runByKey(self, key);
+        if (!existing) return null;
         return (await repeats(input, existing.requestDigest, presetTermsOf(existing.request)))
           ? ok(
               startedView(
@@ -1268,7 +1274,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
               ),
             )
           : fail('idempotency_conflict', 'This idempotencyKey already started other work');
-      }
+      };
+      const repeated = await before();
+      if (repeated) return repeated;
       const closed = closedTo(owner);
       if (closed) return refused(principal, 'run.start', closed);
       const checkingAt = now();
@@ -1329,7 +1337,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             if (changed) return changed;
             if (terms.tools) {
               // What the person approved is exactly what the agent gets, or nothing starts.
-              const current = await pinsOf(principal, input);
+              const current = await pinsOf(principal, input, terms.repository, person?.installationId ?? null);
               if (!current.ok) return current;
               if (
                 current.value?.length !== terms.tools.length ||
@@ -1453,7 +1461,10 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       };
       const outcome = await attempts();
       await drop();
-      return outcome;
+      if (outcome.ok && outcome.value.status === 'started') return outcome;
+      // The same call may have started the run between two reads of this one, and used up the limit that
+      // refused it or asked for an approval.
+      return (await before()) ?? outcome;
     },
 
     async status(principal: Principal | undefined, runId: string): Promise<SwarmResult<RunView>> {

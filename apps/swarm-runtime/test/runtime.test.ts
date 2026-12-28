@@ -5602,6 +5602,35 @@ describe('the closing review', () => {
       'a delivery',
     );
 
+  it('warns the owner and the later draft about edits to the same line, even when the issues name no file', async () => {
+    const run = reviewed(['issue-1', 'issue-2']);
+    run.limits.maxConcurrent = 1;
+    run.assignments.forEach(({ target }, i) => {
+      if (target) target.issue = i + 1;
+    });
+    world.model = (context) => {
+      if (isReview(context)) return say('Review finished');
+      const second = transcript(context).includes('Your assignment: Assignment issue-2');
+      world.diffText = diffOf('src/shared.ts').replace('+new', second ? '+private change two' : '+private change one');
+      return toolResult(context)
+        ? use('finish', { summary: 'Fixed it', completed: 'yes' })
+        : use('write_file', { path: 'src/shared.ts', content: 'new' });
+    };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(world.github.delivered).toHaveLength(2);
+    const gaps = world.github.delivered.at(-1)?.gaps;
+    expect(gaps?.join('\n')).toContain('Both patches edit the same lines');
+    expect(part(done, 'review')?.summary).toContain('(#1, #2) edit the same lines');
+    expect(part(done, 'review')?.summary).toContain('Review finished');
+    for (const id of ['issue-1', 'issue-2']) {
+      expect(part(done, id)?.summary).toContain('A Git conflict has not been confirmed.');
+      expect(part(done, id)?.summary).toContain('Fixed it');
+    }
+    expect(JSON.stringify([done, gaps, await events(run.runId), logged])).not.toContain('private change');
+  });
+
   it('reads the results of the others as data, and can neither publish nor create work', async () => {
     const read: string[] = [];
     let file = '';
@@ -6657,6 +6686,25 @@ describe('files', () => {
         arguments: { q: 'open' },
       },
     ]);
+  });
+
+  it('confines connected coding reads to empty arguments without web access or draft publication', async () => {
+    const run = coding({ capabilities: ['repo.read', 'sandbox.exec', 'tools.read'], tools: connected().tools ?? [] });
+    const calls = [
+      use('tool_call', { alias: 'hub_search', arguments: '{"q":"source"}' }),
+      use('tool_call', { alias: 'hub_search', arguments: '{}' }),
+    ];
+    const results: string[] = [];
+    world.model = (context) => {
+      const result = toolResult(context);
+      if (result) results.push(result);
+      return calls[results.length] ?? say('Done');
+    };
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(toolsOf(world.requests[0])).not.toContain('web_search');
+    expect(results[0]).toContain('only accept {}');
+    expect(world.gateway.calls).toEqual([expect.objectContaining({ alias: 'hub_search', arguments: {} })]);
   });
 
   it('refuses a run with connected tools when it is not bound to the gateway', async () => {
