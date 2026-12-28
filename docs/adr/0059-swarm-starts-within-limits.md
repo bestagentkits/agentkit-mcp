@@ -77,6 +77,35 @@ stop sends revocation and checks status without submitting the run again. With n
 the runtime the gateway keeps trying until the start deadline because an earlier submit may
 still arrive. Unconfirmed costs then follow the existing reconciliation and expiry rules.
 
+### Staging operator verification
+
+The optional `SwarmOperator.control(proof)` Worker entrypoint is a service binding only. No
+HTTP handler, MCP call, runtime callback or gateway account token reaches it. It stays off
+unless `SWARM_OPERATOR_ENABLED=true` and `SWARM_OPERATOR_PUBLIC_JWK` are provided explicitly.
+It also checks the exact staging deployment, MCP resource, authorization server, database and
+runtime. Keep the binding off the runtime and out of production.
+
+After checking the human administrator's session, the separate admin backend signs one compact
+ES256 JWT. The gateway pins a dedicated P-256 public JWK with only `kty`, `crv`, `x` and `y`.
+Use an independent key pair, never an OAuth or runtime key. The signing key stays in the
+administrator's backend. The protected header contains just `alg` and `typ` (`swarm-operator+jwt`).
+The exact issuer is `https://staging.agentkit.best/admin/swarm` and the audience is
+`https://staging.mcp.agentkit.best/swarm/operator`. These identify the two parties. They do not
+define an HTTP control route.
+
+- `sub` is the operator UUID and `jti` is the request UUID. `iat` and `exp` are whole seconds,
+  with a maximum lifetime of 60 seconds and no future start.
+- `command` names an owner and an action. A signed `status` lookup records an audit entry and
+  returns just the current version and stop time, including version zero before any stop.
+  A stop also requires the expected version and reason `incident`, `spending_risk` or `access_lost`.
+  Release requires the expected version and reason `reviewed`. No other fields are accepted.
+- Failures to store the audit or notify the runtime can leave the result unknown. Retry the
+  same action with its original request ID and version. An old receipt says what happened to
+  that request. Always refresh status before the next decision.
+- To withdraw access, remove the service binding and disable the switch. This preserves
+  outstanding stops. Rotate the pinned key to reject pending proofs from a previous signer.
+  A trusted caller and an owner-approved deployment are still needed for an end-to-end drill.
+
 ## Month and app limits
 
 An owner can also limit a UTC month, and set limits for a run, a day and a month for the runs of one

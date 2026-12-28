@@ -4,7 +4,7 @@
 
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { ToolAnswer } from '@agentkit-mcp/core';
-import { callSwarmTool, type Env } from './index.js';
+import { applySwarmOperator, callSwarmTool, type Env } from './index.js';
 
 export { BackgroundCalls, default } from './index.js';
 
@@ -16,5 +16,12 @@ export { BackgroundCalls, default } from './index.js';
 export class SwarmGatewayTools extends WorkerEntrypoint<Env> {
   call(input: unknown): Promise<ToolAnswer> {
     return callSwarmTool(this.env, input, this.ctx);
+  }
+}
+
+/** A separate binding for the trusted admin backend. Never granted to the runtime. */
+export class SwarmOperator extends WorkerEntrypoint<Env> {
+  control(proof: unknown) {
+    return applySwarmOperator(this.env, proof, this.ctx);
   }
 }

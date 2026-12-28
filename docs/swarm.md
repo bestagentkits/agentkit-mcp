@@ -220,7 +220,8 @@ of the caller's own connected servers that only read, for example "check the ope
   Recovery uses the last temporary patch. Completed results have the agreed export window and
   cancelled runs keep no results. No private model has been approved yet.
 - The [internal operator stop](adr/0059-swarm-starts-within-limits.md#operator-stop-for-one-owner)
-  has no production caller yet. Its receipts have no automatic expiry so a retry cannot restore
+  has an optional [staging-only verifier](adr/0059-swarm-starts-within-limits.md#staging-operator-verification)
+  and no production caller. Its receipts have no automatic expiry so a retry cannot restore
   an old stop. They contain only owner, operator and request IDs, version, reason code and timestamps.
   Security audit entries follow the gateway's usual retention. Neither record stores the proof.
 - No setting promises zero retention. Database backups, the model and search providers, visited sites and

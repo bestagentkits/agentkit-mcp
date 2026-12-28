@@ -13,6 +13,7 @@ const grant = z.strictObject({
   expiresAt: z.number().int().positive(),
 });
 const command = z.discriminatedUnion('action', [
+  grant.omit({ version: true }).extend({ action: z.literal('status') }),
   grant.extend({ action: z.literal('stop'), reason: z.enum(['incident', 'spending_risk', 'access_lost']) }),
   grant.extend({ action: z.literal('release'), reason: z.literal('reviewed') }),
 ]);
@@ -44,7 +45,12 @@ export function createOperatorStopService({
       target: grant?.owner,
       outcome: 'denied',
       detail: grant
-        ? { operatorId: grant.operatorId, requestId: grant.requestId, version: grant.version, reason: code }
+        ? {
+            operatorId: grant.operatorId,
+            requestId: grant.requestId,
+            ...('version' in grant && { version: grant.version }),
+            reason: code,
+          }
         : { reason: code },
     });
     return { ok: false, code };
@@ -60,8 +66,25 @@ export function createOperatorStopService({
     const parsed = command.safeParse(verified);
     if (!parsed.success) return deny('not_authorized');
     const verifiedCommand = parsed.data;
-    const { owner, operatorId, requestId, action, version, reason, expiresAt } = verifiedCommand;
+    const { owner, operatorId, requestId, expiresAt } = verifiedCommand;
     if (expiresAt <= now()) return deny('not_authorized', verifiedCommand);
+    if (verifiedCommand.action === 'status') {
+      // Never offer guesses about the next version or expose the identity of an earlier operator.
+      const latest = await db
+        .prepare('SELECT version, stopped_at FROM swarm_operator_stops WHERE owner = ? ORDER BY version DESC LIMIT 1')
+        .bind(owner)
+        .first<Pick<Receipt, 'version' | 'stopped_at'>>();
+      if (expiresAt <= now()) return deny('not_authorized', verifiedCommand);
+      const version = latest?.version ?? 0;
+      await recordDurably(db, audit, undefined, {
+        action: 'swarm.operator.status',
+        outcome: 'success',
+        target: owner,
+        detail: { operatorId, requestId, version },
+      });
+      return { ok: true, replayed: false, version, stoppedAt: latest?.stopped_at ?? null };
+    }
+    const { action, version, reason } = verifiedCommand;
     const stop = action === 'stop';
     const next = version + 1;
 
