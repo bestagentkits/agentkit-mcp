@@ -17,6 +17,8 @@ export interface EgressPolicy {
 
 /** Issues a read token for one repository of one installation, or throws. */
 export interface RepositoryCredentials {
+  /** Required to reopen a workspace. Older bindings can still serve a fresh checkout. */
+  mayRestore?(target: { installationId: number; repositoryId: number }, repository: string): Promise<boolean>;
   token(target: { installationId: number; repositoryId: number }): Promise<string>;
 }
 

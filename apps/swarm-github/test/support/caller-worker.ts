@@ -10,7 +10,10 @@ import type { GitHubConnectionRpc } from '../../src/protocol.js';
 interface CallerEnv {
   GITHUB: GitHubDeliveryRpc;
   CONNECTION: GitHubConnectionRpc;
-  CREDENTIALS: { token(target: CloneTarget): Promise<string> };
+  CREDENTIALS: {
+    token(target: CloneTarget): Promise<string>;
+    mayRestore(target: CloneTarget, repository: string): Promise<boolean>;
+  };
 }
 export type CallerRequest = Omit<DeliverRequest, 'patch'> & { patch: string };
 export type SignInRequest = Parameters<GitHubConnectionRpc['identify']>[0];
@@ -48,7 +51,22 @@ export default {
       pullRequest: first.ok ? first.pullRequest.number : 1,
     });
     const pinned = await github.readPinned({ installationId, target, path: 'src/total.ts' });
+    const restore = await env.CREDENTIALS.mayRestore({ installationId, repositoryId }, repository);
+    const renamed = await env.CREDENTIALS.mayRestore({ installationId, repositoryId }, 'other/renamed');
     const token = await env.CREDENTIALS.token({ installationId, repositoryId });
-    return Response.json({ resolved, refused, broken, asked, first, again, damaged, inspected, pinned, token });
+    return Response.json({
+      resolved,
+      refused,
+      broken,
+      asked,
+      first,
+      again,
+      damaged,
+      inspected,
+      pinned,
+      restore,
+      renamed,
+      token,
+    });
   },
 };

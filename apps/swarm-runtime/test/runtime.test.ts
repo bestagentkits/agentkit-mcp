@@ -4948,6 +4948,12 @@ describe('failing checks of the draft', () => {
     world.verify = true;
     works();
     const run = fixing();
+    const headSha = world.github.head;
+    const inspections: unknown[] = [];
+    world.github.review = (request) => {
+      inspections.push(request.ci);
+      return undefined;
+    };
     world.github.checks = failingUntil(1);
     world.exec = async ({ argv }) => {
       const output =
@@ -4969,6 +4975,16 @@ describe('failing checks of the draft', () => {
     const done = await ended(run.runId);
     const update = world.github.updates[0];
     expect(done.state).toBe('completed');
+    const opened = world.github.delivered[0];
+    expect(inspections[0]).toEqual({
+      runId: run.runId,
+      assignmentId: 'issue-1',
+      target: opened?.target,
+      patchSha256: opened?.patchSha256,
+      headSha,
+    });
+    expect(update).toMatchObject({ pullRequest: 1, previousHead: headSha });
+    expect(update).not.toHaveProperty('review');
     expect(update?.evidence[0]).toContain('TEST_PASSED');
     expect(update?.evidence[0]).toContain(update?.patchSha256);
     expect(summary(done)).toContain(update?.patchSha256);
@@ -5246,6 +5262,21 @@ describe('failing checks of the draft', () => {
   };
   const draft = 'Fixed it\n\nThe draft pull request is open at https://github.com/';
 
+  it('does not hand stale CI output to a replacement after the draft head changed', async () => {
+    const run = await pending();
+    await runInDurableObject(runStub(run.runId), async (_run, state) => {
+      for (const [key, value] of state.storage.kv.list<{ ci: object }>({ prefix: 'delivery:' })) {
+        const ci = { ...value.ci, rounds: 1, failing: failed };
+        state.storage.kv.put(key, { ...value, ci });
+      }
+    });
+    world.github.head = '0'.repeat(40);
+    const done = await ended(run.runId);
+    expect(summary(done)).toContain('original draft could no longer be confirmed');
+    expect(world.requests).toHaveLength(2);
+    expect(world.github.updates).toEqual([]);
+  });
+
   it('does not hand an edited review to the agent after the first answer was lost', async () => {
     const run = await pending(reviewed());
     // The run recorded the round but its answer never reached the working agent.
@@ -5424,29 +5455,51 @@ describe('failing checks of the draft', () => {
     expect(summary(done)).toContain(draft);
   });
 
-  it('wakes although other work holds the only worker place', async () => {
+  it.each(['CI', 'review'] as const)('waits for the only worker before a %s fix on the same draft', async (kind) => {
     const busy = gate();
     works();
     const first = world.model as NonNullable<typeof world.model>;
     world.model = async (context) => {
-      if (JSON.stringify(context.messages).includes('Your assignment: Assignment issue-2')) await busy.wait();
+      if (JSON.stringify(context.messages).includes('Your assignment: Assignment issue-2')) {
+        await busy.wait();
+        return use('finish', { summary: 'No change needed', completed: 'yes' });
+      }
       return first(context);
     };
-    const run = coding({
-      capabilities: ['sandbox.exec', 'repo.read', 'repo.publish_draft', 'repo.update_draft'],
-      github,
-      assignments: [exampleAssignment('issue-1'), exampleAssignment('issue-2')],
-    });
+    // Let the other assignment take the place before the second look finds a repair.
+    world.github.checks = () =>
+      world.github.inspections === 1
+        ? [{ name: 'test', outcome: 'pending' }]
+        : kind === 'CI' && !world.github.updates.length
+          ? failed
+          : [{ name: 'test', outcome: 'passed' }];
+    if (kind === 'review') {
+      world.github.review = () =>
+        world.github.inspections > 1 && !world.github.updates.length
+          ? { id: 21, sha256: 'd'.repeat(64), text: 'Check the sum' }
+          : undefined;
+    }
+    const run = kind === 'review' ? reviewed() : fixing();
+    run.assignments = [exampleAssignment('issue-1'), exampleAssignment('issue-2')];
     run.limits = { ...run.limits, maxConcurrent: 1 };
     await submit(run);
-    const done = await until(
-      () => inspect(run.runId),
-      (found) => found.assignments[0]?.state === 'succeeded',
-      'the first work',
-    );
-    expect(done.assignments[1]?.state).toBe('running');
-    busy.open();
-    await ended(run.runId);
+    try {
+      await asked(3);
+      await scheduler.wait(2 * world.ciTiming.pollMs);
+      const waiting = await inspect(run.runId);
+      expect(waiting.assignments[0]).toMatchObject({ checks: 'waiting', state: 'sleeping' });
+      expect(waiting.assignments[1]?.state).toBe('running');
+      expect(world.github.inspections).toBe(1);
+      expect(world.github.updates).toHaveLength(0);
+      expect(world.requests).toHaveLength(3);
+    } finally {
+      busy.open();
+    }
+    const done = await ended(run.runId);
+    expect(effects(done)).toEqual(['pull_request applied', 'branch_push applied']);
+    expect(world.github.opened).toBe(1);
+    expect(world.github.updates).toHaveLength(1);
+    expect(world.github.updates[0]?.review?.id).toBe(kind === 'review' ? 21 : undefined);
   });
 
   it('does not follow checks of work that other work waits for', async () => {
@@ -5533,6 +5586,27 @@ describe('failing checks of the draft', () => {
     world.github.checks = () => [{ name: 'test', outcome: 'passed' }];
     const done = await ended(run.runId);
     expect(summary(done)).toBe('Fixed it\n\nThe checks of the draft pull request passed.');
+  });
+
+  it('keeps the original receipt when recovery finds a different draft for the same assignment', async () => {
+    const run = await pending();
+    const key = `${run.runId}/issue-1`;
+    const original = world.github.pulls.get(key) ?? expect.fail();
+    expect(original).toMatch(/\/pull\/1$/);
+    world.github.pulls.set(key, original.replace(/\/1$/, '/2'));
+    await runInDurableObject(runStub(run.runId), async (_run, state) => {
+      for (const [name, value] of state.storage.kv.list<{ ci?: unknown }>({ prefix: 'delivery:' })) {
+        const { ci: _, ...stored } = value;
+        state.storage.kv.put(name, stored);
+      }
+    });
+    world.github.checks = failingUntil(1);
+    const done = await ended(run.runId);
+    expect(summary(done)).toContain('were not followed');
+    expect(done.assignments[0]?.effects).toMatchObject([{ kind: 'pull_request', state: 'applied', receipt: original }]);
+    expect(world.github.looks).toHaveLength(1);
+    expect(world.github.updates).toEqual([]);
+    expect(world.requests).toHaveLength(2);
   });
 
   it('goes on with a fix after it waited for an approval', async () => {

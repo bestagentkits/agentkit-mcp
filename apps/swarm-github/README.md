@@ -178,11 +178,16 @@ draft, GitHub is also asked whether the person of the request may still push. Wh
 Worker looks for the branch or for the hidden marker in the pull request before it reports a result. If
 the branch holds something else, it is left alone and the delivery fails.
 
-A further commit (`update`, [ADR 0072](../../docs/adr/0072-swarm-fixes-failing-checks-of-its-draft.md)) gets
-the whole change against the base again, with the head and patch that the caller put there last. The same
-rules apply. It goes on top of that head only while the pull request is an open draft, and a head that
-holds anything else is left alone. `inspect` given the person and the base commit reads nothing for someone
-who may no longer push, and marks checks that no change would fix.
+For a CI fix ([ADR 0072](../../docs/adr/0072-swarm-fixes-failing-checks-of-its-draft.md)), the runtime
+sends the original draft number, run, assignment, opening patch and expected head. Before reading checks
+and again before pushing, the Worker verifies that the same draft is open on this repository and branch,
+its marker still matches and its base branch still contains the approved commit. A retargeted draft or
+an unexpected head stops the fix. The saved patch stays available for download. A lost push reply can
+still be reconciled from the commit and tree on the branch.
+
+Deploy the GitHub Worker and runtime together, GitHub first. During a rolling update, an older runtime's
+CI push without a draft number is refused. An older Worker rejects the new CI request fields. Let active
+runs finish before upgrading or rolling back so they can follow checks without interruption.
 
 ### Requested changes
 

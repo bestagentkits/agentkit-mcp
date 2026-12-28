@@ -27,6 +27,7 @@ import { SKILL_COMPAT_TOOL_NAMES, scoreSkill, sha256Hex } from '../../src/tools/
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
 import { connectClient, createTestApp, RESOURCE, rpc } from '../helpers.js';
+import { createGitHubFake } from './github-fake.js';
 import {
   APPROVED_PRESET,
   agent,
@@ -295,10 +296,11 @@ ${entries.join('')}};
       'swarm_preview',
       'swarm_preview',
       'swarm_preview',
+      'swarm_preview',
       'swarm_start',
     ]);
     const byName = calls.filter((call) => call.arguments.repository && !call.arguments.repository.repositoryId);
-    expect(byName).toHaveLength(2);
+    expect(byName).toHaveLength(3);
     for (const call of calls) {
       const { name, arguments: input } = call;
       const accepts = byName.includes(call) ? inputsFor(true).preview : TOOL_INPUTS[name];
@@ -433,6 +435,52 @@ describe('Swarm skill walkthrough', () => {
     expect(section('SKILL.md', 'Start')).toContain('On `started`, tell them `message`');
     // The private-run notice comes first, because nothing else holds the start back.
     expect(section('SKILL.md', 'Start')).toContain('say before you start it [what gets deleted and how soon]');
+  });
+
+  it('previews and starts the authorized ten-issue example under a single 20 USD limit', async () => {
+    const path = 'references/several-issues.md';
+    const example = JSON.parse(blocks(section(path, 'Ten issues with one limit'))[0] ?? '');
+    expect(example.name).toBe('swarm_preview');
+    const inputs = inputsFor(true);
+    const preview = inputs.preview.parse(example.arguments);
+    const h = await createSwarmHarness([{ do: 'hang' }]);
+    const github = createGitHubFake();
+    const issues = Array.from({ length: 10 }, (_, i) => i + 1);
+    for (const issue of issues) {
+      github.app.issues.set(issue, { title: `Issue ${issue}`, body: 'Fix this.', truncated: false });
+    }
+    const service = h.serviceOver(
+      h.db,
+      APPROVED_PRESET,
+      { connector: github.connector, origin: 'https://gw.test' },
+      undefined,
+      10,
+    );
+    const { url } = value(await service.connectGitHub(owner()));
+    value(await service.completeGitHub(owner(), github.signIn(url, 101)));
+    const quote = value(await service.preview(agent(), preview));
+    expect(quote).toMatchObject({ blockedBy: null, approvalRequired: false, terms: { capMicros: 20_000_000 } });
+    expect(quote.terms.tasks?.map(({ issue }) => issue)).toEqual(issues);
+    expect(h.link.state.submitted).toHaveLength(0);
+    const start = inputs.start.parse({ ...preview, idempotencyKey: 'ten-issues' });
+    expect(value(await service.start(agent(), start, 'mcp')).status).toBe('started');
+    expect(h.link.state.submitted).toHaveLength(1);
+    expect(h.link.state.submitted[0]?.budget.capMicros).toBe(20_000_000);
+    const messages = section(path, 'What to say / Nói gì với người dùng')
+      .split('\n')
+      .filter((line) => line.startsWith('> '));
+    // The first pair announces an authorized start. Only the next pair asks about conflicting requirements.
+    expect(messages.slice(0, 4).map((text) => text.includes('?'))).toEqual([false, false, true, true]);
+  });
+
+  it('keeps draft publication conditional and explains incomplete work without a continuation call', () => {
+    const path = 'references/several-issues.md';
+    expect(file(path)).toContain('`repo.publish_draft`');
+    const handover = section(path, 'Go on with what is left');
+    expect(handover).toContain('Even when `continueCall` is null');
+    expect(handover).toContain('`next` in `tasks`');
+    expect(handover).toContain('new read grants');
+    expect(section('references/recovery.md', 'Run it again')).toContain('fresh preview and new grants');
   });
 
   it('leaves raising a limit to the person', async () => {

@@ -228,12 +228,32 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         throw new SandboxError('checkpoint_invalid', 'The checkpoint belongs to another base commit');
       }
       const known = await this.ctx.storage.get<Ledger>('ledger');
-      if (request.attachOnly && !(known?.ready && this.container().running && (await this.responds()))) throw stopped();
+      if (request.attachOnly && !(known?.ready && this.container().running)) throw stopped();
       if (known && !sameTarget(known.target, target)) {
         throw new SandboxError('state_conflict', 'This workspace belongs to another repository or commit');
       }
       if (known && known.installationId !== installationId) {
         throw new SandboxError('state_conflict', 'This workspace belongs to another GitHub installation');
+      }
+      // An offline restore never makes a Git request. Confirm the grant outside the container before
+      // reusing any repository content. Even attachOnly hands back a fully functional workspace.
+      if (target && installationId !== null && (known || checkpoint)) {
+        const broker = this.env.REPOSITORY_CREDENTIALS;
+        let allowed: boolean | undefined;
+        try {
+          if (broker?.mayRestore) {
+            allowed = await within(
+              GRACE_MS,
+              broker.mayRestore({ installationId, repositoryId: target.repositoryId }, target.repository),
+            );
+          }
+        } catch {
+          // The binding can disappear during rollout. No upstream error crosses into the workspace.
+        }
+        if (allowed === false) throw new SandboxError('access_revoked', 'GitHub no longer grants this repository');
+        if (allowed !== true) {
+          throw new SandboxError('sandbox_unavailable', 'Could not confirm GitHub access to restore this workspace');
+        }
       }
       const container = this.container();
       const image = container.images.workspace;
@@ -259,6 +279,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           ...(confined && { offlineCheckout: true as const }),
         };
       }
+      if (request.attachOnly) throw stopped();
       if (installationId !== null && !this.env.REPOSITORY_CREDENTIALS) {
         throw new SandboxError('invalid_request', 'This sandbox cannot read repositories through GitHub');
       }
@@ -1245,7 +1266,11 @@ function checkedTarget({ target, installationId, capabilities }: OpenRequest): R
 }
 
 function sameTarget(a: RepositoryTarget | null, b: RepositoryTarget | null): boolean {
-  return a?.repositoryId === b?.repositoryId && a?.baseSha === b?.baseSha;
+  return (
+    a?.repositoryId === b?.repositoryId &&
+    a?.baseSha === b?.baseSha &&
+    a?.repository.toLowerCase() === b?.repository.toLowerCase()
+  );
 }
 
 function baseOf({ target }: Ledger): string {
