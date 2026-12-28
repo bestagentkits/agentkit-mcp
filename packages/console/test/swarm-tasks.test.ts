@@ -232,12 +232,13 @@ describe('The tasks of a run in words', () => {
     expect(said(loop, 'a')).toEqual(['Blocked', 'Work it depended on did not finish.', []]);
   });
 
-  it('says what may still be charged, until the settled cost is known', () => {
+  it('reports metered and unconfirmed usage without promising a charge for an individual task', () => {
     const view = run([task('a', 'succeeded', { actualMicros: 120_000, unknownMicros: 50_000 })], { runId: 'run_1' });
     const label = (result?: unknown) => costLabel(tasksOf(view, result as SwarmResultView)[0] as Assignment);
-    expect(label()).toBe('Cost: $0.12. Up to $0.05 more may have been charged');
+    expect(label()).toBe('Metered $0.12 · up to $0.05 unconfirmed');
     const settled = { runId: 'run_1', assignments: [{ id: 'a', actualMicros: 170_000, unknownMicros: 0 }] };
-    expect(label(settled)).toBe('Cost: $0.17');
+    expect(label(settled)).toBe('Metered $0.17');
+    expect(costLabel({ actualMicros: 1, unknownMicros: 2 })).toBe('Metered $0.000001 · up to $0.000002 unconfirmed');
     expect(costLabel({ actualMicros: null })).toBeNull();
   });
 
