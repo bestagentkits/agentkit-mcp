@@ -17,6 +17,7 @@ import {
   type InspectRequest,
   type MayPublish,
   type PermitRequest,
+  type ReadPinnedRequest,
   type ReconcileRequest,
   type ResolveForRequest,
   type ResolveRequest,
@@ -42,6 +43,9 @@ function github(env: GitHubEnv): GitHub {
 
 /** For the runtime and the gateway. Whoever holds this binding can publish drafts, so bind it nowhere else. */
 export class GitHubDelivery extends WorkerEntrypoint<GitHubEnv> implements GitHubDeliveryRpc {
+  readPinned(request: ReadPinnedRequest) {
+    return new Delivery(github(this.env)).readPinned(request);
+  }
   resolve(request: ResolveRequest) {
     return new Delivery(github(this.env)).resolve(request);
   }

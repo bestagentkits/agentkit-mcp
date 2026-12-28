@@ -10,6 +10,7 @@ export type {
   GitHubDeliveryRpc,
   InspectRequest,
   PullRequest,
+  ReadPinnedRequest,
   ReconcileRequest,
   ResolveRequest,
   UpdateRequest,
@@ -23,6 +24,8 @@ export { DELIVERY_LIMITS } from './protocol.js';
 export function createGitHubDelivery(service: GitHubDeliveryRpc): GitHubDeliveryRpc {
   const lost = () => failed('unavailable', 'The GitHub Worker did not answer');
   return {
+    readPinned: (request) =>
+      service.readPinned(request).catch(() => failed('unavailable', 'The GitHub Worker did not answer', null, false)),
     resolve: (request) => service.resolve(request).catch(lost),
     deliver: (request, mayPublish) => service.deliver(request, mayPublish).catch(() => failed('outcome_unknown')),
     update: (request, mayPublish) => service.update(request, mayPublish).catch(() => failed('outcome_unknown')),

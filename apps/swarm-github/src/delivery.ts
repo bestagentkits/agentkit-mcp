@@ -28,6 +28,8 @@ import {
   InspectRequestSchema,
   type MayPublish,
   type PullRequest,
+  type ReadPinnedRequest,
+  ReadPinnedRequestSchema,
   type ReconcileRequest,
   ReconcileRequestSchema,
   type ResolveRequest,
@@ -42,6 +44,10 @@ const AUTHOR = { name: 'AgentKit Swarm', email: 'noreply@agentkit.best' };
 /** Implements the delivery entrypoint. It keeps no state: GitHub itself is the record of what was done. */
 export class GitHubDelivery implements GitHubDeliveryRpc {
   constructor(private readonly github: GitHub) {}
+
+  readPinned(input: ReadPinnedRequest) {
+    return answer(() => this.github.readPinned(checked(ReadPinnedRequestSchema, input)), false);
+  }
 
   resolve(input: ResolveRequest) {
     return answer(async () => {

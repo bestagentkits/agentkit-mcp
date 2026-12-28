@@ -201,9 +201,11 @@ refused, so submodules and Git LFS are not supported.
 
 ## Security
 
-- The container has no internet. Requests to `github.com` and, with `sandbox.packages`, to
-  `registry.npmjs.org` and `registry.yarnpkg.com` go through a gateway outside the container; every
-  other address fails. Git may only read the approved repository. Pushes are refused.
+- The container has no direct internet access. Git may only read the approved repository through
+  the gateway at `github.com`. Pushes are refused. Verification commands have no repository access.
+  Registry reads require both `sandbox.exec` and `sandbox.packages`. The gateway accepts npm and
+  Yarn registries, PyPI package indexes and metadata, and files under `files.pythonhosted.org/packages/`.
+  During automatic verification only the install step can use these grants.
 - The gateway adds the repository token to the request. It is never in the container's files,
   environment or processes.
 - File paths must stay inside the workspace, also through symbolic links. Commands run as the user `node`, not
@@ -231,9 +233,11 @@ refused, so submodules and Git LFS are not supported.
 | Checkout, saving, or restoring a patch | 5 minutes per step                              |
 | Containers at once                     | None here; the coordinator has to limit them    |
 
-The image has Node, npm, Yarn and Git. It has no compiler or Python, so packages that build native code
-fail, and so do npm dependencies that come from Git. A repository that was renamed has to be addressed
-by its new name.
+The default image includes Git, Node, npm, pnpm, both Yarn generations, Bun, Python, pip in a
+virtual environment, uv and a native build toolchain. Chromium is a separate image target.
+See [automatic verification](../../docs/swarm-verification.md) for supported lockfiles, setup limits
+and diagnostics. Git dependencies cannot fetch arbitrary repositories. A renamed repository needs
+its new name.
 
 ## Cleanup
 

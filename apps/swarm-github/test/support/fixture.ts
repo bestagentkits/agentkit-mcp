@@ -33,6 +33,7 @@ export function start(files: Record<string, string | Buffer> = {}) {
   const delivery = () => {
     const made = new GitHubDelivery(new GitHub({ appId: APP_ID, privateKey: PKCS1 }, github.send));
     return {
+      readPinned: made.readPinned.bind(made),
       resolve: made.resolve.bind(made),
       reconcile: made.reconcile.bind(made),
       inspect: made.inspect.bind(made),

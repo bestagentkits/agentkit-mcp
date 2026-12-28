@@ -78,9 +78,19 @@ most one retry within the phase. Resolve identical setup failures before retryin
 | `SWARM_PACKAGE_CACHE=on` | Sandbox | Experimental broker cache for eligible public archives during reproducible installs with an owner and non-private workspace. Leave off pending measurements. |
 | `NATIVE_SNAPSHOTS=on`    | Sandbox | Separate workspace recovery feature. Keep off pending restore, cost and isolation evidence.                                                                  |
 
-Deploy the sandbox before the runtime in the [Swarm deployment order](release-and-deploy.md#swarm-deployment-order).
+Deploy the GitHub Worker, sandbox and runtime in that [order](release-and-deploy.md#swarm-deployment-order).
 Review the target environment independently. Deploying the gateway alone does not deploy these Workers.
-Research without shell work needs no container. Each coding attempt uses its own workspace. A restart
+Wrangler waits for Cloudflare to prepare each container image. When deploying by API, send the exact
+registry reference including its digest to `POST /accounts/{account_id}/containers/image-preparations`
+and wait for `ready` before updating the sandbox Worker. A successful registry push alone can still
+leave new workspaces unable to start.
+Research without shell work needs no container. With the GitHub binding, an untouched coding
+attempt can read regular text files at its pinned commit, inspect its empty diff and save a
+summary without opening a container. A refused GitHub read stays refused. When the binding is
+missing, a file read needs a workspace. An inherited checkpoint or an existing workspace also
+requires the workspace path so that reads reflect edits.
+
+Each coding attempt uses its own workspace. A restart
 must reauthorize work and rerun interrupted verification. Restoring files alone proves no test result.
 
 The cache key partitions broker downloads by owner, workspace, repository, base, setup inputs,
@@ -111,6 +121,7 @@ pnpm --filter @agentkit-mcp/swarm-runtime exec vitest run test/verification-resu
 docker build --target workspace -t agentkit-swarm-workspace apps/swarm-sandbox
 docker build --target browser -t agentkit-swarm-browser apps/swarm-sandbox
 pnpm --filter @agentkit-mcp/swarm-sandbox exec vitest run --config test/setup-fixtures/vitest.config.ts
+node apps/swarm-sandbox/test/setup-fixtures/verify-docker.mjs
 ```
 
 The optional `browser` image contains pinned Chromium and Playwright. Its

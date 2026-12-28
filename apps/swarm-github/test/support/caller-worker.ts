@@ -47,7 +47,8 @@ export default {
       repositoryId,
       pullRequest: first.ok ? first.pullRequest.number : 1,
     });
+    const pinned = await github.readPinned({ installationId, target, path: 'src/total.ts' });
     const token = await env.CREDENTIALS.token({ installationId, repositoryId });
-    return Response.json({ resolved, refused, broken, asked, first, again, damaged, inspected, token });
+    return Response.json({ resolved, refused, broken, asked, first, again, damaged, inspected, pinned, token });
   },
 };

@@ -1,5 +1,7 @@
+import { holdsSecret } from '@agentkit-mcp/swarm';
 import { decodeUtf8, readAtMost } from './bytes.js';
-import { type CloneTarget, Failure, type FailureReason } from './protocol.js';
+import { blobSha, type TreeEntry } from './git-objects.js';
+import { type CloneTarget, Failure, type FailureReason, type ReadPinnedRequest } from './protocol.js';
 
 const API = 'https://api.github.com';
 const SITE = 'https://github.com';
@@ -78,7 +80,11 @@ export class GitHub {
    * Confirms with GitHub that the installation exists, is active, has its permissions and covers the
    * repository. Called before every write, so that a revoked grant ends the delivery at once.
    */
-  async access(installationId: number, repository: number | string): Promise<Repository> {
+  async access(
+    installationId: number,
+    repository: number | string,
+    scope: 'clone' | 'read' = 'read',
+  ): Promise<Repository> {
     const installation = await this.asApp('GET', `/app/installations/${installationId}`, {
       on: { 404: 'installation_revoked' },
     });
@@ -91,13 +97,73 @@ export class GitHub {
       const list = missing.map(([name, level]) => `${name}: ${level}`).join(', ');
       throw new Failure('permission_missing', `The GitHub App lacks these permissions: ${list}`);
     }
-    const page = await this.call(installationId, repository, 'read', 'GET', '/installation/repositories?per_page=100');
+    const page = await this.call(installationId, repository, scope, 'GET', '/installation/repositories?per_page=100');
     const found = page.repositories?.find(
       (entry: { id: number; full_name: string }) =>
         entry.id === repository || entry.full_name.toLowerCase() === String(repository).toLowerCase(),
     );
     if (!found) throw new Failure('repository_not_selected');
     return { id: found.id, name: found.full_name, defaultBranch: found.default_branch };
+  }
+
+  /** Walk the pinned git tree. The contents API can follow symlinks and does not attest every component. */
+  async readPinned({ installationId, target, path }: ReadPinnedRequest): Promise<{ text: string }> {
+    const { repository, repositoryId, baseSha } = target;
+    const names = path.replace(/^(?:\.\/)+/, '').split('/');
+    const invalid = (part: string) => !part || part === '.' || part === '..' || part.toLowerCase() === '.git';
+    if (
+      repository.split('/').some((part) => /^\.+$/.test(part)) ||
+      !Number.isSafeInteger(repositoryId) ||
+      names.some(invalid) ||
+      names.length > 32 ||
+      /[\\\p{Cc}\p{Cs}]/u.test(path)
+    ) {
+      throw new Failure('invalid_request', 'Expected a relative path to a regular file');
+    }
+    const root = `/repos/${repository}`;
+    if (installationId === null) {
+      const found = await this.request(null, 'GET', root, { on: { 404: 'repository_unavailable' } });
+      if (
+        found.private !== false ||
+        found.id !== repositoryId ||
+        found.full_name?.toLowerCase() !== repository.toLowerCase()
+      )
+        throw new Failure('repository_unavailable');
+    } else {
+      const found = await this.access(installationId, repositoryId, 'clone');
+      if (found.name.toLowerCase() !== repository.toLowerCase()) throw new Failure('repository_not_selected');
+    }
+    const get = (kind: 'commits' | 'trees' | 'blobs', sha: string) => {
+      if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new Failure('unavailable');
+      const url = `${root}/git/${kind}/${sha}`;
+      const options: CallOptions = { raw: kind === 'blobs', on: { 404: 'base_missing' } };
+      return installationId === null
+        ? this.request(null, 'GET', url, options)
+        : this.call(installationId, repositoryId, 'clone', 'GET', url, options);
+    };
+    const commit = await get('commits', baseSha);
+    if (commit.sha !== baseSha) throw new Failure('unavailable');
+    let sha = commit.tree?.sha;
+    for (const [index, name] of names.entries()) {
+      const tree = await get('trees', sha);
+      if (tree.sha !== sha || tree.truncated !== false || !Array.isArray(tree.tree)) throw new Failure('unavailable');
+      const entry = tree.tree.find((item: TreeEntry) => item.path === name);
+      if (!entry) throw new Failure('file_missing');
+      if (index + 1 < names.length) {
+        if (entry.type !== 'tree' || entry.mode !== '040000') throw new Failure('invalid_request', 'Not a directory');
+      } else {
+        if (entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode))
+          throw new Failure('invalid_request', 'Not a regular file');
+        if (entry.size > MAX_RESPONSE_BYTES) throw new Failure('invalid_request', 'The file is too large');
+      }
+      sha = entry.sha;
+    }
+    const bytes: Uint8Array = await get('blobs', sha);
+    if ((await blobSha(bytes)) !== sha) throw new Failure('unavailable');
+    const text = decodeUtf8(bytes);
+    if (text === null || text.includes('\0')) throw new Failure('invalid_request', 'Expected a UTF-8 text file');
+    if (holdsSecret(text)) throw new Failure('secret_found', 'The file seems to contain a secret');
+    return { text: text.replace(/^\uFEFF/, '') };
   }
 
   /** The App's own number, which GitHub puts on what the App wrote. */

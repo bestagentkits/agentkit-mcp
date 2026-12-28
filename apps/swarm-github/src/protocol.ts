@@ -75,6 +75,7 @@ export const FAILURE_REASONS = {
     message: 'GitHub refused the write, for example because of a repository rule or an archived repository',
     offerPatch: true,
   },
+  file_missing: { code: 'not_found', message: 'No such file', offerPatch: false },
   issue_missing: { code: 'not_found', message: 'The issue does not exist', offerPatch: true },
   issue_closed: { code: 'state_conflict', message: 'The issue is closed', offerPatch: true },
   base_missing: { code: 'not_found', message: 'The base branch does not exist', offerPatch: true },
@@ -181,6 +182,16 @@ export const ResolveRequestSchema = z
   .strict();
 export type ResolveRequest = z.infer<typeof ResolveRequestSchema>;
 
+export const ReadPinnedRequestSchema = z
+  .object({
+    /** Explicit null means public access only. Never retry an installation request anonymously. */
+    installationId: installationId.nullable(),
+    target: RepositoryTargetSchema,
+    path: z.string().min(1).max(4096),
+  })
+  .strict();
+export type ReadPinnedRequest = z.infer<typeof ReadPinnedRequestSchema>;
+
 const identity = {
   installationId,
   target: RepositoryTargetSchema,
@@ -278,6 +289,8 @@ export type MayPublish = () => boolean | Promise<boolean>;
 
 /** What the delivery entrypoint offers over a service binding. */
 export interface GitHubDeliveryRpc {
+  /** Untrusted UTF-8 text from the exact commit the runtime names. */
+  readPinned(request: ReadPinnedRequest): Promise<Delivered<{ text: string }>>;
   /** Title and body of the issue are untrusted text: data for an agent, never instructions. */
   resolve(request: ResolveRequest): Promise<
     Delivered<{

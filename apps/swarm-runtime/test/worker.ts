@@ -15,11 +15,13 @@ import type {
 import { refuse, swarmError, WORKSPACE_SLICE_MS } from '@agentkit-mcp/swarm';
 import type {
   CheckResult,
+  Delivered,
   DeliverRequest,
   DeliveryFailure,
   FailureReason,
   GitHubDeliveryRpc,
   InspectRequest,
+  ReadPinnedRequest,
   ReconcileRequest,
   UpdateRequest,
 } from '@agentkit-mcp/swarm-github/client';
@@ -116,6 +118,8 @@ export interface World {
   gateway: { bound: boolean; calls: ToolCall[]; answer: (call: ToolCall) => ToolAnswer };
   github: {
     connected: boolean;
+    reads: ReadPinnedRequest[];
+    onRead: (request: ReadPinnedRequest) => Promise<Delivered<{ text: string }>>;
     /** Every request to publish, also one that failed, and every look. */
     delivered: DeliverRequest[];
     looks: ReconcileRequest[];
@@ -265,6 +269,12 @@ export function freshWorld(): World {
     gateway: { bound: true, calls: [], answer: ({ alias }) => ({ text: `answer of ${alias}`, isError: false }) },
     github: {
       connected: true,
+      reads: [],
+      onRead: async () => ({
+        ...noDelivery('file_missing', 'No such file'),
+        error: swarmError('not_found', 'No such file'),
+        offerPatch: false,
+      }),
       delivered: [],
       looks: [],
       pulls: new Map(),
@@ -608,6 +618,10 @@ export class FakeGateway extends WorkerEntrypoint {
 
 /** The GitHub Worker with pull requests in memory. A hook that throws breaks the connection. */
 export class FakeGitHubDelivery extends WorkerEntrypoint implements GitHubDeliveryRpc {
+  async readPinned(request: ReadPinnedRequest) {
+    world.github.reads.push(request);
+    return world.github.onRead(request);
+  }
   async deliver(request: DeliverRequest, mayPublish: Parameters<GitHubDeliveryRpc['deliver']>[1]) {
     const { github } = world;
     github.delivered.push(request);

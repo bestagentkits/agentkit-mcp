@@ -17,7 +17,7 @@ import {
   type WorkResult,
   workspaceSliceMicros,
 } from '@agentkit-mcp/swarm';
-import { DELIVERY_LIMITS } from '@agentkit-mcp/swarm-github/client';
+import { createGitHubDelivery, DELIVERY_LIMITS } from '@agentkit-mcp/swarm-github/client';
 import { createSandboxProvider, type PreviewState, SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
@@ -1281,6 +1281,30 @@ export class SwarmAgent extends DurableObject<Env> {
         await this.prepareTests(request, sandbox, signal);
         return true;
       },
+      readPinned: async (path, signal) => {
+        if (signal.aborted || stopped()) return 'stopped';
+        const attempt = current();
+        const { assignment, installationId, dispatchId } = attempt;
+        const { target } = assignment;
+        if (!target || !this.untouchedBase(attempt)) return null;
+        if (path === null) return { ok: true, text: 'No changes' };
+        const binding = this.env.GITHUB;
+        if (!binding) return null;
+        const stale = () => signal.aborted || stopped() || this.attempt()?.dispatchId !== dispatchId;
+        const result = await createGitHubDelivery(binding).readPinned({ installationId, target, path });
+        // The grant, the dispatch and the original source must still hold when the file leaves this object.
+        if (stale()) return 'stopped';
+        const allowed = await this.run(attempt).authorize(refOf(attempt), 'repo.read');
+        if (stale()) return 'stopped';
+        if (!allowed.ok) {
+          if (isCorrectable(allowed.error)) return allowed;
+          this.endRefused(allowed.error, 0);
+          return 'stopped';
+        }
+        if (!this.untouchedBase(attempt))
+          return refuse('state_conflict', 'A workspace opened during the read. Read the file again.');
+        return result;
+      },
       workspace: async () => {
         try {
           return await this.workspace(current());
@@ -1487,6 +1511,29 @@ export class SwarmAgent extends DurableObject<Env> {
     const handoff = caveats ? `${caveats}\n\nFindings: ${summary}` : summary;
     const cut = excerptOf(handoff, room, mark);
     return { ...outcome, result: { ...result, summary: told ? `${cut}\n\n${told}` : cut } };
+  }
+
+  /** A restarted object can have no stub yet still own work, even an opening whose answer was lost. */
+  private untouchedBase(attempt: AttemptDispatch): boolean {
+    const { assignment } = attempt;
+    if (!assignment.target || this.sandbox || attempt.checkpoint || assignment.checkpoint) return false;
+    const { kv } = this.ctx.storage;
+    if (
+      ['opened', 'opening', 'lost', 'dirty', 'writing', 'verify:fence', 'verify:unsafe'].some(
+        (key) => kv.get(key) !== undefined,
+      )
+    )
+      return false;
+    // Only a summary saved by this attempt before it opened any workspace can be read from the base.
+    const saved = kv.get<Checkpoint>('checkpoint');
+    return (
+      kv.get('saving') === saved?.createdAt &&
+      (!saved ||
+        (saved.baseSha === assignment.target.baseSha &&
+          saved.imageDigest === null &&
+          saved.patch === null &&
+          saved.snapshotId === null))
+    );
   }
 
   /** The attempt's workspace, looked at first when nobody knows whether it was replaced. */
@@ -1771,6 +1818,8 @@ export class SwarmAgent extends DurableObject<Env> {
     const { kv } = this.ctx.storage;
     if (kv.get('verify:fence') || kv.get('verify:unsafe'))
       return refuse('state_conflict', 'The original source must be confirmed before checkpointing');
+    // Before a checkout there is only the pinned base and the summary. Preserve both without starting a container.
+    const baseOnly = this.untouchedBase(attempt);
     const last = Math.max(kv.get<number>('saving') ?? 0, kv.get<Checkpoint>('checkpoint')?.createdAt ?? 0);
     const createdAt = Math.max(Date.now(), last + 1);
     kv.put('saving', createdAt);
@@ -1786,12 +1835,12 @@ export class SwarmAgent extends DurableObject<Env> {
     if (this.stopping(attempt)) hurry();
     const until = stop ? AbortSignal.any([stop, cut.signal]) : cut.signal;
     try {
-      if (!this.sandbox && !this.stopping(attempt)) {
+      if (!baseOnly && !this.sandbox && !this.stopping(attempt)) {
         const allowed = await this.mayStart(attempt);
         if (!allowed.ok) return allowed;
       }
-      const sandbox = await cutOff(this.openTimeoutMs(), until, () => this.opened(attempt));
-      if (!sandbox) return late;
+      const sandbox = baseOnly ? null : await cutOff(this.openTimeoutMs(), until, () => this.opened(attempt));
+      if (!baseOnly && !sandbox) return late;
       const saved = await cutOff(CHECKPOINT_TIMEOUT_MS, until, async (signal): Promise<Result<object>> => {
         const isLast = () => !signal.aborted && kv.get('saving') === createdAt;
         const unanswered = kv.get<Opening>('opening');
@@ -1799,7 +1848,7 @@ export class SwarmAgent extends DurableObject<Env> {
         if (this.isLost()) return gone;
         // Cleared only once stored, and only when nothing was being written since before the diff.
         const written = this.isWriting() ? null : kv.get('dirty');
-        const content = await sandbox.diff();
+        const content = sandbox ? await sandbox.diff() : new Uint8Array();
         const found = unanswered && (await hashOf(content));
         if (!isLast()) return overtaken;
         if (unanswered && found !== undefined) this.settleOpening(unanswered, found);
@@ -1824,9 +1873,9 @@ export class SwarmAgent extends DurableObject<Env> {
         const checkpoint: Checkpoint = {
           id: crypto.randomUUID(),
           baseSha: attempt.assignment.target?.baseSha ?? null,
-          imageDigest: sandbox.imageDigest,
+          imageDigest: sandbox?.imageDigest ?? null,
           patch: patch?.artifact ?? null,
-          snapshotId: attempt.privacy === 'private' ? null : await sandbox.snapshot(),
+          snapshotId: !sandbox || attempt.privacy === 'private' ? null : await sandbox.snapshot(),
           summary: summary.slice(0, CONTRACT_LIMITS.summaryChars),
           createdAt,
         };

@@ -2532,8 +2532,8 @@ describe('tools', () => {
       const shown = transcript(world.requests[1]);
       expect(shown).toContain('The work is not over');
       expect(shown).toMatch(/1 test failed|not_found: No such file/);
-      // The workspace answered, so nothing was opened again.
-      expect(world.opened).toHaveLength(1);
+      // A missing file at the untouched base needs no workspace, and a test never reopens it.
+      expect(world.opened).toHaveLength(call === shell ? 1 : 0);
     });
 
     it.each([
@@ -2783,6 +2783,7 @@ describe('tools', () => {
     await submit(run);
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Read true');
     expect(world.opened.map((open) => open.patch !== null)).toEqual([false, true]);
+    expect(world.github.reads).toEqual([]);
   });
 
   describe('saves the work by itself', () => {
@@ -4110,6 +4111,89 @@ describe('any order of events', () => {
           .one().n,
     );
     expect(world.requests.length).toBeLessThanOrEqual(reserved);
+  });
+});
+
+describe('pinned repository reads', () => {
+  const read = () => use('read_file', { path: 'a.txt', offset: 0 });
+  it.each([null, 77])(
+    'reads and diffs without opening or charging a workspace (installation %s)',
+    async (installationId) => {
+      world.github.onRead = async () => ({ ok: true, text: 'skip pinned content' });
+      const calls = [use('read_file', { path: 'a.txt', offset: 5 }), use('diff', {})];
+      world.model = () => calls.shift() ?? say('Done');
+      const run = coding({
+        budget: { capMicros: 1_000_000, priceVersion: WORKSPACE_PRICE_VERSION, approvalId: 'approval-1' },
+        ...(installationId && { github: { installationId, userId: 501 } }),
+      });
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]?.state).toBe('succeeded');
+      expect(world.github.reads).toEqual([{ installationId, target: run.assignments[0]?.target, path: 'a.txt' }]);
+      expect(world.requests.map(toolResult)[1]).toContain('pinned content');
+      expect(world.requests.map(toolResult)[1]).not.toContain('skip');
+      expect(world.requests.map(toolResult)[2]).toContain('No changes');
+      expect(world.opened).toEqual([]);
+      expect(world.time.log.filter((step) => step !== 'model')).toEqual([]);
+      expect(world.snapshots).toBe(0);
+    },
+  );
+
+  it('saves the original commit and summary without a checkout, then still reads that base', async () => {
+    const calls = [read(), use('checkpoint', { summary: 'Read the design' }), read(), use('diff', {})];
+    world.github.onRead = async () => ({ ok: true, text: 'original file' });
+    world.model = () => calls.shift() ?? say('Done');
+    const run = coding();
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.checkpoint).toMatchObject({
+      baseSha: run.assignments[0]?.target?.baseSha,
+      imageDigest: null,
+      patch: null,
+      snapshotId: null,
+      summary: 'Read the design',
+    });
+    const answers = world.requests.map(toolResult);
+    expect(answers[1]).toContain('original file');
+    expect(answers[2]).toContain('Saved');
+    expect(answers[3]).toContain('original file');
+    expect(answers[4]).toContain('No changes');
+    expect(world.github.reads).toHaveLength(2);
+    expect(world.opened).toEqual([]);
+    expect(world.snapshots).toBe(0);
+  });
+
+  it('does not retry an installation refusal through a checkout or anonymously', async () => {
+    world.github.onRead = async () => noDelivery('repository_not_selected', 'Not selected');
+    world.model = (context) => (toolResult(context) ? say('Could not read') : read());
+    const run = coding({ github: { installationId: 77, userId: 501 } });
+    await submit(run);
+    await ended(run.runId);
+    expect(world.github.reads.map(({ installationId }) => installationId)).toEqual([77]);
+    expect(transcript(world.requests[1])).toContain('Not selected');
+    expect(world.opened).toEqual([]);
+  });
+
+  it('rechecks authorization before the model sees a delayed answer', async () => {
+    world.github.onRead = async () => {
+      world.busy = 1;
+      return { ok: true, text: 'stale content' };
+    };
+    world.model = (context) => (toolResult(context) ? say('Done') : read());
+    const run = coding();
+    await submit(run);
+    await inState(run.runId, 'sleeping');
+    expect(world.github.reads).toHaveLength(1);
+    expect(world.opened).toEqual([]);
+    expect(JSON.stringify(world.requests)).not.toContain('stale content');
+  });
+
+  it('uses the workspace for both tools after a write', async () => {
+    const calls = [use('write_file', { path: 'a.txt', content: 'edited' }), read(), use('diff', {})];
+    world.model = () => calls.shift() ?? say('Done');
+    await ended((await submit(coding())).runId);
+    expect(world.requests.map(toolResult)[2]).toContain('edited');
+    expect(world.requests.map(toolResult)[3]).toContain('edited');
+    expect(world.opened).toHaveLength(1);
+    expect(world.github.reads).toEqual([]);
   });
 });
 
