@@ -71,6 +71,11 @@ already advertise `swarm:read` and `swarm:run`. Its registered public console cl
 and have the sole redirect `https://mcp.agentkit.best/console/callback`. Only that client can ask for
 `swarm:manage`. Check a fresh console sign-in after deployment. Existing agent grants need fresh consent.
 
+If a dependency deployment fails, the job names the Worker and stops before updating the gateway.
+CI reports only fixed hints for recognized errors. Raw Wrangler output can contain private settings.
+Check the serving versions and active runs before retrying the failed job. Even with unchanged source,
+the image or bindings may have drifted, so the job verifies all four Workers on every deploy.
+
 Run `pnpm deploy:production --dry-run` to validate the targets offline. On release, CI checks OAuth discovery
 and the gateway's existing `SwarmGatewayTools` entrypoint, records the usual database bookmark before
 Worker changes, then deploys GitHub, sandbox, runtime and preview in order. It verifies each serving version
