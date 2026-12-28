@@ -5914,9 +5914,16 @@ describe('the closing review', () => {
     const [other] = world.github.delivered;
     expect(gaps[1]).toContain(`"Assignment ${other?.assignmentId}" in the same run also changes src/shared.ts`);
     expect(done.overlaps).toEqual([{ path: 'src/shared.ts', assignmentIds: ['issue-1', 'issue-2'] }]);
-    const told = JSON.stringify(await events(run.runId));
+    const timeline = await events(run.runId);
+    const reads = timeline.filter((event) => event.data.tool === 'read_result');
+    expect(reads.map((event) => event.data)).toEqual([
+      { phase: 'tool', tool: 'read_result', status: 'started' },
+      { phase: 'tool', tool: 'read_result', status: 'completed' },
+      { phase: 'tool', tool: 'read_result', status: 'started' },
+      { phase: 'tool', tool: 'read_result', status: 'failed' },
+    ]);
+    const told = JSON.stringify(timeline);
     expect(told).toContain('Using read_result');
-    expect(told).toContain('"data":{"phase":"tool","tool":"read_result"}');
     expect(told).not.toContain('+new');
     expect(logged.join('\n')).not.toContain('+new');
   });
