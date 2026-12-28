@@ -7,7 +7,7 @@ import {
   SpendSchema,
   TERMINAL_RUN_STATES,
 } from './contracts.js';
-import { MICROS_PER_USD } from './money.js';
+import { MAX_MICROS, MICROS_PER_USD } from './money.js';
 import { SIMULATED_TARIFF, SIMULATED_WEB_TARIFF, simulateTariff } from './tariff.js';
 
 /**
@@ -44,6 +44,30 @@ export interface TariffRecord {
     spend: RunSnapshot['spend'];
     usage: readonly AttemptUsage[] | null;
   } | null;
+}
+
+// Imported expenses are additional costs only. The ledger supplies every model, tool and sandbox amount.
+const amount = z.int().nonnegative().max(MAX_MICROS).nullable();
+const expense = z.strictObject({
+  runId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  priceVersion: z.string().min(1).max(128),
+  meteredMicros: z.int().nonnegative().max(MAX_MICROS),
+  infrastructure: z.strictObject({ network: amount, storage: amount, workers: amount }),
+  allocated: z.strictObject({ paymentFeesMicros: amount, operationsMicros: amount, supportMicros: amount }),
+});
+const expenses = z.strictObject({
+  source: z.enum(['fixture', 'reconciled-export']),
+  runs: z.array(expense).min(1),
+});
+type Expense = z.infer<typeof expense>;
+
+/** Check the entire input before contacting the database. A fixture may only accompany a local read. */
+export function readTariffCosts(input: unknown, local: boolean) {
+  const parsed = expenses.safeParse(input);
+  if (!parsed.success || parsed.data.source !== (local ? 'fixture' : 'reconciled-export')) return null;
+  const rows = new Map(parsed.data.runs.map((row) => [row.runId, row]));
+  if (rows.size !== parsed.data.runs.length) return null;
+  return { source: parsed.data.source, rows };
 }
 
 /** One consistent read. A correction can be negative, so compare totals rather than counting positive rows. */
@@ -135,6 +159,8 @@ interface Entry {
   price: number | null;
   /** Never include unverified amounts, even in the subtotal of unpriced runs. */
   unverified?: boolean;
+  /** Set only for priced runs with imported costs. Missing components make the total unknown. */
+  loadedCost?: number | null;
 }
 
 /**
@@ -150,7 +176,7 @@ function ending({ phase, submittedAt, snapshot, reason }: TariffRecord) {
   return { finished, neverRan, lost: finished && !neverRan && !reported };
 }
 
-function entryOf(run: TariffRecord): Entry {
+function entryOf(run: TariffRecord, extra?: Expense): Entry {
   const { snapshot } = run;
   const { finished, neverRan, lost } = ending(run);
   const cap = run.capMicros === null ? null : (snapshot?.spend?.capMicros ?? run.capMicros);
@@ -217,33 +243,64 @@ function entryOf(run: TariffRecord): Entry {
     result = simulateTariff(
       tariff,
       { priceVersion: run.priceVersion, spend, usage },
-      { paymentFeesMicros: null, operationsMicros: null, supportMicros: null },
+      extra?.allocated ?? { paymentFeesMicros: null, operationsMicros: null, supportMicros: null },
+      extra?.infrastructure,
     );
   } catch (error) {
     if (!(error instanceof RangeError)) throw error;
     return unverified(lines.slice(1), error.message);
   }
-  const { direct, modelUnits, platformPaid } = result;
+  const { direct, modelUnits, platformPaid, revenueMicros, fullyLoaded } = result;
+  // The tariff already included measured infrastructure once. The ledger itself remains unchanged.
+  const measuredCost = revenueMicros - result.gross.profitMicros;
+  const entry: Entry = { lines, cost: measuredCost, price: revenueMicros };
+  if (extra) {
+    const { paymentFeesMicros, operationsMicros, supportMicros } = extra.allocated;
+    entry.loadedCost = fullyLoaded && !result.incomplete.length ? revenueMicros - fullyLoaded.profitMicros : null;
+    lines.push(
+      `  infrastructure, network ${measured(direct.network)}, storage ${measured(direct.storage)}, workers ${measured(direct.workers)}`,
+      `  allocated, payment fees ${measured(paymentFeesMicros)}, operations ${measured(operationsMicros)}, support ${measured(supportMicros)}`,
+      `  measured direct cost ${usd(measuredCost)}`,
+      `  fully loaded margin ${loadedMargin(revenueMicros, entry.loadedCost)}`,
+    );
+  }
   lines.push(
     `  direct cost by resource, model ${measured(direct.model)}, workspace ${measured(direct.workspace)}, tools ${measured(direct.tools)}`,
     `  model tokens, input ${modelUnits.input}, cached input ${modelUnits.cachedInput}, output ${modelUnits.output}`,
     `  platform-paid workspace failures ${usd(platformPaid.failureMicros)}, over limit ${usd(platformPaid.overLimitMicros)}, useful cost ${usd(result.usefulMicros)}`,
     `  simulated price ${usdAndCredits(result.revenueMicros)}, tariff ${result.tariffVersion}`,
-    `  ${margin(result.revenueMicros, cost)}`,
-    `  not measured, in part or at all: ${result.incomplete.join(', ')}`,
+    `  ${margin(result.revenueMicros, measuredCost)}`,
   );
-  return { lines, cost, price: result.revenueMicros };
+  if (result.incomplete.length) lines.push(`  not measured, in part or at all: ${result.incomplete.join(', ')}`);
+  return entry;
+}
+
+function loadedMargin(price: number, cost: number | null) {
+  return cost === null ? 'not known' : `${usd(price - cost)}, ${percent(price > 0 ? (price - cost) / price : null)}`;
+}
+
+function add(total: number, value: number) {
+  if (!Number.isSafeInteger(total + value)) throw new RangeError('Total exceeds safe precision');
+  return total + value;
 }
 
 /**
  * One block for each run and a total. The total holds only runs that have ended and have a known cost and
  * a price, because the amounts of a working run still change. What it leaves out is counted below it.
  */
-export function tariffReport(runs: readonly TariffRecord[], days: number): string {
+export function tariffReport(
+  runs: readonly TariffRecord[],
+  days: number,
+  costs?: NonNullable<ReturnType<typeof readTariffCosts>>,
+): string {
   const lines = [
     'SIMULATED. Nobody is charged, and the factor of the tariff is a hypothesis, not a price.',
     `Runs started in the last ${days} days. Not listed: runs started earlier, and runs whose records the gateway has already deleted.`,
   ];
+  if (costs) lines.push(`Additional costs from ${costs.source}. Only measured costs affect the gross margin.`);
+  if (costs && new Set(runs.map((run) => run.id)).size !== runs.length) throw new RangeError('Duplicate gateway run');
+  let matched = 0;
+  let loadedCost: number | null = 0;
   let counted = 0;
   let unverified = 0;
   let cost = 0;
@@ -253,26 +310,46 @@ export function tariffReport(runs: readonly TariffRecord[], days: number): strin
   let unpricedCost = 0;
   let unknown = 0;
   for (const run of runs) {
-    const entry = entryOf(run);
+    const extra = costs?.rows.get(run.id);
+    const entry = entryOf(run, extra);
+    if (extra) {
+      if (
+        run.phase !== 'ended' ||
+        entry.loadedCost === undefined ||
+        run.priceVersion !== extra.priceVersion ||
+        run.snapshot?.spend.actualMicros !== extra.meteredMicros
+      )
+        throw new RangeError('Unmatched or unreconciled expense');
+      matched++;
+    }
     lines.push(...entry.lines);
     if (!ending(run).finished) working += 1;
     else if (entry.unverified) unverified += 1;
     else if (entry.cost === null) unknown += 1;
     else if (entry.price === null) {
       unpriced += 1;
-      unpricedCost += entry.cost;
+      unpricedCost = add(unpricedCost, entry.cost);
     } else {
       counted += 1;
-      cost += entry.cost;
-      price += entry.price;
+      cost = add(cost, entry.cost);
+      price = add(price, entry.price);
+      loadedCost = loadedCost === null || entry.loadedCost == null ? null : add(loadedCost, entry.loadedCost);
     }
   }
+  if (costs && matched !== costs.rows.size) throw new RangeError('Expense outside the selected runs');
   lines.push(
     `total of ${counted} ended and priced runs: cost ${usd(cost)}, simulated price ${usdAndCredits(price)}, ${margin(price, cost)}`,
     `excluded from totals for missing, inconsistent or unfinished evidence: ${unverified}`,
     `left out of the total: ${working} still working, ${unpriced} ended without a price (cost ${usd(unpricedCost)}), ${unknown} ended with a cost that is not known`,
-    'Gross margin covers measured resources only. Network, storage and Worker costs are unknown.',
-    'Fully loaded margin: not known. Allocated payment fees, operations and support are each unknown.',
+    ...(costs
+      ? [
+          `Additional costs supplied for ${matched} of ${counted} priced runs.`,
+          `Fully loaded margin: ${loadedMargin(price, loadedCost)}.`,
+        ]
+      : [
+          'Gross margin covers measured resources only. Network, storage and Worker costs are unknown.',
+          'Fully loaded margin: not known. Allocated payment fees, operations and support are each unknown.',
+        ]),
   );
   return lines.join('\n');
 }

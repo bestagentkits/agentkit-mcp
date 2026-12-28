@@ -164,10 +164,50 @@ budget uncertain. The report makes no corrections. It omits runs started before 
 records already deleted under [retention](configuration.md).
 
 Model tokens include a separate cached input count. Measured workspace failures and costs over the cap
-do not earn simulated revenue. Cancelling a run keeps its useful cost. Network, storage and Worker costs
-are unknown, so gross margin is an estimate. Without figures for fees, operations and support the fully
-loaded margin stays unknown. To roll back the report, use the previous script and its matching package
-version. No database change is needed.
+do not earn simulated revenue. Cancelling a run keeps its useful cost. By default network, storage and
+Worker costs are unknown, so gross margin is an estimate. Fully loaded margin stays unknown until all
+direct and allocated costs are measured for every priced run.
+
+### Include infrastructure and allocated costs
+
+Add `--costs` to read one JSON object from standard input. This only changes the operator report.
+The local database accepts `fixture` data. Staging accepts only a `reconciled-export` supplied by the
+operator. Keep each export in a private file. Never include owner names, prompts or payment details.
+
+```sh
+node scripts/swarm-tariff.mjs --local --costs < fixture.json
+node scripts/swarm-tariff.mjs --env staging --costs < reconciled.json
+```
+
+This synthetic example matches a local run named `r1` with $0.01 of metered runtime cost.
+
+```json
+{
+  "source": "fixture",
+  "runs": [
+    {
+      "runId": "r1",
+      "priceVersion": "2026-12-23",
+      "meteredMicros": 10000,
+      "infrastructure": { "network": 3000, "storage": 1000, "workers": 1000 },
+      "allocated": { "paymentFeesMicros": 1000, "operationsMicros": 0, "supportMicros": 2000 }
+    }
+  ]
+}
+```
+
+- Supply one row per covered run. The ID, price version and `meteredMicros` must match a finished,
+  reconciled run in the selected period. Use the runtime’s settled cost before any cap. This figure
+  checks the match and never adds to the cost. Duplicates and unmatched entries stop the report.
+- Measure all amounts in whole millionths of a US dollar. Attribute each expense once. Keep model,
+  workspace and tool costs in the ledger. Exclude Worker storage already counted under storage.
+  Infrastructure reduces gross margin. Payment fees, operations and support reduce fully loaded
+  contribution. Neither changes the simulated selling price or the user’s cap.
+- Use null for an unknown expense and zero only when measured. The report lists unmeasured resources
+  and the number of priced runs covered. Missing rows leave the aggregate fully loaded margin unknown.
+  The operator verifies that each amount came from the declared source and covers the right run.
+- Omit `--costs` to return to the default report. To roll back, use the previous script and matching
+  package version. No database change is needed.
 
 ### Observed price range for delivered coding tasks
 
