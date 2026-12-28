@@ -310,8 +310,8 @@ export interface GatewayConfig {
    */
   swarmSkillsEnabled: boolean;
   /**
-   * `SWARM_TOOLS_ENABLED`: a research run without web access can be given read-only connected tools
-   * (ADR 0074). Off by default. Only with `SWARM_ENABLED`, on a gateway the runtime can call back.
+   * `SWARM_TOOLS_ENABLED`: research and patch-only coding runs can use read-only connected tools without web access
+   * (ADRs 0074 and 0075). Off by default. Only with `SWARM_ENABLED`, on a gateway the runtime can call back.
    */
   swarmToolsEnabled: boolean;
   /**

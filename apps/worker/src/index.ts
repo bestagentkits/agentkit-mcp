@@ -191,7 +191,7 @@ export interface Env {
   SWARM_CI_FIX_ENABLED?: string;
   /** `true` lets runs be given skills. Deploy the runtime first. */
   SWARM_SKILLS_ENABLED?: string;
-  /** `true` lets a research run use the owner's read-only connected tools (needs `SWARM_ENABLED`); off when unset. */
+  /** `true` permits connected reads in research and offline patch-only coding runs (needs `SWARM_ENABLED`); off when unset. */
   SWARM_TOOLS_ENABLED?: string;
   SWARM_GITHUB_TRIGGERS_ENABLED?: string;
   SWARM_GITHUB_WEBHOOK_SECRET?: string;
