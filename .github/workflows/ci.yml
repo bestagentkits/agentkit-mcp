@@ -195,7 +195,18 @@ jobs:
         env:
           EXPECT_ENV: staging
           EXPECT_AS: https://staging.agentkit.best
-        run: pnpm deploy:staging && pnpm smoke:staging
+          BEFORE: ${{ github.event.before }}
+        run: |
+          pnpm deploy:staging
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if git diff --quiet "$BEFORE" HEAD -- apps/swarm-runtime/ packages/swarm/; then
+            echo "Swarm runtime unchanged."
+          else
+            status=$?
+            [ "$status" -eq 1 ] || exit "$status"
+            node scripts/deploy-swarm.mjs --env staging --runtime-only
+          fi
+          pnpm smoke:staging
 
   # Deploys main to https://mcp.agentkit.best through the `production` GitHub Environment. Runs only
   # when that environment has CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; scripts/deploy.mjs

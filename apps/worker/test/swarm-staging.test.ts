@@ -377,9 +377,35 @@ esac
     expect(run([]).output).toContain('previews are optional');
   });
 
-  it('binds the runtime to the gateway only once the gateway has the entrypoint', () => {
-    const gatewayIsNew = `  *'deployments status --name agentkit-mcp-staging'*) echo '{"versions":[{"version_id":"gw","percentage":100}]}';;
+  const gatewayIsNew = `  *'deployments status --name agentkit-mcp-staging'*) echo '{"versions":[{"version_id":"gw","percentage":100}]}';;
   *'versions view gw --name agentkit-mcp-staging'*) echo '{"resources":{"script":{"named_handlers":[{"name":"SwarmGatewayTools"}]},"bindings":[]}}';;`;
+  const idle = `  *'d1 execute agentkit-mcp-staging --env staging --remote --command '*) echo '[{"success":true,"results":[{"open_runs":0}]}]';;`;
+
+  it('updates only the bound runtime, after checking remote staging for unfinished work', () => {
+    const { status, calls, deploys } = run(['--runtime-only'], {
+      docker: 1,
+      preview: true,
+      answers: gatewayIsNew + '\n' + idle,
+    });
+    expect(status).toBe(0);
+    expect(calls.at(-2)).toContain("FROM swarm_runs WHERE phase <> 'ended'");
+    expect(deploys).toEqual(['swarm-runtime wrangler deploy --env staging --config wrangler.generated.jsonc']);
+    expect(existsSync(file('apps/swarm-runtime/wrangler.generated.jsonc'))).toBe(false);
+  });
+
+  it('refuses the runtime update without the gateway entrypoint or a confirmed zero count', () => {
+    for (const answers of [
+      idle,
+      gatewayIsNew,
+      ...['1', 'null', '"0"'].map((value) => gatewayIsNew + '\n' + idle.replace(':0', ':' + value)),
+    ]) {
+      const { status, deploys } = run(['--runtime-only'], { answers });
+      expect(status).toBe(1);
+      expect(deploys).toEqual([]);
+    }
+  });
+
+  it('binds the runtime to the gateway only once the gateway has the entrypoint', () => {
     const { status, deploys } = run([], { answers: gatewayIsNew });
     expect(status).toBe(0);
     expect(deploys[2]).toBe('swarm-runtime wrangler deploy --env staging --config wrangler.generated.jsonc');
