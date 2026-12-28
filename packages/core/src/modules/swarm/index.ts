@@ -119,6 +119,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       db,
       audit,
       runtime: options.runtime,
+      requireDirectModel: config.environment === 'production' && config.resourceUrl === 'https://mcp.agentkit.best/mcp',
       now,
       deciderClientId: config.consoleOAuthClientId,
       limitsClientId: config.swarmLimitsClientId,

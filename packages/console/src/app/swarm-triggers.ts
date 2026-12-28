@@ -75,6 +75,7 @@ const REASONS: Record<string, string> = {
   app_suspended: 'the GitHub App is suspended',
   app_permission_missing: 'the GitHub App lacks a permission',
   github_not_configured: 'the gateway’s GitHub App is not set up',
+  runtime_unavailable: 'the model provider was unavailable',
   run_limit: 'another run was still working',
   approval_required: 'it would have needed your approval',
   limit_reached: 'a spending limit did not allow it',

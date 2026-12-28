@@ -141,6 +141,8 @@ export interface PreviewAnswer {
 }
 
 export interface SwarmServiceDeps {
+  /** Hosted production may be provisioned before the operator supplies a model key. */
+  requireDirectModel?: boolean;
   db: SqlDatabase;
   audit: AuditSink;
   runtime: SwarmRuntime;
@@ -212,7 +214,7 @@ export interface QuoteView {
   /** Which limit of theirs, when they are asked. */
   approvalReason?: string;
   /** Why a start would be refused right now, if it would. */
-  blockedBy: 'emergency_stopped' | 'app_stopped' | 'run_limit' | null;
+  blockedBy: 'emergency_stopped' | 'app_stopped' | 'run_limit' | 'runtime_unavailable' | null;
   limits: {
     runningRuns: number;
     concurrentWorkers: number;
@@ -495,6 +497,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       ? presets.map((one) => ({ ...one, priceVersion: WEB_PRICE_VERSION }))
       : presets;
   };
+  // A subscription is never a fallback for the public provider. Require a signed, positive
+  // capability response before asking for consent, recording a run or reserving any budget.
+  const needsModel = (web: WebNow, provider: string) =>
+    deps.requireDirectModel && provider !== 'opencode-go' && !(web?.ok && web.directModelConfigured);
+  const noModel = 'The model provider is not available on this gateway. Nothing was started or reserved.';
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const hasPreviews = deps.previewDomain !== undefined;
   const offered = {
@@ -1217,6 +1224,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const shownTerms = termsView(terms, false);
       // A run with tools reaches no web, so nothing is said about searching it.
       const lines = [
+        ...(needsModel(web, today.model.provider) ? [noModel] : []),
         ...(shownTerms.plan ?? []),
         ...(terms.tools ? [] : webLines(input.profile, terms.priceVersion, web)),
       ];
@@ -1231,9 +1239,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           ? stopped.error.code === 'app_stopped'
             ? 'app_stopped'
             : 'emergency_stopped'
-          : full
-            ? 'run_limit'
-            : null,
+          : needsModel(web, today.model.provider)
+            ? 'runtime_unavailable'
+            : full
+              ? 'run_limit'
+              : null,
         limits: {
           runningRuns: ownerSlots,
           concurrentWorkers: workersOf(terms),
@@ -1322,6 +1332,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             asked = (await store.approvalByKey(self, key)) ?? asked;
           }
           const web = await webNow();
+          const selected = asked?.terms.model ?? presetsOf(owner)[0].model;
+          if (needsModel(web, selected.provider)) return fail('runtime_unavailable', noModel);
           // Without the answer nobody can tell whether the approved prices are still those of today.
           if (asked && web && !web.ok && now() < asked.expiresAt) return failWith(web.error);
           const useless = asked && uselessReason(asked, allowance.owner.version, web);

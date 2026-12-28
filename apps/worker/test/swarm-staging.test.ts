@@ -78,15 +78,29 @@ describe('the committed configuration', () => {
     expect(configProblems(shipped())).toEqual([]);
   });
 
-  it('turns Swarm on in staging only, and binds nothing new in production', () => {
-    for (const { dir } of WORKERS) expect(target(config(shipped(), dir), 'production').services).toBeUndefined();
-    // The preview domain has one owner, and staging comes first.
-    expect(config(shipped(), PREVIEW.dir).env.production).toBeUndefined();
+  it('isolates the two deployments and reserves the trial limits and preview domain for staging', () => {
     expect(staging).toMatchObject({ SWARM_ENABLED: 'true', SWARM_GITHUB_ENABLED: 'true', SWARM_OWNER_ONLY: 'true' });
     expect(staging.SWARM_PREVIEW_DOMAIN).toBe('devpocket.app');
-    expect(production.SWARM_PREVIEW_DOMAIN).toBeUndefined();
-    expect(production.SWARM_ENABLED).toBeUndefined();
-    expect(production.SWARM_GITHUB_ENABLED).toBeUndefined();
+    expect(production).toMatchObject({
+      SWARM_ENABLED: 'true',
+      SWARM_GITHUB_ENABLED: 'true',
+      SWARM_CI_FIX_ENABLED: 'true',
+      SWARM_TOOLS_ENABLED: 'true',
+      SWARM_SKILLS_ENABLED: 'true',
+      SWARM_LIVE_OUTPUT_ENABLED: 'true',
+    });
+    for (const name of [
+      'SWARM_PREVIEW_DOMAIN',
+      'SWARM_GITHUB_TRIGGERS_ENABLED',
+      'SWARM_OWNER_ONLY',
+      'SWARM_G2_LIMITS_ENABLED',
+    ]) {
+      expect(production[name]).toBeUndefined();
+    }
+    for (const { dir } of [...WORKERS, PREVIEW]) {
+      const services = target(config(shipped(), dir), 'production').services ?? [];
+      expect(services.every(({ service }) => !service.includes('staging'))).toBe(true);
+    }
   });
 
   it('binds only Workers that are deployed before, so a first deploy works', () => {

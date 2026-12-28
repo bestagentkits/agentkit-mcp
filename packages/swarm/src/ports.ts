@@ -47,6 +47,8 @@ export interface SwarmRuntime {
 }
 
 export interface WebAccess {
+  /** Presence of a direct provider credential, never its value. Older runtimes omit this. */
+  directModelConfigured?: boolean | undefined;
   /** The name of the configured search provider; null when searching and reading pages are off. */
   search: string | null;
   /** Supports acting on current GitHub reviews. Absent on a runtime from before that grant. */

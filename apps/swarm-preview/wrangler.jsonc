@@ -7,7 +7,7 @@
 // Each environment also needs PREVIEW_DOMAIN (a variable) and the secret PREVIEW_LABEL_KEY, at least 32
 // characters, the same value that the runtime mints addresses with. Neither is written here.
 //
-// There is no production environment: one environment owns the names, and staging gets them first.
+// Production needs its own preview domain and key. Provisioning this Worker assigns neither.
 {
   "$schema": "../../node_modules/wrangler/config-schema.json",
   "name": "agentkit-swarm-preview-dev",
@@ -32,6 +32,10 @@
       // The runtime has to be deployed first. scripts/deploy-swarm.mjs deploys this Worker after it, and only
       // once PREVIEW_DOMAIN and PREVIEW_LABEL_KEY are set on it.
       "services": [{ "binding": "RUNTIME", "service": "agentkit-swarm-runtime-staging", "entrypoint": "PreviewGate" }]
+    },
+    "production": {
+      "name": "agentkit-swarm-preview-production",
+      "services": [{ "binding": "RUNTIME", "service": "agentkit-swarm-runtime", "entrypoint": "PreviewGate" }]
     }
   }
 }

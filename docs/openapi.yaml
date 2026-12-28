@@ -30001,6 +30001,7 @@ components:
                 - emergency_stopped
                 - app_stopped
                 - run_limit
+                - runtime_unavailable
             - type: "null"
         limits:
           type: object

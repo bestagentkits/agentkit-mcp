@@ -12,13 +12,18 @@ the client, an eviction, a crash or a deployment does not end the run.
 | `SwarmRun`   | run     | Coordinator, budget, events, messages between tasks, commands and files      |
 | `SwarmAgent` | attempt | The agent's conversation ([Pi](https://pi.dev) on SQLite) and its open calls |
 
+For AgentKit's hosted deployment follow [Swarm on production](../../docs/release-and-deploy.md#swarm-on-production).
+Its production profile binds three other Workers, including the existing gateway.
+
 ## Set it up yourself
 
 You need a Cloudflare account with Durable Objects and a DeepSeek API key. Run these from
 `apps/swarm-runtime`, after `pnpm install` in the repository root. Wrangler asks for each secret; type
 it there, never into a file or a command line.
 
-1. Deploy: `npx wrangler deploy --env production`. Until step 2 every request is answered with 503.
+1. Use your own Worker names. Remove bindings for services you do not run and deploy dependencies
+   before this Worker. Deploy with `npx wrangler deploy --env production`. Until the signing key
+   exists every request is answered with 503.
 2. Set the secrets:
 
    | Name                | Value                                                                |
