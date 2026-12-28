@@ -1,0 +1,121 @@
+import { type Sandbox, type SandboxCommandResult, SETUP_VERSIONS } from '@agentkit-mcp/swarm';
+import { expect, it } from 'vitest';
+import { dependencyPartition, type VerificationInput, verifyPhase } from '../src/verification.js';
+import { PREPARE, RUN_CHECK, UNCHANGED } from '../src/verification-scripts.js';
+
+const partition = { owner: 'first', workspace: 'work', repository: 1, policy: 'policy' };
+const response = (output = '', exitCode = 0): SandboxCommandResult => ({
+  output,
+  exitCode,
+  truncated: false,
+  timedOut: false,
+});
+const fail = response('EAI_AGAIN', 1);
+function fake(
+  options: {
+    install?: SandboxCommandResult[];
+    denied?: boolean;
+    timeout?: boolean;
+    changed?: boolean;
+    lock?: boolean;
+    abort?: boolean;
+  } = {},
+) {
+  const pending = options.install?.slice() ?? [];
+  const calls: string[] = [];
+  const controller = new AbortController();
+  let saved = false;
+  const sandbox: Sandbox = {
+    origin: 'fresh',
+    verificationV1: true,
+    imageDigest: 'sha256:' + 'c'.repeat(64),
+    diff: async () => new Uint8Array([options.changed && calls.includes('ci') ? 1 : 0]),
+    readFile: async () => new Uint8Array(),
+    writeFile: async () => {},
+    snapshot: async () => null,
+    stop: async () => {},
+    exec: async ({ argv, verification, timeoutMs, maxOutputBytes }) => {
+      expect(timeoutMs).toBeLessThanOrEqual(45000);
+      if (argv.includes(PREPARE)) {
+        return response(
+          JSON.stringify({
+            files: { 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }), 'package-lock.json': '{}' },
+            versions: SETUP_VERSIONS,
+            inputs: 'd'.repeat(64),
+            tests: 'e'.repeat(64),
+            tree: 'a'.repeat(40),
+            platform: 'linux-x64',
+          }),
+        );
+      }
+      if (argv.includes(UNCHANGED)) return response('', options.lock ? 1 : 0);
+      if (argv.includes(RUN_CHECK)) {
+        expect(saved).toBe(true);
+        expect(maxOutputBytes).toBeLessThanOrEqual(96000);
+        if (argv.includes('ci')) {
+          expect(verification?.packages).toBe(true);
+          calls.push('ci');
+          if (options.abort) controller.abort();
+          return pending.shift() ?? response();
+        }
+        expect(verification?.packages).toBe(false);
+        calls.push('test');
+        return { ...response('# tests 1\n# pass 1\n# fail 0'), timedOut: !!options.timeout };
+      }
+      expect(argv[0]).toBe('rm');
+      calls.push('cleanup');
+      return response();
+    },
+  };
+  const input: VerificationInput = {
+    sandbox,
+    base: 'a'.repeat(40),
+    partition,
+    signal: controller.signal,
+    phase: 'patch',
+    deadlineAt: Date.now() + 100000,
+    allowed: async (cap) => cap !== 'sandbox.packages' || !options.denied,
+    savePlan: () => {
+      saved = true;
+    },
+  };
+  return { input, calls };
+}
+it.each([
+  { opts: { install: [fail, fail] }, want: 'NETWORK_BLOCKED', ops: 'ci ci cleanup' },
+  { opts: { install: [fail] }, want: 'TEST_PASSED', ops: 'ci ci test cleanup' },
+  { opts: { install: [response('frozen lock mismatch', 1)] }, want: 'DEPENDENCY_FAILED', ops: 'ci cleanup' },
+  { opts: { denied: true }, want: 'NETWORK_BLOCKED', ops: 'cleanup' },
+  { opts: { timeout: true }, want: 'NOT_VERIFIED', ops: 'ci test cleanup' },
+  { opts: { changed: true }, want: 'NOT_VERIFIED', ops: 'ci cleanup' },
+  { opts: { lock: true }, want: 'NOT_VERIFIED', ops: 'ci cleanup' },
+  { opts: { abort: true }, want: 'NOT_VERIFIED', ops: 'ci' },
+])('keeps setup and retries bounded ($ops → $want)', async ({ opts, want, ops }) => {
+  const { input, calls } = fake(opts);
+  const phase = await verifyPhase(input);
+  expect(phase.status).toBe(want);
+  expect(calls.join(' ')).toBe(ops);
+});
+it('will not pay twice for identical failed setup', async () => {
+  const { input } = fake({ install: [fail, fail] });
+  const prior = await verifyPhase(input);
+  const next = fake();
+  expect((await verifyPhase({ ...next.input, prior })).status).toBe('NETWORK_BLOCKED');
+  expect(next.calls).toEqual(['cleanup']);
+});
+it('isolates and invalidates dependency archives on every change of trust or inputs', async () => {
+  const phase = await verifyPhase(fake().input);
+  const key = await dependencyPartition(partition, phase);
+  expect(key).toMatch(/^[a-f0-9]{64}$/);
+  for (const scope of [{ owner: 'other' }, { workspace: 'other' }, { repository: 2 }, { policy: 'other' }])
+    expect(await dependencyPartition({ ...partition, ...scope }, phase)).not.toBe(key);
+  for (const changed of [
+    { platform: 'darwin' },
+    { versions: { node: '0' } },
+    { inputs: 'new' },
+    { image: 'new' },
+    { base: 'new' },
+  ])
+    expect(await dependencyPartition(partition, { ...phase, ...changed })).not.toBe(key);
+  expect(await dependencyPartition(undefined, phase)).toBeUndefined();
+});

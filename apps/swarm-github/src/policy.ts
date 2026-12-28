@@ -98,6 +98,11 @@ export function pullRequestText(request: DeliverRequest): { title: string; body:
     'AgentKit Swarm committed the patch, pushed the branch and opened this draft. Review the changes before merging.',
     ...(target.issue ? [`Closes #${target.issue}`] : []),
     '_The agent wrote its report before Swarm published this draft._',
+    ...(evidence[0]?.startsWith('Verification: ')
+      ? [
+          'The verification below covers the opening patch. For later changes, see the latest commit and the matching test report on the run.',
+        ]
+      : []),
     // As a quote, unclosed Markdown in it cannot swallow the sections below.
     `## Summary\n\n${clean(cut(showHtml(summary), DELIVERY_LIMITS.summaryChars)).replace(/^/gm, '> ')}`,
     `## Evidence\n\n${list(evidence, 'No checks were reported.')}`,

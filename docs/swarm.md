@@ -30,6 +30,9 @@ users see in the [console guide](console-guide.md#follow-swarm-runs), and why it
 Deploy in the [deployment order](release-and-deploy.md#swarm-deployment-order). What has and has not been
 tried on Cloudflare is listed in each Worker's README.
 
+For coding assignments, see [Verify a Swarm patch](swarm-verification.md) for supported stacks,
+verification outcomes, troubleshooting in English and Vietnamese, and rollback.
+
 ## When GitHub access ends
 
 With `SWARM_GITHUB_ENABLED`, [configure the App webhook](../apps/swarm-github/README.md#set-up) to

@@ -39,6 +39,8 @@ export interface Env {
     };
   /** `on` lets coding runs serve previews. Anything else closes every preview at once. */
   PREVIEWS?: string;
+  /** Automatic checks require a compatible sandbox that can suppress private setup output. */
+  SWARM_VERIFY?: string;
   /** Run ids and SHA-256 hashes of owner ids that may serve no preview, separated by commas. */
   PREVIEW_BLOCKED?: string;
   /** Secret, shared with the preview Worker: the key of the tag in an address. */

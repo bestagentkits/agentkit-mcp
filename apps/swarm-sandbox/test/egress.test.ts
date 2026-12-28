@@ -93,3 +93,30 @@ test.each([
     expect.objectContaining({ method: 'DELETE' }),
   );
 });
+
+test.each(['https://pypi.org/simple/example/', 'https://files.pythonhosted.org/packages/ab/cd/f/example.whl'])(
+  'brokers public Python artifacts, never a credential or an upload, at %s',
+  async (url) => {
+    const headers = {
+      'Proxy-Authorization': 'local',
+      Authorization: 'private',
+      'x-api-key': 'not public',
+      Cookie: 'a=b',
+    };
+    const response = await ask(url, { headers });
+    expect(response.status).toBe(200);
+    for (const name of Object.keys(headers)) expect(response.sent?.headers.has(name)).toBe(false);
+    expect(response.sent?.redirect).toBe('manual');
+    expect((await ask(url, {}, { ...POLICY, packages: false })).status).toBe(403);
+    expect((await ask(url, { method: 'POST' })).status).toBe(403);
+  },
+);
+test.each([
+  'https://pypi.org/account/',
+  'https://files.pythonhosted.org/login',
+  'https://pypi.org.example/simple/',
+  'http://pypi.org/simple/',
+  'https://files.pythonhosted.org:444/packages/a',
+])('denies an unapproved registry redirect to %s', async (url) => {
+  expect((await ask(url)).status).toBe(403);
+});

@@ -8,6 +8,7 @@ export * from './patch-paths.js';
 export * from './ports.js';
 export * from './prices.js';
 export * from './secrets.js';
+export * from './setup-plan.js';
 export * from './tariff.js';
 export * from './transport.js';
 export * from './workspace-meter.js';

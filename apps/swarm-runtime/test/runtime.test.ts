@@ -14,6 +14,7 @@ import {
   type RunLive,
   type RunRequest,
   type RunSnapshot,
+  SETUP_VERSIONS,
   type SwarmRuntime,
   WORKSPACE_PRICE_VERSION,
   WORKSPACE_SLICE_MS,
@@ -2531,8 +2532,8 @@ describe('tools', () => {
       const shown = transcript(world.requests[1]);
       expect(shown).toContain('The work is not over');
       expect(shown).toMatch(/1 test failed|not_found: No such file/);
-      // The workspace answered, so nothing was opened again.
-      expect(world.opened).toHaveLength(1);
+      // A missing file at the untouched base needs no workspace, and a test never reopens it.
+      expect(world.opened).toHaveLength(call === shell ? 1 : 0);
     });
 
     it.each([
@@ -2782,6 +2783,7 @@ describe('tools', () => {
     await submit(run);
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Read true');
     expect(world.opened.map((open) => open.patch !== null)).toEqual([false, true]);
+    expect(world.github.reads).toEqual([]);
   });
 
   describe('saves the work by itself', () => {
@@ -4112,6 +4114,89 @@ describe('any order of events', () => {
   });
 });
 
+describe('pinned repository reads', () => {
+  const read = () => use('read_file', { path: 'a.txt', offset: 0 });
+  it.each([null, 77])(
+    'reads and diffs without opening or charging a workspace (installation %s)',
+    async (installationId) => {
+      world.github.onRead = async () => ({ ok: true, text: 'skip pinned content' });
+      const calls = [use('read_file', { path: 'a.txt', offset: 5 }), use('diff', {})];
+      world.model = () => calls.shift() ?? say('Done');
+      const run = coding({
+        budget: { capMicros: 1_000_000, priceVersion: WORKSPACE_PRICE_VERSION, approvalId: 'approval-1' },
+        ...(installationId && { github: { installationId, userId: 501 } }),
+      });
+      await submit(run);
+      expect((await ended(run.runId)).assignments[0]?.state).toBe('succeeded');
+      expect(world.github.reads).toEqual([{ installationId, target: run.assignments[0]?.target, path: 'a.txt' }]);
+      expect(world.requests.map(toolResult)[1]).toContain('pinned content');
+      expect(world.requests.map(toolResult)[1]).not.toContain('skip');
+      expect(world.requests.map(toolResult)[2]).toContain('No changes');
+      expect(world.opened).toEqual([]);
+      expect(world.time.log.filter((step) => step !== 'model')).toEqual([]);
+      expect(world.snapshots).toBe(0);
+    },
+  );
+
+  it('saves the original commit and summary without a checkout, then still reads that base', async () => {
+    const calls = [read(), use('checkpoint', { summary: 'Read the design' }), read(), use('diff', {})];
+    world.github.onRead = async () => ({ ok: true, text: 'original file' });
+    world.model = () => calls.shift() ?? say('Done');
+    const run = coding();
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.checkpoint).toMatchObject({
+      baseSha: run.assignments[0]?.target?.baseSha,
+      imageDigest: null,
+      patch: null,
+      snapshotId: null,
+      summary: 'Read the design',
+    });
+    const answers = world.requests.map(toolResult);
+    expect(answers[1]).toContain('original file');
+    expect(answers[2]).toContain('Saved');
+    expect(answers[3]).toContain('original file');
+    expect(answers[4]).toContain('No changes');
+    expect(world.github.reads).toHaveLength(2);
+    expect(world.opened).toEqual([]);
+    expect(world.snapshots).toBe(0);
+  });
+
+  it('does not retry an installation refusal through a checkout or anonymously', async () => {
+    world.github.onRead = async () => noDelivery('repository_not_selected', 'Not selected');
+    world.model = (context) => (toolResult(context) ? say('Could not read') : read());
+    const run = coding({ github: { installationId: 77, userId: 501 } });
+    await submit(run);
+    await ended(run.runId);
+    expect(world.github.reads.map(({ installationId }) => installationId)).toEqual([77]);
+    expect(transcript(world.requests[1])).toContain('Not selected');
+    expect(world.opened).toEqual([]);
+  });
+
+  it('rechecks authorization before the model sees a delayed answer', async () => {
+    world.github.onRead = async () => {
+      world.busy = 1;
+      return { ok: true, text: 'stale content' };
+    };
+    world.model = (context) => (toolResult(context) ? say('Done') : read());
+    const run = coding();
+    await submit(run);
+    await inState(run.runId, 'sleeping');
+    expect(world.github.reads).toHaveLength(1);
+    expect(world.opened).toEqual([]);
+    expect(JSON.stringify(world.requests)).not.toContain('stale content');
+  });
+
+  it('uses the workspace for both tools after a write', async () => {
+    const calls = [use('write_file', { path: 'a.txt', content: 'edited' }), read(), use('diff', {})];
+    world.model = () => calls.shift() ?? say('Done');
+    await ended((await submit(coding())).runId);
+    expect(world.requests.map(toolResult)[2]).toContain('edited');
+    expect(world.requests.map(toolResult)[3]).toContain('edited');
+    expect(world.opened).toHaveLength(1);
+    expect(world.github.reads).toEqual([]);
+  });
+});
+
 describe('the draft pull request', () => {
   const github = { installationId: 77, userId: 501 };
   const publishing = (overrides: Partial<RunRequest> = {}) =>
@@ -4149,6 +4234,58 @@ describe('the draft pull request', () => {
     });
     expect(summary(run)).toBe('Fixed it');
   };
+
+  it.each([true, false])(
+    'automatic verification reports the actual checkout, not an agent claim (packages %s)',
+    async (packages) => {
+      world.verify = true;
+      works();
+      const run = publishing({
+        capabilities: [
+          'sandbox.exec',
+          'repo.read',
+          'repo.publish_draft',
+          ...(packages ? ['sandbox.packages' as const] : []),
+        ],
+      });
+      const executed: string[] = [];
+      world.exec = async ({ argv, verification }, files) => {
+        if (!verification) throw Error('expected an isolated command');
+        const respond = (output: string) => ({ exitCode: 0, output, truncated: false, timedOut: false });
+        if (argv[0] === 'node') {
+          executed.push(files.size ? 'patch' : 'base');
+          return respond(
+            JSON.stringify({
+              files: {
+                'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+                'package-lock.json': '{}',
+              },
+              tree: 'c'.repeat(40),
+              inputs: 'd'.repeat(64),
+              tests: 'e'.repeat(64),
+              platform: 'linux-x64',
+              versions: SETUP_VERSIONS,
+            }),
+          );
+        }
+        if (argv.includes('npm')) {
+          executed.push(argv.includes('ci') ? 'install' : 'test');
+          if (!argv.includes('ci')) return respond('# tests 3\n# pass 3\n# fail 0');
+        }
+        return respond('');
+      };
+      await submit(run);
+      const done = await ended(run.runId);
+      const [sent] = world.github.delivered;
+      expect(executed).toEqual(packages ? ['base', 'install', 'test', 'patch', 'install', 'test'] : ['base', 'patch']);
+      const evidence = packages ? 'TEST_PASSED' : 'NETWORK_BLOCKED';
+      expect(done.assignments[0]?.artifacts.some((a) => a.kind === 'test_report')).toBe(true);
+      expect(summary(done)).toContain(evidence);
+      expect(sent?.evidence[0]).toContain(evidence);
+      expect(sent?.evidence[0]).toContain(sent?.patchSha256);
+      expect(sent?.evidence).not.toContain('npm test: passed');
+    },
+  );
 
   it('ends a successful run with the saved patch, the evidence, the gaps and the cost', async () => {
     works();
@@ -4806,6 +4943,37 @@ describe('failing checks of the draft', () => {
   };
   const failingUntil = (updates: number) => () =>
     world.github.updates.length >= updates ? [{ name: 'test', outcome: 'passed' as const }] : failed;
+
+  it('automatic verification for the newest patch survives the following CI poll', async () => {
+    world.verify = true;
+    works();
+    const run = fixing();
+    world.github.checks = failingUntil(1);
+    world.exec = async ({ argv }) => {
+      const output =
+        argv[0] === 'node'
+          ? JSON.stringify({
+              files: { 'sample.test.js': '' },
+              tree: 'c'.repeat(40),
+              inputs: 'd'.repeat(64),
+              tests: 'e'.repeat(64),
+              platform: 'linux-x64',
+              versions: SETUP_VERSIONS,
+            })
+          : argv.includes('--test')
+            ? '# tests 1\n# pass 1\n# fail 0'
+            : '';
+      return { output, exitCode: 0, truncated: false, timedOut: false };
+    };
+    await submit(run);
+    const done = await ended(run.runId);
+    const update = world.github.updates[0];
+    expect(done.state).toBe('completed');
+    expect(update?.evidence[0]).toContain('TEST_PASSED');
+    expect(update?.evidence[0]).toContain(update?.patchSha256);
+    expect(summary(done)).toContain(update?.patchSha256);
+    expect(summary(done)).not.toContain(world.github.delivered[0]?.patchSha256);
+  });
 
   it('takes feedback on the exact head with no CI and keeps it out of summaries, events and logs', async () => {
     works();

@@ -120,10 +120,20 @@ describe('secrecy', () => {
 describe('the client', () => {
   it('turns a lost binding into a failure, unknown only for a delivery', async () => {
     const lost = () => Promise.reject(new Error('Network connection lost'));
-    const service: GitHubDeliveryRpc = { resolve: lost, deliver: lost, update: lost, reconcile: lost, inspect: lost };
+    const service: GitHubDeliveryRpc = {
+      readPinned: lost,
+      resolve: lost,
+      deliver: lost,
+      update: lost,
+      reconcile: lost,
+      inspect: lost,
+    };
     const client = createGitHubDelivery(service);
     const { request } = start();
     const wanted = deliverable(request({ 'a.txt': 'a\n' }));
+    expect(
+      await client.readPinned({ installationId: wanted.installationId, target: wanted.target, path: 'a.txt' }),
+    ).toMatchObject({ ok: false, reason: 'unavailable', offerPatch: false });
     expect(await client.deliver(wanted, () => true)).toMatchObject({ ok: false, reason: 'outcome_unknown' });
     expect(await client.reconcile(wanted)).toMatchObject({ ok: false, reason: 'unavailable' });
   });

@@ -17,7 +17,7 @@ import {
   type WorkResult,
   workspaceSliceMicros,
 } from '@agentkit-mcp/swarm';
-import { DELIVERY_LIMITS } from '@agentkit-mcp/swarm-github/client';
+import { createGitHubDelivery, DELIVERY_LIMITS } from '@agentkit-mcp/swarm-github/client';
 import { createSandboxProvider, type PreviewState, SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { AssistantMessage, Provider, TranscriptContext } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
@@ -33,6 +33,8 @@ import { type CatalogModel, resolveModel, sessionHeaders } from './models.js';
 import { causeOf, type PreviewOwner } from './previews.js';
 import { type RunPort, runPort } from './run-port.js';
 import { installTools, messagesText, type ToolHost } from './tools.js';
+import { skip, verifyPhase } from './verification.js';
+import { compareTests, evidence, type Phase } from './verification-result.js';
 import { createWebTools, type WebTools } from './web/agent-tools.js';
 import { type WebProvider, webProvider } from './web/provider.js';
 import { excerptOf, researchResult } from './web/report.js';
@@ -676,6 +678,16 @@ export class SwarmAgent extends DurableObject<Env> {
         console.warn('swarm agent: a preview was not stopped'),
       );
     }
+    // Never checkpoint an edit made by dependency setup outside its disposable directory.
+    if (kv.get('verify:unsafe') || !(await this.verifySource(attempt))) {
+      await this.reconcile(attempt);
+      await run.finish(refOf(attempt), {
+        status: 'failed',
+        error: swarmError('no_progress', 'Verification changed the original checkout. Draft publication stopped.'),
+      });
+      kv.put('reported', attempt.dispatchId);
+      return;
+    }
     let isSaved = true;
     if (outcome.do !== 'leave' && kv.get('dirty') && !this.isDelivering()) {
       const saved = await this.saveEnd(attempt, outcome);
@@ -690,6 +702,8 @@ export class SwarmAgent extends DurableObject<Env> {
       }
       isSaved = saved.ok;
     }
+    outcome = await this.withVerification(attempt, outcome);
+    if (kv.get('verify:unsafe')) return this.driver.kick();
     // Research keeps its full text in report.md.
     const isLong = outcome.do === 'finish' && outcome.result.status === 'succeeded' && !usesWeb(attempt);
     if (isLong && outcome.do === 'finish' && !this.isDelivering()) {
@@ -807,7 +821,10 @@ export class SwarmAgent extends DurableObject<Env> {
       unfixed = whyNot(outcome);
     }
     // The text of the finished work stands, also over what the agent says about its fix.
-    const work = fix ?? (isDone ? finishedWork(outcome) : undefined);
+    const work =
+      fix && this.verifies(attempt) && isDone && kv.get('verify:delivery')
+        ? finishedWork(outcome)
+        : (fix ?? (isDone ? finishedWork(outcome) : undefined));
     if (!work) return outcome;
     kv.put('delivering', true);
     const patch = kv.get<Checkpoint>('checkpoint')?.patch ?? null;
@@ -820,7 +837,7 @@ export class SwarmAgent extends DurableObject<Env> {
       ...(unfixed && { unfixed }),
     });
     const ended: Extract<Outcome, { do: 'finish' }> =
-      !fix && outcome.do === 'finish'
+      (!fix || (this.verifies(attempt) && !unfixed)) && outcome.do === 'finish'
         ? outcome
         : { do: 'finish', own: true, result: { status: 'succeeded', summary: work.summary } };
     if (done.ok && done.state === 'later') return { do: 'park', park: { for: 'timer', until: done.until } };
@@ -1024,6 +1041,160 @@ export class SwarmAgent extends DurableObject<Env> {
     });
   }
 
+  private verifies(attempt: AttemptDispatch): boolean {
+    return (
+      this.env.SWARM_VERIFY === 'on' &&
+      attempt.profile === 'coding' &&
+      !!attempt.assignment.target &&
+      attempt.capabilities.includes('sandbox.exec')
+    );
+  }
+
+  /** A crash between a repository command and its postcondition leaves this fence in storage. */
+  private async verifySource(attempt: AttemptDispatch, box?: Sandbox): Promise<boolean> {
+    const kv = this.ctx.storage.kv;
+    const fence = kv.get<{ hash: string | null; id: string }>('verify:fence');
+    if (!fence) return !kv.get('verify:unsafe');
+    const actual = await (async () => {
+      if (this.terminated() || !(await this.run(attempt).authorize(refOf(attempt), 'sandbox.exec')).ok)
+        return undefined;
+      return patchHash(box ?? (await this.opened(attempt, true)));
+    })().catch(() => undefined);
+    if (kv.get<{ id: string }>('verify:fence')?.id !== fence.id) return false;
+    if (actual !== fence.hash) kv.put('verify:unsafe', true);
+    else kv.delete('verify:fence');
+    return actual === fence.hash;
+  }
+  private baseline?: Promise<void>;
+  private async prepareTests(attempt: AttemptDispatch, sandbox: Sandbox, signal: AbortSignal) {
+    if (!this.verifies(attempt)) return;
+    const kv = this.ctx.storage.kv;
+    if (!this.baseline && !(await this.verifySource(attempt, sandbox))) {
+      this.end(failed(swarmError('no_progress', 'The checkout after verification could not be confirmed.')));
+      return;
+    }
+    if (kv.get('verify:base') !== undefined) return;
+    // Parallel tool calls join the same base inspection. An interrupted plan is not a result.
+    this.baseline ??= this.phase(attempt, sandbox, signal, 'base')
+      .then(() => {})
+      .finally(() => {
+        this.baseline = undefined;
+      });
+    await this.baseline;
+  }
+
+  private async phase(attempt: AttemptDispatch, sandbox: Sandbox, signal: AbortSignal, phase: Phase['phase']) {
+    const kv = this.ctx.storage.kv,
+      run = this.run(attempt),
+      target = attempt.assignment.target!;
+    const current = () =>
+      !this.terminated() &&
+      !this.stopping(attempt) &&
+      this.attempt()?.dispatchId === attempt.dispatchId &&
+      !signal.aborted;
+    const key = 'verify:' + phase;
+    if (!sandbox.verificationV1) {
+      const skipped = skip(phase, target.baseSha, 'The sandbox does not support isolated verification yet.');
+      kv.put(key, skipped);
+      return skipped;
+    }
+    const prior = kv.get<Phase>(key) ?? kv.get<Phase>('verify:base');
+    const active = crypto.randomUUID();
+    const initial = await patchHash(sandbox).catch(() => undefined);
+    if (initial === undefined || !current()) return skip(phase, target.baseSha, 'No authorized source identity.');
+    kv.put('verify:fence', { id: active, hash: initial });
+    kv.put('verify:active', active);
+    kv.delete(key);
+    const valid = () => current() && kv.get('verify:active') === active;
+    const result = await verifyPhase({
+      phase,
+      signal,
+      sandbox,
+      deadlineAt: attempt.deadlineAt,
+      base: target.baseSha,
+      prior,
+      ...(attempt.owner &&
+        attempt.privacy !== 'private' && {
+          partition: {
+            owner: attempt.owner,
+            workspace: attempt.attemptId,
+            repository: target.repositoryId,
+            policy: JSON.stringify(attempt.capabilities),
+          },
+        }),
+      allowed: async (permission) =>
+        valid() &&
+        attempt.capabilities.includes(permission) &&
+        (await run.authorize(refOf(attempt), permission)).ok &&
+        valid(),
+      savePlan: (plan) => {
+        if (valid()) kv.put(key + ':plan', plan);
+      },
+    });
+    if (valid()) {
+      if (!(await this.verifySource(attempt, sandbox)) || result.sourceChanged) {
+        kv.put('verify:unsafe', true);
+        kv.delete('ownEnd');
+        this.end(
+          failed(swarmError('no_progress', 'Verification changed the original checkout. No draft can be published.')),
+        );
+      }
+      kv.put(key, result);
+      kv.delete('verify:active');
+      kv.delete(key + ':plan');
+    }
+    return result;
+  }
+
+  /** Bind evidence to the saved change, not to what a model said or to a process restored from a snapshot. */
+  private async withVerification(attempt: AttemptDispatch, outcome: Outcome): Promise<Outcome> {
+    if (!this.verifies(attempt) || outcome.do !== 'finish' || !outcome.own) return outcome;
+    const kv = this.ctx.storage.kv,
+      base = attempt.assignment.target!.baseSha;
+    const saved = kv.get<Checkpoint>('checkpoint')?.patch?.sha256 ?? null;
+    if (this.isDelivering()) {
+      const existing = kv.get<{ patch: string | null; outcome: Outcome }>('verify:delivery');
+      return existing && existing.patch === saved ? existing.outcome : outcome;
+    }
+    let after = kv.get<Phase>('verify:patch');
+    // A text-only completion or an interrupted tool may have saved edits without finishing its checks.
+    if (
+      saved &&
+      (!after || after.patch !== saved || kv.get('verify:active')) &&
+      !this.stopping(attempt) &&
+      !this.terminated() &&
+      (await this.run(attempt).authorize(refOf(attempt), 'sandbox.exec')).ok
+    ) {
+      const box = await this.workspace(attempt).catch(() => null);
+      if (box && !this.loss()?.dirty) {
+        const signal = AbortSignal.timeout(200_000);
+        await this.prepareTests(attempt, box, signal);
+        after = await this.phase(attempt, box, signal, 'patch');
+      }
+    }
+    const before =
+      kv.get<Phase>('verify:base') ??
+      skip('base', base, 'No shell command or edit required a baseline before completion.');
+    if (!after || after.patch !== saved || kv.get('verify:active')) {
+      after = skip('patch', base, 'The final checkpoint has no matching completed check. Run verification again.');
+      after.patch = saved;
+    }
+    const report = compareTests(before, after);
+    const content = new TextEncoder().encode(JSON.stringify(report, null, 2));
+    const file = await this.run(attempt)
+      .putArtifact(refOf(attempt), {
+        kind: 'test_report',
+        mediaType: 'application/json; name=verification.json',
+        content,
+      })
+      .catch(() => null);
+    const { summary, checks, gap } = evidence(report, file?.ok ? file.artifact.id : null);
+    const result = { ...outcome.result, summary: summary + '\n\n' + (outcome.result.summary ?? '') };
+    const reviewed = { ...outcome, result, evidence: checks, gaps: [...gap, ...(outcome.gaps ?? [])] };
+    kv.put('verify:delivery', { patch: saved, outcome: reviewed });
+    return reviewed;
+  }
+
   private toolHost(): ToolHost {
     const current = (): AttemptDispatch => {
       const attempt = this.attempt();
@@ -1104,6 +1275,36 @@ export class SwarmAgent extends DurableObject<Env> {
       readMessages: (id) => answered((run, ref) => run.readMessages(ref, id), isAboutMessage),
       news: (shown) => this.news(shown),
       delivered: (messages) => this.delivered(messages),
+      prepareTests: async (sandbox, signal) => {
+        const request = current();
+        if (!this.verifies(request)) return false;
+        await this.prepareTests(request, sandbox, signal);
+        return true;
+      },
+      readPinned: async (path, signal) => {
+        if (signal.aborted || stopped()) return 'stopped';
+        const attempt = current();
+        const { assignment, installationId, dispatchId } = attempt;
+        const { target } = assignment;
+        if (!target || !this.untouchedBase(attempt)) return null;
+        if (path === null) return { ok: true, text: 'No changes' };
+        const binding = this.env.GITHUB;
+        if (!binding) return null;
+        const stale = () => signal.aborted || stopped() || this.attempt()?.dispatchId !== dispatchId;
+        const result = await createGitHubDelivery(binding).readPinned({ installationId, target, path });
+        // The grant, the dispatch and the original source must still hold when the file leaves this object.
+        if (stale()) return 'stopped';
+        const allowed = await this.run(attempt).authorize(refOf(attempt), 'repo.read');
+        if (stale()) return 'stopped';
+        if (!allowed.ok) {
+          if (isCorrectable(allowed.error)) return allowed;
+          this.endRefused(allowed.error, 0);
+          return 'stopped';
+        }
+        if (!this.untouchedBase(attempt))
+          return refuse('state_conflict', 'A workspace opened during the read. Read the file again.');
+        return result;
+      },
       workspace: async () => {
         try {
           return await this.workspace(current());
@@ -1229,6 +1430,27 @@ export class SwarmAgent extends DurableObject<Env> {
             return problem;
           }
         }
+        if (this.verifies(attempt) && isSuccess(end.outcome) && this.sandbox) {
+          const kv = this.ctx.storage.kv;
+          const sandbox = await this.sandbox;
+          await this.prepareTests(attempt, sandbox, signal);
+          if (signal.aborted || stopped()) return null;
+          const checked = await this.phase(attempt, sandbox, signal, 'patch');
+          if (signal.aborted || stopped() || this.attempt()?.dispatchId !== attempt.dispatchId) return null;
+          const report = compareTests(kv.get<Phase>('verify:base'), checked);
+          if (report.status === 'TEST_FAILED' && !kv.get('verify:repair')) {
+            kv.put('verify:repair', true);
+            const failed = checked.steps
+              .filter((s) => s.status === 'TEST_FAILED')
+              .map((s) => s.command.join(' '))
+              .join(', ');
+            return (
+              'Automatic verification failed. Reproduce the failure with ' +
+              failed +
+              '. Repair the source without weakening tests, then finish again.'
+            );
+          }
+        }
         this.end(end.outcome);
         return null;
       },
@@ -1289,6 +1511,29 @@ export class SwarmAgent extends DurableObject<Env> {
     const handoff = caveats ? `${caveats}\n\nFindings: ${summary}` : summary;
     const cut = excerptOf(handoff, room, mark);
     return { ...outcome, result: { ...result, summary: told ? `${cut}\n\n${told}` : cut } };
+  }
+
+  /** A restarted object can have no stub yet still own work, even an opening whose answer was lost. */
+  private untouchedBase(attempt: AttemptDispatch): boolean {
+    const { assignment } = attempt;
+    if (!assignment.target || this.sandbox || attempt.checkpoint || assignment.checkpoint) return false;
+    const { kv } = this.ctx.storage;
+    if (
+      ['opened', 'opening', 'lost', 'dirty', 'writing', 'verify:fence', 'verify:unsafe'].some(
+        (key) => kv.get(key) !== undefined,
+      )
+    )
+      return false;
+    // Only a summary saved by this attempt before it opened any workspace can be read from the base.
+    const saved = kv.get<Checkpoint>('checkpoint');
+    return (
+      kv.get('saving') === saved?.createdAt &&
+      (!saved ||
+        (saved.baseSha === assignment.target.baseSha &&
+          saved.imageDigest === null &&
+          saved.patch === null &&
+          saved.snapshotId === null))
+    );
   }
 
   /** The attempt's workspace, looked at first when nobody knows whether it was replaced. */
@@ -1571,6 +1816,10 @@ export class SwarmAgent extends DurableObject<Env> {
     { stop, isAutomatic = false }: { stop?: AbortSignal; isAutomatic?: boolean } = {},
   ): Promise<Result<object>> {
     const { kv } = this.ctx.storage;
+    if (kv.get('verify:fence') || kv.get('verify:unsafe'))
+      return refuse('state_conflict', 'The original source must be confirmed before checkpointing');
+    // Before a checkout there is only the pinned base and the summary. Preserve both without starting a container.
+    const baseOnly = this.untouchedBase(attempt);
     const last = Math.max(kv.get<number>('saving') ?? 0, kv.get<Checkpoint>('checkpoint')?.createdAt ?? 0);
     const createdAt = Math.max(Date.now(), last + 1);
     kv.put('saving', createdAt);
@@ -1586,12 +1835,12 @@ export class SwarmAgent extends DurableObject<Env> {
     if (this.stopping(attempt)) hurry();
     const until = stop ? AbortSignal.any([stop, cut.signal]) : cut.signal;
     try {
-      if (!this.sandbox && !this.stopping(attempt)) {
+      if (!baseOnly && !this.sandbox && !this.stopping(attempt)) {
         const allowed = await this.mayStart(attempt);
         if (!allowed.ok) return allowed;
       }
-      const sandbox = await cutOff(this.openTimeoutMs(), until, () => this.opened(attempt));
-      if (!sandbox) return late;
+      const sandbox = baseOnly ? null : await cutOff(this.openTimeoutMs(), until, () => this.opened(attempt));
+      if (!baseOnly && !sandbox) return late;
       const saved = await cutOff(CHECKPOINT_TIMEOUT_MS, until, async (signal): Promise<Result<object>> => {
         const isLast = () => !signal.aborted && kv.get('saving') === createdAt;
         const unanswered = kv.get<Opening>('opening');
@@ -1599,7 +1848,7 @@ export class SwarmAgent extends DurableObject<Env> {
         if (this.isLost()) return gone;
         // Cleared only once stored, and only when nothing was being written since before the diff.
         const written = this.isWriting() ? null : kv.get('dirty');
-        const content = await sandbox.diff();
+        const content = sandbox ? await sandbox.diff() : new Uint8Array();
         const found = unanswered && (await hashOf(content));
         if (!isLast()) return overtaken;
         if (unanswered && found !== undefined) this.settleOpening(unanswered, found);
@@ -1624,9 +1873,9 @@ export class SwarmAgent extends DurableObject<Env> {
         const checkpoint: Checkpoint = {
           id: crypto.randomUUID(),
           baseSha: attempt.assignment.target?.baseSha ?? null,
-          imageDigest: sandbox.imageDigest,
+          imageDigest: sandbox?.imageDigest ?? null,
           patch: patch?.artifact ?? null,
-          snapshotId: attempt.privacy === 'private' ? null : await sandbox.snapshot(),
+          snapshotId: !sandbox || attempt.privacy === 'private' ? null : await sandbox.snapshot(),
           summary: summary.slice(0, CONTRACT_LIMITS.summaryChars),
           createdAt,
         };

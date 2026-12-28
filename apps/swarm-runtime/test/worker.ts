@@ -15,11 +15,13 @@ import type {
 import { refuse, swarmError, WORKSPACE_SLICE_MS } from '@agentkit-mcp/swarm';
 import type {
   CheckResult,
+  Delivered,
   DeliverRequest,
   DeliveryFailure,
   FailureReason,
   GitHubDeliveryRpc,
   InspectRequest,
+  ReadPinnedRequest,
   ReconcileRequest,
   UpdateRequest,
 } from '@agentkit-mcp/swarm-github/client';
@@ -59,6 +61,7 @@ export interface World {
   heartbeatMs: number;
   /** What each model request was shown. */
   requests: TranscriptContext[];
+  verify: boolean;
   providerKey: boolean;
   /** The subscription of one person: their key, and the owner id the operator named. */
   openCode: { key: string | undefined; owner: string | undefined };
@@ -115,6 +118,8 @@ export interface World {
   gateway: { bound: boolean; calls: ToolCall[]; answer: (call: ToolCall) => ToolAnswer };
   github: {
     connected: boolean;
+    reads: ReadPinnedRequest[];
+    onRead: (request: ReadPinnedRequest) => Promise<Delivered<{ text: string }>>;
     /** Every request to publish, also one that failed, and every look. */
     delivered: DeliverRequest[];
     looks: ReconcileRequest[];
@@ -227,6 +232,7 @@ export function freshWorld(): World {
     modelTimeoutMs: 30_000,
     heartbeatMs: 10_000,
     requests: [],
+    verify: false,
     providerKey: true,
     openCode: { key: ['synthetic', 'subscription', 'key'].join('-'), owner: undefined },
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
@@ -263,6 +269,12 @@ export function freshWorld(): World {
     gateway: { bound: true, calls: [], answer: ({ alias }) => ({ text: `answer of ${alias}`, isError: false }) },
     github: {
       connected: true,
+      reads: [],
+      onRead: async () => ({
+        ...noDelivery('file_missing', 'No such file'),
+        error: swarmError('not_found', 'No such file'),
+        offerPatch: false,
+      }),
       delivered: [],
       looks: [],
       pulls: new Map(),
@@ -303,6 +315,7 @@ export const world: World = shared.swarmWorld;
 
 function testEnv(env: Env): Env {
   return Object.create(env, {
+    SWARM_VERIFY: { get: () => (world.verify ? 'on' : undefined) },
     DEEPSEEK_API_KEY: { get: () => (world.providerKey ? env.DEEPSEEK_API_KEY : undefined) },
     OPENCODE_API_KEY: { get: () => world.openCode.key },
     SWARM_OPENCODE_OWNER: { get: () => world.openCode.owner },
@@ -494,6 +507,7 @@ export class FakeSandbox
       world.parked.delete(key);
       await world.onOpened();
       const origin = isAttached ? 'attached' : parked ? 'parked' : text ? 'patch' : 'fresh';
+      if (world.verify) return { origin, imageDigest: 'sha256:' + 'b'.repeat(64), verificationV1: true } as const;
       return { origin, imageDigest: null } as const;
     });
   }
@@ -604,6 +618,10 @@ export class FakeGateway extends WorkerEntrypoint {
 
 /** The GitHub Worker with pull requests in memory. A hook that throws breaks the connection. */
 export class FakeGitHubDelivery extends WorkerEntrypoint implements GitHubDeliveryRpc {
+  async readPinned(request: ReadPinnedRequest) {
+    world.github.reads.push(request);
+    return world.github.onRead(request);
+  }
   async deliver(request: DeliverRequest, mayPublish: Parameters<GitHubDeliveryRpc['deliver']>[1]) {
     const { github } = world;
     github.delivered.push(request);

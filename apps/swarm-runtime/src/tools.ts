@@ -49,7 +49,10 @@ export interface ToolHost {
    * the conversation, which `asData` removes, so text from elsewhere cannot pass for it.
    */
   delivered(messages: readonly PeerMessage[]): string;
+  /** Read the untouched base, or its empty diff for a null path. Null means the workspace owns the answer. */
+  readPinned(path: string | null, signal: AbortSignal): Promise<Result<{ text: string }> | 'stopped' | null>;
   workspace(): Promise<Sandbox>;
+  prepareTests?(sandbox: Sandbox, signal: AbortSignal): Promise<boolean>;
   /** Call a connected tool through the gateway, which checks the run again. */
   callTool(callId: string, alias: string, args: Record<string, unknown>): Promise<ToolAnswer | 'stopped'>;
   /** Run `command` as the server of the preview, and say what came of it. */
@@ -164,7 +167,7 @@ export function installTools(
     },
     run: (args: Record<string, unknown>, signal: AbortSignal, callId: string, opened: Opened) => Promise<Reply>,
     /** What has to be ready first. It takes nothing from the time of the call itself. */
-    open?: () => Promise<Opened>,
+    open?: (args: Record<string, unknown>, signal: AbortSignal) => Promise<Opened>,
   ): Tool =>
     ({
       name: spec.name,
@@ -191,7 +194,21 @@ export function installTools(
             }
             // An abandoned call goes on in the background, but must not start anything.
             if (signal.aborted) return { refusal: STOPPED };
-            return { opened: (await open?.()) as Opened };
+            const opened = (await open?.(args, signal)) as Opened;
+            if (
+              open &&
+              (spec.name === 'shell' || spec.name === 'write_file' || spec.name === 'preview_start') &&
+              !signal.aborted
+            ) {
+              const prepared = await host.prepareTests?.(opened as Sandbox, signal);
+              if (prepared && spec.capability && !signal.aborted && !host.stopped()) {
+                const grant = await host.allow(spec.name, spec.capability);
+                if (grant === 'stopped') return { refusal: STOPPED };
+                if (!grant.ok) return { refusal: refused(grant.error) };
+              }
+              if (signal.aborted || host.stopped()) return { refusal: STOPPED };
+            }
+            return { opened };
           });
           if (!ready) return { text: NOTHING_RAN, isError: true };
           if (ready.refusal) return ready.refusal;
@@ -228,6 +245,13 @@ export function installTools(
     }) as unknown as Tool;
 
   const openWorkspace = () => host.workspace();
+  type ReadSource = { sandbox: Sandbox } | { reply: Reply };
+  const openRead = async (path: string | null, signal: AbortSignal): Promise<ReadSource> => {
+    const base = await host.readPinned(path, signal);
+    if (base === 'stopped' || signal.aborted || host.stopped()) return { reply: STOPPED };
+    if (base === null) return { sandbox: await host.workspace() };
+    return { reply: base.ok ? { text: base.text } : refused(base.error) };
+  };
   /** A workspace call. Only the typed answers of a sandbox reach the transcript, nothing else it throws. */
   const inWorkspace = async (
     signal: AbortSignal,
@@ -394,7 +418,7 @@ export function installTools(
       ),
     ],
     'repo.read': [
-      tool(
+      tool<ReadSource>(
         {
           name: 'read_file',
           description: `Read a text file in the workspace from a character offset, ${MAX_OUTPUT} characters at most.`,
@@ -402,14 +426,16 @@ export function installTools(
           capability: 'repo.read',
           repeatable: true,
         },
-        async ({ path, offset }, signal, _callId, opened) =>
-          inWorkspace(signal, opened, async (sandbox) => {
-            const text = new TextDecoder().decode(await sandbox.readFile(String(path)));
-            return { text: excerpt(text, Number(offset), text.length).part };
-          }),
-        openWorkspace,
+        async ({ path, offset }, signal, _callId, opened) => {
+          const fromOffset = (text: string) => ({ text: excerpt(text, Number(offset), text.length).part });
+          if ('reply' in opened) return opened.reply.isError ? opened.reply : fromOffset(opened.reply.text);
+          return inWorkspace(signal, opened.sandbox, async (sandbox) =>
+            fromOffset(new TextDecoder().decode(await sandbox.readFile(String(path)))),
+          );
+        },
+        ({ path }, signal) => openRead(String(path), signal),
       ),
-      tool(
+      tool<ReadSource>(
         {
           name: 'diff',
           description: 'Show every change made in the workspace so far.',
@@ -418,10 +444,12 @@ export function installTools(
           repeatable: true,
         },
         async (_args, signal, _callId, opened) =>
-          inWorkspace(signal, opened, async (sandbox) => ({
-            text: new TextDecoder().decode(await sandbox.diff()) || 'No changes',
-          })),
-        openWorkspace,
+          'reply' in opened
+            ? opened.reply
+            : inWorkspace(signal, opened.sandbox, async (sandbox) => ({
+                text: new TextDecoder().decode(await sandbox.diff()) || 'No changes',
+              })),
+        (_args, signal) => openRead(null, signal),
       ),
       tool(
         {
@@ -618,6 +646,7 @@ export function installTools(
       tool(
         {
           name: 'finish',
+          timeoutMs: () => 2 * IO_TIMEOUT_MS,
           description: `End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done. In checks, name each check you ran and its result, one per line. In gaps, name what is missing in the work or was not checked, one per line.${profile === 'research' ? ' In contradictions, name where sources disagree, one per line, with their ids.' : ''}`,
           parameters: obj({
             summary: str(),

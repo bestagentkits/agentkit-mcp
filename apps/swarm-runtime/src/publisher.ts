@@ -67,7 +67,13 @@ interface Follow {
   /** Keep the id and digest, never the text. Recheck both on a retry and before pushing. */
   review?: { id: number; sha256: string } | null;
   /** A push that may have left, so that a repeat sends exactly the same. */
-  push: { patch: ArtifactRef; by: AttemptRef; tries: number; unclear?: boolean } | null;
+  push: {
+    patch: ArtifactRef;
+    by: AttemptRef;
+    tries: number;
+    unclear?: boolean;
+    report?: Pick<DeliverRequest, 'summary' | 'evidence' | 'gaps'>;
+  } | null;
   /** Set once nothing more happens; `note` is what the result says about it. */
   done: { note: string | null } | null;
 }
@@ -413,7 +419,8 @@ export class Publisher {
         if (ci.review) return end('A reviewer requested changes. The agent changed nothing further.');
         return end(`Checks of the draft still fail (${failed}). The agent changed nothing further.`);
       }
-      const push = { patch: work.patch, by: refOf(ref), tries: 0 };
+      const { summary, evidence, gaps } = newDelivery(ref, terms, work, work.patch).request;
+      const push = { patch: work.patch, by: refOf(ref), tries: 0, report: { summary, evidence, gaps } };
       this.follows(assignmentId, { push, until: 0 });
       return this.push(ref, terms, delivery, push, end);
     }
@@ -521,6 +528,7 @@ export class Publisher {
     const sent = await createGitHubDelivery(service).update(
       {
         ...request,
+        ...push.report,
         patch: content,
         patchSha256: push.patch.sha256,
         openedPatchSha256: request.patchSha256,
@@ -536,6 +544,11 @@ export class Publisher {
         const outcome = sent.changed ? ({ status: 'applied', receipt } as const) : ({ status: 'absent' } as const);
         this.coordinator.settleEffect(by, key, outcome);
         if (sent.changed) {
+          // Retain the opening patch identity for reconciliation. Only a confirmed push owns its report.
+          if (push.report?.evidence[0]?.startsWith('Verification: ')) {
+            delivery.request = { ...request, ...push.report };
+            this.update(assignmentId, { request: delivery.request });
+          }
           const next = { head: sent.headSha, patchSha256: push.patch.sha256, since: Date.now() };
           this.follows(assignmentId, {
             ...next,

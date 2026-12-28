@@ -1,11 +1,18 @@
 export const REPOSITORY_HOST = 'github.com';
 /** What the package managers in the image use by default. */
-export const PACKAGE_HOSTS: readonly string[] = ['registry.npmjs.org', 'registry.yarnpkg.com'];
+export const PACKAGE_HOSTS: readonly string[] = [
+  'registry.npmjs.org',
+  'registry.yarnpkg.com',
+  'pypi.org',
+  'files.pythonhosted.org',
+];
 
 export interface EgressPolicy {
   /** Without an installation the repository is read without a credential, so it has to be public. */
   repository: { repositoryId: number; repository: string; installationId: number | null } | null;
   packages: boolean;
+  /** Digest of the trusted partition, present only while installing immutable public archives. */
+  cacheScope?: string;
 }
 
 /** Issues a read token for one repository of one installation, or throws. */
@@ -25,7 +32,14 @@ export async function forward(
 ): Promise<Response> {
   const destination = classify(request, policy);
   if (!destination) return new Response('This workspace may not reach this address', { status: 403 });
-  const headers = new Headers(request.headers);
+  // Do not forward arbitrary package-manager configuration, cookies or custom auth headers.
+  const headers = new Headers(destination === 'packages' ? undefined : request.headers);
+  if (destination === 'packages') {
+    for (const name of ['accept', 'range', 'if-none-match', 'if-modified-since']) {
+      const value = request.headers.get(name);
+      if (value !== null) headers.set(name, value);
+    }
+  }
   headers.delete('authorization');
   headers.delete('cookie');
   if (destination !== 'packages' && destination.installationId !== null) {
@@ -53,5 +67,8 @@ function classify(request: Request, policy: EgressPolicy): 'packages' | EgressPo
     return allowed ? policy.repository : null;
   }
   const read = request.method === 'GET' || request.method === 'HEAD';
-  return policy.packages && read && PACKAGE_HOSTS.includes(host) ? 'packages' : null;
+  if (!policy.packages || !read || !PACKAGE_HOSTS.includes(host)) return null;
+  if (host === 'pypi.org' && !pathname.startsWith('/simple/') && !pathname.startsWith('/pypi/')) return null;
+  if (host === 'files.pythonhosted.org' && !pathname.startsWith('/packages/')) return null;
+  return 'packages';
 }

@@ -36,6 +36,7 @@ it('works in the Workers runtime over service bindings', { timeout: 120_000 }, a
       again: { ok: true, created: false, pullRequest: { number: 100 } },
       damaged: { ok: false, reason: 'patch_invalid', error: { code: 'checkpoint_invalid' } },
       inspected: { ok: true, ci: 'none' },
+      pinned: { ok: true, text: 'export const total = (a, b) => a + a;\n' },
       token: github.issuedTokens.at(-1)?.value,
     });
     expect(github.tree(BRANCH)).toBe(tree);

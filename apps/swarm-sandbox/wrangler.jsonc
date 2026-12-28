@@ -56,7 +56,7 @@
           "images": { "workspace": { "dockerfile": "./Dockerfile" } }
         }
       ],
-      "vars": { "NATIVE_SNAPSHOTS": "off" }
+      "vars": { "NATIVE_SNAPSHOTS": "off", "SWARM_PACKAGE_CACHE": "off" }
     },
     "production": {
       "name": "agentkit-swarm-sandbox-production",
