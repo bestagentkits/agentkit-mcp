@@ -344,7 +344,7 @@ ${entries.join('')}};
     expect(file('references/monitoring.md')).toContain(poll);
     expect(file('SKILL.md')).toContain(`at most ${hours(SWARM_LIMITS.runCeilingMs)}`);
     expect(file('SKILL.md')).toContain(
-      `with several issues or research tasks at most ${SWARM_LIMITS.team.runMs / 3_600_000}.`,
+      `Teams get ${hours(SWARM_LIMITS.team.runMs)} by default or ${SWARM_LIMITS.g2.teamRunMs / 3_600_000} on staging if enabled.`,
     );
     expect(section('references/planning.md', 'Limits')).toContain(`or ${SWARM_LIMITS.filesPerAgent} for each agent`);
     // The operator sets how long content stays, so the skill reads the time and never names one.
@@ -364,7 +364,20 @@ ${entries.join('')}};
     const smallest = `at least ${SWARM_LIMITS.smallestTokenLimit.toLocaleString('en-US')}`;
     expect(section('references/budget.md', 'Tokens and tool calls')).toContain(smallest);
     // Every other number: the four above, 0 to read from the start, 1000000 micro-dollars, the notices and the epoch. UTF-8 is a name.
-    const allowed = ['0', '15', '2', '8', '30', '1000000', '1', '50', '80', '95', '1970'];
+    const allowed = [
+      '0',
+      '15',
+      '2',
+      '8',
+      String(SWARM_LIMITS.g2.teamRunMs / 3_600_000),
+      '30',
+      '1000000',
+      '1',
+      '50',
+      '80',
+      '95',
+      '1970',
+    ];
     for (const [path, text] of Object.entries(SWARM_SKILL_FILES)) {
       const prose = withoutBlocks(text)
         .replaceAll('UTF-8', '')
@@ -956,6 +969,7 @@ describe('Swarm skill walkthrough', () => {
       expect(text).toContain(`at most ${SWARM_LIMITS.runCeilingMs / 3_600_000} hours`);
       // Not a promise: without an answer from the runtime the block lasts longer, as the next test shows.
       expect(text).toContain('normally at most');
+      expect(text).toContain(`A staging team can have up to ${SWARM_LIMITS.g2.teamRunMs / 3_600_000} hours`);
       expect(text).toContain('A cancel can take some minutes');
       expect(text).toContain(
         `or ${SWARM_LIMITS.team.runMs / 3_600_000} with several issues or research tasks. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel`,

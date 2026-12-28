@@ -108,6 +108,8 @@
         "SWARM_OWNER_ONLY": "true",
         // For the supervised runs with several issues, which must pass before production sets it (ADR 0065).
         "SWARM_ISSUES_PER_RUN": "10",
+        // Owner-only G2 trial. Both spend limits remain unchanged.
+        "SWARM_G2_LIMITS_ENABLED": "true",
         // What Swarm runs may cost here in US dollars per UTC day, per person and for everyone. We pay
         // for them, so both stay set.
         "SWARM_MAX_USD_PER_OWNER_DAY": "20",

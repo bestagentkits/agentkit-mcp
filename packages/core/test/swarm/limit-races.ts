@@ -1,9 +1,43 @@
 import { expect } from 'vitest';
+import { sqlAuditSink } from '../../src/audit/audit.js';
 import { ensureSchema, type SqlDatabase } from '../../src/store/sql.js';
+import { createSwarmService } from '../../src/swarm/service.js';
 import { NO_OPERATOR_LIMITS, type OperatorLimits } from '../../src/swarm/spend-limits.js';
-import { agent, code, createSwarmHarness, interrupting, owner, task, value } from './swarm-harness.js';
+import {
+  APPROVED_PRESET,
+  agent,
+  CONSOLE,
+  code,
+  createSwarmHarness,
+  interrupting,
+  owner,
+  task,
+  value,
+} from './swarm-harness.js';
 
 const USD = 1_000_000;
+
+export async function g2Harness(db?: SqlDatabase) {
+  const h = await createSwarmHarness([{ do: 'hang' }], db);
+  const gateway = (g2Limits: boolean) =>
+    createSwarmService({
+      db: h.db,
+      now: () => h.clock.now,
+      runtime: h.link.runtime,
+      audit: sqlAuditSink(h.db),
+      deciderClientId: CONSOLE,
+      preset: APPROVED_PRESET,
+      issuesPerRun: 3,
+      g2Limits,
+    });
+  const trial = gateway(true);
+  const standard = gateway(false);
+  const quote = async (input = task()) => {
+    const { idempotencyKey: _, ...asked } = input;
+    return value(await trial.preview(agent(), asked));
+  };
+  return { ...h, trial, standard, quote };
+}
 
 /**
  * What has to hold when callers act at the same moment, on any database the gateway runs on. The
@@ -40,6 +74,32 @@ export function limitRaces(open: () => SqlDatabase | Promise<SqlDatabase>) {
   }
 
   return {
+    async twoSlots() {
+      const h = await g2Harness(await open());
+      const answers = await Promise.all(
+        [1, 2, 3].map((n) => h.trial.start(agent({ clientId: `app-${n}` }), task(`request-${n}`), 'mcp')),
+      );
+      expect(answers.map(code).sort()).toEqual(['ok', 'ok', 'run_limit']);
+      const runs = await h.rows<{ id: string }>('SELECT id FROM swarm_runs');
+      expect(runs).toHaveLength(2);
+      expect(await h.rows("SELECT seq FROM swarm_ledger WHERE kind = 'hold'")).toHaveLength(2);
+      expect((await h.quote()).blockedBy).toBe('run_limit');
+      for (const run of runs) expect((await h.ledger(run.id)).open).toBe(5_000_000);
+      const other = agent({ subject: 'user-2' });
+      const started = value(await h.trial.start(other, task('independent'), 'mcp'));
+      if (started.status !== 'started') throw new Error('Expected a start');
+      await h.fake.settle();
+      // Withdrawing the trial still lets a person stop both jobs.
+      expect(value(await h.standard.stopAll(owner()))).toMatchObject({ runs: 2 });
+      await h.later(60_000);
+      for (const run of runs) {
+        expect(value(await h.standard.status(owner(), run.id))).toMatchObject({ state: 'cancelled', finished: true });
+        expect((await h.ledger(run.id)).open).toBe(0);
+      }
+      expect(value(await h.trial.status(other, started.run.runId)).finished).toBe(false);
+      expect(code(await h.trial.start(agent(), task('blocked'), 'mcp'))).toBe('emergency_stopped');
+    },
+
     async namedCaps() {
       const h = await waiting(10, { perDayMicros: 17 * USD }, { capMicros: 5 * USD, approved: false });
       const answers = await Promise.all(h.people.map(h.start));

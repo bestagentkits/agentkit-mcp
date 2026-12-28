@@ -279,6 +279,8 @@ export interface SwarmTerms {
   capMicros: number | null;
   priceVersion: string;
   maxDurationMs: number;
+  /** Absent on earlier approvals. Those always retain their original two attempts. */
+  maxAttempts?: number;
   /** Only when the caller named one; both count all agents of the run together. */
   maxTokens?: number;
   maxToolCalls?: number;
@@ -286,6 +288,7 @@ export interface SwarmTerms {
 
 /** What this deployment has switched on beside the basics. */
 export interface Offered {
+  g2Limits?: boolean;
   previews?: boolean;
   /** Skills may go into a run. */
   skills?: boolean;
@@ -348,8 +351,8 @@ const capabilitiesOf = (
   ...(profile === 'coding' && previews ? (['sandbox.preview'] as const) : []),
 ];
 
-const ceilingOf = (tasks: readonly unknown[] | undefined) =>
-  tasks ? SWARM_LIMITS.team.runMs : SWARM_LIMITS.runCeilingMs;
+const ceilingOf = (tasks: readonly unknown[] | undefined, offered: Offered) =>
+  !tasks ? SWARM_LIMITS.runCeilingMs : offered.g2Limits ? SWARM_LIMITS.g2.teamRunMs : SWARM_LIMITS.team.runMs;
 
 /** How many pieces wait for each other in a row, which no number of workers can do at once. */
 function longestChain(tasks: readonly Pick<TeamTask, 'id' | 'after'>[]): number {
@@ -408,7 +411,8 @@ export function termsOf(
     ...(work.later ? { later: work.later } : {}),
     capMicros,
     priceVersion: preset.priceVersion,
-    maxDurationMs: ceilingOf(work.tasks),
+    maxDurationMs: ceilingOf(work.tasks, offered),
+    ...(offered.g2Limits && { maxAttempts: SWARM_LIMITS.g2.maxAttempts }),
     ...countLimitsOf(input),
   };
 }
@@ -457,7 +461,9 @@ export const stillRunnable = (
       (capability === 'tools.read' && offered.tools === true) ||
       capabilitiesOf(terms.profile, true, offered).includes(capability),
   ) &&
-  terms.maxDurationMs <= ceilingOf(terms.tasks) &&
+  terms.maxDurationMs <= ceilingOf(terms.tasks, offered) &&
+  (terms.maxAttempts ?? SWARM_LIMITS.maxAttempts) <=
+    (offered.g2Limits ? SWARM_LIMITS.g2.maxAttempts : SWARM_LIMITS.maxAttempts) &&
   (terms.tasks?.length ?? 1) <= issuesPerRun &&
   (offered.skills === true || !terms.files?.some(({ kind }) => kind === 'skill')) &&
   terms.capMicros !== null &&
@@ -613,7 +619,7 @@ export function runRequest(
       : {}),
     limits: {
       maxConcurrent: workersOf(terms),
-      maxAttempts: SWARM_LIMITS.maxAttempts,
+      maxAttempts: terms.maxAttempts ?? SWARM_LIMITS.maxAttempts,
       maxTurns: SWARM_LIMITS.maxTurns,
       attemptLeaseMs: SWARM_LIMITS.attemptLeaseMs,
       stopGraceMs: SWARM_LIMITS.stopGraceMs,

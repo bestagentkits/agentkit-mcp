@@ -345,6 +345,8 @@ export interface GatewayConfig {
   swarmOperatorLimits?: OperatorLimits;
   /** `SWARM_ISSUES_PER_RUN`: how many issues or tasks one request may hold, 1 to 10. Preset 1. */
   swarmIssuesPerRun?: number;
+  /** Explicit staging trial. Never inferred from a team size or a model. */
+  swarmG2LimitsEnabled?: boolean;
   /**
    * `SWARM_LIMITS_CLIENT_ID`: the client of the page where a person raises or removes their Swarm
    * limits, the only one that may. The authorization server must never issue a token to an app for it.
@@ -816,6 +818,17 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     throw new Error(
       'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID, the only client that may decide subscription consent and device pairings: set CONSOLE_OAUTH_CLIENT_ID (with CONSOLE_ENABLED=true) or unset SUBSCRIPTIONS_ENABLED',
     );
+  }
+  if (parseBoolean(env, 'SWARM_G2_LIMITS_ENABLED')) {
+    if (
+      !config.swarmEnabled ||
+      config.environment !== 'staging' ||
+      config.resourceUrl !== 'https://staging.mcp.agentkit.best/mcp' ||
+      config.issuer !== 'https://staging.agentkit.best'
+    ) {
+      throw new Error('SWARM_G2_LIMITS_ENABLED needs Swarm on the staging gateway and staging issuer');
+    }
+    config.swarmG2LimitsEnabled = true;
   }
   if (config.swarmEnabled) applySwarm(config, env);
   else if (config.swarmGitHubEnabled) throw new Error('SWARM_GITHUB_ENABLED needs SWARM_ENABLED=true');

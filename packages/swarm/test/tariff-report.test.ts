@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type AttemptUsage, WEB_PRICE_VERSION, WORKSPACE_PRICE_VERSION } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import {
+  readTariffCosts,
   readTariffOptions,
   tariffReport as report,
   type TariffRecord,
@@ -326,5 +327,86 @@ describe('the options of the tariff script', () => {
     ]) {
       expect(readTariffOptions(options)).toHaveProperty('error');
     }
+  });
+});
+
+describe('additional operator costs', () => {
+  const row = {
+    runId: 'r1',
+    priceVersion: WORKSPACE_PRICE_VERSION,
+    meteredMicros: 10_000,
+    infrastructure: { network: 1_000, storage: 500, workers: 500 },
+    allocated: { paymentFeesMicros: 1_000, operationsMicros: 1_000, supportMicros: 1_000 },
+  };
+  const fixture = { source: 'fixture', runs: [row] };
+  function read(replace = {}) {
+    const costs = readTariffCosts({ ...fixture, runs: [{ ...row, ...replace }] }, true);
+    if (!costs) throw new Error('Expected valid fixture');
+    return costs;
+  }
+
+  it('joins by run and version, never reprices and adds each expense once, including in the weighted total', () => {
+    const extra = readTariffCosts(
+      {
+        source: 'reconciled-export',
+        runs: [{ ...row, runId: 'r2', infrastructure: { network: 0, storage: 0, workers: 0 } }, row],
+      },
+      false,
+    );
+    if (!extra) throw new Error('Expected valid export');
+    const text = report([run(), run({ id: 'r2' })], 7, extra);
+    expect(text).toContain('Additional costs from reconciled-export');
+    expect(text).toContain('ledger reconciled, settled $0.010000');
+    expect(text).toContain('measured direct cost $0.012000');
+    expect(text).toContain('gross margin $0.018000, 60.0%');
+    expect(text).toContain('fully loaded margin $0.015000, 50.0%');
+    expect(text).toContain('total of 2 ended and priced runs: cost $0.022000, simulated price $0.060000');
+    expect(text).toContain('Fully loaded margin: $0.032000, 53.3%.');
+    expect(text).not.toContain('not measured');
+    expect(text).not.toMatch(/fully loaded margin:? not known/i);
+  });
+
+  it('distinguishes unreported costs from zero, including when a run is absent from the export', () => {
+    const partial = report([run(), run({ id: 'r2' })], 7, read());
+    expect(partial).toContain('Additional costs supplied for 1 of 2 priced runs');
+    expect(partial).toContain('Fully loaded margin: not known');
+    const missed = report([run()], 7, read({ infrastructure: { ...row.infrastructure, network: null } }));
+    expect(missed).toContain('infrastructure, network unknown, storage $0.000500');
+    expect(missed).toContain('measured direct cost $0.011000');
+    expect(missed).toContain('Fully loaded margin: not known');
+    const none = report([run()], 7, read({ allocated: { ...row.allocated, supportMicros: null } }));
+    expect(none).toContain('support unknown');
+    expect(none).toContain('Fully loaded margin: not known');
+  });
+
+  it('rejects ambiguous sources, duplicate runs, additional ledger fields, unsafe amounts and private details', () => {
+    expect(readTariffCosts(fixture, false)).toBeNull();
+    expect(readTariffCosts({ ...fixture, source: 'reconciled-export' }, true)).toBeNull();
+    for (const runs of [
+      [],
+      [row, row],
+      [{ ...row, owner: 'private' }],
+      [{ ...row, source: 'reconciled-export' }],
+      [{ ...row, infrastructure: { ...row.infrastructure, model: 42 } }],
+      ...[-1, 0.1, NaN, Number.MAX_SAFE_INTEGER].map((network) => [
+        { ...row, infrastructure: { ...row.infrastructure, network } },
+      ]),
+    ])
+      expect(readTariffCosts({ ...fixture, runs }, true)).toBeNull();
+  });
+
+  it('rejects mismatches and work that cannot be reconciled before printing totals', () => {
+    for (const runs of [
+      [],
+      [run(), run()],
+      [run(), run({ id: 'r2' }), run({ id: 'r2' })],
+      [run({ priceVersion: WEB_PRICE_VERSION })],
+      [run({ phase: 'running' })],
+      [run({ ledger: null })],
+      [lost()],
+      [run({ submittedAt: null, snapshot: null })],
+    ])
+      expect(() => report(runs, 7, read())).toThrow();
+    expect(() => report([run()], 7, read({ meteredMicros: 12_000 }))).toThrow();
   });
 });
