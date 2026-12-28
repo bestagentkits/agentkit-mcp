@@ -150,3 +150,140 @@ describe('the local Swarm cohort report', () => {
     expect(() => cohortReport({ ...base, people: [person, person] })).toThrow();
   });
 });
+
+describe('operator measures after reconciliation', () => {
+  const observations = {
+    source: 'fixture',
+    interventions: 2,
+    pullRequest: 'accepted',
+    earnedMicros: 1_000,
+    platformPaidMicros: 70,
+    directMicros: { model: 100, workspace: 100, tools: 20, network: 30, storage: 10, workers: 40 },
+    allocated: { paymentFeesMicros: 40, operationsMicros: 5, supportMicros: 5 },
+  };
+  const success = { ...task('first', 0), observations };
+  const cancelled = {
+    ...task('next', 1),
+    state: 'cancelled',
+    useful: false,
+    cancellationReason: 'budget',
+    observations: { ...observations, pullRequest: 'not_accepted', interventions: 0, earnedMicros: 100 },
+  };
+  const input = (tasks: unknown[]) => ({ ...base, people: [{ ...person, tasks }] });
+
+  it('counts rejected work in cost per acceptance and keeps usage apart from funding and platform losses', () => {
+    const data = input([success, cancelled, { ...success, id: 'after', startedAt: at(31), endedAt: at(32) }]);
+    const report = cohortReport({
+      ...data,
+      people: [
+        ...data.people,
+        { id: 'internal', kind: 'staff', tasks: [{ ...success, id: 'staff-work' }], purchases: [] },
+      ],
+    });
+    expect(report.netDepositsMicros).toBe(3_000_000);
+    expect(report.cancellations).toMatchObject({ budget: 1, unknown: 0 });
+    expect(report.outcomes).toEqual({
+      tasks: 2,
+      reported: 2,
+      interventions: 2,
+      pullRequests: { classifiedTasks: 2, accepted: 1, directMicros: 600, costPerAcceptedMicros: 600 },
+      earnedMicros: 1_100,
+      platformPaidMicros: 140,
+      directMicros: { model: 200, workspace: 200, tools: 40, network: 60, storage: 20, workers: 80 },
+      totalDirectMicros: 600,
+      allocated: { paymentFeesMicros: 80, operationsMicros: 10, supportMicros: 10 },
+      gross: { profitMicros: 500, share: 500 / 1_100 },
+      fullyLoaded: { profitMicros: 400, share: 400 / 1_100 },
+    });
+    expect(JSON.stringify(report)).not.toContain('staff-work');
+  });
+
+  it('keeps losses on unpaid failures and reports neither a percentage without revenue nor a price without acceptance', () => {
+    const lost = {
+      ...cancelled,
+      paid: false,
+      cancellationReason: undefined,
+      observations: { ...cancelled.observations, earnedMicros: 0, platformPaidMicros: 300 },
+    };
+    const report = cohortReport(input([lost]));
+    expect(report.outcomes).toMatchObject({
+      earnedMicros: 0,
+      platformPaidMicros: 300,
+      interventions: 0,
+      pullRequests: { accepted: 0, directMicros: 300, costPerAcceptedMicros: null },
+      gross: { profitMicros: -300, share: null },
+      fullyLoaded: { profitMicros: -350, share: null },
+    });
+    expect(report.cancellations.unknown).toBe(1);
+  });
+
+  it('never borrows future observations or silently discards incomplete work', () => {
+    const open = { ...task('open', 3), state: 'working', endedAt: null, useful: false };
+    const late = { ...cancelled, endedAt: at(30) };
+    for (const missing of [open, late, task('older', 2)]) {
+      const report = cohortReport(input([success, missing]));
+      expect(report.cancellations.budget).toBe(0);
+      expect(report.outcomes).toMatchObject({
+        tasks: 2,
+        reported: 1,
+        interventions: null,
+        earnedMicros: null,
+        totalDirectMicros: null,
+        pullRequests: { classifiedTasks: 1, costPerAcceptedMicros: null },
+        gross: null,
+        fullyLoaded: null,
+      });
+    }
+    expect(cohortReport(input([])).outcomes).toMatchObject({ tasks: 0, gross: null, earnedMicros: null });
+  });
+
+  it('makes the affected totals unknown on a missing direct or shared cost and distinguishes a measured zero', () => {
+    const inspect = (changes: object) =>
+      cohortReport(input([{ ...success, observations: { ...observations, ...changes } }])).outcomes;
+    expect(inspect({ directMicros: { ...observations.directMicros, storage: null } })).toMatchObject({
+      directMicros: { model: 100, storage: null },
+      earnedMicros: 1_000,
+      totalDirectMicros: null,
+      gross: null,
+      fullyLoaded: null,
+      pullRequests: { costPerAcceptedMicros: null },
+    });
+    expect(inspect({ allocated: { ...observations.allocated, paymentFeesMicros: null } })).toMatchObject({
+      gross: { profitMicros: 700 },
+      fullyLoaded: null,
+    });
+    expect(inspect({ allocated: { ...observations.allocated, supportMicros: 0 } })).toMatchObject({
+      gross: { profitMicros: 700 },
+      fullyLoaded: { profitMicros: 655 },
+    });
+    expect(inspect({ earnedMicros: null, pullRequest: 'none' })).toMatchObject({
+      gross: null,
+      fullyLoaded: null,
+      pullRequests: { accepted: 0, costPerAcceptedMicros: null },
+    });
+  });
+
+  it('refuses mixed sources, inconsistent or unsafe amounts and extra private fields', () => {
+    for (const change of [
+      { source: 'settled-export' },
+      { platformPaidMicros: 301 },
+      { earnedMicros: 0 },
+      { interventions: 1.5 },
+      { interventions: -1 },
+      { name: 'do not export' },
+      { directMicros: { ...observations.directMicros, storage: Number.MAX_SAFE_INTEGER } },
+    ]) {
+      expect(() => cohortReport(input([{ ...success, observations: { ...observations, ...change } }]))).toThrow();
+    }
+    for (const change of [
+      { paid: false },
+      { cancellationReason: 'owner' },
+      { useful: false },
+      { state: 'working', useful: false, endedAt: null },
+    ])
+      expect(() => cohortReport(input([{ ...success, ...change }]))).toThrow();
+    const large = { ...success, id: 'large', observations: { ...observations, earnedMicros: Number.MAX_SAFE_INTEGER } };
+    expect(() => cohortReport(input([success, large]))).toThrow();
+    expect(() => cohortReport({ ...input([success]), source: 'settled-export' })).toThrow();
+  });
+});

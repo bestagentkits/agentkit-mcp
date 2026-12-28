@@ -344,9 +344,39 @@ source. A fixture demonstrates the calculation and cannot count toward a launch 
   Include the person only once the full interval has elapsed. Supply later follow-up even when the
   acquisition window has ended.
 - Supply settled and reversed amounts in millionths of a US dollar as of the snapshot date. Deposits
-  measure funding. Review revenue, margins, refunds and costs separately against the managed ledger.
-  Keep the technical gates and owner sign-off in [#262](https://github.com/bestagentkits/agentkit-mcp/issues/262)
-  separate from these numbers. Extend observation if the sample is too small.
+  measure funding. Keep the technical gates and owner sign-off in
+  [#262](https://github.com/bestagentkits/agentkit-mcp/issues/262) separate from these numbers.
+  Extend observation if the sample is too small.
+
+### Reconcile costs and outcomes offline
+
+Use the same command with the optional task fields in the [schema](../packages/swarm/src/cohort-outcomes.ts).
+An older snapshot still works. Each finished task may carry one `observations` object. Its `source`
+must match the snapshot. Use `fixture` for any simulation. Only a reconciled managed export can supply
+observations for a paid cohort. The operator verifies its completeness and allocates each cost once,
+including retries and shared review work. The script cannot verify the origin of the figures.
+
+- `outcomes.tasks` counts all customer tasks started in the window, including failed and unpaid work.
+  `reported` counts rows with observations for work that also ended in that window. Use null for an
+  unknown figure and zero only for a measured zero. Missing observations or work still open at the end
+  leave affected totals and margins null.
+- `earnedMicros` counts settled customer usage net of reversals. Exclude holds, funding and promotion
+  credits. `directMicros` splits the cost of the model, sandbox, tools, network, storage and Workers.
+  Include platform losses there and disclose their share in `platformPaidMicros`. Gross profit
+  subtracts direct cost once. Fully loaded contribution also subtracts allocated payment fees, operations
+  and support. Both percentages divide by earned usage revenue and are null without revenue.
+- Count human `interventions` on each task. Record a cancelled task’s `cancellationReason` as
+  `owner`, `budget`, `permission`, `timeout`, `other` or `unknown`. Omitted reasons count as unknown.
+  Never include free text.
+- Set `pullRequest` to `accepted` only for a confirmed useful completion. Use `not_accepted` for other
+  work targeting a PR, `none` for unrelated work and null for an unknown outcome. Cost per accepted PR
+  divides direct cost across all PR work by confirmed acceptances. It stays null when classification or
+  PR costs are incomplete, or when no PR was accepted. See the [worked examples](../packages/swarm/test/cohort-report.test.ts).
+
+The simulated tariff helper also accepts measured network, storage and Worker costs separately.
+They affect estimated margins only. The staging ledger does not measure them. This workflow has no
+payment, collection or deployment step. To roll back, remove the optional task fields and use the
+previous script and its matching package.
 
 ## Check status questions in Vietnamese and English
 
