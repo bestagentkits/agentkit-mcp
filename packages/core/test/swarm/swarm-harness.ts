@@ -226,6 +226,7 @@ type Script = Parameters<typeof createFakeRuntime>[0]['script'];
 export async function createSwarmHarness(
   script: readonly ScriptStep[] | Script = FINISH,
   db: SqlDatabase = openNodeSqlite(),
+  requireDirectModel = false,
 ) {
   const clock = { now: T0 };
   const now = () => clock.now;
@@ -252,6 +253,7 @@ export async function createSwarmHarness(
       db: over,
       audit: sqlAuditSink(over),
       runtime: link.runtime,
+      requireDirectModel,
       now,
       deciderClientId: CONSOLE,
       limitsClientId: ACCOUNT_PAGE,

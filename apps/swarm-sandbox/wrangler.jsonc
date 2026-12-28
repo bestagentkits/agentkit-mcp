@@ -60,6 +60,13 @@
     },
     "production": {
       "name": "agentkit-swarm-sandbox-production",
+      "services": [
+        {
+          "binding": "REPOSITORY_CREDENTIALS",
+          "service": "agentkit-swarm-github-production",
+          "entrypoint": "RepositoryCredentials"
+        }
+      ],
       "durable_objects": {
         "code_update_strategy": { "mode": "deferred", "max_delay": 28800 },
         "bindings": [{ "name": "SANDBOXES", "class_name": "SwarmSandbox" }]
@@ -71,7 +78,7 @@
           "images": { "workspace": { "dockerfile": "./Dockerfile" } }
         }
       ],
-      "vars": { "NATIVE_SNAPSHOTS": "off" }
+      "vars": { "NATIVE_SNAPSHOTS": "off", "SWARM_PACKAGE_CACHE": "off" }
     }
   }
 }

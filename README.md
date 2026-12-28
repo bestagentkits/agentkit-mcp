@@ -60,10 +60,15 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | Subscription quota sharing                                          | `SUBSCRIPTIONS_ENABLED`       |   on    |    off     |
 | SkillX packages beside built-in skills                              | `SKILLX_PACKAGES`             |   off   |    off     |
 | Semantic rerank with the owner's own model key                      | `DECISION_RERANK_ENABLED`     |   off   |    off     |
-| AgentKit Swarm (simulated spend; [operate it](docs/swarm.md))       | `SWARM_ENABLED`               |   on    |    off     |
+| AgentKit Swarm (simulated spend; [operate it](docs/swarm.md))       | `SWARM_ENABLED`               |   on    |     on     |
 | Upstream MCP Apps federation                                        | `MCP_APPS_FEDERATION_ENABLED` |   off   |    off     |
 | Account and Contributor modules                                     | `MODULES=account,contributor` |   off   |    off     |
 | Enterprise-Managed Authorization (not yet verified with a real IdP) | `EMA_ENABLED`                 |   off   |    off     |
+
+The production configuration enables planning, skills, connected reads and live progress. Sign in again
+to grant Swarm access. New work requires a configured model. GitHub drafts and CI repair require a separate
+production App. Check [production readiness](docs/release-and-deploy.md#swarm-on-production) before starting.
+AgentKit simulates charges. Providers can bill the operator.
 
 Swarm on staging is for testing and only the operator can start runs. Runs with a real model have completed
 there, including ten issues that each got a draft pull request. For coding runs, see how to
