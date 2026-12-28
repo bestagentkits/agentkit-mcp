@@ -44,10 +44,18 @@ describe('the Swarm limits of the hosted gateway', () => {
     expect(wrangler.env.staging?.vars).toMatchObject({ SWARM_ISSUES_PER_RUN: '10', SWARM_OWNER_ONLY: 'true' });
   });
 
-  it('never opts a deployment into the staging trial by default', () => {
-    for (const target of [wrangler, wrangler.env.staging, wrangler.env.production]) {
+  it('applies G2 only on owner-restricted staging within both existing daily caps', () => {
+    for (const target of [wrangler, wrangler.env.production]) {
       expect(target?.vars?.SWARM_G2_LIMITS_ENABLED).not.toBe('true');
     }
+    expect(wrangler.env.staging?.vars).toMatchObject({
+      DEPLOY_ENV: 'staging',
+      SWARM_G2_LIMITS_ENABLED: 'true',
+      SWARM_OWNER_ONLY: 'true',
+      SWARM_ISSUES_PER_RUN: '10',
+      SWARM_MAX_USD_PER_OWNER_DAY: '20',
+      SWARM_MAX_USD_PER_DAY: '25',
+    });
   });
 
   it('are left out of the local defaults, where the operator chooses', () => {

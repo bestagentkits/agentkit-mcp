@@ -101,7 +101,7 @@ browser storage. The inbox does not send a push notification.
 
 ## Optional G2 operating limits
 
-The staging gateway can opt in with `SWARM_G2_LIMITS_ENABLED=true`. It requires Swarm and the staging
+The owner-only staging gateway opts in with `SWARM_G2_LIMITS_ENABLED=true`. It requires Swarm and the staging
 issuer and resource URL. Leaving the flag unset preserves today's defaults. Check a fresh preview before
 starting work.
 
