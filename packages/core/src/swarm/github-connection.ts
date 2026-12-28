@@ -20,6 +20,8 @@ export interface GitHubIssue {
   truncated: boolean;
 }
 export interface GitHubConnector {
+  /** Older deployments have no installation link yet. */
+  installUrl?(): Promise<string | null>;
   /** Where the person signs in to GitHub. */
   authorizeUrl(request: { state: string; codeChallenge: string; redirectUri: string }): Answer<{ url: string }>;
   /** Who signed in. Their token never reaches the gateway. */
@@ -82,9 +84,32 @@ async function ask<T>(schema: z.ZodType<T>, call: () => Promise<unknown>): Promi
   return refused.success ? refused.data : unavailable;
 }
 
+/** A missing link or slow service must never block access to the owner's connection. */
+async function appLink(connector: GitHubConnector): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    if (!connector.installUrl) return null;
+    const url = await Promise.race([
+      connector.installUrl(),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 2000);
+      }),
+    ]);
+    return typeof url === 'string' &&
+      /^https:\/\/github\.com\/(apps|github-apps)\/[\w-]+\/installations\/new$/.test(url)
+      ? url
+      : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The connector, with a lost service and an answer of another shape turned into one refusal. */
 export function checkedConnector(connector: GitHubConnector): GitHubConnector {
   return {
+    installUrl: () => appLink(connector),
     authorizeUrl: (request) => ask(answers.authorizeUrl, () => connector.authorizeUrl(request)),
     identify: (request) => ask(answers.identify, () => connector.identify(request)),
     resolve: (request) => ask(answers.resolve, () => connector.resolve(request)),

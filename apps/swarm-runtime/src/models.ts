@@ -54,6 +54,9 @@ const GO_FLASH: CatalogModel = {
   offPeak: PEAK,
 };
 
+/** Operator key or per-request lookup. A personal key never enters Pi's credential registry. */
+export type ModelKey = string | ((runId: string) => Promise<string | null>);
+
 /**
  * The one model the run was authorized for. There is no substitute when it cannot be used. `owner` is
  * the one of the stored run, which came with a request the gateway signed.
@@ -63,7 +66,7 @@ export function resolveModel(
   owner: string | undefined,
   env: Env,
   privacy: RunRequest['privacy'] = 'standard',
-): Result<{ entry: CatalogModel; apiKey: string }> {
+): Result<{ entry: CatalogModel; apiKey: ModelKey }> {
   let entry: CatalogModel;
   let apiKey: string | undefined;
   if (ref.provider === 'deepseek' && ref.model === DEEPSEEK_FLASH.model.id) {
@@ -81,6 +84,21 @@ export function resolveModel(
   }
   if (privacy === 'private' && !PRIVATE_MODELS.has(entry)) {
     return refuse('invalid_request', 'privacy: this model has no approval for private runs');
+  }
+  if (ref.credentialId !== undefined) {
+    const { credentialId, provider } = ref;
+    const gateway = env.GATEWAY;
+    if (!owner || !credentialId || !gateway?.swarmModelCredential) {
+      return refuse('credential_missing', 'This runtime cannot access the personal model key');
+    }
+    return {
+      ok: true,
+      entry,
+      apiKey: async (runId) => {
+        const record = await gateway.swarmModelCredential?.({ owner, runId, credentialId, provider });
+        return record?.apiKey || null;
+      },
+    };
   }
   return apiKey
     ? { ok: true, entry, apiKey }

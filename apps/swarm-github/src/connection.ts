@@ -20,6 +20,10 @@ import {
 export class GitHubConnection implements GitHubConnectionRpc {
   constructor(private readonly github: GitHub) {}
 
+  installUrl() {
+    return this.github.installUrl();
+  }
+
   authorizeUrl(input: AuthorizeRequest) {
     return answer(async () => {
       const { state, codeChallenge, redirectUri } = checked(AuthorizeRequestSchema, input);

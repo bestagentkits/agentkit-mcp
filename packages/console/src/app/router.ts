@@ -17,6 +17,7 @@ export type Route =
   | { page: 'connection_new' }
   | { page: 'setup'; servers: readonly string[] }
   | { page: 'connection'; id: string }
+  | { page: 'workers_ai' }
   | { page: 'api_vault' }
   | { page: 'api_collection'; id: string }
   | { page: 'api_credential_request'; id: string }
@@ -79,6 +80,7 @@ export function parseRoute(pathname: string): Route {
     if (second === 'new' && parts.length === 2) return { page: 'connection_new' };
     if (second && parts.length === 2) return { page: 'connection', id: second };
   }
+  if (first === 'cloudflare' && parts.length === 1) return { page: 'workers_ai' };
   if (first === 'api-vault') {
     if (parts.length === 1) return { page: 'api_vault' };
     // `/console/api-vault/credential-requests/{id}` is the url `api_credential_request` hands to agents.

@@ -377,6 +377,8 @@ export type ConfirmRequest = z.infer<typeof ConfirmRequestSchema>;
 
 /** What the connection entrypoint offers over a service binding. It can read, never write. */
 export interface GitHubConnectionRpc {
+  /** Public GitHub installation page for this App. No user or repository lookup. */
+  installUrl(): Promise<string | null>;
   /** Where the person signs in to GitHub. Nothing is asked of GitHub yet. */
   authorizeUrl(request: AuthorizeRequest): Promise<Delivered<{ url: string }>>;
   /** Who signed in. Their token is used for this one question, then given back to GitHub. */

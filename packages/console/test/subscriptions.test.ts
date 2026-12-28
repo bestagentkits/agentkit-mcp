@@ -1,7 +1,7 @@
 import type { SubscriptionAccountUsage } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
 import type { ConsoleClient } from '../src/app/api.js';
-import { NAV, navLock, TITLES } from '../src/app/app.js';
+import { NAV, navLock, renewLink, TITLES } from '../src/app/app.js';
 import { refreshMessage } from '../src/app/pages/subscription-account.js';
 import { allAccounts, approveDevicePairings } from '../src/app/pages/subscription-decision.js';
 import {
@@ -98,6 +98,20 @@ describe('subscription routes', () => {
     expect(navLock(item, ['mcp:manage'], ['subscriptions:manage'])).toBe('needs subscriptions:manage');
     expect(navLock(item, ['subscriptions:manage'], ['mcp:manage'])).toBe('off on this instance');
     for (const page of item.pages) expect(TITLES[page]).toBeTruthy();
+  });
+
+  it('offers reauthorization only for a missing console grant that the issuer offers', () => {
+    for (const item of NAV.flatMap((section) => section.items).filter(
+      (item) => item.scope === 'subscriptions:manage' || item.scope === 'swarm:manage',
+    )) {
+      const scope = String(item.scope);
+      expect(renewLink(item, 'needs ' + scope, [scope])).toBe(
+        '/console/login?return_to=' + encodeURIComponent('/console' + item.path),
+      );
+      expect(renewLink(item, 'off on this instance', [scope])).toBeNull();
+      expect(renewLink(item, null, [scope])).toBeNull();
+      expect(renewLink(item, 'needs ' + scope, [])).toBeNull();
+    }
   });
 
   it('carries the opened console page through sign-in, and nothing else', () => {

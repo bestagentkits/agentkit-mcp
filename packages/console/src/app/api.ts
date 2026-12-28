@@ -1,5 +1,12 @@
 import type * as T from '@agentkit-mcp/core/console-api';
 
+export interface SwarmProvidersView {
+  selected: 'default' | 'deepseek' | 'opencode-go';
+  openCodeAllowed: boolean;
+  deepseek: boolean;
+  openCodeGo: boolean;
+}
+
 /**
  * The console's typed client. Every route it calls is listed in {@link Endpoints} as
  * `METHOD /path` (relative to `/api/v1`, exactly as `docs/openapi.yaml` names it) with the response
@@ -17,6 +24,9 @@ export interface Endpoints {
   'DELETE /skills/library/{publisher}/{slug}': null;
   'POST /skills/library/{publisher}/{slug}/update': T.SkillInstallationEnvelope;
   'POST /skills/library/{publisher}/{slug}/rollback': T.SkillInstallationEnvelope;
+  'GET /decisions/provider': T.DecisionProviderView;
+  'PUT /decisions/provider': T.DecisionProviderView;
+  'DELETE /decisions/provider': null;
   'GET /capabilities': T.Capabilities;
   'GET /connections': T.ConnectionList;
   'POST /connections': T.ConnectionSetupResult;
@@ -101,6 +111,16 @@ export interface Endpoints {
   // API Vault (API_VAULT_ENABLED): answers are read at run time by api-vault-views.ts, since a
   // gateway without the flag answers 404 and an older one may not serve every field.
   'GET /connections/{id}/operations': unknown;
+  'POST /connections/{id}/operations': unknown;
+  'PUT /connections/{id}/operations/{name}': unknown;
+  'DELETE /connections/{id}/operations/{name}': unknown;
+  'POST /connections/{id}/environments': unknown;
+  'PATCH /connections/{id}/environments/{envId}': unknown;
+  'DELETE /connections/{id}/environments/{envId}': unknown;
+  'POST /connections/{id}/import/preview': unknown;
+  'POST /connections/{id}/import/apply': unknown;
+  'POST /connections/rest-import/preview': unknown;
+  'POST /connections/rest-import/apply': unknown;
   'GET /connections/{id}/environments': unknown;
   'PUT /connections/{id}/environments/{envId}/credential': unknown;
   'DELETE /connections/{id}/environments/{envId}/credential': unknown;
@@ -129,6 +149,8 @@ export interface Endpoints {
   'POST /swarm/clients/{clientId}/allow': T.SwarmControlsView;
   'GET /swarm/limits': T.SwarmLimitsView;
   'POST /swarm/limits/lower': T.SwarmLimitsLoweredView;
+  'GET /swarm/providers': SwarmProvidersView;
+  'POST /swarm/providers': SwarmProvidersView;
   'GET /swarm/github': T.SwarmGitHubView;
   'POST /swarm/github/connect': { url: string };
   'POST /swarm/github/complete': T.SwarmGitHubView;
@@ -153,6 +175,9 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'DELETE /skills/library/{publisher}/{slug}',
   'POST /skills/library/{publisher}/{slug}/update',
   'POST /skills/library/{publisher}/{slug}/rollback',
+  'GET /decisions/provider',
+  'PUT /decisions/provider',
+  'DELETE /decisions/provider',
   'GET /capabilities',
   'GET /connections',
   'POST /connections',
@@ -235,6 +260,16 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /subscriptions/devices/pairings/{id}/decision',
   'DELETE /subscriptions/devices/pairings/{id}',
   'GET /connections/{id}/operations',
+  'POST /connections/{id}/operations',
+  'PUT /connections/{id}/operations/{name}',
+  'DELETE /connections/{id}/operations/{name}',
+  'POST /connections/{id}/environments',
+  'PATCH /connections/{id}/environments/{envId}',
+  'DELETE /connections/{id}/environments/{envId}',
+  'POST /connections/{id}/import/preview',
+  'POST /connections/{id}/import/apply',
+  'POST /connections/rest-import/preview',
+  'POST /connections/rest-import/apply',
   'GET /connections/{id}/environments',
   'PUT /connections/{id}/environments/{envId}/credential',
   'DELETE /connections/{id}/environments/{envId}/credential',
@@ -263,6 +298,8 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /swarm/clients/{clientId}/allow',
   'GET /swarm/limits',
   'POST /swarm/limits/lower',
+  'GET /swarm/providers',
+  'POST /swarm/providers',
   'GET /swarm/github',
   'POST /swarm/github/connect',
   'POST /swarm/github/complete',
@@ -562,8 +599,9 @@ export function createClient(options: ClientOptions = {}) {
       key: K,
       params: Readonly<Record<string, string>>,
       body: unknown,
+      query: Query = {},
     ): Promise<ApiResult<Endpoints[K]>> {
-      return request('PATCH', `${API_BASE}${buildPath(key.slice(6), params)}`, {
+      return request('PATCH', `${API_BASE}${buildPath(key.slice(6), params, query)}`, {
         headers: changeHeaders(),
         body: JSON.stringify(body),
       });

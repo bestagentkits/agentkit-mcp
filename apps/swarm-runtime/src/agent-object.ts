@@ -30,7 +30,7 @@ import { MAX_ARTIFACT_BYTES, sha256 } from './artifacts.js';
 import { destroyWorkspace, type Env, fundWorkspace, startPreview, stopPreview } from './env.js';
 import { CallLedger } from './ledger.js';
 import { cutOff, type Meter, meteredProvider } from './model-gate.js';
-import { type CatalogModel, resolveModel, sessionHeaders } from './models.js';
+import { type CatalogModel, type ModelKey, resolveModel, sessionHeaders } from './models.js';
 import { observePi } from './pi-progress.js';
 import { causeOf, type PreviewOwner } from './previews.js';
 import { type RunPort, runPort } from './run-port.js';
@@ -278,7 +278,7 @@ export class SwarmAgent extends DurableObject<Env> {
       const attempt = this.attempt();
       if (attempt) {
         const model = resolveModel(attempt.model, attempt.owner, this.env, attempt.privacy);
-        if (model.ok) models.setProvider(this.metered(model.entry, model.apiKey));
+        if (model.ok) models.setProvider(this.metered(model.entry, model.apiKey, attempt.runId));
         installTools(registry, this.toolHost(), attempt);
       }
       return Harness.open(
@@ -1017,7 +1017,7 @@ export class SwarmAgent extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- paid calls and tools
 
-  private metered(entry: CatalogModel, apiKey: string): Provider {
+  private metered(entry: CatalogModel, apiKey: ModelKey, runId: string): Provider {
     const meter: Meter = {
       begin: async (worst, stop) => {
         // The results of all calls are stored by now, so neither a stop nor a restart can take one away.
@@ -1071,7 +1071,10 @@ export class SwarmAgent extends DurableObject<Env> {
       fail: (error) => this.end(failed(error)),
     };
     const fetch = this.modelFetch();
-    return meteredProvider(this.provider(entry, apiKey), {
+    // Pi needs a configured auth source. For a personal model the gate replaces this marker
+    // before every send, or ends the attempt without contacting the provider.
+    return meteredProvider(this.provider(entry, typeof apiKey === 'string' ? apiKey : 'runtime-bound'), {
+      ...(typeof apiKey === 'function' && { personalKey: () => apiKey(runId) }),
       entry,
       meter,
       timeoutMs: this.modelTimeoutMs(),

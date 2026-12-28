@@ -57,9 +57,9 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | Artifacts                                                           | `ARTIFACTS_ENABLED`           |   on    |     on     |
 | Hybrid observability                                                | `OBSERVABILITY_ENABLED`       |   on    |     on     |
 | Build with AK tools                                                 | `MODULES=build_with_ak`       |   on    |     on     |
-| Subscription quota sharing                                          | `SUBSCRIPTIONS_ENABLED`       |   on    |    off     |
+| Subscription quota sharing                                          | `SUBSCRIPTIONS_ENABLED`       |   on    |     on     |
 | SkillX packages beside built-in skills                              | `SKILLX_PACKAGES`             |   off   |    off     |
-| Semantic rerank with the owner's own model key                      | `DECISION_RERANK_ENABLED`     |   off   |    off     |
+| Semantic rerank with the owner's own model key                      | `DECISION_RERANK_ENABLED`     |   on    |     on     |
 | AgentKit Swarm (simulated spend; [operate it](docs/swarm.md))       | `SWARM_ENABLED`               |   on    |     on     |
 | Upstream MCP Apps federation                                        | `MCP_APPS_FEDERATION_ENABLED` |   off   |    off     |
 | Account and Contributor modules                                     | `MODULES=account,contributor` |   off   |    off     |

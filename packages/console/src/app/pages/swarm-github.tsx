@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, Panel, Resource } from '../components.js';
 import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
+import { GitHubAppSetup } from './swarm-github-setup.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
 
 const FIXES = 'When the checks of such a draft fail, your agents may push up to two further commits to it.';
@@ -15,7 +16,34 @@ const NOT_YET = `Connect again to allow one more thing. ${FIXES} Until then they
  * address: its code and state are used once and leave the address at once; anything else, like an
  * installation id, is ignored.
  */
-export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; now: number }) {
+interface GitHubProps {
+  back: URLSearchParams | undefined;
+  now: number;
+}
+
+export function GitHubPanel({ enabled, ...props }: GitHubProps & { enabled: boolean }) {
+  if (enabled) return <GitHubConnection {...props} />;
+  return <DisabledGitHub back={props.back} />;
+}
+
+// The disabled deployment has no GitHub routes. Do not send even a status request or replay a callback.
+function DisabledGitHub({ back }: Pick<GitHubProps, 'back'>) {
+  const place = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!back) return;
+    window.history.replaceState(null, '', GITHUB_PATH);
+    place.current?.focus();
+  }, []);
+  return (
+    <div ref={place} tabIndex={-1} class="swarm-github">
+      <Panel title="GitHub App" id="swarm-github-app">
+        <GitHubAppSetup enabled={false} />
+      </Panel>
+    </div>
+  );
+}
+
+function GitHubConnection({ back, now }: GitHubProps) {
   const { client } = useConsole();
   const github = useResource(() => client.get('GET /swarm/github'), []);
   const change = useChange<string>();
@@ -78,7 +106,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
 
   return (
     <div ref={place} tabIndex={-1} class="swarm-github">
-      <Panel title="GitHub">
+      <Panel title="GitHub App" id="swarm-github-app">
         {change.last ? (
           <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
         ) : interrupted ? (
@@ -87,6 +115,11 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
           </p>
         ) : returned?.has('error') ? (
           <p role="status">GitHub was not connected. You can try again whenever you like.</p>
+        ) : null}
+        {github.result?.ok && github.result.data.available && github.result.data.installUrl ? (
+          <a class="button" href={github.result.data.installUrl} target="_blank" rel="noopener noreferrer">
+            Install GitHub App
+          </a>
         ) : null}
         <Resource state={github} now={now} label="your GitHub connection">
           {({ available, account, fixesChecks, reviewFeedback }) => {
@@ -145,6 +178,7 @@ export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; 
             );
           }}
         </Resource>
+        <GitHubAppSetup enabled />
       </Panel>
     </div>
   );

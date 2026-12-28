@@ -120,8 +120,19 @@ pnpm check:swarm:staging    # only reads: what exists and what is missing before
 - **Order.** Each Worker is bound only to Workers before it, so a first deploy needs no second pass.
   [`scripts/deploy-swarm.mjs`](../scripts/deploy-swarm.mjs) accepts staging only. It needs Docker and
   `CLOUDFLARE_API_TOKEN` with the right to edit Workers and Containers. `--dry-run` prints its plan.
-- **Staging CI deploys only the gateway**, never the other three. After a change to them, run the first command.
-  When the change adds a price version, run it before the merge ([order](#swarm-deployment-order)).
+- **Staging CI** updates the gateway on every push to `dev`. When that push changes
+  `apps/swarm-runtime/` or `packages/swarm/`, CI also runs
+  `node scripts/deploy-swarm.mjs --env staging --runtime-only` before smoke tests.
+  Changes under `apps/swarm-github/` update the isolated GitHub Worker with
+  `--github-only` before a runtime update. Both checks require the gateway's
+  `SwarmGatewayTools` entrypoint and remote D1 read access.
+  A run still starting or running, an unknown phase, or an unreadable count stops
+  the runtime deploy. A run in `reconciling` has finished executing and only the
+  simulated ledger remains unsettled (see `swarm/store.ts`). Let existing work finish,
+  keep new starts paused, then retry the command and `pnpm smoke:staging`. The check is a
+  snapshot. It cannot prevent a concurrent start. GitHub, sandbox and preview changes
+  still use the full deploy above. Deploy a new price version before merging
+  ([order](#swarm-deployment-order)).
 - **A missing Worker is safe.** Cloudflare refuses a gateway bound to a Worker that does not exist
   ([service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)).
   The version that served before goes on serving. Deploy the missing Worker and repeat.

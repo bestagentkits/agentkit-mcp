@@ -146,7 +146,7 @@ describe('Attention Inbox rule settings', () => {
     });
     const { results } = await db
       .prepare(
-        "SELECT target, detail FROM audit_events WHERE action = 'gateway.observability.attention_rule.update' ORDER BY at, id",
+        "SELECT target, detail FROM audit_events WHERE action = 'gateway.observability.attention_rule.update' ORDER BY at, rowid",
       )
       .all<{ target: string; detail: string }>();
     expect(results.map((row) => [row.target, JSON.parse(row.detail)])).toEqual([

@@ -1249,7 +1249,7 @@ button.danger:hover:not(:disabled) {
   }
 
   .topbar-end > button {
-    padding: 0 var(--ak-space-3);
+    padding: 0 var(--ak-space-2);
   }
 
   .stop-rest {
@@ -1332,6 +1332,22 @@ button.danger:hover:not(:disabled) {
 @media (max-width: 30rem) {
   .brand-name {
     display: none;
+  }
+}
+
+@media (max-width: 23rem) {
+  .topbar-end > .sign-out {
+    width: var(--ak-control-height-lg);
+    flex-shrink: 0;
+  }
+
+  .sign-out > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
@@ -1739,4 +1755,34 @@ button.danger:hover:not(:disabled) {
 
 .swarm-more[open] > summary::before {
   content: "\25BE";
+}
+
+.vault-editor {
+  width: min(48rem, 94vw);
+  max-height: 90dvh;
+  background: var(--ak-color-surface);
+  color: var(--ak-color-text);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-lg);
+  padding: var(--ak-space-6);
+}
+.vault-editor::backdrop {
+  background: rgb(0 0 0 / 56%);
+}
+.vault-editor fieldset {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  gap: var(--ak-space-3);
+  grid-template-columns: minmax(0, 1fr);
+}
+.vault-editor .filters {
+  padding: 0;
+  border: none;
+  background: none;
+}
+.vault-editor pre {
+  overflow: auto;
+  max-height: 35vh;
 }

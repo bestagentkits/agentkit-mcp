@@ -29,6 +29,7 @@ export const Omission = z
 
 export const OperationView = z
   .object({
+    protocol: z.literal('graphql').optional().describe('GraphQL documents cannot be edited as REST templates'),
     name: z.string().describe('Tool name of the operation in the catalog'),
     title: z.string().nullable(),
     description: z.string().nullable(),

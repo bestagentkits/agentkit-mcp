@@ -51,7 +51,15 @@ export interface Env {
    * The `SwarmGatewayTools` entrypoint of the gateway, which calls the connected tools of a run with the
    * owner's credentials. Without it a run that names tools is refused.
    */
-  GATEWAY?: { call(call: ToolCall): Promise<ToolAnswer> };
+  GATEWAY?: {
+    call(call: ToolCall): Promise<ToolAnswer>;
+    swarmModelCredential?(request: {
+      owner: string;
+      runId: string;
+      credentialId: string;
+      provider: string;
+    }): Promise<{ apiKey: string } | null>;
+  };
 }
 
 /** Remove a workspace for good. Throws when that failed, so that the caller asks again. */

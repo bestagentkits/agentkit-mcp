@@ -51,8 +51,10 @@ the gateway-managed OpenCode Go source ([ADR 0029](adr/0029-gateway-managed-open
 ### Hosted gateway
 
 On the hosted gateway the operator turns the feature on; nothing is needed from the person beyond
-signing in. Staging (`https://staging.mcp.agentkit.best/mcp`) has it on; production stays off until
-the release is promoted. Check a deployment with the [live check](#live-check).
+signing in. Both hosted environments enable device-managed quota. If an existing console session
+lacks `subscriptions:manage`, sign in again from Accounts or Devices to request it. Pair your
+device with `ak subscriptions connect`. The hosted gateway leaves scheduling and direct storage
+of OpenCode Go quota keys disabled. Check a deployment with the [live check](#live-check).
 
 ### Self-hosted gateway (Node, Docker or your own Worker)
 

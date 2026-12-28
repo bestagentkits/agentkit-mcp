@@ -1,7 +1,7 @@
 /// <reference path="../../../packages/core/src/store/node-sqlite-types.d.ts" />
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker, { type Env } from '../src/index.js';
+import worker, { type Env, getSwarmModelCredential } from '../src/index.js';
 
 const KEYRING = JSON.stringify({ k1: btoa(String.fromCharCode(...new Uint8Array(32).fill(7))) });
 const EVENT = { scheduledTime: Date.UTC(2026, 11, 3, 12), cron: '*/15 * * * *' };
@@ -58,6 +58,16 @@ async function issuer() {
 }
 
 describe('Swarm on the Worker', () => {
+  it('discloses no personal model key when unbound, disabled or the run store is unavailable', async () => {
+    const request = { provider: 'deepseek', owner: 'user-1', runId: 'swr_0123456789abcdef', credentialId: 'opaque' };
+    const binding = silent();
+    const DB = openNodeSqlite();
+    await expect(getSwarmModelCredential({ ...on, DB }, request)).resolves.toBeNull();
+    await expect(getSwarmModelCredential({ ...off, DB, SWARM_RUNTIME: binding }, request)).resolves.toBeNull();
+    await expect(getSwarmModelCredential({ ...on, DB, SWARM_RUNTIME: binding }, request)).resolves.toBeNull();
+    expect(binding.fetch).not.toHaveBeenCalled();
+  });
+
   it('serves the module and its scheduled pass over the service binding', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const binding = silent();

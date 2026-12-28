@@ -5,6 +5,9 @@
  */
 import type * as z from 'zod/v4';
 import type { CapabilitiesDocument } from '../capabilities.js';
+
+export type { DecisionProviderView } from '../modules/gateway/decision-provider-store.js';
+
 import type * as DS from '../modules/gateway/rest-subscription-devices.js';
 import type * as GS from '../modules/gateway/rest-subscription-gateway-source.js';
 import type * as H from '../modules/gateway/rest-subscription-history.js';

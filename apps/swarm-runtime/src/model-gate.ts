@@ -32,6 +32,7 @@ export function meteredProvider(
   options: {
     entry: CatalogModel;
     meter: Meter;
+    personalKey?: () => Promise<string | null>;
     timeoutMs: number;
     fetch?: typeof fetch | undefined;
     /** What this provider wants with every request. */
@@ -49,6 +50,15 @@ export function meteredProvider(
         out.end(error);
       };
       const work = async () => {
+        // Never cache a personal key across turns or fall back to operator credentials on revocation.
+        const key = options.personalKey
+          ? await cutOff(Math.min(timeoutMs, 10_000), own?.signal, options.personalKey).catch(() => null)
+          : null;
+        if (options.personalKey && !key) {
+          if (own?.signal?.aborted) return end('aborted');
+          meter.fail(swarmError('credential_missing', 'The personal model key is unavailable'));
+          return end('error');
+        }
         const headers = { ...own?.headers, ...(await options.headers?.()) };
         const callId = await meter.begin(worstCase(entry, context), own?.signal);
         if (!callId) return end('error');
@@ -64,6 +74,7 @@ export function meteredProvider(
           sent = signal;
           const source = send(model, context, {
             ...own,
+            ...(key && { apiKey: key }),
             headers,
             signal,
             timeoutMs,

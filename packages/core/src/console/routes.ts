@@ -2,6 +2,7 @@ import type { AuthInfo } from '@modelcontextprotocol/server';
 import type { Context, Hono } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
+import { IMPORT_LIMITS } from '../apivault/import/types.js';
 import { type AuditEvent, AuditWriteError } from '../audit/audit.js';
 import { SCOPES } from '../auth/scopes.js';
 import { type Principal, principalOf } from '../auth/verifier.js';
@@ -138,6 +139,8 @@ export interface ConsoleChange {
    * path's first capture group through the API, with the same token, and refuses any other origin.
    */
   artifactOrigin?: 'diagnostics';
+  /** Use the API Vault import cap only on the four document import routes. */
+  importDocument?: true;
 }
 
 /**
@@ -149,6 +152,20 @@ export interface ConsoleChange {
  * a route here only together with the page that uses it.
  */
 export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
+  {
+    method: 'PUT',
+    path: /^\/api\/v1\/decisions\/provider$/,
+    fields: [
+      'providers',
+      'revision',
+      'providerVersion',
+      'rerankByDefault',
+      'maxCallsPerDay',
+      'maxCandidates',
+      'timeoutMs',
+    ],
+  },
+  { method: 'DELETE', path: /^\/api\/v1\/decisions\/provider$/, fields: [] },
   {
     method: 'POST',
     path: /^\/api\/v1\/skills\/library$/,
@@ -179,6 +196,64 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     fields: ['enabled', 'approve', 'fingerprint', 'quarantine'],
   },
   { method: 'POST', path: /^\/api\/v1\/(?:resources|prompts)\/approve$/ },
+  // REST definitions and digest-bound imports only. Invocation stays outside the console.
+  { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/operations$/, fields: ['operations'] },
+  {
+    method: 'PUT',
+    path: /^\/api\/v1\/connections\/[^/]+\/operations\/[^/]+$/,
+    fields: [
+      'name',
+      'title',
+      'description',
+      'tags',
+      'method',
+      'path',
+      'parameters',
+      'body',
+      'risk',
+      'headers',
+      'query',
+      'pagination',
+      'response',
+      'timeoutMs',
+    ],
+  },
+  { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+\/operations\/[^/]+$/, fields: [] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/connections\/[^/]+\/environments$/,
+    fields: ['name', 'baseUrl', 'variables', 'active', 'invoke'],
+  },
+  {
+    method: 'PATCH',
+    path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+$/,
+    fields: ['baseUrl', 'variables', 'active', 'invoke'],
+  },
+  { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+$/, fields: [] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/connections\/[^/]+\/import\/preview$/,
+    importDocument: true,
+    fields: ['format', 'document'],
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/connections\/[^/]+\/import\/apply$/,
+    importDocument: true,
+    fields: ['format', 'document', 'digest'],
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/connections\/rest-import\/preview$/,
+    importDocument: true,
+    fields: ['format', 'document'],
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/connections\/rest-import\/apply$/,
+    importDocument: true,
+    fields: ['format', 'document', 'digest', 'name'],
+  },
   // API Vault (API_VAULT_ENABLED): set or empty an environment's own credential (sealed by the
   // route and never returned), and roll a collection back to a version (previewed first with
   // `?dryRun=true`). Operations are approved through the catalog review route above.
@@ -280,6 +355,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     path: /^\/api\/v1\/swarm\/limits\/lower$/,
     fields: ['perRunMicros', 'perDayMicros', 'perMonthMicros', 'clientId', 'repositoryId', 'projectRepositoryIds'],
   },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/providers$/, fields: ['action', 'provider', 'apiKey'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/connect$/, fields: ['updatesDraft', 'reviewFeedback'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/disconnect$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/complete$/, fields: ['code', 'state'] },
@@ -1080,6 +1156,16 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     if (!target.pathname.startsWith('/api/v1/') || /%2e/i.test(incoming.pathname)) {
       return fail(c, 404, 'not_found', 'No such route');
     }
+    // The console removes one Workers AI entry at a time. Never proxy an unscoped delete of the chain.
+    if (
+      method === 'DELETE' &&
+      target.pathname === '/api/v1/decisions/provider' &&
+      (!target.searchParams.has('workersAiIndex') ||
+        !target.searchParams.has('revision') ||
+        !target.searchParams.has('providerVersion'))
+    ) {
+      return fail(c, 400, 'invalid_request', 'Select a Workers AI provider and revision');
+    }
     const change = mutating(method) ? consoleChange(method, target.pathname) : undefined;
     if (mutating(method) && !change) {
       c.header('Allow', consoleAllow(target.pathname));
@@ -1095,8 +1181,9 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     let body: string | undefined;
     if (change) {
       if (contentType) headers.set('content-type', contentType);
-      const text = await readCappedText(c.req.raw, MAX_BODY_BYTES);
-      if (text === null) return fail(c, 413, 'payload_too_large', `Request body exceeds ${MAX_BODY_BYTES} bytes`);
+      const maxBytes = change.importDocument ? IMPORT_LIMITS.maxRequestBytes : MAX_BODY_BYTES;
+      const text = await readCappedText(c.req.raw, maxBytes);
+      if (text === null) return fail(c, 413, 'payload_too_large', `Request body exceeds ${maxBytes} bytes`);
       if (!bodyFieldsAllowed(text, change.fields)) {
         return fail(
           c,
@@ -1104,6 +1191,15 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
           'field_not_allowed',
           `The console may send only ${change.fields?.join(', ')} to this route; make other changes through the management API`,
         );
+      }
+      if (method === 'PUT' && target.pathname === '/api/v1/decisions/provider') {
+        try {
+          const edit: unknown = JSON.parse(text);
+          if (!edit || typeof edit !== 'object' || !('revision' in edit) || !('providerVersion' in edit))
+            return fail(c, 400, 'invalid_request', 'Refresh the provider settings before saving');
+        } catch {
+          return fail(c, 400, 'invalid_request', 'Invalid provider settings');
+        }
       }
       body = text;
     }

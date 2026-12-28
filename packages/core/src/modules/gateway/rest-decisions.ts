@@ -20,6 +20,7 @@ import {
   DECISION_PROVIDER_UPDATE_ACTION,
   deleteProviders,
   openProviderKeys,
+  ProviderVersion,
   providerView,
   readProviders,
   writeProviders,
@@ -52,6 +53,9 @@ export const DecisionConfigUpdateBody = DecisionConfig.extend({
 
 export const DecisionProviderUpdateBody = RerankLimits.partial()
   .extend({
+    providerVersion: ProviderVersion.optional().describe(
+      'The opaque version last read, to guard against deletion and recreation',
+    ),
     providers: z
       .array(RerankProviderInput)
       .min(1)
@@ -70,7 +74,7 @@ export const DecisionProviderUpdateBody = RerankLimits.partial()
 type DecisionProviderUpdateBody = z.infer<typeof DecisionProviderUpdateBody>;
 
 /** Query parameters that are numbers on the wire, booleans, and comma-separated lists. */
-const NUMERIC = new Set(['limit']);
+const NUMERIC = new Set(['limit', 'workersAiIndex', 'revision']);
 const BOOLEANS = new Set(['rerank']);
 const LISTS = new Set(['kinds']);
 
@@ -189,7 +193,16 @@ type Refusal = { status: 400 | 409; error: string; message: string };
 async function resolveProviders(
   c: ApiContext,
   body: DecisionProviderUpdateBody,
-): Promise<{ settings: RerankSettings; keys: string[]; keysReplaced: number; expected: number | undefined } | Refusal> {
+): Promise<
+  | {
+      settings: RerankSettings;
+      keys: string[];
+      keysReplaced: number;
+      expected: number | undefined;
+      providerVersion: string | undefined;
+    }
+  | Refusal
+> {
   const { gateway, principal } = c.var;
   for (const [index, provider] of body.providers.entries()) {
     if (provider.provider !== 'openai_compatible') continue;
@@ -205,7 +218,11 @@ async function resolveProviders(
   }
   const stored = await readProviders(gateway.db, principal.subject);
   const storedRevision = stored?.revision ?? 0;
-  if (body.revision !== undefined && body.revision !== storedRevision) {
+  const version = stored?.providerVersion ?? 'empty';
+  if (
+    (body.revision !== undefined && body.revision !== storedRevision) ||
+    (body.providerVersion !== undefined && body.providerVersion !== version)
+  ) {
     return { status: 409, error: 'conflict', message: CONFLICT };
   }
   let storedKeys: string[] | null = null;
@@ -234,7 +251,7 @@ async function resolveProviders(
       message: `providers.${index}.key is required: no stored key exists for this provider and destination`,
     };
   }
-  const { providers, revision, ...limits } = body;
+  const { providers, revision, providerVersion, ...limits } = body;
   const settings: RerankSettings = {
     ...DEFAULT_RERANK_LIMITS,
     ...limits,
@@ -246,8 +263,10 @@ async function resolveProviders(
   };
   const keysReplaced = providers.filter((provider) => provider.key !== undefined).length;
   // A reused key is only valid for the row it was read from, so the write is then conditional on it.
-  const expected = revision ?? (keysReplaced < providers.length ? storedRevision : undefined);
-  return { settings, keys, keysReplaced, expected };
+  const expected =
+    revision ?? (providerVersion !== undefined || keysReplaced < providers.length ? storedRevision : undefined);
+  // Compare the same row again in the atomic write, including when a REST caller only supplied revision.
+  return { settings, keys, keysReplaced, expected, providerVersion: expected === undefined ? undefined : version };
 }
 
 /**
@@ -289,6 +308,7 @@ function registerProviderRoutes(api: Hono<ApiEnv>): void {
       resolved,
       resolved.expected,
       gateway.now(),
+      resolved.providerVersion,
     );
     if (!result.ok) return apiError(c, 409, 'conflict', CONFLICT);
     const used = await peekOwnerBudget(gateway.db, principal.subject, RERANK_BUDGET_KEY, DAY_MS, gateway.now());
@@ -299,6 +319,59 @@ function registerProviderRoutes(api: Hono<ApiEnv>): void {
     const { gateway, principal } = c.var;
     const refused = await refuseNonPerson(c, DECISION_PROVIDER_DELETE_ACTION);
     if (refused) return refused;
+    // Keys are position-bound during a PUT. Remove a single entry here so a fallback that
+    // moves up retains its own sealed key, without making the owner submit that key again.
+    if (new URL(c.req.url).search) {
+      const query = parseQuery(
+        c,
+        z
+          .object({
+            workersAiIndex: z
+              .number()
+              .int()
+              .min(0)
+              .max(MAX_RERANK_PROVIDERS - 1),
+            revision: z.number().int().positive(),
+            providerVersion: ProviderVersion.optional(),
+          })
+          .strict(),
+      );
+      if (query instanceof Response) return query;
+      const { workersAiIndex: index, revision } = query;
+      const stored = await readProviders(gateway.db, principal.subject);
+      if (
+        !stored?.settings ||
+        stored.revision !== revision ||
+        (query.providerVersion !== undefined && query.providerVersion !== stored.providerVersion) ||
+        stored.settings.providers[index]?.provider !== 'workers_ai'
+      )
+        return apiError(c, 409, 'conflict', CONFLICT);
+      const providers = stored.settings.providers.filter((_, i) => i !== index);
+      if (providers.length === 0) {
+        if (!(await deleteProviders(gateway.db, gateway.audit, principal, revision, stored.providerVersion)))
+          return apiError(c, 409, 'conflict', CONFLICT);
+      } else {
+        const keys = await openProviderKeys(gateway.vault, principal.subject, stored.envelope).catch(() => null);
+        if (!keys || keys.length !== stored.settings.providers.length)
+          return apiError(c, 409, 'conflict', 'Cannot preserve the other provider keys. Nothing was removed.');
+        const result = await writeProviders(
+          gateway.db,
+          gateway.audit,
+          gateway.vault,
+          principal,
+          {
+            settings: { ...stored.settings, providers },
+            keys: keys.filter((_, i) => i !== index),
+            keysReplaced: 0,
+          },
+          revision,
+          gateway.now(),
+          stored.providerVersion,
+        );
+        if (!result.ok) return apiError(c, 409, 'conflict', CONFLICT);
+      }
+      return c.body(null, 204);
+    }
     if (!(await deleteProviders(gateway.db, gateway.audit, principal))) {
       return apiError(c, 404, 'not_found', 'No rerank provider is configured');
     }

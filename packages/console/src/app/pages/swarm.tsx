@@ -36,6 +36,7 @@ import { type InboxItem, inboxBudget, runInbox } from '../swarm-inbox.js';
 import { isPreviewOpen } from '../swarm-preview.js';
 import { GitHubPanel } from './swarm-github.js';
 import { Ago, APP_STOPPED, ConfirmButton, MANAGE_SWARM, Plan, STOP_APP, StopApp } from './swarm-parts.js';
+import { ProvidersPanel } from './swarm-providers.js';
 import { SpendingPanel } from './swarm-spending.js';
 
 const REFRESH_MS = 30_000;
@@ -290,6 +291,14 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           busy={runs.loading || approvals.loading || controls.loading || limits.loading}
         />
       </div>
+      <div class="actions">
+        <a data-native href="#swarm-providers-title">
+          Model providers
+        </a>
+        <a data-native href="#swarm-github-app-title">
+          GitHub App
+        </a>
+      </div>
       {change.last ? (
         <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
       ) : null}
@@ -385,6 +394,8 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
         }}
       </Resource>
       <SpendingPanel limits={limits} now={now} onChanged={reload} />
+      <ProvidersPanel now={now} onChanged={reload} />
+      <GitHubPanel back={back} now={now} enabled={session.swarmGitHub === true} />
       {stoppedApps.length > 0 ? (
         <Panel title="Stopped apps">
           <p>These apps cannot start runs until you allow them again.</p>
@@ -408,7 +419,6 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           </ul>
         </Panel>
       ) : null}
-      {session.swarmGitHub ? <GitHubPanel back={back} now={now} /> : null}
       {session.swarmGitHubTriggers ? (
         <Panel title="Work from GitHub">
           <p>

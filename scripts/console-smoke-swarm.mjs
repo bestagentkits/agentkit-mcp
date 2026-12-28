@@ -252,6 +252,12 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     });
     await page.goto(unconnected.message.match(/http\S+/)?.[0] ?? '');
     check(await focused('GitHub'), 'the link of the agent opens at the place that connects GitHub');
+    const install = page.getByRole('link', { name: 'Install GitHub App', exact: true });
+    await install.waitFor();
+    check(
+      (await install.getAttribute('href')) === 'https://github.com/apps/swarm-fixture/installations/new',
+      'the owner gets the verified App installation link',
+    );
     await shoot('swarm-github');
     await pressed('Connect GitHub');
     await page.getByText('GitHub was not connected.', { exact: false }).waitFor();
@@ -320,6 +326,33 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     check((await unfinished.count()) === 0, 'an interrupted connection is mentioned once');
     await page.goto(`${origin}/console/swarm`);
     await page.getByText('No runs yet.').waitFor();
+
+    // Exercise the real console proxy and gateway. Only the upstream models response is scripted.
+    await tabTo('Manage API keys for DeepSeek');
+    await page.keyboard.press('Enter');
+    const providers = page.getByRole('region', { name: 'Model providers' });
+    const key = providers.getByLabel('DeepSeek API key', { exact: true });
+    await key.fill('smoke-fixture');
+    check((await key.getAttribute('type')) === 'password', 'the provider field masks the key');
+    check(
+      (await providers.getByLabel('OpenCode Go API key').count()) === 0,
+      'only the subscriber may enter an OpenCode Go key',
+    );
+    await key.press('Enter');
+    const replace = providers.getByLabel('Replace DeepSeek API key');
+    await replace.waitFor();
+    check((await replace.inputValue()) === '', 'the console forgets the submitted key');
+    await providers.getByRole('button', { name: 'Test saved DeepSeek key' }).click();
+    await providers.getByText('DeepSeek key verified.', { exact: false }).waitFor();
+    await shoot('swarm-providers');
+    await providers.getByRole('button', { name: 'Remove DeepSeek key…' }).click();
+    await providers.getByRole('button', { name: 'Remove DeepSeek key', exact: true }).click();
+    await key.waitFor();
+    await providers.locator('summary').click();
+    check(
+      await providers.getByText('Gateway default', { exact: true }).isVisible(),
+      'removing the selected key restores the gateway default',
+    );
 
     // Without limits a run would start at once. A limit set here applies to the next one, by keyboard alone.
     const spending = page.getByRole('region', { name: 'Spending' });
@@ -441,7 +474,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('heading', { name: 'Needs you' }).waitFor();
     const groups = await page.locator('main .panel h2').allTextContents();
     check(
-      groups.join() === 'Waiting for your approval,Needs you,Spending,GitHub,Work from GitHub',
+      groups.join() === 'Waiting for your approval,Needs you,Spending,Model providers,GitHub App,Work from GitHub',
       `runs that need the person come first (${groups.join(', ')})`,
     );
     await shoot('swarm-list');
