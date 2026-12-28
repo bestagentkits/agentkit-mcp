@@ -6,6 +6,7 @@ import type { Principal } from '../../auth/verifier.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import type { GatewayContext } from './context.js';
+import { pause } from './pause.js';
 
 /**
  * Approval continuation: how a held call reaches the person who decides it and comes back.
@@ -127,14 +128,17 @@ export async function approvalInputRequired(
   owner: string,
   state: ApprovalState,
   waiting: boolean,
+  notice: string | null = null,
 ): Promise<CallToolResult> {
   const result = inputRequired({
     inputRequests: {
       [APPROVAL_INPUT_KEY]: inputRequired.elicitUrl({
         url: approvalPageUrl(ctx, state.approvalId),
-        message: waiting
-          ? 'This call is still waiting for your decision. Approve or deny it on the page, then continue.'
-          : 'This call needs your approval. Review the exact call on the page, approve or deny it, then continue.',
+        message:
+          (waiting
+            ? 'This call is still waiting for your decision. Approve or deny it on the page, then continue.'
+            : 'This call needs your approval. Review the exact call on the page, approve or deny it, then continue.') +
+          (notice === null ? '' : ` ${notice}`),
       }),
     },
     requestState: await sealApprovalState(ctx, owner, state),
@@ -166,43 +170,12 @@ export async function awaitDecision(
     if (!approval) return null;
     if (approval.status !== 'pending' || waited >= waitMs || signal?.aborted) return approval.status;
     const step = Math.min(delay, waitMs - waited);
-    await (sleep ? sleepUnlessAborted(sleep, step, signal) : abortableTimer(step, signal));
+    await pause(step, sleep, signal);
     // A cancelled caller is gone: no further read.
     if (signal?.aborted) return 'pending';
     waited += step;
     delay = Math.min(delay * 2, APPROVAL_MAX_POLL_MS);
   }
-}
-
-/** A timer of `ms` that is cleared when `signal` aborts. */
-function abortableTimer(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener('abort', done, { once: true });
-  });
-}
-
-/** Sleeps `ms`, or less when `signal` aborts first. */
-function sleepUnlessAborted(sleep: (ms: number) => Promise<void>, ms: number, signal?: AbortSignal): Promise<void> {
-  if (!signal) return sleep(ms);
-  if (signal.aborted) return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    const done = () => {
-      signal.removeEventListener('abort', done);
-      resolve();
-    };
-    signal.addEventListener('abort', done, { once: true });
-    sleep(ms).then(done, (error: unknown) => {
-      signal.removeEventListener('abort', done);
-      reject(error);
-    });
-  });
 }
 
 /** What the sealed argument blob holds: the arguments as the page shows them and the call's digest. */

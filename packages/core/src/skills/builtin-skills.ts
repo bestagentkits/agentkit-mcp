@@ -1,3 +1,5 @@
+import { SWARM_SKILL_FILES } from './swarm-skill-files.js';
+
 /**
  * Small set of portable, redistributable skills authored for this repository (Apache-2.0).
  * They prove native Skills over MCP discovery, digest verification and progressive disclosure
@@ -95,3 +97,11 @@ license: Apache-2.0
 5. The rollback command for the previous version is known and tested on staging.
 `,
 };
+
+/**
+ * The built-in skills this configuration serves. The Swarm skill teaches the `swarm_*` tools, so it
+ * is listed only where they exist.
+ */
+export function builtinSkillFiles(config: { swarmEnabled: boolean }): Readonly<Record<string, string>> {
+  return config.swarmEnabled ? { ...BUILTIN_SKILL_FILES, ...SWARM_SKILL_FILES } : BUILTIN_SKILL_FILES;
+}

@@ -21,7 +21,9 @@ not prevent this when one token carries both invoke and manage rights.
 3. **`mcp:manage` is never a default scope** ([`scopes.ts`](../../packages/core/src/auth/scopes.ts)).
 4. **No management over MCP.** The MCP endpoint exposes discovery and invocation only; there are
    no in-band tools that change connections, policies, approvals or exposure profiles, so an agent
-   cannot widen its own profile or switch itself to direct exposure.
+   cannot widen its own profile or switch itself to direct exposure. Amended by
+   [ADR 0051](0051-permission-mode-in-chat-and-console.md): the `permission_mode` tool lets an agent
+   make the gateway ask more or deny, never less.
 
 Tests: [`gateway-governance.test.ts`](../../packages/core/test/gateway/gateway-governance.test.ts),
 [`approvals.test.ts`](../../packages/core/test/policy/approvals.test.ts).

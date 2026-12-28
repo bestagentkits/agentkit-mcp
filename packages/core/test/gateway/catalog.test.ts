@@ -64,6 +64,47 @@ describe('tool fingerprint', () => {
   });
 });
 
+describe('fingerprints a caller settled', () => {
+  const states = async () =>
+    Object.fromEntries(
+      (await catalog.list('alice', 'c1', { limit: 100, offset: 0 })).items.map((t) => [t.name, t.state]),
+    );
+
+  it('approves exactly the definitions named, never a held or a different one', async () => {
+    const tools = [def('kept', 'a'), def('held', 'b'), def('other', 'c'), def('unnamed', 'd')];
+    await catalog.refresh('alice', 'c1', tools, { requireApprovalForNewTools: true });
+    expect(new Set(Object.values(await states()))).toEqual(new Set(['quarantined']));
+    await catalog.update('alice', 'c1', 'held', { quarantine: true });
+    const [kept, held] = await Promise.all(tools.slice(0, 2).map((tool) => toolFingerprint(tool)));
+    const approves = new Map([
+      ['kept', kept as string],
+      ['held', held as string],
+      ['other', await toolFingerprint(def('other', 'another definition'))],
+      ['gone', kept as string],
+    ]);
+    const summary = await catalog.refresh('alice', 'c1', tools, { requireApprovalForNewTools: true, approves });
+    expect(await states()).toEqual({
+      kept: 'active',
+      held: 'quarantined',
+      other: 'quarantined',
+      unnamed: 'quarantined',
+    });
+    expect(summary.quarantined).toBe(3);
+    // A tool the upstream no longer lists is not brought back by its fingerprint.
+    await catalog.refresh('alice', 'c1', tools.slice(1), { requireApprovalForNewTools: true, approves });
+    expect((await states()).kept).toBe('stale');
+  });
+
+  it('approves a full collection in one statement that stays quick', async () => {
+    const tools = Array.from({ length: 1000 }, (_, index) => def(`tool_${index}`, `Tool ${index}`));
+    const approves = new Map(
+      await Promise.all(tools.map(async (tool): Promise<[string, string]> => [tool.name, await toolFingerprint(tool)])),
+    );
+    const summary = await catalog.refresh('alice', 'c1', tools, { requireApprovalForNewTools: true, approves });
+    expect(summary).toMatchObject({ added: 1000, quarantined: 0 });
+  });
+});
+
 describe('tool fingerprint: model-visible text', () => {
   it('changes with the top-level title, and stays unchanged for tools without one', async () => {
     const base = { name: 't', description: 'd', inputSchema: {} };
@@ -129,7 +170,7 @@ describe('catalog refresh', () => {
       def('bad name!', 'skipped'),
       def('search_issues', 'duplicate is skipped'),
     ]);
-    expect(summary).toEqual({ total: 2, added: 2, changed: 0, quarantined: 0, removed: 0, skipped: 2 });
+    expect(summary).toEqual({ total: 2, added: 2, changed: 0, kept: 0, quarantined: 0, removed: 0, skipped: 2 });
     const tool = await catalog.get('alice', 'c1', 'search_issues');
     expect(tool).toMatchObject({ state: 'active', enabled: true, revision: 1, risk: 'read' });
     expect(tool?.approvedFingerprint).toBe(tool?.fingerprint);

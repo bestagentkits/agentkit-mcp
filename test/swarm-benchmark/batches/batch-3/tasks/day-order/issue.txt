@@ -1,0 +1,9 @@
+The sheet of the day is not in the order of the day
+
+Every morning I print the sheet (GET /days/<date>) and tape it to the door. On Saturdays it starts with the lesson at 14:00, and the one at 9:30 is at the very bottom. Last week a father read the top of the sheet, thought he was early and went for a coffee. The page of a family has the same problem when two children come on the same day.
+
+It seems to depend on who booked the lesson. My colleague types 09:30 and I type 9:30.
+
+Please sort by the time of the day, no matter how it was typed. Lessons that start at the same time can be in any order. This has to work for the lessons that are booked already, we are not going to enter them again.
+
+And please keep showing each time the way it was typed. The program that sends the reminders compares it with its own list.

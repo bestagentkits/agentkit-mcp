@@ -53,7 +53,7 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
   const profiles = useProfiles(manage && (byProfile || !!selected));
   const policies = usePolicies(manage && (byPolicy || !!selected));
   const profile = profiles.result?.ok ? profiles.result.data.effective : undefined;
-  const rules = policies.result?.ok && policies.result.data.complete ? policies.result.data.items : undefined;
+  const rules = policies.result?.ok && policies.result.data.complete ? policies.result.data : undefined;
   const missing = (byProfile && !profile) || (byPolicy && !rules);
   const list = useResource(manage ? () => client.get('GET /tools', {}, { ...filters, offset, limit: LIMIT }) : null, [
     manage,
@@ -184,7 +184,9 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
             const { connectionId, name } = item;
             if (byPolicy)
               return (
-                !!rules && ruleOutcome(policiesFor(rules, connectionId, name), 'invoke', item.risk).effect === refine
+                !!rules &&
+                ruleOutcome(policiesFor(rules.items, connectionId, name), 'invoke', item.risk, rules.automatic)
+                  .effect === refine
               );
             if (refine === 'app') return !!item.view?.resourceUri;
             if (byProfile)

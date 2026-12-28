@@ -46,7 +46,8 @@ pagination and bounded binary downloads).
      reference, so the environment sends nothing (`auth_required`) and never falls back to the
      connection's credential. Setting or emptying the credential of the _active_ environment
      rebuilds the catalog in the same request, since its placement joins every fingerprint there:
-     a first credential (such as one set after an import that left the environment waiting), a
+     a first credential (such as one set after an import that left the environment waiting; in Automatic
+     mode see [ADR 0056](0056-api-drafts-in-automatic-mode.md)), a
      removal, or a move to another header or type quarantines the operations until they are
      approved again, and a value-only replacement keeps their fingerprints. (Found by the beta
      qualification: before, the catalog kept the old fingerprints and every call answered
@@ -56,6 +57,21 @@ pagination and bounded binary downloads).
      current is re-sealed with the current key when a call reads it (compare-and-set on the IV that
      was read, not an edit of the environment), so an operator can retire an old data key once
      every credential was used.
+   - _A key stays with its host._ A credential is sent only to the host (scheme, name and port) it
+     was entered for. That host is stored next to the sealed credential and compared with the base
+     URL of the call where the credential is opened, both read with the credential itself, so no
+     order of moves, additions, activations or replacements pairs a key with another host. It holds
+     for an environment's own credential (the environment's host when it was entered), the
+     connection's (the active environment's host then) and a workspace member's
+     ([ADR 0039](0039-api-vault-sharing-and-limits.md)); an OAuth grant already names its origin
+     ([ADR 0044](0044-api-vault-protocols.md)). An environment at any other host answers
+     `auth_required` and shows `needsCredential` until a person enters a key for it. Nothing is
+     deleted: moving back finds the key still there, and another path on the same host keeps it.
+     Every route that replaces a credential, the device route included, also takes the `baseUrl` the
+     person was shown and refuses the change (`version_stale`) when it would be stored for another
+     host by now. A credential
+     stored before this rule keeps the hosts it was already sent to at the time of the upgrade;
+     replacing it binds it to one.
    - _Call policy binding_ (`invoke`): `inherit` (default), `approve` (every call in the
      environment waits for a person, even a read a policy allows) or `deny` (every call is refused
      with `policy_denied` before anything is sent). It is checked on every call, in the active
@@ -78,8 +94,8 @@ pagination and bounded binary downloads).
    replaced with another placement while the active environment sends it), forgets the catalog
    approval of every operation of the connection in the same batch (a manager's hold is kept). So
    going back to a destination, variables, credential placement or environment approved before
-   (A, B, A) leaves the operations quarantined until a client other than the editor approves them,
-   as an operation edited back does (ADR 0035 §9). A write that leaves the binding as it was (the
+   (A, B, A) leaves the operations quarantined until a client other than their editors approves
+   them, as an operation edited back does (ADR 0035 §9). A write that leaves the binding as it was (the
    same values written again, or a credential value replaced in place) keeps the approvals.
    _Non-active environments:_ no catalog approval covers them, so a write to one forgets none; when
    it is later activated, the activation itself forgets the approvals. A call approval is bound to
@@ -288,8 +304,9 @@ defaulted columns; nothing of the first phase reads them.
   bounded window cannot keep the every-decoded-form guarantee for nested escapes.
 - A non-active environment's destination change is not quarantined like the active one's: calls to
   it that policy allows go out at once (its usable call approvals are voided in the change's batch,
-  decision 3). Managers own environments, and `invoke: approve` makes every call in one wait for a
-  person. Activating it later forgets the catalog approvals, so its operations are reviewed then.
+  decision 3), but without the key, which stays with the host it was entered for. Managers own
+  environments, and `invoke: approve` makes every call in one wait for a person. Activating it later
+  forgets the catalog approvals, so its operations are reviewed then.
 - Artifacts hold the raw binary body for their TTL. A body is stored only when none of its bytes,
   read as Latin-1 and as UTF-8 and with JSON, HTML and percent escapes decoded, shows a form of the
   credential `stripSecrets` knows (otherwise it is withheld as `redacted`); compressed or otherwise

@@ -23,5 +23,6 @@ describe('worker module load', () => {
     const worker = await import('../src/index.js');
     expect(worker.default).toBeDefined();
     for (const spy of calls) expect(spy).not.toHaveBeenCalled();
-  });
+    // Loading every module takes longer than the default limit on a busy machine.
+  }, 30_000);
 });

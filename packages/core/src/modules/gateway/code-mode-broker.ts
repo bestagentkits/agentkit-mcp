@@ -6,11 +6,11 @@ import type { Principal } from '../../auth/verifier.js';
 import { DEFAULT_RUNS_PER_OWNER, type RunOwner } from '../../codemode/run-admission.js';
 import type { Broker, BrokerAnswer, SandboxLimits } from '../../codemode/sandbox-model.js';
 import { envelopeOf } from '../../tools/error-envelope.js';
-import { BATCH_ITEM_QUERIES } from './api-call-batch-tool.js';
+import type { BackgroundTurn } from './background-code.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
+import { BATCH_ITEM_QUERIES, CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS } from './limits.js';
 import { affordableUnits, createRunBudget, type RunCost } from './run-budget.js';
-import { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS } from './upstream-ops.js';
 import { stepRequest } from './workflow-runner.js';
 
 /**
@@ -35,8 +35,8 @@ export const MAX_CODE_IN_FLIGHT = 4;
 export const CODE_CALL_QUERIES = BATCH_ITEM_QUERIES;
 /** Worst-case external subrequests of one SDK call: every request it may send, each redirect included. */
 export const CODE_CALL_FETCHES = CALL_MAX_REQUESTS * (CALL_MAX_REDIRECTS + 1);
-/** What the run costs itself before any SDK call: its call-limit charge and its audit row. */
-export const CODE_RUN_FIXED: RunCost = { queries: 2, fetches: 0 };
+/** What the run costs itself before any SDK call: its call-limit charge, the read of the stop and its audit row. */
+export const CODE_RUN_FIXED: RunCost = { queries: 3, fetches: 0 };
 
 /** Most SDK calls a run may make within `budget`, the per-request ceiling (`SCHEDULED_RUN_BUDGET`). */
 export function codeRunCallLimit(budget: RunCost): number {
@@ -73,8 +73,11 @@ export function codeRunLimits(input: { timeoutMs: number; maxCalls: number; maxR
 }
 
 /** The caller as a sandbox owner: their share of this instance's runs (`GATEWAY_SANDBOX_RUNS_PER_OWNER`). */
-export function sandboxOwner(ctx: GatewayContext, principal: Principal): RunOwner {
-  return { key: rateLimitKey(principal), maxRuns: ctx.config.gatewaySandboxRunsPerOwner ?? DEFAULT_RUNS_PER_OWNER };
+export function sandboxOwner(ctx: GatewayContext, principal: Principal, background = false): RunOwner {
+  const maxRuns = ctx.config.gatewaySandboxRunsPerOwner ?? DEFAULT_RUNS_PER_OWNER;
+  const key = rateLimitKey(principal);
+  // A long run never keeps its owner from running something short meanwhile.
+  return background ? { key: `background:${key}`, maxRuns, background } : { key, maxRuns };
 }
 
 /** The second argument of an SDK call: `mcp_call_tool`'s fields beyond server, tool and arguments. */
@@ -103,12 +106,16 @@ export function brokerAnswer(
   const structured = result.structuredContent as Record<string, unknown> | undefined;
   if (!result.isError) {
     if (structured?.status === 'approval_required' && typeof structured.approvalId === 'string') {
+      const running = structured.running === true;
       return {
         stop: {
           code: 'approval_required',
-          message: `Call ${call.index} (${call.server}/${call.tool}) needs a person's approval, so the run was stopped`,
-          remediation:
-            'Ask a person to approve it at approvalUrl, then send that one call with mcp_call_tool and this approvalId. Code Mode never waits for a person.',
+          message: running
+            ? `Call ${call.index} (${call.server}/${call.tool}) was approved and is still running, so the run was stopped`
+            : `Call ${call.index} (${call.server}/${call.tool}) needs a person's approval, so the run was stopped`,
+          remediation: running
+            ? 'Send that one call with mcp_call_tool and this approvalId in a few seconds for its answer; it is not sent again.'
+            : 'Ask a person to approve it at approvalUrl, then send that one call with mcp_call_tool and this approvalId. Code Mode never waits for a person.',
           details: {
             approvalId: structured.approvalId,
             ...(typeof structured.approvalUrl === 'string' ? { approvalUrl: structured.approvalUrl } : {}),
@@ -162,6 +169,7 @@ export function gatewayBroker(
   principal: Principal,
   request: ServerContext,
   runId: string,
+  background?: Pick<BackgroundTurn, 'called' | 'resumes'>,
 ): Broker {
   return {
     async call(call, signal) {
@@ -176,6 +184,7 @@ export function gatewayBroker(
       if (signal.aborted) return refused('cancelled', 'The run was stopped before this call was sent');
       const { fingerprint, environment, projection, page } = options.data;
       const invocationId = crypto.randomUUID();
+      background?.called();
       const result = await invokeTool(
         ctx,
         principal,
@@ -189,7 +198,12 @@ export function gatewayBroker(
         // The call sees the run's signal but none of the caller's continuation state, input
         // responses, client capabilities or progress channel: it is always its own plain call.
         stepRequest(request, signal),
-        { batchItem: true, codeRun: runId, invocationId },
+        {
+          batchItem: true,
+          codeRun: runId,
+          invocationId,
+          ...(background ? { detached: true, sharedResumes: background.resumes } : {}),
+        },
       );
       return { ...brokerAnswer(result, call), invocationId };
     },

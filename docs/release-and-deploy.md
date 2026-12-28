@@ -23,6 +23,125 @@
   `oauth` connection fails on use there until it is deleted and re-added with another credential
   type, or the gateway is upgraded again.
 
+## Swarm deployment order
+
+The gateway names the price version of each run, and a runtime refuses one it does not know. A release that
+adds a price version, such as the one that counts workspace time, is therefore deployed in this order:
+
+1. The sandbox Worker ([`apps/swarm-sandbox`](../apps/swarm-sandbox/README.md)), which counts the time.
+2. The runtime ([`apps/swarm-runtime`](../apps/swarm-runtime/README.md)), which knows the price version.
+3. The gateway, which starts to use it.
+
+- With the gateway first, each new run ends at once. Nothing runs and nothing is spent, and the person
+  reads that the operator has to update the service that runs the agents. With an old sandbox, coding agents get no workspace.
+- Requests approved under the earlier price version, but not started yet, have to be asked again. Runs that
+  already started keep their prices.
+- Roll back in reverse. Roll back the runtime and the sandbox only after the runs under the new version have
+  ended and their cost is settled.
+
+A release that lets the runtime send a new reason code is deployed the other way round, because a gateway that
+does not know the code cannot read the answer. The release that adds `run_cancelled` is one: deploy the
+gateway before the Swarm runtime, and roll the runtime back before the gateway.
+
+`SWARM_CI_FIX_ENABLED` ([ADR 0072](adr/0072-swarm-fixes-failing-checks-of-its-draft.md)) is set only after the
+GitHub Worker and the runtime that understand it are deployed. To roll back, unset it, let started runs end,
+then roll the Workers back.
+
+`SWARM_SKILLS_ENABLED` ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)) is set only after the
+runtime that understands skills is deployed. An earlier runtime refuses a run with skills. To roll back, unset
+it, let started runs end, then roll the runtime back.
+
+`SWARM_TOOLS_ENABLED` ([ADR 0074](adr/0074-swarm-runs-use-read-only-connected-tools.md)) needs a binding from
+the runtime back to the gateway, which is not committed: a first deploy would name a Worker that does not
+exist. Order: deploy the gateway, which has the `SwarmGatewayTools` entrypoint, then run
+`pnpm deploy:swarm:staging`, which binds it as `GATEWAY` when the serving gateway version exports it, and then
+set the flag (staging commits it in `apps/worker/wrangler.jsonc`). Until both are done, a run with tools is refused. To roll back, unset the flag, let started
+runs end, and before rolling the gateway back to a version without the entrypoint, deploy the runtime without
+the binding (`npx wrangler deploy --env staging` in `apps/swarm-runtime`).
+
+For [coding reads](adr/0075-connected-coding-reads.md) on an existing gateway with this binding,
+deploy the sandbox first, then the runtime, then the updated gateway. The runtime requires confirmation
+of an offline checkout on each open and reattach. An older sandbox cannot provide it. Before rolling back
+the runtime or sandbox, disable connected tools and let affected runs finish or cancel them.
+
+## Swarm on staging
+
+Four Workers make up Swarm: the GitHub Worker, the sandbox, the runtime and the gateway.
+
+```sh
+pnpm deploy:swarm:staging   # deploys the GitHub Worker, the sandbox and the runtime, in this order
+pnpm deploy:staging         # deploys the gateway; CI does this on every push to dev
+pnpm check:swarm:staging    # only reads: what exists and what is missing before the first run
+```
+
+- **Order.** Each Worker is bound only to Workers before it, so a first deploy needs no second pass.
+  [`scripts/deploy-swarm.mjs`](../scripts/deploy-swarm.mjs) accepts staging only. It needs Docker and
+  `CLOUDFLARE_API_TOKEN` with the right to edit Workers and Containers. `--dry-run` prints its plan.
+- **CI deploys only the gateway**, never the other three. After a change to them, run the first command.
+  When the change adds a price version, run it before the merge ([order](#swarm-deployment-order)).
+- **A missing Worker is safe.** Cloudflare refuses a gateway bound to a Worker that does not exist
+  ([service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/)).
+  The version that served before goes on serving. Deploy the missing Worker and repeat.
+- **Values set for a Worker survive a deploy.** The three Swarm Workers set `keep_vars`, so Wrangler keeps
+  the [variables from the dashboard](https://developers.cloudflare.com/workers/wrangler/configuration/#source-of-truth).
+  It never deletes secrets. Do not add these names to `vars`: a declared value wins. The gateway does not
+  set `keep_vars`; its settings belong in `apps/worker/wrangler.jsonc`.
+
+The check names what is missing and where to set it. It ends with a list of what it cannot see, to check by
+hand. One of these is easy to miss: `AGENTKIT_MCP_CONSOLE_CLIENT_ID` of the staging authorization server must
+equal the gateway's `CONSOLE_OAUTH_CLIENT_ID`, or nobody gets the scope `swarm:manage`.
+
+**Turn on.** Wait until the check reports nothing missing. Then merge a reviewed change that sets
+`"SWARM_ENABLED": "true"` in `env.staging.vars` of `apps/worker/wrangler.jsonc`, and
+`"SWARM_GITHUB_ENABLED": "true"` for coding runs. Keep `"SWARM_OWNER_ONLY": "true"`: without it everyone who can
+sign in to staging can start runs that we pay for. It needs the secret `SWARM_OPENCODE_OWNER`. The deploy
+refuses the change while a binding or one of the secrets is missing, and refuses any other spelling. Sign in
+to the console again afterwards.
+
+**Turn off.** Cancel the running runs in the console first: turning Swarm off hides them, but the runtime
+works on until their deadline or cap. Remove the following settings together in one gateway deploy.
+Leaving any of them enabled without its parent prevents startup.
+
+- `SWARM_GITHUB_TRIGGERS_ENABLED`, `SWARM_CI_FIX_ENABLED` and `SWARM_GITHUB_ENABLED`
+- `SWARM_PREVIEW_DOMAIN`, `SWARM_SKILLS_ENABLED`, `SWARM_TOOLS_ENABLED` and `SWARM_ENABLED`
+
+If the console does not answer, use "Stop everything" in the
+[runtime's README](../apps/swarm-runtime/README.md#operate-it),
+with `--env staging`.
+
+**Status comments.** The gateway binds the GitHub Worker's `GitHubStatus` entrypoint, so run
+`pnpm deploy:swarm:staging` before that binding is merged, or Cloudflare refuses the gateway deploy
+([ADR 0070](adr/0070-github-events-start-swarm-runs.md#activation-by-a-person)).
+
+**Roll back.** Turn Swarm off, then run `npx wrangler rollback --env staging` in the folder of the Worker.
+An earlier version brings back its own bindings, variables and secrets, so run the check afterwards. The
+first version of a Worker cannot be rolled back, nor can a change of its Durable Object classes: keep Swarm
+off and deploy corrected code.
+
+### Previews on staging
+
+Optional, and off until all of this is set. `pnpm deploy:swarm:staging` deploys the preview Worker last, and
+only once its variable and secret exist; `pnpm check:swarm:staging` names what is missing. On staging these
+steps were run for `devpocket.app`. The owner has seen the preview of a real coding run there working in
+desktop Chrome, Chrome for iOS and Safari, and its closed page afterwards in Chrome for iOS only.
+
+1. Deploy the sandbox and runtime (`pnpm deploy:swarm:staging`). Previews stay off.
+2. Store one random value of at least 32 characters as the secret `PREVIEW_LABEL_KEY` in both
+   `apps/swarm-runtime` and `apps/swarm-preview` (`npx wrangler secret put PREVIEW_LABEL_KEY --env staging`).
+   For the preview Worker, which does not exist yet, Wrangler offers to create it.
+3. Set the variable `PREVIEW_DOMAIN` on `agentkit-swarm-preview-staging` in the Cloudflare dashboard, and run
+   `pnpm deploy:swarm:staging` again. It now deploys the preview Worker.
+4. In the zone of the preview domain add proxied DNS records for the bare name and `*`, and the Worker routes
+   `<domain>/*` and `*.<domain>/*`. Names that already serve something else (on `devpocket.app`: `api`,
+   `api.beta`, `api.dev`) must keep their own route or custom domain; check that they answer before and after.
+5. Set the variable `PREVIEWS` to `on` on the runtime in the dashboard.
+6. Merge a reviewed change that sets `SWARM_PREVIEW_DOMAIN` in `env.staging.vars` of
+   `apps/worker/wrangler.jsonc`.
+
+**Turn off:** set `PREVIEWS` to anything but `on`; open previews stop answering within seconds. To remove the
+feature, then delete `SWARM_PREVIEW_DOMAIN` and deploy the gateway. Remove the domain and let runs with a
+preview end before rolling the gateway back to a release without previews.
+
 ## Production deploy
 
 `env.production` in `apps/worker/wrangler.jsonc` deploys the Worker `agentkit-mcp` on the custom
@@ -64,6 +183,19 @@ Rolling back production:
 
 - Code: `npx wrangler deployments list --env production` (or `wrangler versions list`), then
   `npx wrangler rollback [<version-id>] --env production`.
+- `wrangler rollback` refuses a version from before the Worker had the `BackgroundCalls` Durable Object
+  class. To undo only the background calls, set `GATEWAY_BACKGROUND_CALLS_ENABLED` to `false` and deploy.
+  To go back further, deploy the older code with `apps/worker/src/durable-calls.ts`, its export and its
+  `wrangler.jsonc` entries kept.
+- A deploy leaves the tool calls in progress up to 15 minutes to end on the old code; one it cuts off
+  ends as `outcome_unknown`, or is made again when its tool only reads.
+- An API Vault credential entered while a build from before `0069_credential_hosts` served keeps the
+  host recorded for the credential it replaced, or none. After such a rollback, once the newer build
+  serves again, enter every REST credential set in between once more.
+- A build from before `0070_api_edit_log` does not record who edited an API Vault operation where the
+  newer one looks. After such a rollback, once the newer build serves again, review the operations
+  changed in between from a client that did not change them. The same holds for the few moments of a
+  deploy in which the older build still serves after the migration ran.
 - Data, only when a release damaged it: take the bookmark from that deploy's log and run
   `npx wrangler d1 time-travel restore agentkit-mcp-production --bookmark=<bookmark> --env production`.
   This rewinds every write after the bookmark, so roll the code back first.

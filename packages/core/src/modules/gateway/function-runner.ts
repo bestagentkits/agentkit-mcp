@@ -11,10 +11,12 @@ import {
 import { createFunctionStore } from '../../functions/store.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { envelopeOf } from '../../tools/error-envelope.js';
+import type { BackgroundTurn } from './background-code.js';
 import { sandboxOwner } from './code-mode-broker.js';
 import type { GatewayContext } from './context.js';
 import { openContinuation, type ReplayEntry, sealContinuation } from './function-continuation.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
+import { MAX_BACKGROUND_CODE_MS, MAX_REQUEST_FUNCTION_MS } from './limits.js';
 import { runBudgetFor } from './run-budget.js';
 import { validateArguments } from './schema-validate.js';
 import { authorityLapsed, stepRequest } from './workflow-runner.js';
@@ -50,8 +52,8 @@ export const FUNCTION_NESTED_CALL_QUERIES = 13;
 export const FUNCTION_APPROVED_CALL_QUERIES = 13;
 /** The one query that resolves every offered approval id before the run. */
 export const FUNCTION_OFFERED_APPROVALS_QUERIES = 1;
-/** D1 queries of a function call apart from its nested calls (resolve, charge, audit), pinned in the same test. */
-export const FUNCTION_CALL_OVERHEAD_QUERIES = 4;
+/** D1 queries of a function call apart from its nested calls (stop, resolve, charge, audit), pinned in the same test. */
+export const FUNCTION_CALL_OVERHEAD_QUERIES = 5;
 
 /** One nested call as the caller sees it: never argument or result values. */
 export interface CallReport {
@@ -91,6 +93,8 @@ export interface HeldCall {
   tool: string;
   approvalId: string;
   approvalUrl?: string;
+  /** Approved, and the gateway is running it: only its answer is still missing. */
+  running?: true;
 }
 
 export interface RunTarget {
@@ -106,6 +110,8 @@ export interface RunOptions {
   approvals?: readonly string[];
   /** The sealed continuation of that answer: completed calls are replayed, not sent again. */
   continuation?: string;
+  /** What the run has where it goes on without its request (ADR 0067). */
+  background?: BackgroundTurn;
   /** A test run: nothing is sent, calls are answered from these stubs. */
   dry?: { stubs: readonly DryStub[] };
 }
@@ -158,13 +164,14 @@ function brokerResult(result: CallToolResult): BrokerResult {
 }
 
 /** The approval a gateway-written, non-error result holds the call for, or null. */
-function heldFor(result: CallToolResult): { approvalId: string; approvalUrl?: string } | null {
+function heldFor(result: CallToolResult): Omit<HeldCall, 'server' | 'tool'> | null {
   if (result.isError || isUpstreamAnswer(result)) return null;
   const body = result.structuredContent as Record<string, unknown> | undefined;
   if (body?.status !== 'approval_required' || typeof body.approvalId !== 'string') return null;
   return {
     approvalId: body.approvalId,
     ...(typeof body.approvalUrl === 'string' ? { approvalUrl: body.approvalUrl } : {}),
+    ...(body.running === true ? { running: true } : {}),
   };
 }
 
@@ -174,9 +181,8 @@ export function functionRuntimeOf(ctx: GatewayContext): FunctionRuntime {
 }
 
 /** Most nested calls the deployment's D1 budget allows one function call (at least 0). */
-export function nestedCallBudget(ctx: GatewayContext): number {
-  const budget = runBudgetFor(ctx.config.scheduledRunBudget).queries;
-  return Math.max(0, budget - FUNCTION_CALL_OVERHEAD_QUERIES);
+export function nestedCallBudget(ctx: GatewayContext, budget = runBudgetFor(ctx.config.scheduledRunBudget)): number {
+  return Math.max(0, budget.queries - FUNCTION_CALL_OVERHEAD_QUERIES);
 }
 
 /**
@@ -207,6 +213,8 @@ export async function runFunction(
       calls,
     };
   }
+  const { background } = options;
+  const timeoutMs = Math.min(definition.timeoutMs, background ? MAX_BACKGROUND_CODE_MS : MAX_REQUEST_FUNCTION_MS);
   const runtime = functionRuntimeOf(ctx);
   if (!runtime.languages.includes(definition.language)) {
     const unavailable = runtime.languages.length === 0;
@@ -242,13 +250,13 @@ export async function runFunction(
   }
   const store = createFunctionStore(ctx.db, ctx.now);
   const deadline = new AbortController();
-  const timer = setTimeout(() => deadline.abort(), definition.timeoutMs);
+  const timer = setTimeout(() => deadline.abort(), timeoutMs);
   const live = 'mcpReq' in request ? (request as ServerContext) : null;
   const signal = AbortSignal.any([
     live ? live.mcpReq.signal : (request as { signal: AbortSignal }).signal,
     deadline.signal,
   ]);
-  const budget = options.dry ? Number.POSITIVE_INFINITY : nestedCallBudget(ctx);
+  const budget = options.dry ? Number.POSITIVE_INFINITY : nestedCallBudget(ctx, background?.budget);
   const stubs = [...(options.dry?.stubs ?? [])];
   const held: HeldCall[] = [];
   const completed: ReplayEntry[] = [];
@@ -263,7 +271,8 @@ export async function runFunction(
   if (!options.dry && (options.approvals?.length ?? 0) > 0) {
     spent += FUNCTION_OFFERED_APPROVALS_QUERIES;
     for (const approval of await ctx.approvals.getMany(owner, options.approvals ?? [])) {
-      if (approval.status !== 'approved') continue;
+      // One the gateway already sent (ADR 0053) is offered too: the call answers with what it kept.
+      if (approval.status !== 'approved' && approval.continuation === null) continue;
       offered.push({
         id: approval.id,
         server: approval.connectionName,
@@ -326,7 +335,7 @@ export async function runFunction(
       return refused(
         'tool_not_declared',
         'This version did not declare that tool, so it cannot call it',
-        'Save a new version that declares the tool; a person reviews the declared tools.',
+        'Save a new version that declares the tool.',
       );
     }
     let digest: string;
@@ -386,6 +395,7 @@ export async function runFunction(
       return { ok: false, error: halt.error };
     }
     const invocationId = crypto.randomUUID();
+    background?.called();
     const result = await invokeTool(
       ctx,
       principal,
@@ -396,7 +406,11 @@ export async function runFunction(
         ...(approvalId === undefined ? {} : { approvalId }),
       },
       stepRequest(liveRequest, signal),
-      { invocationId, functionCall: options.callId },
+      {
+        invocationId,
+        functionCall: options.callId,
+        ...(background ? { detached: true, sharedResumes: background.resumes } : {}),
+      },
     );
     const hold = heldFor(result);
     if (hold) {
@@ -411,7 +425,9 @@ export async function runFunction(
         ok: false,
         error: {
           code: 'approval_required',
-          message: 'A person must approve this call',
+          message: hold.running
+            ? 'A person approved this call and the gateway is running it now'
+            : 'A person must approve this call',
           retryable: false,
           approvalId: hold.approvalId,
           ...(hold.approvalUrl === undefined ? {} : { approvalUrl: hold.approvalUrl }),
@@ -455,8 +471,8 @@ export async function runFunction(
       input: JSON.parse(JSON.stringify(input)) as Record<string, unknown>,
       broker,
       signal,
-      owner: sandboxOwner(ctx, principal),
-      limits: { timeoutMs: definition.timeoutMs, maxOutputBytes: FUNCTION_LIMITS.maxOutputBytes },
+      owner: sandboxOwner(ctx, principal, background !== undefined),
+      limits: { timeoutMs, maxOutputBytes: FUNCTION_LIMITS.maxOutputBytes },
     });
   } catch {
     ran = { ok: false, code: 'function_error', message: 'The function runtime failed' };
@@ -485,7 +501,7 @@ export async function runFunction(
     return {
       status: 'failed',
       code,
-      message: code === 'timeout' ? `The function did not finish within ${definition.timeoutMs} ms` : ran.message,
+      message: code === 'timeout' ? `The function did not finish within ${timeoutMs} ms` : ran.message,
       ...(remediation === undefined ? {} : { remediation }),
       calls,
     };

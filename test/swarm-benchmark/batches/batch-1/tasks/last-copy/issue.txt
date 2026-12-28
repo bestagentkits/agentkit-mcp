@@ -1,0 +1,7 @@
+Two members were given the last copy at the same moment
+
+Saturday morning, both desks busy. Ada and Ben each wanted the last copy of the same film, we pressed "lend" at practically the same time on both screens, and both got a receipt. There was one disc. Afterwards the system knew about only one of the two loans.
+
+I have a feeling this is wider than loans. The same morning a return that I am sure I entered was gone later.
+
+Whatever two desks do at the same time, both changes have to be kept, or one of them has to be refused with the normal message. Last month the disk was full for a minute: an entry that cannot be saved should give an error and not be there afterwards, but the desks must be able to go on working as soon as the disk is fine again. There is only one server process, so please no database for this.

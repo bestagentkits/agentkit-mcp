@@ -223,6 +223,7 @@ describe('build_with_ak compatibility: legacy codes for timeouts and cancellatio
         return hanging(input, init);
       },
       now: Date.now,
+      stopped: async () => false,
     };
     const principal: Principal = {
       subject: 'user-1',

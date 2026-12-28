@@ -22,6 +22,7 @@ import { riskImpact } from '../src/app/pages/approvals.js';
 import { incidentActions } from '../src/app/pages/attention.js';
 import { needsReview } from '../src/app/pages/catalog-items.js';
 import {
+  changeSummary,
   holdReason,
   pinState,
   toolNeedsReview,
@@ -132,13 +133,22 @@ describe('exposure', () => {
     const deny = policy({ id: 'd', effect: 'deny' });
     const approve = policy({ id: 'a', effect: 'approve' });
     const allow = policy({ id: 'l', effect: 'allow' });
-    expect(ruleOutcome([allow, approve, deny], 'invoke', 'read')).toMatchObject({ effect: 'deny', matched: ['d'] });
-    expect(ruleOutcome([allow, approve], 'invoke', 'read')).toMatchObject({ effect: 'approval_required' });
-    expect(ruleOutcome([allow], 'invoke', 'write')).toMatchObject({ effect: 'allow', matched: ['l'] });
-    expect(ruleOutcome([], 'invoke', 'read').effect).toBe('allow');
-    expect(ruleOutcome([], 'invoke', 'destructive').effect).toBe('approval_required');
-    expect(ruleOutcome([approve], 'discover', 'write').effect).toBe('allow');
-    expect(ruleOutcome([policy({ action: 'discover', effect: 'deny' })], 'discover', 'read').effect).toBe('deny');
+    expect(ruleOutcome([allow, approve, deny], 'invoke', 'read', false)).toMatchObject({
+      effect: 'deny',
+      matched: ['d'],
+    });
+    expect(ruleOutcome([allow, approve], 'invoke', 'read', false)).toMatchObject({ effect: 'approval_required' });
+    expect(ruleOutcome([allow], 'invoke', 'write', false)).toMatchObject({ effect: 'allow', matched: ['l'] });
+    expect(ruleOutcome([], 'invoke', 'read', false).effect).toBe('allow');
+    expect(ruleOutcome([], 'invoke', 'destructive', false).effect).toBe('approval_required');
+    // Automatic mode replaces only the risk default.
+    expect(ruleOutcome([], 'invoke', 'destructive', true)).toMatchObject({ effect: 'allow', matched: [] });
+    expect(ruleOutcome([approve], 'invoke', 'write', true).effect).toBe('approval_required');
+    expect(ruleOutcome([allow, deny], 'invoke', 'write', true).effect).toBe('deny');
+    expect(ruleOutcome([approve], 'discover', 'write', false).effect).toBe('allow');
+    expect(ruleOutcome([policy({ action: 'discover', effect: 'deny' })], 'discover', 'read', false).effect).toBe(
+      'deny',
+    );
   });
 
   it('offers a pin only while the hybrid limit has room', () => {
@@ -163,6 +173,12 @@ describe('catalog review', () => {
     expect(holdReason({ hold: 'connection', approvedFingerprint: null })).toMatch(/with its connection/);
     expect(holdReason({ hold: null, approvedFingerprint: 'f1' })).toMatch(/changed/);
     expect(holdReason({ hold: null, approvedFingerprint: null })).toMatch(/not approved/);
+    // Why a changed one stopped, in words, and nothing when the gateway does not know.
+    expect(changeSummary({ changeReasons: ['input_changed', 'hints_riskier'] })).toBe(
+      'What changed: calls that worked before may be refused; the server now declares it riskier. ',
+    );
+    expect(changeSummary({ changeReasons: [] })).toMatch(/compatible/);
+    expect(changeSummary({ changeReasons: null })).toBe('');
   });
 
   it('announces a hold that comes only from an MCP Apps view link', () => {

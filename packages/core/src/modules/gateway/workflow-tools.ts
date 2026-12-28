@@ -16,6 +16,12 @@ const RunInput = z
     inputs: z.record(z.string(), z.unknown()).default({}).describe('Inputs matching the workflow inputs schema'),
     runId: z.string().max(64).optional().describe('Resume: the runId a blocked run returned'),
     approvalId: z.string().max(64).optional().describe('Resume: the approvalId the blocked run returned'),
+    idempotencyKey: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe('Names a new run, so a repeat never starts it twice'),
   })
   .strict();
 
@@ -75,6 +81,7 @@ export function registerWorkflowTools(
         description:
           'Run one of your saved workflows: {workflow, inputs}. Each step is a governed tool call (policy, approvals, rate limits, argument checks). ' +
           'If the result has status "blocked", ask a human to approve at approvalUrl, then call again with {runId, approvalId} to continue. ' +
+          'If the result has status "running", the run goes on without you: get its result with mcp_get_call_result. ' +
           'If status is "failed" with outcomeUnknown, check whether the failed step took effect before running again.',
         inputSchema: RunInput,
         annotations: { readOnlyHint: false, openWorldHint: true },
@@ -83,7 +90,12 @@ export function registerWorkflowTools(
         guarded(async () => {
           const resume = input.runId !== undefined || input.approvalId !== undefined;
           if (resume) {
-            if (input.runId === undefined || input.approvalId === undefined || input.workflow !== undefined) {
+            if (
+              input.runId === undefined ||
+              input.approvalId === undefined ||
+              input.workflow !== undefined ||
+              input.idempotencyKey !== undefined
+            ) {
               return toolError(
                 'invalid_arguments',
                 'A resume takes runId and approvalId, and nothing else',
@@ -102,7 +114,11 @@ export function registerWorkflowTools(
               'List workflows with mcp_list_workflows.',
             );
           }
-          return runWorkflow(await load(), principal, request, { workflow: input.workflow, inputs: input.inputs });
+          return runWorkflow(await load(), principal, request, {
+            workflow: input.workflow,
+            inputs: input.inputs,
+            idempotencyKey: input.idempotencyKey,
+          });
         }),
     );
   }

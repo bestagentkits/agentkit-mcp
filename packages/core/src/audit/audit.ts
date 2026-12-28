@@ -1,8 +1,11 @@
+import { MIN_JWT_SEGMENT, VENDOR_KEY } from '@agentkit-mcp/swarm/credentials';
 import { enterpriseLabel, type Principal, serviceOwnerLabel } from '../auth/principal.js';
 import { redactUrl } from '../net/redact-url.js';
 import { writeLog } from '../observability/log-line.js';
 import type { ChangeCommit, SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import { stripSecrets } from '../upstream/upstream-error.js';
+
+export { holdsObviousSecret } from '@agentkit-mcp/swarm/credentials';
 
 export interface AuditEvent {
   action: string;
@@ -141,20 +144,12 @@ const SCHEME_CREDENTIAL = /\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
  * every `-eyJ` in a long run would be quadratic.
  */
 const TOKEN_RUN = /(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{17,}/g;
-/** Shortest JWT segment after the `eyJ` header prefix, and of the payload and signature. */
-const MIN_JWT_SEGMENT = 4;
 /**
  * Absolute URLs in text, for example `https://user:pass@host/?token=...` or a database DSN. The
  * scheme is bounded, so a match tried from each position of a long scheme-like run stays linear.
  */
 const URL_IN_TEXT = /[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+/gi;
-/**
- * API keys and tokens recognisable by their prefix: this gateway's own (`akgw_` verification tokens,
- * `akema_` access tokens, `akemacs_` client secrets, `akemalc_` link codes) and common vendors'
- * (`sk-`/`sk_live_` style, GitHub, GitLab, Slack, AWS access key ids, Google API keys).
- */
-const PREFIXED_KEY =
-  /\b(?:(?:akgw|akema|akemacs|akemalc)_[A-Za-z0-9_-]{8,}|(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{8,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abposr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35})/g;
+const PREFIXED_KEY = new RegExp(`\\b(?:sk-[A-Za-z0-9_-]{16,}|${VENDOR_KEY})`, 'g');
 /**
  * Email addresses: a whole local-part run (so an over-long one is still redacted whole), then a
  * domain bounded to RFC 1035 label lengths, at most ten labels and a 24-letter top-level label.

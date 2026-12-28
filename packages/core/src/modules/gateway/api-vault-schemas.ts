@@ -1,7 +1,13 @@
 import * as z from 'zod/v4';
 import { BREAKING_CODES } from '../../apivault/diff.js';
 import { IMPORT_FORMATS, OMISSION_CODES } from '../../apivault/import/types.js';
-import { DECLARED_RISKS, ENVIRONMENT_INVOKE, HTTP_METHODS, PARAMETER_LOCATIONS } from '../../apivault/model.js';
+import {
+  API_VAULT_LIMITS,
+  DECLARED_RISKS,
+  ENVIRONMENT_INVOKE,
+  HTTP_METHODS,
+  PARAMETER_LOCATIONS,
+} from '../../apivault/model.js';
 import { ConnectionView, OperationFailure, RefreshSummary } from '../../openapi/schemas.js';
 
 /**
@@ -44,7 +50,9 @@ export const OperationView = z
       .describe('The JSON request body taken from the `body` argument, or null'),
     risk: z
       .enum(DECLARED_RISKS)
-      .describe('Declared risk; anything but `read` needs an approval unless a policy allows it'),
+      .describe(
+        'Declared risk; anything but `read` needs an approval while the account reviews risky actions, unless a policy allows it',
+      ),
     headers: z
       .record(z.string(), z.string())
       .describe(
@@ -83,7 +91,14 @@ export const EnvironmentView = z
       .describe(
         'Which sealed secret this environment sends: `connection:<id>` or its own `environment:<id>`; never its value',
       ),
-    hasCredential: z.boolean().describe("Whether the environment's own credential slot holds a credential"),
+    hasCredential: z
+      .boolean()
+      .describe("Whether the environment's own credential slot holds a credential for the host it goes to"),
+    needsCredential: z
+      .boolean()
+      .describe(
+        'True when the stored credential `secretRef` names was entered for another host, so it is not sent: a person enters one for this host (its own, or `api_credential_request` asks for it)',
+      ),
     invoke: z
       .enum([...ENVIRONMENT_INVOKE, 'allow'])
       .describe(
@@ -100,6 +115,15 @@ export const EnvironmentView = z
     updatedAt: timestamp(),
   })
   .describe('An environment of a REST connection');
+
+/** Which host the person entering a credential was shown, wherever a REST credential is entered (ADR 0034). */
+export const ShownBaseUrl = z
+  .string()
+  .max(API_VAULT_LIMITS.maxBaseUrlChars)
+  .optional()
+  .describe(
+    'The base URL the person was shown. The credential is refused (`version_stale`) when it would be stored for another host by now',
+  );
 
 /** The catalog rebuild that follows a change: the connection and its refresh summary or failure. */
 const rebuilt = {
@@ -142,6 +166,7 @@ export const CollectionDocument = z
         credentialQuery: true,
         secretRef: true,
         hasCredential: true,
+        needsCredential: true,
         invoke: true,
         active: true,
       }),

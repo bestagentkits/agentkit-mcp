@@ -10,6 +10,8 @@ export interface FeatureItem {
 }
 
 export interface FeatureGroup {
+  id?: string;
+  previewIssue?: number;
   title: string;
   items: readonly FeatureItem[];
 }
@@ -20,29 +22,37 @@ export interface IncomingFeature {
   issues: readonly number[];
 }
 
-export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
+export interface PrimaryFeature extends FeatureGroup {
+  id: string;
+  icon: 'book' | 'plug' | 'api' | 'robot';
+}
+
+/** The hero shortcuts and the first four feature groups follow the same order. */
+export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
   {
-    title: 'One MCP endpoint',
+    id: 'skills',
+    icon: 'book',
+    title: 'Skills over MCP',
     items: [
       {
-        name: 'Streamable HTTP, both protocol eras',
+        name: 'Native skills',
         description:
-          'A stateless remote endpoint built on the official TypeScript SDK serves 2026-07-28 clients and 2025-era clients from the same handler.',
+          'Agent skills served through the MCP skills extension, with digest-verified reads and compatibility tools for clients without it.',
       },
       {
-        name: 'Protocol hardening',
-        description:
-          'Routing headers must agree with the body, request bodies are capped at 4 MiB, and list-changed notifications reach clients that subscribe.',
+        name: 'Personal skill library',
+        description: 'Install, update, enable, disable and roll back your own skills.',
       },
       {
-        name: 'Runs anywhere',
-        description:
-          'One portable core with Cloudflare Workers and Node adapters, checked by a shared conformance suite. Self-host it with Node or Docker.',
+        name: 'Your AgentKit kits',
+        description: 'The skills of the kits you own are served to your own sessions only.',
       },
     ],
   },
   {
-    title: 'MCP over MCP',
+    id: 'mcps',
+    icon: 'plug',
+    title: 'MCPs over MCP',
     items: [
       {
         name: 'Federated upstream servers',
@@ -57,7 +67,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       {
         name: 'Catalog quarantine',
         description:
-          'When an upstream changes a tool, resource or prompt definition, the change waits in quarantine until you approve its fingerprint.',
+          'When an upstream changes a tool, resource or prompt definition, no agent sees the change until you approve its fingerprint.',
       },
       {
         name: 'Upstream sign-in',
@@ -66,8 +76,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       },
       {
         name: 'Decision layer',
-        description:
-          'Deterministic routing picks the right capability for a task, with an optional rerank that uses your own model key.',
+        description: 'Deterministic routing picks the right capability for a task.',
       },
       {
         name: 'Safe egress',
@@ -76,12 +85,14 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
     ],
   },
   {
-    title: 'API over MCP',
+    id: 'apis',
+    icon: 'api',
+    title: 'APIs over MCP',
     items: [
       {
         name: 'Your REST APIs as MCP tools',
         description:
-          'Import a REST API from OpenAPI, Postman, cURL or YAML, review it, and let agents discover and call its operations through the same policy, approvals and audit trail as any other tool.',
+          'Import a REST API from OpenAPI (JSON or YAML), Postman or cURL, review it, and let agents discover and call its operations through the same policy, approvals and audit trail as any other tool.',
       },
       {
         name: 'Keys never reach the model',
@@ -102,6 +113,86 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
         name: 'Code Mode and local APIs',
         description:
           'Agents can script several calls in a sandbox instead of one call per turn, and a device route reaches APIs that only answer on your own machine.',
+      },
+    ],
+  },
+  {
+    id: 'agents',
+    icon: 'robot',
+    title: 'Agents over MCP',
+    previewIssue: 246,
+    items: [
+      {
+        name: 'Work in the background',
+        description:
+          'Hand research or a GitHub issue to AgentKit Swarm. Cloud agents keep working after you close your client.',
+      },
+      {
+        name: 'Choose the scope',
+        description:
+          'Review the plan with swarm_preview and set a spending limit before swarm_start. Spending is simulated during testing.',
+      },
+      {
+        name: 'Check in from another device',
+        description:
+          'Follow progress with swarm_status or pause and stop work with swarm_control. Open the result in the console or fetch it with swarm_result.',
+      },
+      {
+        name: 'Review what changed',
+        description:
+          'Read the research report or inspect a patch. With GitHub access, agents can open a draft pull request for you to review.',
+      },
+    ],
+  },
+];
+
+export const OTHER_FEATURES: readonly FeatureGroup[] = [
+  {
+    title: 'One MCP for all',
+    items: [
+      {
+        name: 'Streamable HTTP, both protocol eras',
+        description:
+          'A stateless remote endpoint built on the official TypeScript SDK serves 2026-07-28 clients and 2025-era clients from the same handler.',
+      },
+      {
+        name: 'Protocol hardening',
+        description:
+          'Routing headers must agree with the body, request bodies are capped at 4 MiB, and list-changed notifications reach clients that subscribe.',
+      },
+      {
+        name: 'Runs anywhere',
+        description:
+          'One portable core with Cloudflare Workers and Node adapters, checked by a shared conformance suite. Self-host it with Node or Docker.',
+      },
+    ],
+  },
+  {
+    title: 'Background tool calls',
+    items: [
+      {
+        name: 'Autonomous by default',
+        description:
+          'Your agents keep working without stopping to ask. You choose which actions need your review, for the account, a connection or a tool.',
+      },
+      {
+        name: 'Calls that outlive the chat',
+        description:
+          'Long-running tool calls, workflows, scripts and functions can go on in the background after the agent disconnects; results wait for 24 hours.',
+      },
+      {
+        name: 'Safe repeats',
+        description: 'A write sent with an idempotency key runs once; repeats within 24 hours get the first answer.',
+      },
+      {
+        name: 'Check before a long run',
+        description:
+          'mcp_diagnose reports everything missing at once (an ended sign-in, a missing key, a changed tool) with one link where you fix it.',
+      },
+      {
+        name: 'Stop button and run summary',
+        description:
+          'Stop all agents ends background work in one action, and a run summary tells you what your agents did.',
       },
     ],
   },
@@ -131,7 +222,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       {
         name: 'Owner policies',
         description:
-          'By default every tool that is not read-only waits for approval. Policies allow, deny or require approval for all your connections, one connection, or one tool.',
+          'Tools run without interrupting you by default. Turn on review to approve risky actions first, or allow, deny or require approval for one connection or one tool.',
       },
       {
         name: 'Held calls',
@@ -146,24 +237,6 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
     ],
   },
   {
-    title: 'Skills over MCP',
-    items: [
-      {
-        name: 'Native skills',
-        description:
-          'Agent skills served through the MCP skills extension, with digest-verified reads and compatibility tools for clients without it.',
-      },
-      {
-        name: 'Personal skill library',
-        description: 'Install, update, enable, disable and roll back your own skills.',
-      },
-      {
-        name: 'SkillX packages',
-        description: 'Operators can add pinned public skill packages beside the built-in ones.',
-      },
-    ],
-  },
-  {
     title: 'Tasks, files and events',
     items: [
       {
@@ -173,8 +246,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       },
       {
         name: 'Artifacts',
-        description:
-          'Agents upload files, or pull them from allowlisted hosts, into short-lived, inspected artifacts. Optional support for the draft MCP file transfer extension.',
+        description: 'Agents upload files into short-lived, inspected artifacts.',
       },
       {
         name: 'Event webhooks',
@@ -217,7 +289,7 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
       {
         name: 'Manage it in the browser',
         description:
-          'Add and import connections, finish upstream sign-in, approve fingerprints, pin tools, set profiles and review audit, traces and health.',
+          'Add and import connections, finish upstream sign-in, approve fingerprints, pin tools, set profiles, review audit, traces and health, and stop all agents.',
       },
       {
         name: 'Sign in with AgentKit',
@@ -232,21 +304,15 @@ export const SHIPPED_FEATURE_GROUPS: readonly FeatureGroup[] = [
         name: 'Build with AK',
         description: 'Build with AK tools, prompts and resources, reached through the same sign-in.',
       },
-      {
-        name: 'Account and contributor tools',
-        description:
-          'Optional modules a gateway operator can turn on to expose AgentKit account and contributor actions as MCP tools.',
-      },
     ],
   },
 ];
 
 export const INCOMING_FEATURES: readonly IncomingFeature[] = [
   {
-    name: 'AI subscription management',
-    description:
-      'Manage your AI subscriptions and account-wide quota across devices: grants and consent, device pairing, subscription tools, a dashboard, quota history and scheduling context.',
-    issues: [73, 74, 75, 76, 77, 78, 79, 80, 81, 82],
+    name: 'Runtime config sync',
+    description: 'Keep the global config of your agent runtimes the same across your machines.',
+    issues: [231],
   },
   {
     name: 'Upstream MCP Apps federation',
@@ -260,25 +326,14 @@ export const INCOMING_FEATURES: readonly IncomingFeature[] = [
     issues: [59],
   },
   {
-    name: 'Paid kit content',
-    description: 'Deliver paid kit content through signed entitlement leases.',
-    issues: [69],
-  },
-  {
-    name: 'More console pages',
-    description:
-      'Skills and kits, profiles, users and access, jobs and project tasks in the web console, with CLI parity.',
-    issues: [64],
-  },
-  {
-    name: 'Cost attribution and telemetry controls',
-    description: 'Provider-measured cost next to usage, and settings to control telemetry.',
-    issues: [66],
+    name: 'Simpler first run',
+    description: 'Connect a server in one step, with plain language and working presets for every setting.',
+    issues: [213, 214, 212],
   },
 ];
 
 export interface UseCase {
-  icon: 'plug' | 'shield' | 'lock' | 'book' | 'chart' | 'robot';
+  icon: 'plug' | 'api' | 'shield' | 'lock' | 'book' | 'chart' | 'robot';
   audience: string;
   title: string;
   description: string;
@@ -286,22 +341,46 @@ export interface UseCase {
   snippet: string;
 }
 
-/** Concrete jobs the shipped features do, each naming the real tool or setting behind it. */
+// Each example names the tool or setting behind it, and any limits on availability.
 export const USE_CASES: readonly UseCase[] = [
+  {
+    icon: 'book',
+    audience: 'Skill authors',
+    title: 'Your skills in every agent',
+    description:
+      'Serve agent skills over MCP from one place, keep a personal library you can update and roll back, and let every connected client read the same verified version.',
+    snippet: 'skills_search · skills_read',
+  },
   {
     icon: 'plug',
     audience: 'Every agent user',
-    title: 'One sign-in for all your MCP servers',
+    title: 'Connect your servers once',
     description:
-      'Connect your remote MCP servers to the gateway once. Claude Code, Claude Desktop and any other client then find and call their tools through a single endpoint instead of one config per server per machine.',
+      'Connect your remote MCP servers to the gateway. Claude Code, Claude Desktop and other clients can then find their tools through a single endpoint.',
     snippet: 'mcp_search_tools → mcp_call_tool',
+  },
+  {
+    icon: 'api',
+    audience: 'Builders with their own APIs',
+    title: 'Your APIs become your tools',
+    description:
+      'Import a REST API from OpenAPI (JSON or YAML), Postman or cURL. Agents call it like any MCP tool, and its key never reaches the model.',
+    snippet: 'import → review → mcp_call_tool',
+  },
+  {
+    icon: 'robot',
+    audience: 'Swarm · Staging preview',
+    title: 'Turn an issue into a draft pull request',
+    description:
+      'Give a cloud agent a GitHub issue and the checks you want it to run. Close your laptop and come back to the draft and test results.',
+    snippet: 'swarm_preview → swarm_start → swarm_result',
   },
   {
     icon: 'shield',
     audience: 'Teams shipping with agents',
-    title: 'Put risky tools behind an approval',
+    title: 'Your rules for risky tools',
     description:
-      'Tools that are not read-only wait for approval by default, and a policy can hold any other tool too. The agent’s call is held, you decide it once on the approval page, and only then does it run.',
+      'Agents run on their own by default. Turn on review for your account, one connection or one tool, and the agent’s call is held until you decide it once on the approval page.',
     snippet: 'policy: approve → call held until you say yes',
   },
   {
@@ -309,16 +388,8 @@ export const USE_CASES: readonly UseCase[] = [
     audience: 'Security-minded owners',
     title: 'Stop silent tool changes',
     description:
-      'If an upstream server changes what a tool, resource or prompt says it does, the new definition is quarantined until you approve its fingerprint, so a changed tool cannot slip into your agent unseen.',
-    snippet: 'definition changed → quarantined → approve fingerprint',
-  },
-  {
-    icon: 'book',
-    audience: 'Skill authors',
-    title: 'Ship skills to every agent',
-    description:
-      'Serve agent skills over MCP from one place, keep a personal library you can update and roll back, and let every connected client read the same verified version.',
-    snippet: 'skills_search · skills_read',
+      'If an upstream server changes what a tool, resource or prompt says it does, no agent sees the new definition until you approve its fingerprint, so a changed tool cannot slip into your agent unseen.',
+    snippet: 'definition changed → kept from agents → approve fingerprint',
   },
   {
     icon: 'chart',
@@ -347,7 +418,12 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'What is AgentKit MCP?',
     answer:
-      'An open-source MCP gateway. It is one remote MCP endpoint that federates the MCP servers, skills and files your agents use, and puts sign-in, policy, approvals and an audit trail in front of them.',
+      'An open-source MCP gateway that gives you one MCP for all: a single remote endpoint of your own that brings together the MCP servers, APIs, skills and files your agents use, with sign-in, policy, approvals and an audit trail in front of them.',
+  },
+  {
+    question: 'What does “this one is yours” mean?',
+    answer:
+      'Your AgentKit account gets its own connections, credentials, skill library, rules and history. Beside the gateway’s built-in tools and skills, your agents reach what you connected or what was shared with you. You can also run the whole gateway yourself.',
   },
   {
     question: 'Which MCP clients can connect?',
@@ -362,12 +438,12 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'What happens when an upstream server changes its tools?',
     answer:
-      'The changed tool, resource or prompt definition goes into quarantine. It stays out of reach until you approve its new fingerprint, from the console or the management API (for example with the ak CLI).',
+      'No agent sees the new definition until you approve its fingerprint, from the console or the management API (for example with the ak CLI). In Automatic mode a tool whose change breaks no call keeps running on the version you approved; any other changed tool, resource or prompt waits in quarantine.',
   },
   {
     question: 'Can an agent run a sensitive tool without me?',
     answer:
-      'Not if your policy says it needs approval. The call is held and answered with approval_required; it runs only after you approve it once on the approval page (the AgentKit account page for the hosted gateway), or with ak mcp gateway approvals on a self-hosted one. You can also deny a tool outright.',
+      'By default yes, and every call is recorded. Turn on review for your account, a connection or a tool to change that: the call is then held and answered with approval_required; it runs only after you approve it once on the approval page (the AgentKit account page for the hosted gateway), or with ak mcp gateway approvals on a self-hosted one. You can also deny a tool outright.',
   },
   {
     question: 'How are my upstream credentials stored?',
@@ -385,9 +461,9 @@ export const FAQ: readonly FaqItem[] = [
       'Yes. The code is Apache-2.0 and runs on Cloudflare Workers, on Node or in Docker with SQLite storage. Self-hosting is documented step by step in the repository README.',
   },
   {
-    question: 'What is API over MCP?',
+    question: 'How do APIs over MCP work?',
     answer:
-      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers. Import an API from OpenAPI, Postman, cURL or YAML; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. Each part is switched on by its own gateway setting.',
+      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers. Import an API from OpenAPI (JSON or YAML), Postman or cURL; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. Each part is switched on by its own gateway setting.',
   },
   {
     question: 'What does “incoming” mean on this page?',

@@ -264,7 +264,7 @@ export function buildWithAkContentSource(
             load(),
             caller,
             request,
-            { action: 'build_with_ak.resource.read', target: uri },
+            { action: 'build_with_ak.resource.read', target: uri, detail: { effect: 'read' } },
             READ,
             read,
           );

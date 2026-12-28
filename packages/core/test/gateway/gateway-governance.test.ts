@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS } from '../../src/catalog/index.js';
-import { MAX_PENDING_APPROVALS_PER_OWNER } from '../../src/modules/gateway/index.js';
+import { type GatewayModuleOptions, MAX_PENDING_APPROVALS_PER_OWNER } from '../../src/modules/gateway/index.js';
 import { RESOURCE } from '../helpers.js';
-import { auditRows, createGatewayHarness, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, payload, stoppedClock } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
 const ALL = 'mcp:discover mcp:invoke mcp:manage';
 
-async function setup(extraEnv: Record<string, string> = {}) {
-  const h = await createGatewayHarness(extraEnv);
+async function setup(extraEnv: Record<string, string> = {}, moduleOptions: GatewayModuleOptions = {}) {
+  const h = await createGatewayHarness(extraEnv, moduleOptions);
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const added = await h.addConnection(manager);
   expect(added.status).toBe(201);
@@ -18,7 +18,7 @@ async function setup(extraEnv: Record<string, string> = {}) {
 
 describe('gateway: separation of duties', () => {
   it('refuses every change from a token that also holds mcp:invoke, and allows reads', async () => {
-    const h = await setup();
+    const h = await setup({}, { now: stoppedClock() });
     const both = await h.token(ALL, 'user-1', 'agent');
     const agent = await h.mcp(both);
     const call = () =>
@@ -199,11 +199,11 @@ describe('gateway: pending approval cap', () => {
     const h = await setup();
     const insert = h.db.prepare(
       `INSERT INTO approvals (id, owner, requester_client_id, connection_id, tool_name, fingerprint, args_digest,
-         status, created_at, expires_at) VALUES (?, 'user-1', 'agent', ?, 'fails', 'sha256:x', ?, 'pending', 1, ?)`,
+         status, created_at, expires_at) VALUES (?, 'user-1', 'agent-' || (? % 2), ?, 'fails', 'sha256:x', ?, 'pending', 1, ?)`,
     );
     const far = Date.now() + 3_600_000;
     for (let i = 0; i < MAX_PENDING_APPROVALS_PER_OWNER - 1; i += 1) {
-      await insert.bind(`seed-${i}`, h.connectionId, `sha256:${i}`, far).run();
+      await insert.bind(`seed-${i}`, i, h.connectionId, `sha256:${i}`, far).run();
     }
     const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
     const call = (text: string) =>

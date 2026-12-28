@@ -1,0 +1,21 @@
+{
+  "id": "batch-3",
+  "fixtureCommit": "9a1dc37275180ffd39a268579a865237cefc5918",
+  "tasks": [
+    { "id": "day-order", "kind": "bug", "difficulty": "easy" },
+    { "id": "odd-cents", "kind": "bug", "difficulty": "easy" },
+    { "id": "garden-room", "kind": "bug", "difficulty": "medium" },
+    { "id": "september-credit", "kind": "bug", "difficulty": "medium" },
+    { "id": "free-times", "kind": "feature", "difficulty": "small" },
+    { "id": "teacher-ill", "kind": "feature", "difficulty": "small" },
+    { "id": "two-schools", "kind": "refactor", "difficulty": "medium" },
+    { "id": "journal-tests", "kind": "test", "difficulty": "medium" },
+    { "id": "cancel-button", "kind": "ui", "difficulty": "medium" },
+    { "id": "online-payments", "kind": "integration", "difficulty": "medium" }
+  ],
+  "conflicts": [
+    ["odd-cents", "september-credit"],
+    ["two-schools", "online-payments"],
+    ["cancel-button", "online-payments"]
+  ]
+}

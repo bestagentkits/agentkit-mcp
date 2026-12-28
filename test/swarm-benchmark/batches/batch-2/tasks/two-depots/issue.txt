@@ -1,0 +1,9 @@
+Two depots in one program get each other's settings
+
+Since January we also run the depot at the harbour. The office software calls execute for both, in the same process, each time with the settings of the depot in question. When it plans both at the same moment, the results are mixed up: the plan of the harbour was calculated with the speed of the vans in town, and once the driver sheet of the harbour had the name of the other depot at the top. One after the other, everything is right.
+
+Our programmer had a look. configure() in src/settings.js puts the settings into a variable that everything shares, and whoever calls it last wins, also for a call that is still waiting for its journal.
+
+Please clean this up instead of working around it. The settings that come with a call should be handed on to the parts that need them, so that one call can never see the settings of another. Afterwards configure() and setting() are gone, and no other shared variable has taken their place.
+
+Nothing else should change. With the same settings, the plans, times, texts and sheets stay exactly as they are. defaultSettings keeps its values and is still what a call gets that brings no settings.

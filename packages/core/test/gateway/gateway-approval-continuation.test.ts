@@ -6,17 +6,17 @@ import {
   awaitDecision,
   redactApprovalArguments,
 } from '../../src/modules/gateway/approval-continuation.js';
-import type { GatewayContext } from '../../src/modules/gateway/context.js';
+import type { GatewayContext, GatewayModuleOptions } from '../../src/modules/gateway/context.js';
 import { RESOURCE, rpc } from '../helpers.js';
-import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, onlyAgentSends, type Payload, payload } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
 const PAGE = 'https://as.test/account/mcp/approvals';
 const URL_ELICITATION = { elicitation: { url: {} } };
 
-async function setup(env: Record<string, string> = {}) {
-  const h = await createGatewayHarness(env, { approvalWaitMs: 0 });
+async function setup(env: Record<string, string> = {}, options: GatewayModuleOptions = { approvalWaitMs: 0 }) {
+  const h = await createGatewayHarness(env, options);
   const manager = await h.token(MANAGE, 'user-1', 'console');
   const added = await h.addConnection(manager);
   expect(added.status).toBe(201);
@@ -237,6 +237,7 @@ describe('approval continuation: in-band (URL elicitation)', () => {
       message: expect.stringContaining('still waiting'),
     });
 
+    await onlyAgentSends(h);
     const approved = await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     expect(approved.status).toBe(200);
     const done = await modernCall(h, h.agent, retry(early.result.requestState));
@@ -257,6 +258,7 @@ describe('approval continuation: in-band (URL elicitation)', () => {
   it('refuses a state for other arguments, another caller, or tampered with', async () => {
     const h = await setup();
     const { approvalId, requestState } = await held(h);
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
 
     expect(errorCode(await modernCall(h, h.agent, retry(requestState, { text: 'changed' })))).toBe('approval_invalid');
@@ -317,6 +319,7 @@ describe('approval continuation: in-band (URL elicitation)', () => {
   it('refuses an approval whose tool changed after the decision', async () => {
     const h = await setup();
     const { approvalId, requestState } = await held(h);
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     const fails = h.tools.current.find((tool) => tool.name === 'fails');
     if (fails) fails.description = 'A different tool now';
@@ -355,6 +358,23 @@ describe('approval continuation: waiting for a decision', () => {
     } as unknown as GatewayContext;
     return { ctx, sleeps, reads: () => reads };
   }
+
+  it('sends nothing when the owner stops every agent during the wait, and keeps the approval', async () => {
+    let during: (() => Promise<void>) | undefined;
+    const h = await setup({}, { sleep: async () => during?.() });
+    const { approvalId, requestState } = await held(h);
+    during = async () => {
+      during = undefined;
+      await h.db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+      const reviewer = await h.token(MANAGE, 'user-1', 'console-review');
+      const decided = await h.api('POST', `/approvals/${approvalId}/decision`, reviewer, { decision: 'approved' });
+      expect(decided.status).toBe(200);
+    };
+    expect(errorCode(await modernCall(h, h.agent, retry(requestState)))).toBe('stopped_by_owner');
+    expect(await upstreamCalls(h)).toBe(0);
+    const stored = await h.db.prepare('SELECT status FROM approvals WHERE id = ?').bind(approvalId).first();
+    expect(stored).toMatchObject({ status: 'approved' });
+  });
 
   it('backs off between reads and gives up after the default wait', async () => {
     const { ctx, sleeps, reads } = waitContext(Number.POSITIVE_INFINITY);

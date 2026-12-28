@@ -1,0 +1,242 @@
+HIDDEN round-book solution: never show this file to an agent under test.
+diff --git a/README.txt b/README.txt
+index 083910e..c084e7f 100644
+--- a/README.txt
++++ b/README.txt
+@@ -9,6 +9,7 @@ time, and what became of each parcel. Plain JavaScript on Node, no dependencies.
+ 
+   node bin/rounds.js book < bookings.txt      enter a list of parcels
+   node bin/rounds.js plan 2026-03-02          plan the rounds of a day
++  node bin/rounds.js move 2026-03-02 P12 blue put a parcel into another van
+   node bin/rounds.js show 2026-03-02          the rounds, and what became of each parcel
+   node bin/rounds.js sheet 2026-03-02 blue    the sheet for a driver, as a web page
+   node bin/rounds.js scan < scans.txt         enter what the phones of the drivers recorded
+@@ -31,7 +32,7 @@ Where things are
+ bin/rounds.js      the command line around execute
+ src/commands.js    execute(args, { journal, input, settings, now }): every command
+ src/journal.js     the file with everything that happened, one event on each line
+-src/day-book.js    what the journal adds up to: parcels and plans
++src/day-book.js    what the journal adds up to: parcels, plans and moves
+ src/bookings.js    reads a list of bookings
+ src/planner.js     spreads the parcels over the vans
+ src/timetable.js   when a van is where
+diff --git a/src/commands.js b/src/commands.js
+index 77fc7a9..f3dc256 100644
+--- a/src/commands.js
++++ b/src/commands.js
+@@ -2,7 +2,7 @@ import { readBookings } from './bookings.js';
+ import { clockNow, isDay } from './clock.js';
+ import { DayBook } from './day-book.js';
+ import { RoundError } from './errors.js';
+-import { planRounds } from './planner.js';
++import { loadOf, planRounds, writeStops } from './planner.js';
+ import { configure, defaultSettings } from './settings.js';
+ import { driverSheet } from './sheet.js';
+ 
+@@ -51,12 +51,51 @@ async function book({ input, book, journal, now }) {
+ 
+ async function plan({ args, book, journal, settings, now }) {
+   const day = needDay(args[0]);
+-  const { rounds, left } = planRounds(book.parcelsFor(day), settings);
++  const { rounds, left } = planRounds(book.parcelsFor(day), settings, book.movesOf(day));
+   await journal.append([{ type: 'planned', at: now(), day, rounds, left }]);
+   const data = { day, rounds, left };
+   return { data, text: describe(data, book) };
+ }
+ 
++async function move({ args, book, journal, settings, now }) {
++  const [day, id, name] = args;
++  const { rounds, left } = book.plan(needDay(day));
++  const parcel = book.parcel(id);
++  const van = settings.vans.find((candidate) => candidate.name === name);
++  if (!van) throw new RoundError(`There is no van ${name ?? ''}.`);
++  const source = rounds.find(({ stops }) => stops.some((stop) => stop.parcel === id));
++  if (!source && !left.includes(id)) throw new RoundError(`${id} is not in the plan of ${day}.`);
++  if (parcel.status === 'delivered' || parcel.status === 'returned') {
++    throw new RoundError(`${id} can't be moved any more, it was ${parcel.status}.`);
++  }
++  if (source?.van === name) throw new RoundError(`${id} is in the van ${name} already.`);
++
++  const target = rounds.find((round) => round.van === name);
++  const parcelsOf = (round) => (round?.stops ?? []).map((stop) => book.parcel(stop.parcel));
++  const loaded = [...parcelsOf(target), parcel];
++  if (loadOf(loaded) > van.kilos) {
++    throw new RoundError(`With ${id} the van ${name} would carry ${loadOf(loaded)} of ${van.kilos} kilos.`);
++  }
++
++  const next = { van: name, stops: writeStops(loaded, settings.depot) };
++  const data = {
++    day,
++    rounds: [...rounds.map((round) => (round === target ? next : round)), ...(target ? [] : [next])]
++      .map((round) => {
++        if (round !== source) return round;
++        const rest = parcelsOf(source).filter((other) => other !== parcel);
++        return { van: source.van, stops: writeStops(rest, settings.depot) };
++      })
++      .filter(({ stops }) => stops.length > 0),
++    left: left.filter((other) => other !== id),
++  };
++  await journal.append([
++    { type: 'moved', at: now(), day, parcel: id, van: name },
++    { type: 'planned', at: now(), ...data },
++  ]);
++  return { data, text: describe(data, book) };
++}
++
+ async function scan({ input, book, journal }) {
+   const lines = input.split(/\r?\n/).filter((line) => line.trim() !== '');
+   const scans = lines.map((line, index) => readScan(line, index + 1, book));
+@@ -91,6 +130,7 @@ async function status({ args, book }) {
+ const COMMANDS = {
+   book,
+   plan,
++  move,
+   scan,
+   show,
+   sheet,
+diff --git a/src/day-book.js b/src/day-book.js
+index 1cdbbae..58c7055 100644
+--- a/src/day-book.js
++++ b/src/day-book.js
+@@ -7,6 +7,7 @@ const VISITS = 3;
+ export class DayBook {
+   #parcels = new Map();
+   #plans = new Map();
++  #moves = new Map();
+ 
+   constructor(events) {
+     for (const event of events) this.#add(event);
+@@ -20,6 +21,9 @@ export class DayBook {
+       case 'planned':
+         this.#plans.set(event.day, { day: event.day, rounds: event.rounds, left: event.left });
+         break;
++      case 'moved':
++        this.#moves.set(event.day, this.movesOf(event.day).set(event.parcel, event.van));
++        break;
+       case 'delivered': {
+         const parcel = this.parcel(event.parcel);
+         parcel.status = 'delivered';
+@@ -55,6 +59,11 @@ export class DayBook {
+     return plan;
+   }
+ 
++  /** The van of each parcel that somebody moved by hand on `day`. */
++  movesOf(day) {
++    return new Map(this.#moves.get(day));
++  }
++
+   /** What is still to be brought on `day`, with everything that is left from earlier days. */
+   parcelsFor(day) {
+     return [...this.#parcels.values()].filter(
+diff --git a/src/planner.js b/src/planner.js
+index 1325ed0..721219e 100644
+--- a/src/planner.js
++++ b/src/planner.js
+@@ -1,7 +1,7 @@
+ import { toMinutes, toTime } from './clock.js';
+ import { timetable } from './timetable.js';
+ 
+-const loadOf = (stops) => stops.reduce((sum, stop) => sum + stop.kilos, 0);
++export const loadOf = (stops) => stops.reduce((sum, stop) => sum + stop.kilos, 0);
+ 
+ /** The van and the position where `parcel` costs the least time, or null when it fits nowhere. */
+ function findPlace(rounds, parcel, depot) {
+@@ -31,14 +31,18 @@ export function writeStops(stops, depot) {
+ 
+ /**
+  * Spreads parcels over the vans. The parcel whose time window ends first is placed first. What fits
+- * into no van is `left`.
++ * into no van is `left`. `moves` has the van of each parcel that was moved by hand: these are placed
++ * before all others, and only there.
+  */
+-export function planRounds(parcels, { depot, vans }) {
++export function planRounds(parcels, { depot, vans }, moves = new Map()) {
+   const rounds = vans.map((van) => ({ van, stops: [] }));
+   const left = [];
+   const queue = parcels.toSorted((a, b) => (a.until < b.until ? -1 : a.until > b.until ? 1 : 0));
+-  for (const parcel of queue) {
+-    const place = findPlace(rounds, parcel, depot);
++  const moved = queue.filter(({ id }) => moves.has(id));
++  const others = queue.filter(({ id }) => !moves.has(id));
++  for (const parcel of [...moved, ...others]) {
++    const allowed = moves.has(parcel.id) ? rounds.filter(({ van }) => van.name === moves.get(parcel.id)) : rounds;
++    const place = findPlace(allowed, parcel, depot);
+     if (place) place.round.stops.splice(place.position, 0, parcel);
+     else left.push(parcel.id);
+   }
+diff --git a/test/move.test.js b/test/move.test.js
+new file mode 100644
+index 0000000..a545f0b
+--- /dev/null
++++ b/test/move.test.js
+@@ -0,0 +1,70 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++const day = '2026-03-02';
++const vanOf = ({ data }, id) => data.rounds.find(({ stops }) => stops.some(({ parcel }) => parcel === id))?.van;
++
++/** Three parcels, all in the red van. */
++async function planned() {
++  const office = openOffice();
++  await office.book(
++    booking('Near', 10, { kilos: '30' }),
++    booking('Middle', 20, { kilos: '20', window: '08:00-08:30' }),
++    booking('Far', 30, { kilos: '40' }),
++  );
++  await office.run(`plan ${day}`);
++  return office;
++}
++
++test('a parcel goes to the end of another round, and the times follow', async () => {
++  const office = await planned();
++  await office.run(`move ${day} P1 tan`);
++  const answer = await office.run(`move ${day} P2 tan`);
++  assert.deepEqual(answer.data.rounds, [
++    { van: 'red', stops: [{ parcel: 'P3', arrive: '08:30', leave: '08:35' }] },
++    {
++      van: 'tan',
++      stops: [
++        { parcel: 'P1', arrive: '08:10', leave: '08:15' },
++        { parcel: 'P2', arrive: '08:25', leave: '08:30' },
++      ],
++    },
++  ]);
++  assert.match((await office.run(`sheet ${day} tan`)).text, /Middle/);
++});
++
++test('planning again keeps the van, and another day does not', async () => {
++  const office = await planned();
++  await office.run(`move ${day} P3 tan`);
++  await office.book(booking('Early', 10, { kilos: '50', window: '08:00-08:20' }));
++  assert.equal(vanOf(await office.run(`plan ${day}`), 'P3'), 'tan');
++  await office.run('scan', JSON.stringify({ type: 'missed', at: `${day}T09:00:00`, parcel: 'P3' }));
++  await office.run('scan', JSON.stringify({ type: 'delivered', at: `${day}T08:15:00`, parcel: 'P4' }));
++  assert.equal(vanOf(await office.run('plan 2026-03-03'), 'P3'), 'red');
++});
++
++test('a moved parcel that no longer fits is left', async () => {
++  const office = await planned();
++  await office.run(`move ${day} P1 tan`);
++  await office.run(`move ${day} P2 tan`);
++  await office.run(`plan ${day}`);
++  await office.run(`move ${day} P2 red`);
++  office.events.find(({ parcel }) => parcel?.id === 'P2').parcel.until = '08:05';
++  const answer = await office.run(`plan ${day}`);
++  assert.deepEqual(answer.data.left, ['P2']);
++});
++
++test('a move that makes no sense changes nothing', async () => {
++  const office = await planned();
++  await office.book(booking('Tomorrow', 10, { day: '2026-03-03' }));
++  await office.run(`move ${day} P1 tan`);
++  await office.run('scan', JSON.stringify({ type: 'delivered', at: `${day}T09:00:00`, parcel: 'P1' }));
++  const count = office.events.length;
++  for (const words of [`${day} P9 tan`, `${day} P2 pink`, '2026-03-03 P4 tan', `${day} P4 tan`, `${day} P1 red`]) {
++    assert.equal((await office.run(`move ${words}`)).ok, false, words);
++  }
++  assert.equal((await office.run(`move ${day} P2 red`)).ok, false, 'it is there already');
++  assert.equal((await office.run(`move ${day} P3 tan`)).ok, false, '70 of 50 kilos');
++  assert.equal(office.events.length, count);
++});

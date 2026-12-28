@@ -1,0 +1,17 @@
+Nothing tests the journal
+
+Everything we know is in one file, and src/journal.js is what reads and writes it. The other tests use a journal in memory, so nothing tests the real one. After a power failure in autumn somebody "tidied it up", and for a day every second scan was lost.
+
+Please write tests for it in test/journal.test.js. They should fail whenever someone breaks what the comments in that file promise:
+
+- a file that doesn't exist yet, for reading and for adding
+- events are added at the end, one or several at once, and come back in the same order
+- a last line that was cut off, for reading and for adding
+- a damaged line further up, and that the error names it
+- an event without a type among good ones
+- several appends that are started at the same time
+- an append that fails, for example because the folder is missing at that moment, and the next one after it
+
+Use real files, in the temporary folder of the system (os.tmpdir()), and leave nothing behind there or in the project.
+
+The code is right as it is, so please leave src alone. The tests should run with npm test like the others.

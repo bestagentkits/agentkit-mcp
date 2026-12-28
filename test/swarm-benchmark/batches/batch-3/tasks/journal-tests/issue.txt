@@ -1,0 +1,9 @@
+Nothing tests what a power cut does to our journal
+
+The journal is a single file and it is all we have: every family, every lesson, every invoice. Two winters ago the power failed while somebody was typing. The program of that time could not read the last line and quietly started with half of the entries. We found out when we wrote the invoices.
+
+It was rewritten since, and the comments in src/store.js say what we can rely on now. But there is no test for it, and I am afraid of the next person who tidies it up.
+
+Please write tests for fileJournal in test/store.test.js. They should fail whenever somebody breaks what the comments in that file promise: a file that does not exist, the entries and their order, an incomplete last line and the entry that is written after it, names like Zoë, a damaged line and its number, and an entry that cannot be written. memoryJournal does not need tests.
+
+The code is right as it is, so please leave src alone. The tests should run with npm test like the others. They need real files, so put those in the temporary directory of the system (the one Node reports) and clean up: after npm test nothing may be left, neither there nor in our project. And our build runs as root, who may write to files that are read-only, so don't rely on file permissions.

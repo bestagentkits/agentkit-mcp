@@ -144,8 +144,9 @@ export interface ConsoleChange {
  * The only changes the console replays: exactly the management routes its pages use. A script
  * running in the page therefore cannot use the rest of the token's management authority through
  * the proxy (vouching for an upstream, adding policies,
- * deciding approvals, ...). Approval decisions stay on the trusted approval page. Add a route here
- * only together with the page that uses it.
+ * deciding tool call approvals, ...). Those decisions stay on the trusted approval page; a Swarm
+ * decision is made in the console, because the gateway takes it from the console's sign-in only. Add
+ * a route here only together with the page that uses it.
  */
 export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
@@ -166,7 +167,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // renewal steps.
   { method: 'POST', path: /^\/api\/v1\/connections$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/import\/(?:preview|apply)$/ },
-  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled', 'credential'] },
+  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled', 'credential', 'baseUrl'] },
   { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/(?:test|refresh|quarantine)$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/oauth\/(?:start|complete|renew)$/ },
@@ -184,7 +185,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'PUT',
     path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+\/credential$/,
-    fields: ['credential'],
+    fields: ['credential', 'baseUrl'],
   },
   { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+\/credential$/, fields: [] },
   // A credential request an agent made (ADR 0048): the page that answers it seals the credential
@@ -192,7 +193,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'POST',
     path: /^\/api\/v1\/api-credential-requests\/[^/]+\/fulfill$/,
-    fields: ['credential', 'vaultReference'],
+    fields: ['credential', 'vaultReference', 'baseUrl'],
   },
   { method: 'POST', path: /^\/api\/v1\/api-credential-requests\/[^/]+\/decline$/, fields: [] },
   {
@@ -200,6 +201,11 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     path: /^\/api\/v1\/connections\/[^/]+\/versions\/[^/]+\/rollback$/,
     fields: ['expectedVersion'],
   },
+  // Permissions (ADR 0051): the one route that can only ask more or deny. Choosing Automatic, an auto
+  // override and lifting an ask or deny stay on the account page, so a page script cannot loosen.
+  { method: 'POST', path: /^\/api\/v1\/permissions\/tighten$/, fields: ['mode', 'connectionId', 'tool'] },
+  // The stop of every agent and its end (ADR 0061): resuming brings back the rules the person had, no more.
+  { method: 'POST', path: /^\/api\/v1\/permissions\/(?:stop|resume)$/, fields: [] },
   // Exposure: the default profile's mode, hybrid limit and pinned tools, guarded by the revision read.
   { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned', 'isDefault'] },
   { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned', 'revision'] },
@@ -256,6 +262,44 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     fields: ['approve', 'accountId'],
   },
   { method: 'DELETE', path: /^\/api\/v1\/subscriptions\/devices\/pairings\/[^/]+$/ },
+  // Swarm: control a run, answer it, raise its cap, decide a start, lower a limit, stop an app or
+  // everything and lift that. The route itself refuses to raise or remove a limit, and the one that
+  // can is left out on purpose.
+  // Starting stays with the agent that asked, so it is not here.
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/swarm\/runs\/[^/]+\/commands$/,
+    fields: ['action', 'requestId', 'decision', 'capMicros', 'issue', 'before', 'text'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/runs\/[^/]+\/preview$/, fields: ['action', 'assignmentId'] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/approvals\/[^/]+\/decision$/, fields: ['decision'] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/controls\/(?:stop|resume)$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/clients\/[^/]+\/(?:revoke|allow)$/, fields: [] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/swarm\/limits\/lower$/,
+    fields: ['perRunMicros', 'perDayMicros', 'perMonthMicros', 'clientId', 'repositoryId', 'projectRepositoryIds'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/github\/connect$/, fields: ['updatesDraft', 'reviewFeedback'] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/github\/disconnect$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/github\/complete$/, fields: ['code', 'state'] },
+  // Triggers (ADR 0070): make a rule, which without `activate` only estimates, and end or pause it.
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/swarm\/triggers$/,
+    fields: [
+      'repository',
+      'triggers',
+      'actors',
+      'perRunMicros',
+      'perDayMicros',
+      'perMonthMicros',
+      'expiresInDays',
+      'activate',
+      'updatesDraft',
+    ],
+  },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/triggers\/[^/]+\/(?:pause|resume|revoke)$/, fields: [] },
 ];
 
 /** The change the console replays for `method` on `path`, or undefined. */
@@ -351,6 +395,14 @@ export interface ConsoleSessionView {
   approvalPageUrl: string;
   resourceUrl: string;
   sharedSkills?: { builtin: string[]; configured: string[] };
+  /** Present with SWARM_GITHUB_ENABLED: the Swarm page then offers to connect GitHub. */
+  swarmGitHub?: true;
+  /** Present unless SWARM_LIVE_OUTPUT_ENABLED is off: the run page then offers to watch coding agents. */
+  swarmLiveOutput?: true;
+  /** Present with SWARM_GITHUB_TRIGGERS_ENABLED: the console then offers rules for GitHub events. */
+  swarmGitHubTriggers?: true;
+  /** Present with SWARM_PREVIEW_DOMAIN: the run page then offers the previews that agents start. */
+  swarmPreview?: true;
   /**
    * Whether the access token must be renewed (`POST /console/session/refresh`) before the next API
    * request; always false for a session without a refresh token.
@@ -374,6 +426,10 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
       configured: (config.skillx?.packages ?? []).map((pin) => pin.split('@sha256:')[0] as string),
     },
   }),
+  ...(config.swarmGitHubEnabled && { swarmGitHub: true as const }),
+  ...(config.swarmLiveOutputEnabled && { swarmLiveOutput: true as const }),
+  ...(config.swarmGitHubTriggersEnabled && { swarmGitHubTriggers: true as const }),
+  ...(config.swarmPreviewDomain !== undefined && { swarmPreview: true as const }),
   refreshRequired,
 });
 
@@ -426,7 +482,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
         clientId: config.consoleOAuthClientId,
         redirectUri: `${new URL(config.resourceUrl).origin}${CONSOLE_PATH}/callback`,
         resource: config.resourceUrl,
-        scopes: consoleOAuthScopes(config.subscriptionsEnabled),
+        scopes: consoleOAuthScopes(config.subscriptionsEnabled, config.swarmEnabled),
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
         now: () => now() * 1000,
       })
@@ -806,7 +862,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     secure(c, NO_STORE);
     const options: ConsoleSignInOptions = {
       authorizationServer: authorization !== undefined,
-      scopes: consoleOAuthScopes(subscriptions),
+      scopes: consoleOAuthScopes(subscriptions, config.swarmEnabled),
     };
     return c.json(options);
   });
@@ -1057,6 +1113,10 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     const answer = new Headers(upstream.headers);
     answer.delete('set-cookie');
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) answer.set(name, value);
+    // A policy of the route itself, such as the sandbox of a file, applies as well. A browser enforces
+    // every policy it gets, so a second one can only forbid more.
+    const ownPolicy = upstream.headers.get('content-security-policy');
+    if (ownPolicy) answer.append('Content-Security-Policy', ownPolicy);
     answer.set('Cache-Control', NO_STORE);
     // A token that stopped verifying (expired, retired key, owner pin) ends the browser session too.
     if (upstream.status === 401) answer.append('Set-Cookie', consoleCookie(config.resourceUrl, null));

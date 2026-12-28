@@ -124,7 +124,8 @@ function windows(x: number, y: number, z: number, cols: number, rows: number, ga
 }
 
 /** The hero scene; decorative, so it is hidden from assistive technology. */
-export function gatewayScene(): string {
+export function gatewayScene(lang: 'en' | 'vi' = 'en'): string {
+  const vi = lang === 'vi';
   const floor = slab(-10, -16, 0, 350, 280, 'floor') + slab(-10, -16, 0, 350, 280, 'floorgrid');
 
   // Belt A runs along x from the clients into the gateway; belt B runs along -y out to the servers.
@@ -169,15 +170,15 @@ export function gatewayScene(): string {
   const packetsB = packet(174, 168, 5, 'pb pb-1') + packet(174, 168, 5, 'pb pb-2') + packet(174, 168, 5, 'pb pb-3');
 
   const labels =
-    label(40, 236, 40, 'MCP CLIENTS') +
-    label(80, 214, 40, 'SIGN-IN') +
-    label(118, 196, 82, 'POLICY') +
+    label(40, 236, 40, vi ? 'ỨNG DỤNG MCP' : 'MCP CLIENTS') +
+    label(80, 214, 40, vi ? 'ĐĂNG NHẬP' : 'SIGN-IN') +
+    label(118, 196, 82, vi ? 'QUY TẮC' : 'POLICY') +
     label(180, 204, 196, 'AGENTKIT MCP', 'lb hot') +
-    label(178, 113, 46, 'QUARANTINE') +
-    label(246, 214, 54, 'AUDIT') +
-    label(198, 20, 98, 'UPSTREAM SERVERS') +
-    label(277, 85, 56, 'SKILLS') +
-    label(300, 24, 70, 'ARTIFACTS');
+    label(178, 113, 46, vi ? 'CÁCH LY' : 'QUARANTINE') +
+    label(246, 214, 54, vi ? 'NHẬT KÝ' : 'AUDIT') +
+    label(198, 20, 98, vi ? 'MÁY CHỦ MCP' : 'UPSTREAM SERVERS') +
+    label(277, 85, 56, vi ? 'KỸ NĂNG' : 'SKILLS') +
+    label(300, 24, 70, vi ? 'TỆP' : 'ARTIFACTS');
 
   // Painter's order: farther objects (smaller x + y) first; both belts end behind the tower.
   return `<svg class="iso" viewBox="-250 -30 560 330" preserveAspectRatio="xMaxYMid meet" aria-hidden="true" focusable="false">

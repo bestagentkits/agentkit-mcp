@@ -8,6 +8,7 @@ import {
 import { WORKERS_FREE_RUN_BUDGET } from '../../src/modules/gateway/run-budget.js';
 import { echoFunction, type FunctionSetup, setupFunctions } from './function-harness.js';
 import type { Payload } from './gateway-harness.js';
+import { onlyAgentSends } from './gateway-harness.js';
 
 /**
  * D1 queries of a function call (ADR 0043), measured with `countingDatabase`: the constants the
@@ -63,11 +64,21 @@ describe('reusable functions: D1 budget', () => {
     expect(held.result.status).toBe('approval_required');
     expect(held.queries - FUNCTION_CALL_OVERHEAD_QUERIES).toBe(FUNCTION_NESTED_CALL_QUERIES);
     const approvalId = held.result.approvals[0].approvalId as string;
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${approvalId}/decision`, h.manager, { decision: 'approved' });
     const consumed = await measure(h, { name: 'write', input: { text: 'x' }, approvals: [approvalId] });
     expect(consumed.result.status).toBe('completed');
     // The offered ids are resolved once, before the run, by one charged query.
     expect(consumed.queries - FUNCTION_CALL_OVERHEAD_QUERIES - FUNCTION_OFFERED_APPROVALS_QUERIES).toBe(
+      FUNCTION_APPROVED_CALL_QUERIES,
+    );
+    // A call the gateway sent itself once it was approved costs no more to collect.
+    const again = await measure(h, { name: 'write', input: { text: 'x' } });
+    const sentId = again.result.approvals[0].approvalId as string;
+    await h.api('POST', `/approvals/${sentId}/decision`, h.manager, { decision: 'approved' });
+    const collected = await measure(h, { name: 'write', input: { text: 'x' }, approvals: [sentId] });
+    expect(collected.result.status).toBe('completed');
+    expect(collected.queries - FUNCTION_CALL_OVERHEAD_QUERIES - FUNCTION_OFFERED_APPROVALS_QUERIES).toBeLessThanOrEqual(
       FUNCTION_APPROVED_CALL_QUERIES,
     );
   });

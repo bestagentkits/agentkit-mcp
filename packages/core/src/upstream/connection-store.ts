@@ -149,6 +149,8 @@ interface CredentialRow {
   status: string;
   /** `obtainedAt` of the grant the upstream last rejected, if any. */
   rejected_grant_at: number | null;
+  /** See `upstream_credentials.origins` in the schema. */
+  origins?: string | null;
 }
 
 /**
@@ -222,9 +224,15 @@ export function createConnectionStore(
   /**
    * The sealed writes of {@link setCredential}, for a caller that commits them in a batch with more
    * (its audit evidence). Each statement writes only while the owner has the connection, so one
-   * deleted after the caller's check gets nothing.
+   * deleted after the caller's check gets nothing. `origin` is the host a REST credential was entered
+   * for, the only one it is sent to (ADR 0034).
    */
-  async function credentialStatements(owner: string, id: string, input: UpstreamCredential): Promise<SqlStatement[]> {
+  async function credentialStatements(
+    owner: string,
+    id: string,
+    input: UpstreamCredential,
+    origin: string | null = null,
+  ): Promise<SqlStatement[]> {
     requireOwner(owner);
     const credential = parseStoredCredential(input);
     const sealed = await vault.encrypt(credential, { owner, connectionId: id });
@@ -234,13 +242,13 @@ export function createConnectionStore(
         .prepare(
           // Bound to the owner's connection existing, so a connection deleted between the caller's
           // check and this write gets no orphaned credential row.
-          `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
-           SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)
+          `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at, origins)
+           SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)
            ON CONFLICT (connection_id) DO UPDATE SET key_id = excluded.key_id, iv = excluded.iv,
-             ciphertext = excluded.ciphertext, created_at = excluded.created_at, refresh_lease_until = NULL
+             ciphertext = excluded.ciphertext, origins = excluded.origins, created_at = excluded.created_at, refresh_lease_until = NULL
            WHERE upstream_credentials.owner = excluded.owner`,
         )
-        .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at, owner, id),
+        .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at, origin, owner, id),
       db
         .prepare('UPDATE upstream_connections SET auth_type = ?, updated_at = ? WHERE owner = ? AND id = ?')
         .bind(credential.type, at, owner, id),
@@ -250,7 +258,7 @@ export function createConnectionStore(
   async function readCredentialRow(owner: string, id: string): Promise<CredentialRow | null> {
     return db
       .prepare(
-        `SELECT c.key_id, c.iv, c.ciphertext, u.status, u.rejected_grant_at FROM upstream_credentials c
+        `SELECT c.key_id, c.iv, c.ciphertext, c.origins, u.status, u.rejected_grant_at FROM upstream_credentials c
          JOIN upstream_connections u ON u.id = c.connection_id AND u.owner = c.owner
          WHERE c.owner = ? AND c.connection_id = ?`,
       )
@@ -271,9 +279,13 @@ export function createConnectionStore(
    */
   const sealedAs = new WeakMap<UpstreamCredential, string>();
 
+  /** The `origins` stored in the very row each credential was read from (see {@link credentialOrigins}). */
+  const enteredFor = new WeakMap<UpstreamCredential, string | null>();
+
   async function openRow(owner: string, id: string, row: CredentialRow): Promise<UpstreamCredential> {
     const credential = await vault.decrypt(envelopeOf(row), { owner, connectionId: id });
     sealedAs.set(credential, row.iv);
+    enteredFor.set(credential, row.origins ?? null);
     return credential;
   }
 
@@ -628,10 +640,20 @@ export function createConnectionStore(
           .bind(id, owner, name, url, credential.type, at, at, kind, ...scope.params, limit),
         db
           .prepare(
-            `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at)
-             SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)`,
+            `INSERT INTO upstream_credentials (connection_id, owner, key_id, iv, ciphertext, created_at, origins)
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM upstream_connections WHERE owner = ? AND id = ?)`,
           )
-          .bind(id, owner, sealed.keyId, sealed.iv, sealed.ciphertext, at, owner, id),
+          .bind(
+            id,
+            owner,
+            sealed.keyId,
+            sealed.iv,
+            sealed.ciphertext,
+            at,
+            kind === 'rest' ? new URL(url).origin : null,
+            owner,
+            id,
+          ),
       ]),
     );
     const marks = prepared.map(() => '?').join(', ');
@@ -744,6 +766,11 @@ export function createConnectionStore(
      */
     sealedIv(credential: UpstreamCredential): string | undefined {
       return sealedAs.get(credential);
+    },
+
+    /** The hosts the sealed row `credential` was read from was entered for (ADR 0034), read with it. */
+    credentialOrigins(credential: UpstreamCredential): string | null {
+      return enteredFor.get(credential) ?? null;
     },
 
     async restoreConnected(owner: string, id: string, used: UpstreamCredential): Promise<void> {

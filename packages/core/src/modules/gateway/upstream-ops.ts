@@ -5,6 +5,7 @@ import type { RefreshSummary } from '../../catalog/index.js';
 import { resetRefreshFailures, settleCatalogRefresh } from '../../catalog/refresh-state.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { logFailure } from '../../observability/log-line.js';
+import { accountIsAutomatic, accountValue } from '../../policy/index.js';
 import { startUpstreamSpan, traceStep } from '../../telemetry/instrument.js';
 import type { Span, Trace } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
@@ -20,6 +21,7 @@ import {
 } from '../../upstream/upstream-client.js';
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
+import { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS } from './limits.js';
 import { assertReadableToolList } from './monitoring-refresh.js';
 
 /** A gateway-written, credential-free failure description. */
@@ -44,6 +46,8 @@ export async function targetFor(
   by?: Principal,
   /** The request's trace and the upstream span, so a grant renewal is an `oauth renew` span under it. */
   observe?: { trace: Trace | undefined; parent: Span | undefined },
+  /** Longest one HTTP exchange may take, when the operation has more time than the guard allows. */
+  timeoutMs?: number,
 ): Promise<UpstreamTarget> {
   // A REST connection (ADR 0033) has no MCP server behind it: every MCP operation on it (a call,
   // listing, content read or health check through this path) fails closed before anything is sent.
@@ -69,9 +73,10 @@ export async function targetFor(
   });
   if (!credential) throw new UpstreamError('auth_required', 'The connection has no stored credential; set one');
   const headerNames = describeCredential(credential).headerNames;
+  const time = timeoutMs === undefined ? {} : { timeoutMs };
   const fetch = budget
-    ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: budget.maxRedirects }))
-    : ctx.upstreamFetch(headerNames);
+    ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: budget.maxRedirects, ...time }))
+    : ctx.upstreamFetch(headerNames, time);
   return { url: connection.url, credential, fetch, protocolVersion: connection.negotiatedVersion };
 }
 
@@ -95,27 +100,14 @@ export interface RequestBudget {
   reseal: boolean;
 }
 
+export { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS };
 /**
- * The allowance of one tool call: the MCP handshake (initialize and its notification), the SDK's
- * standalone stream GET and the `tools/call` request, each following at most 2 redirects. With a
- * DNS-over-HTTPS A and AAAA lookup per hop that is at most 4 x 3 x 3 = 36 outbound fetches. Renewing
- * an expiring OAuth grant first adds one token request (redirects refused, 3 fetches), and revoking
- * a grant renewed while its connection was deleted one more (3 fetches): 42 at worst, inside the 50
- * external subrequests Workers Free allows one invocation. Every request counts, so a client that
- * sends one more (for example a version probe before the handshake) has its `tools/call` refused
- * and the call fails closed with `budget_exceeded`; it is never sent past the allowance. A 2026-era
- * upstream needs fewer: `server/discover` and the call, or a re-list and repeated call when the tool
- * needs `Mcp-Param-*` headers.
- *
- * A stored era that no longer answers costs one refused handshake or discovery. When the upstream
- * answered it directly, without a redirect, the allowance grows by that one request
- * ({@link eraTracking}), so the stale era never refuses a call that would otherwise fit: the refused
- * request adds 3 fetches (45 at worst), and a session opened in the legacy era after a refusal sends
- * no standalone stream GET. The era that worked is stored at once, so only the first call after the
- * upstream changed pays the extra request.
+ * Stream resumes a call in the background may add (ADR 0064): over minutes, a proxy on the way cuts a
+ * silent stream more than once, and the SDK reconnects the call's and the standalone one. Without
+ * redirects that is 3 fetches each, 48 with the handshake and the call, still inside Workers Free's 50.
+ * Past that the platform refuses the next fetch, which ends the call like the budget does.
  */
-export const CALL_MAX_REQUESTS = 4;
-export const CALL_MAX_REDIRECTS = 2;
+export const BACKGROUND_CALL_MAX_RESUMES = 12;
 
 /**
  * Era bookkeeping for one call-sized operation under `budget`: pass `options` to the upstream client,
@@ -163,9 +155,14 @@ export function requestBudget(
      * arrived. A request refused after redirects only never reached a handler that answers it.
      */
     onAnswer?: (init: RequestInit | undefined) => void;
+    /** Resumes of a broken response stream allowed on top of `maxRequests`. */
+    maxResumes?: number;
+    /** What the calls of one run may resume together, when they share the fetches of an invocation. */
+    sharedResumes?: { left: number } | undefined;
   } = {},
 ): RequestBudget {
   let used = 0;
+  let resumes = 0;
   let allowance = maxRequests;
   const refusals = new WeakSet<Error>();
   return {
@@ -177,7 +174,13 @@ export function requestBudget(
     caused: (error) => upstreamFailureCausedBy(error, (cause) => cause instanceof Error && refusals.has(cause)),
     used: () => used,
     wrap: (inner) => async (input, init) => {
-      if (used >= allowance) {
+      const shared = options.sharedResumes;
+      const mayResume = resumes < (options.maxResumes ?? 0) && (shared === undefined || shared.left > 0);
+      const extra = mayResume && new Headers(init?.headers).has('last-event-id');
+      if (extra) {
+        resumes += 1;
+        if (shared) shared.left -= 1;
+      } else if (used - resumes >= allowance) {
         const refusal = new Error('upstream request budget exceeded');
         refusals.add(refusal);
         throw refusal;
@@ -291,6 +294,8 @@ export async function testUpstream(
 export interface RefreshOptions extends CallOptions {
   /** The scheduler's lease on this connection, released by the same bookkeeping write. */
   leaseUntil?: number;
+  /** Fingerprints of a REST connection's operations this refresh approves (ADR 0056). */
+  approves?: ReadonlyMap<string, string>;
   /**
    * Most upstream HTTP requests this refresh may make (the scheduled run's per-connection budget),
    * plus one for each optional catalog list the upstream advertises (`prompts/list`,
@@ -330,10 +335,13 @@ export async function refreshConnection(
   connection: UpstreamConnection,
   options: RefreshOptions = {},
 ): Promise<RefreshOutcome> {
-  const { leaseUntil, maxRequests, trace, renewedBy, ...callOptions } = options;
+  const { leaseUntil, approves, maxRequests, trace, renewedBy, ...callOptions } = options;
   // A REST connection's catalog is built from its stored operations, with no request (ADR 0033).
   if (connection.kind === 'rest') {
-    return refreshRestConnection(ctx, connection, leaseUntil === undefined ? {} : { leaseUntil });
+    return refreshRestConnection(ctx, connection, {
+      ...(leaseUntil === undefined ? {} : { leaseUntil }),
+      ...(approves ? { approves } : {}),
+    });
   }
   const budget = maxRequests === undefined ? undefined : requestBudget(maxRequests);
   const startedAt = ctx.now();
@@ -376,6 +384,15 @@ export async function refreshConnection(
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
       requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
       alsoRun: items,
+      // An account in automatic mode keeps an approved tool running through a compatible change (ADR 0054).
+      ...(ctx.config.upstreamRequireToolApproval
+        ? {}
+        : {
+            keepCompatible: {
+              read: accountValue(connection.owner),
+              allowed: (value) => accountIsAutomatic(connection.owner, value, ctx.config.permissionPreset, ctx.now()),
+            },
+          }),
       // Upstream MCP Apps view links (ADR 0026): the instance flag and the owner's opt-in for this connection.
       views: ctx.config.mcpAppsFederationEnabled && connection.appsFederation,
     });
@@ -446,6 +463,7 @@ export async function auditRefresh(
           trigger,
           total: outcome.summary.total,
           changed: outcome.summary.changed,
+          kept: outcome.summary.kept,
           quarantined: outcome.summary.quarantined,
         }
       : { trigger, code: outcome.error.code },

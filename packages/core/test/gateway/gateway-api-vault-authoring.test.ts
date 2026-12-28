@@ -123,7 +123,13 @@ describe('API authoring tools: exposure', () => {
       const client = await h.mcp(await h.token(scope, 'user-1', 'c1'));
       return (await client.listTools()).tools.map((tool) => tool.name).filter((name) => name.startsWith('api_draft_'));
     };
-    const all = ['api_draft_from_source', 'api_draft_get', 'api_draft_propose_save', 'api_draft_test'];
+    const all = [
+      'api_draft_from_source',
+      'api_draft_get',
+      'api_draft_propose_save',
+      'api_draft_save',
+      'api_draft_test',
+    ];
     expect((await names(ON, MANAGE)).sort()).toEqual(all);
     expect(await names({}, MANAGE)).toEqual([]);
     expect(await names(ON, AGENT)).toEqual([]);
@@ -371,6 +377,7 @@ describe('API authoring: controlled test request', () => {
       method: 'GET',
       operation,
       url: `${REST_BASE_URL}/users/42`,
+      savedAccess: { connection: 'billing', environment: 'default' },
     });
     const self = await h.api('POST', `/approvals/${approvalId}/decision`, authorToken, { decision: 'approved' });
     expect(self.json.error).toBe('self_approval');
@@ -501,11 +508,11 @@ describe('API authoring: proposing and saving', () => {
       fingerprint: tool.fingerprint,
     });
     expect(byPerson.status).toBe(200);
-    // Saved like an import, every operation starts at Ask, the approved read included.
+    // Saved like an import, no operation gets a rule of its own.
     const policy = (await h.api('GET', `/connections/${id}/policy`, consoleToken)).json.operations as Payload[];
     expect(policy.map((op) => [op.name, op.mode, op.imported]).sort()).toEqual([
-      ['get_users_id', 'ask', true],
-      ['post_items', 'ask', true],
+      ['get_users_id', 'inherit', false],
+      ['post_items', 'inherit', false],
     ]);
     // The saved draft is used up, and the save is on record.
     expect((await h.api('GET', `/api-drafts/${body.draftId}`, consoleToken)).status).toBe(404);
@@ -528,8 +535,8 @@ describe('API authoring: proposing and saving', () => {
     expect(consoleSave.json.applied.added).toEqual(['get_users_id', 'post_items']);
     const modes = (await h.api('GET', `/connections/${id}/policy`, consoleToken)).json.operations as Payload[];
     expect(modes.filter((op) => op.name === 'get_users_id' || op.name === 'post_items').map((op) => op.mode)).toEqual([
-      'ask',
-      'ask',
+      'inherit',
+      'inherit',
     ]);
     const environments = (await h.api('GET', `/connections/${id}/environments`, consoleToken)).json.items as Payload[];
     expect(environments).toHaveLength(1);

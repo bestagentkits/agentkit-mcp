@@ -1,0 +1,103 @@
+HIDDEN round-book solution: never show this file to an agent under test.
+diff --git a/src/bookings.js b/src/bookings.js
+index d48b54d..315fb8b 100644
+--- a/src/bookings.js
++++ b/src/bookings.js
+@@ -1,4 +1,4 @@
+-import { isDay } from './clock.js';
++import { isDay, isTime, toMinutes, toTime } from './clock.js';
+ import { RoundError } from './errors.js';
+ 
+ function readLine(line, number) {
+@@ -22,9 +22,11 @@ function readLine(line, number) {
+ 
+   const [from, until] = window.split('-').map((time) => time.trim());
+   if (!from || !until) refuse('the time window is missing, for example 09:00-11:30.');
+-  if (from >= until) refuse(`the time window ${window} ends before it begins.`);
++  for (const time of [from, until]) if (!isTime(time)) refuse(`"${time}" is not a time like 09:00.`);
++  const [opens, ends] = [toMinutes(from), toMinutes(until)];
++  if (opens >= ends) refuse(`the time window ${window} ends before it begins.`);
+ 
+-  return { name, address, ...place, phone, kilos: weight, day, from, until, note };
++  return { name, address, ...place, phone, kilos: weight, day, from: toTime(opens), until: toTime(ends), note };
+ }
+ 
+ /** The parcels of a list of bookings, without numbers yet. The README describes a line. */
+diff --git a/src/clock.js b/src/clock.js
+index 3603bd5..3373f06 100644
+--- a/src/clock.js
++++ b/src/clock.js
+@@ -4,6 +4,11 @@ export function toMinutes(time) {
+   return hours * 60 + minutes;
+ }
+ 
++/** Whether `text` is a time of the day, with or without a leading zero. */
++export function isTime(text) {
++  return /^([01]?\d|2[0-3]):[0-5]\d$/.test(text);
++}
++
+ export function toTime(minutes) {
+   const two = (number) => String(number).padStart(2, '0');
+   return `${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
+diff --git a/src/planner.js b/src/planner.js
+index 1325ed0..e8130ef 100644
+--- a/src/planner.js
++++ b/src/planner.js
+@@ -36,7 +36,7 @@ export function writeStops(stops, depot) {
+ export function planRounds(parcels, { depot, vans }) {
+   const rounds = vans.map((van) => ({ van, stops: [] }));
+   const left = [];
+-  const queue = parcels.toSorted((a, b) => (a.until < b.until ? -1 : a.until > b.until ? 1 : 0));
++  const queue = parcels.toSorted((a, b) => toMinutes(a.until) - toMinutes(b.until));
+   for (const parcel of queue) {
+     const place = findPlace(rounds, parcel, depot);
+     if (place) place.round.stops.splice(place.position, 0, parcel);
+diff --git a/test/bookings.test.js b/test/bookings.test.js
+index 6ca020f..404a268 100644
+--- a/test/bookings.test.js
++++ b/test/bookings.test.js
+@@ -14,6 +14,13 @@ test('a list is booked with a number for each parcel', async () => {
+   assert.equal(data.status, 'booked');
+ });
+ 
++test('a time needs no leading zero', async () => {
++  const office = openOffice();
++  await office.book(booking('Ines', 10, { window: '9:00-11:00' }));
++  const { data } = await office.run('status P1');
++  assert.deepEqual([data.from, data.until], ['09:00', '11:00']);
++});
++
+ test('one wrong line stops the whole list', async () => {
+   const office = openOffice();
+   for (const wrong of [
+@@ -21,6 +28,10 @@ test('one wrong line stops the whole list', async () => {
+     booking('Otto', 10, { day: '2026-02-30' }),
+     booking('Otto', 10, { window: '12:00-11:00' }),
+     booking('Otto', 10, { window: '' }),
++    booking('Otto', 10, { window: '10:00-9:00' }),
++    booking('Otto', 10, { window: '9:00-09:00' }),
++    booking('Otto', 10, { window: '9:75-11:00' }),
++    booking('Otto', 10, { window: '13:00-25:00' }),
+   ]) {
+     const answer = await office.book(booking('Ines', 10), wrong);
+     assert.equal(answer.ok, false);
+diff --git a/test/planner.test.js b/test/planner.test.js
+index 59e2417..3459dc2 100644
+--- a/test/planner.test.js
++++ b/test/planner.test.js
+@@ -37,3 +37,15 @@ test('what cannot be reached in time is left', async () => {
+   await office.book(booking('Early', 90, { window: '08:00-09:00' }), booking('Remote', 400));
+   assert.deepEqual((await office.run('plan 2026-03-02')).data, { day: '2026-03-02', rounds: [], left: ['P1', 'P2'] });
+ });
++
++test('the window that ends first is served first, also when an old booking lacks the zero', async () => {
++  const office = openOffice();
++  await office.book(
++    booking('Late', 10, { window: '08:00-10:30', kilos: '100' }),
++    booking('Bakery', 10, { window: '08:00-09:30', kilos: '100' }),
++  );
++  office.events[1].parcel.until = '9:30';
++  const { data } = await office.run('plan 2026-03-02');
++  assert.deepEqual(data.left, ['P1']);
++  assert.equal(data.rounds[0].stops[0].parcel, 'P2');
++});

@@ -11,7 +11,7 @@ import {
   REST_BASE_URL,
   REST_HOST,
 } from '../upstream/fake-rest.js';
-import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, onlyAgentSends, type Payload, payload } from './gateway-harness.js';
 
 /**
  * The second API Vault phase (ADR 0034): personal REST collections with several environments and
@@ -290,6 +290,7 @@ describe('API Vault P1: environments and their credentials', () => {
     const dev = await h.addDev(id);
     const held = payload(await h.call('create_item', { body: { label: 'x' } }));
     expect(held.status).toBe('approval_required');
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
     const wrong = await h.call(
       'create_item',
@@ -309,10 +310,11 @@ describe('API Vault P1: environments and their credentials', () => {
         (item: Payload) => item.name === 'create_item',
       ).fingerprint,
     );
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${devHeld.approvalId}/decision`, h.manager, { decision: 'approved' });
     // The manager retargets dev after the approval: the approval no longer matches.
     const moved = await h.api('PATCH', `/connections/${id}/environments/${dev.id}`, h.manager, {
-      baseUrl: REST_BASE_URL,
+      variables: { tenant: 'other' },
     });
     expect(moved.status).toBe(200);
     const stale = await h.call(
@@ -330,10 +332,11 @@ describe('API Vault P1: environments and their credentials', () => {
     const dev = await h.addDev(id);
     const held = payload(await h.call('create_item', { body: { label: 'x' } }, { environment: 'dev' }));
     expect(held.status).toBe('approval_required');
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
-    // Away and back to the reviewed destination: the approval was voided by the first change.
-    for (const baseUrl of [REST_BASE_URL, dev.baseUrl]) {
-      const moved = await h.api('PATCH', `/connections/${id}/environments/${dev.id}`, h.manager, { baseUrl });
+    // Away and back to the reviewed binding: the approval was voided by the first change.
+    for (const variables of [{ tenant: 'other' }, dev.variables]) {
+      const moved = await h.api('PATCH', `/connections/${id}/environments/${dev.id}`, h.manager, { variables });
       expect(moved.status).toBe(200);
     }
     const revived = await h.call(
@@ -375,6 +378,7 @@ describe('API Vault P1: environments and their credentials', () => {
 
     // An approved write in dev, then the credential is rotated: the approval is void.
     const held = payload(await h.call('create_item', { body: { label: 'x' } }, { environment: 'dev' }));
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
     const rotated = await h.api('PUT', `/connections/${id}/environments/${dev.id}/credential`, h.manager, {
       credential: { type: 'bearer', token: CANARY_ALT },
@@ -398,6 +402,7 @@ describe('API Vault P1: environments and their credentials', () => {
     // A pending approval in prod is voided when the dev environment is removed.
     const pending = payload(await h.call('create_item', { body: { label: 'y' } }));
     expect((await h.api('DELETE', `/connections/${id}/environments/${dev.id}`, h.manager)).status).toBe(204);
+    await onlyAgentSends(h);
     const decided = await h.api('POST', `/approvals/${pending.approvalId}/decision`, h.manager, {
       decision: 'approved',
     });
@@ -599,6 +604,7 @@ describe('API Vault P1: discovery and execution', () => {
       'arguments',
       'fingerprint',
       'approvalId',
+      'idempotencyKey',
     ]);
     expect(Object.keys(offSchemas.mcp_search_tools?.properties ?? {})).toEqual(['query', 'server', 'limit']);
     expect(Object.keys(onSchemas.mcp_call_tool?.properties ?? {})).toEqual(

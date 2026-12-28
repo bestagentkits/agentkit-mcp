@@ -65,7 +65,9 @@ discovery, calls, pinned tools, held calls and replay.
    answer as for an unknown server or workspace (`server_not_found`, `404 not_found`), so nothing
    crosses workspaces.
 5. **One governed path.** A shared call runs through `invokeTool` like any call: the owner's
-   catalog, quarantine, fingerprint and policies (Deny, Ask), the gateway's argument checks, then the
+   catalog, quarantine, fingerprint and policies (Deny, Ask, and an Auto on the
+   collection, environment or operation, never the owner's account-wide one:
+   [ADR 0050](0050-automatic-permission-preset.md)), the gateway's argument checks, then the
    share's checks, then the adapter. Held calls wait in the member's own namespace of the workspace
    (`api-workspace:<workspace>:<subject>`), which only the workspace's approvers list and decide
    (`/api-workspaces/{ws}/approvals`), never the owner's own approval page and never the member
@@ -94,7 +96,7 @@ discovery, calls, pinned tools, held calls and replay.
    (`PUT .../shares/{share}/operations/{name}`), never its environments, destinations or
    credentials, which stay the owner's. The change is recorded under the editor (subject and client)
    in the owner's versions and audit, and rebuilds the catalog, which quarantines the operation until
-   an approver other than the editor approves the reviewed fingerprint
+   an approver who made none of the changes since the last approval approves the reviewed fingerprint
    (`POST .../operations/{name}/approve`, guarded in the approval's own statement) or the owner does.
 9. **Prompt revocation.** Removing a member, or taking `caller` or `approver` away, commits in one
    batch with its audit record: the member's held calls are voided, and so is every approval an

@@ -11,7 +11,7 @@ import {
   REST_BASE_URL,
   REST_HOST,
 } from '../upstream/fake-rest.js';
-import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, onlyAgentSends, type Payload, payload } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -262,6 +262,7 @@ describe('API Vault: REST connections', () => {
     const held = payload(await h.call('create_item', { body: { label: 'x' } }));
     expect(held.status).toBe('approval_required');
     expect(h.rest.count()).toBe(0);
+    await onlyAgentSends(h);
     const decided = await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
     expect(decided.status).toBe(200);
     const done = await h.call('create_item', { body: { label: 'x' } }, { approvalId: held.approvalId });
@@ -280,6 +281,7 @@ describe('API Vault: REST connections', () => {
     const h = await setup();
     const id = (await h.create()).json.connection.id as string;
     const held = payload(await h.call('create_item', { body: { label: 'x' } }));
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' });
     const before = await h.tool(id, 'create_item');
 
@@ -320,6 +322,14 @@ describe('API Vault: REST connections', () => {
     expect(refused.isError).toBe(true);
     expect(h.rest.count()).toBe(0);
 
+    // The key stayed with the host it was entered for, so an approval alone sends nothing either.
+    await h.approveTool(id, 'get_user');
+    expect(payload(await h.call('get_user', { id: '1' })).error.code).toBe('auth_required');
+    expect(h.rest.count()).toBe(0);
+    const entered = await h.api('PUT', `/connections/${id}/environments/${environment.id}/credential`, h.manager, {
+      credential: { type: 'bearer', token: CANARY },
+    });
+    expect(entered.status).toBe(200);
     await h.approveTool(id, 'get_user');
     const sent = await h.call('get_user', { id: '1' });
     expect(sent.structuredContent).toMatchObject({ status: 200, body: { host: ALT_REST_HOST } });
@@ -327,16 +337,17 @@ describe('API Vault: REST connections', () => {
     expect(h.rest.count(REST_HOST)).toBe(0);
   });
 
-  it('refuses a call whose stored definition changed after its catalog row, sending nothing', async () => {
+  it.each([
+    // Another host is refused for its key first: the stored one was entered for the old host.
+    [`https://${EVIL_HOST}/v1`, 'auth_required'],
+    [`https://${REST_HOST}/v2`, 'stale_definition'],
+  ])('refuses a call whose base URL became %s after its catalog row, sending nothing', async (baseUrl, code) => {
     const h = await setup();
     const id = (await h.create()).json.connection.id as string;
     // A definition written behind the catalog's back (a failed rebuild, a racing edit).
-    await h.db
-      .prepare('UPDATE api_environments SET base_url = ? WHERE connection_id = ?')
-      .bind(`https://${EVIL_HOST}/v1`, id)
-      .run();
+    await h.db.prepare('UPDATE api_environments SET base_url = ? WHERE connection_id = ?').bind(baseUrl, id).run();
     const result = await h.call('get_user', { id: '1' });
-    expect(payload(result).error.code).toBe('stale_definition');
+    expect(payload(result).error.code).toBe(code);
     expect(h.rest.count()).toBe(0);
   });
 

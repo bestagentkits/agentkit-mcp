@@ -1,4 +1,4 @@
-import { DAY_MS, HOUR_MS } from './limits.js';
+import { DAY_MS, HOUR_MS, MINUTE_MS } from './limits.js';
 
 /**
  * Bounds of saved gateway workflows (ADR 0030). Every one is enforced when a definition is saved or
@@ -29,22 +29,40 @@ export const MAX_CONDITION_NODES = 32;
 export const MAX_TEMPLATE_DEPTH = 8;
 /** Most references in one step (its argument template and its condition together). */
 export const MAX_STEP_REFS = 64;
-/** Per-step timeout when a step names none, and its bounds. */
-export const DEFAULT_STEP_TIMEOUT_MS = 30_000;
 export const MIN_STEP_TIMEOUT_MS = 100;
-export const MAX_STEP_TIMEOUT_MS = 120_000;
-/** Whole-run deadline when a workflow names none, and its bounds (one MCP request carries the run). */
-export const DEFAULT_RUN_DEADLINE_MS = 120_000;
+export const MAX_STEP_TIMEOUT_MS = 10 * MINUTE_MS;
 export const MIN_RUN_DEADLINE_MS = 1_000;
-export const MAX_RUN_DEADLINE_MS = 300_000;
+export const MAX_RUN_DEADLINE_MS = HOUR_MS;
+
+/** The time a step and a whole run get: `fallback` when the workflow names none, never more than `most`. */
+export interface RunTimes {
+  step: { fallback: number; most: number };
+  run: { fallback: number; most: number };
+}
+
+/** In the background, where a run outlives its request (ADR 0066). */
+export const BACKGROUND_TIMES: RunTimes = {
+  step: { fallback: 5 * MINUTE_MS, most: MAX_STEP_TIMEOUT_MS },
+  run: { fallback: 30 * MINUTE_MS, most: MAX_RUN_DEADLINE_MS },
+};
+/** Within one MCP request. */
+export const REQUEST_TIMES: RunTimes = {
+  step: { fallback: 30_000, most: 2 * MINUTE_MS },
+  run: { fallback: 2 * MINUTE_MS, most: 5 * MINUTE_MS },
+};
+
+/** What `wanted` comes to within `times`. */
+export const timeWithin = (times: RunTimes['run'], wanted: number | undefined): number =>
+  Math.min(wanted ?? times.fallback, times.most);
+
 /** Most automatic retries of one read-only step; other steps are never retried. */
 export const MAX_STEP_RETRIES = 2;
 /** Pause before retry `n` (1-based) of a read-only step: `n` times this. */
 export const STEP_RETRY_BACKOFF_MS = 250;
 /** How long a blocked run can be resumed; its sealed step outputs are dropped afterwards. */
 export const WORKFLOW_RESUME_TTL_MS = 24 * HOUR_MS;
-/** Largest sealed resume state (inputs and referenced step outputs, canonical JSON, UTF-8). */
-export const MAX_RESUME_STATE_BYTES = 64 * 1024;
+/** Largest sealed state of a run (inputs and referenced step outputs, canonical JSON, UTF-8). */
+export const MAX_RESUME_STATE_BYTES = 512 * 1024;
 /** Days a run and its step history are kept. */
 export const WORKFLOW_RUN_RETENTION_DAYS = 30;
 export const WORKFLOW_RUN_RETENTION_MS = WORKFLOW_RUN_RETENTION_DAYS * DAY_MS;
@@ -60,4 +78,6 @@ export const WORKFLOW_PURGE_LIMIT = 500;
  * an approval) was abandoned by a stopped runtime (no run or resume outlives its deadline); the
  * scheduled purge records it as failed with `interrupted`.
  */
-export const ABANDONED_RUN_AFTER_MS = MAX_RUN_DEADLINE_MS + 5 * 60_000;
+export const ABANDONED_RUN_AFTER_MS = REQUEST_TIMES.run.most + 5 * MINUTE_MS;
+/** The same for a run in the background, counted from its deadline: its own runtime ends it long before. */
+export const ABANDONED_BACKGROUND_RUN_AFTER_MS = 30 * MINUTE_MS;

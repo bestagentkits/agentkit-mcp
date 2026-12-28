@@ -64,6 +64,22 @@ one catalogued tool. Pinning and selecting an exposure mode are optional tuning 
 and installing a local AI client are outside this checklist; use the host's own MCP configuration
 surface.
 
+## See what your agents did
+
+**What your agents did**, at the top of the **Overview**, answers what happened while you were away. It first lists
+what **needs you**, such as a call to approve or a server to sign in to again, each with a link to the
+page for it. Below stands one line per run, the latest first. Open a run to see what it changed, what
+failed and which saved workflows it ran. Choose the last 24 hours or the last 7 days.
+
+A run is the work of one app without a pause longer than 30 minutes. **May have changed something** means
+that the server does not say what the tool does. Where nobody knows whether a call was done, check at the
+service before you ask an agent to repeat it. The page never shows what was sent or received.
+
+You can also ask an agent in chat what your agents did. To be told when a saved workflow or a Swarm run
+ends or waits for you, subscribe a webhook to `run.finished` and `run.stuck`.
+When some issues of one Swarm run wait for you while others go on, the page and the webhook
+name the waiting ones by number.
+
 ## Discover and add MCP servers
 
 ### Discover from the registry
@@ -121,6 +137,9 @@ Open **My Servers**, then a server. The page is the owner-facing control plane:
   fingerprint changed, or whose view metadata changed, must be reviewed and approved at its
   current fingerprint before agents can discover or call it. The console keeps only the current
   definition, so compare it with the upstream documentation or expected schema yourself.
+- In **Automatic** mode a compatible change does not stop a tool. The table says **newer version
+  available**, agents keep using the version you approved, and **Use the newer version** on the tool's
+  page switches when you want.
 - Resources and prompts are reviewed separately. **MCP Apps** federation is a separate instance
   and connection capability; turning it on can change tool fingerprints and require another
   review.
@@ -140,6 +159,13 @@ The console shows a preview of the owner's matching policies. This is not the fi
 instance rules, token scopes, connection/tool state and approval checks still run on every MCP
 request. The console does not add or remove policies, trust upstream annotations, change a
 connection's tool allow list, or grant `mcp:invoke` to the browser session.
+
+**Stop all agents** is in the top bar of every page (**Stop** on a phone). After one confirmation every
+new call of your agents is refused, and background tasks and Swarm runs end. A call already sent to a
+server may still finish there. Your permission settings stay as they are. While agents are stopped,
+every page shows a banner with **Let agents work again**; what was stopped does not continue, so ask an
+agent to start it anew. You can also tell an agent in chat to stop everything, but only you, in the
+console, can let agents work again.
 
 **Access & Approvals** lists pending and historical call approvals with their target, impact,
 expiry, bound definition and redacted arguments. It links to the trusted approval page. Decisions
@@ -173,6 +199,117 @@ Paid or reserved kit content requires an entitlement not provided by this librar
 unavailable, already-installed verified skills remain usable; new searches or updates may fail.
 Refresh the skill list or reconnect the MCP client after changing the library. The MCP host still
 needs its own `skills:read` grant to read skills.
+
+## Follow Swarm runs
+
+**Swarm** is in the menu only while the operator runs AgentKit Swarm. Costs are simulated for now:
+AgentKit charges nothing. A run on your own OpenCode Go subscription still uses its allowance or
+balance there.
+
+1. Ask for the work in your AI app, for example "Use Swarm to compare three billing providers". The run
+   starts and appears here, and your agent tells you its limit and how to end it.
+2. **Spending** shows what today's and this month's runs used, what is left, your limits, the limits of
+   single apps by their ID, and when the next day and month start on your clock. Without a limit, runs have
+   none. Set a limit for each run, day or month, or lower one (also an app's), and it applies at once to runs
+   that start afterwards; the page offers to stop one that is still working. To raise or remove a limit, follow the button to your account page. The limit covers what the AI model
+   costs and, for coding, the time the agent's workspace runs. The platform pays for workspace time lost
+   through its own failure, but that time still counts toward the limit.
+   When you ask your agent for a limit on model tokens or tool calls, the request and the run show it
+   too, with how much is used. The agents of the run share it. When it is used up the work ends and what
+   was saved is kept; to go on, ask for a new run with a higher limit.
+3. Your agent asks you first only when a run would pass a limit you set, or when little of the day
+   or month is left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
+   its time limit and its privacy. For code, **Base commit** shows the exact starting point and **Checks requested**
+   shows what each agent should verify. Choose **Approve** or **Decline**, then tell your agent to go ahead. The
+   approval is for exactly the terms shown and changes no limit. It ends when you lower one of your limits, or one for the app that asked.
+4. Open the run for each agent’s activity, the timeline and the result. **Metered** shows the cost
+   of measured usage. **Simulated charge** stays within your limit even when the measured cost exceeds it.
+   Older results may show an **Estimated charge** instead. Reserved and unconfirmed amounts affect the
+   remaining budget while they are pending. AgentKit collects no payment.
+   **What it needs from you** comes first. Answer a request or raise the limit to continue.
+   When a run has several tasks, **Tasks** counts them by state and shows for each what it does
+   or waits for, its draft pull request and its cost. Work that waits for another task or is blocked by one
+   links to it, and the timeline can show one task alone.
+   Where tasks depend on each other, **Messages** on a task shows what it and the others told each other,
+   and in research **Sources** lists where a finished run looked. An agent wrote both, so check what
+   matters.
+   Where tasks depend on each other, or a run has very many, **Task graph** draws them top to bottom with
+   an arrow from each task to the ones that need it, and a waiting or blocked task names what holds it up.
+   In a large run, tasks that look and depend alike are drawn as one box; open it to see each. **Zoom in**,
+   **Zoom out** and **Fit all** change its size, the arrow keys move between tasks and Enter leads to one.
+   **Send new directions** corrects an agent that is at work or waiting. It reads them at its next step;
+   they cannot raise the limit, change the repository or give it new abilities.
+   If you handed over several issues, **Plan** shows their order and what is kept for the closing review.
+   **Stop issue** ends one of them for good, and the others go on. A draft that is already open stays open.
+   **Move up** and **Move to the end** change the order of what has not started. Nothing passes work it
+   needs, and moving starts nothing and changes no limit.
+   The result says for each issue what to do next. To go on with the rest, tell your agent "Continue what is
+   unfinished in this run"; finished work is not paid for again.
+   While a coding agent works, **Live output** shows what its commands print. Open it to start
+   reading; closing it or leaving the tab stops that. The newest line is followed until you scroll up,
+   and **Latest** returns to it. Kinds of secrets that are known are removed, but an unusual one may
+   still show, so take care who sees your screen. Only you see it, not your agents.
+   The sections open in one window take turns, so the more are open, the less often each one is updated. A
+   run can be read only about six times a second, shared by all windows and devices; with more than three of
+   them, updates may get slower and a section then says so.
+   Where previews are set up, a coding agent can also show you the app it builds. The run page then has
+   **Open preview**, which opens a new tab where you press **Open preview** once more to enter the app on a
+   separate address, and **Close preview**; the list marks
+   the run **Preview open**. The app is made by the agent and not reviewed, and it may send out what it shows:
+   do not enter passwords in it. It closes by itself when the agent finishes or waits. Only you can open it.
+5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
+   **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
+   keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under
+   **Stopped apps**. It also no longer sees the results of its earlier runs; you still do. Stopping
+   everything also takes back approvals no agent used yet, and no run starts until you choose **Allow new
+   runs again**. Signing an app out elsewhere does not end its runs.
+
+If the page shows **GitHub**, your agents can also work on your code. Choose **Connect GitHub** once and
+agree at GitHub; you come back to the same page. Agents can then only work on repositories you can push
+to. By connecting, you allow them to open draft pull requests there without asking you again: one for each
+issue you name, so one request may open up to ten. Everyone who
+can read the repository sees a draft, with the title of its issue, or the start of the goal when there is no
+issue, and the agent's summary, checks, open points and cost. You can rename it on GitHub before you merge.
+Its link is in the result of the run, or the result says why there is none; the change is then still under
+**Files**. Nothing is merged for you. When an agent says that GitHub is not connected, open the
+link it gives you. **Disconnect GitHub** ends this at once: coding runs that still work stop, and open drafts
+stay on GitHub. So does connecting another account.
+Where the page says that agents may push further commits to a draft whose checks fail, that is on by default,
+also for a connection made earlier. If your console session ends while you are at
+GitHub, sign in and choose **Connect GitHub** again; the page tells you so.
+
+The page updates by itself while it is visible. **Reconnecting** means it shows the last known state
+and continues where it left off. The list starts with the newest runs; **Show older runs** adds more.
+
+### Files of a run
+
+When a run has ended, **Files** lists what the agents made and what was attached, and says until when you
+can open it. **Open** shows text and code changes on the page; **Download** saves any file. Other kinds of
+files and files over 1 MB are only downloaded. A file that was held back, not saved or deleted says
+so, with the reason when there is one. Files come from agents: check one before you run or share it.
+
+The browser link in a finished result takes the owner to **Files** after sign-in. It grants no access by
+itself. **Download outputs as ZIP** collects only ready files made by agents, in your browser. It checks
+access for each file and saves nothing if any read fails. Attached and quarantined files stay out.
+
+A file you or your agent attached to a run that is not private keeps the time of its upload, normally one day
+and at most seven, so it can end earlier than the rest. The page shows that time next to the file.
+
+A private run keeps its files, attached ones included, only for a short time after it ends, normally one
+hour. Download what you need before the time shown.
+
+**Delete saved content** removes the goal, results, activity log and files now. It asks once, says what goes and
+what stays (the cost and your approval), and cannot be undone. The page then shows separately whether the content
+is gone here and where the agents ran. A copy that is not confirmed gone is shown as such, with the
+time it expires by itself.
+
+### Review changes on a Swarm draft
+
+When the GitHub connection page offers review fixes, connecting lets a coding agent send review text
+to its model and update its own draft while the run is following checks. A reviewer needs push access
+and must request changes on the current commit. CI fixes and review fixes share two attempts and
+the same spending limit. Existing connections need to reconnect for review fixes. Cancel a running
+job to stop further work. The agent cannot mark the draft ready or merge it.
 
 ## What to do when something is unavailable
 

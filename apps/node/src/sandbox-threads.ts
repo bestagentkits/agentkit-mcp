@@ -61,7 +61,12 @@ async function packagedQuickJSWasm(): Promise<WebAssembly.Module> {
 export function createThreadCodeRuntime(options: ThreadRuntimeOptions): CodeRuntime & { close(): Promise<void> } {
   const threads = Math.max(1, Math.floor(options.threads ?? Math.min(8, Math.max(2, availableParallelism()))));
   const graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
-  const admission = createRunAdmission({ maxRuns: threads, queueMs: options.queueMs ?? 1_000, maxQueued: threads * 2 });
+  const admission = createRunAdmission({
+    maxRuns: threads,
+    queueMs: options.queueMs ?? 1_000,
+    maxQueued: threads * 2,
+    keptForRequests: 1,
+  });
   let wasm: Promise<WebAssembly.Module> | undefined;
   let spare: Worker | undefined;
   let closed = false;

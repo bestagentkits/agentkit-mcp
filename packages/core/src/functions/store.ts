@@ -137,6 +137,8 @@ export interface NewVersion {
   restoredFrom: number | null;
   authorSubject: string;
   authorClient: string;
+  /** Callable at once, without a person's decision; its author is recorded as the one who decided. */
+  approved: boolean;
 }
 
 export function createFunctionStore(db: SqlDatabase, now: () => number = Date.now) {
@@ -160,21 +162,23 @@ export function createFunctionStore(db: SqlDatabase, now: () => number = Date.no
       fields.authorSubject,
       fields.authorClient,
       now(),
+      fields.approved ? 'approved' : 'proposed',
+      ...(fields.approved ? [now(), fields.authorSubject, fields.authorClient] : [null, null, null]),
     ];
     // Proposals from agents are capped per owner, in the same statement, so a racing proposal
     // cannot pass the cap either.
-    const pendingCap =
-      fields.origin === 'agent'
-        ? `AND (SELECT COUNT(*) FROM gateway_function_versions
+    const waits = fields.origin === 'agent' && !fields.approved;
+    const pendingCap = waits
+      ? `AND (SELECT COUNT(*) FROM gateway_function_versions
              WHERE owner = ? AND status = 'proposed' AND origin = 'agent') < ?`
-        : '';
-    const capValues: SqlValue[] = fields.origin === 'agent' ? [owner, FUNCTION_LIMITS.maxPendingProposalsPerOwner] : [];
+      : '';
+    const capValues: SqlValue[] = waits ? [owner, FUNCTION_LIMITS.maxPendingProposalsPerOwner] : [];
     return db
       .prepare(
-        `INSERT OR IGNORE INTO gateway_function_versions (owner, function_id, version, major, status, origin, language, source,
+        `INSERT OR IGNORE INTO gateway_function_versions (owner, function_id, version, major, origin, language, source,
            digest, description, input_schema, output_schema, tools, timeout_ms, max_tool_calls, restored_from,
-           author_subject, author_client, created_at)
-         SELECT ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           author_subject, author_client, created_at, status, decided_at, decided_subject, decided_client)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          WHERE (SELECT next_version FROM gateway_functions WHERE owner = ? AND id = ?) = ?
            AND (SELECT COUNT(*) FROM gateway_function_versions WHERE owner = ? AND function_id = ?) < ?
            ${pendingCap}`,
@@ -267,6 +271,18 @@ export function createFunctionStore(db: SqlDatabase, now: () => number = Date.no
       return row ? versionOf(row) : null;
     },
 
+    /** The approved version a call would run if the current one were withdrawn, or null. */
+    async previousApproved(owner: string, functionId: string): Promise<number | null> {
+      const row = await db
+        .prepare(
+          `SELECT version FROM gateway_function_versions
+           WHERE owner = ? AND function_id = ? AND status = 'approved' ${APPROVED_ORDER} LIMIT 1 OFFSET 1`,
+        )
+        .bind(owner, functionId)
+        .first<{ version: number }>();
+      return row?.version ?? null;
+    },
+
     /** The highest major any version of the function has, or 0. */
     async maxMajor(owner: string, functionId: string): Promise<number> {
       const row = await db
@@ -345,7 +361,7 @@ export function createFunctionStore(db: SqlDatabase, now: () => number = Date.no
     /**
      * A new version numbered `fields.version`: written only while the function's next number is
      * still that version (compare-and-set), the function holds fewer versions than the cap and, for
-     * an agent's proposal, the owner fewer pending proposals than theirs.
+     * an agent's proposal that waits, the owner fewer pending proposals than theirs.
      */
     addVersion(owner: string, functionId: string, definition: FunctionDefinition, fields: NewVersion): SqlStatement[] {
       return [
@@ -451,6 +467,23 @@ export function createFunctionStore(db: SqlDatabase, now: () => number = Date.no
           functionId,
           target.version,
         );
+    },
+
+    /** Withdraw the approved version `version`, only while no other version is approved. */
+    withdrawOnly(
+      owner: string,
+      functionId: string,
+      version: number,
+      decider: { subject: string; clientId: string },
+    ): SqlStatement {
+      return db
+        .prepare(
+          `UPDATE gateway_function_versions SET status = 'withdrawn', decided_at = ?, decided_subject = ?, decided_client = ?
+           WHERE owner = ? AND function_id = ? AND version = ? AND status = 'approved'
+             AND NOT EXISTS (SELECT 1 FROM gateway_function_versions
+               WHERE owner = ? AND function_id = ? AND version <> ? AND status = 'approved')`,
+        )
+        .bind(now(), decider.subject, decider.clientId, owner, functionId, version, owner, functionId, version);
     },
 
     remove(owner: string, functionId: string): SqlStatement[] {

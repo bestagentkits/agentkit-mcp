@@ -24,10 +24,19 @@ import {
 import type { Tone } from '../format.js';
 import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
 
-/** The owner's policies, all pages (the gateway keeps at most 200 per owner), and whether that is all. */
-export async function loadPolicies(
-  client: ConsoleClient,
-): Promise<ApiResult<{ items: PolicyView[]; complete: boolean }>> {
+export interface OwnerPolicies {
+  items: PolicyView[];
+  /** Whether `items` is all of them. */
+  complete: boolean;
+  /** Whether the account runs in Automatic mode, chosen or by preset. */
+  automatic: boolean;
+}
+
+/** The owner's policies, all pages (the gateway keeps at most 200 per owner), and the account's mode. */
+export async function loadPolicies(client: ConsoleClient): Promise<ApiResult<OwnerPolicies>> {
+  const permissions = await client.get('GET /permissions', {});
+  if (!permissions.ok) return permissions;
+  const automatic = permissions.data.mode === 'allow_all';
   const items: PolicyView[] = [];
   let offset: number | null = 0;
   for (let page = 0; page < 2 && offset !== null; page++) {
@@ -35,9 +44,9 @@ export async function loadPolicies(
     if (!answer.ok) return answer;
     items.push(...answer.data.items);
     offset = answer.data.nextOffset;
-    if (offset === null) return { ...answer, data: { items, complete: true } };
+    if (offset === null) return { ...answer, data: { items, complete: true, automatic } };
   }
-  return { ok: true, data: { items, complete: offset === null }, status: 200, receivedAt: Date.now() };
+  return { ok: true, data: { items, complete: offset === null, automatic }, status: 200, receivedAt: Date.now() };
 }
 
 /** The refusal of a change made on a profile that changed since the person saw it. */
@@ -278,7 +287,7 @@ export function ConnectionExposure({
 }: {
   connectionId: string;
   profiles: ResourceState<ProfileList>;
-  policies: ResourceState<{ items: PolicyView[]; complete: boolean }>;
+  policies: ResourceState<OwnerPolicies>;
 }) {
   const now = useNow();
   return (

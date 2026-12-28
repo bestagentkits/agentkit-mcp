@@ -1,0 +1,85 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/src/app.js b/src/app.js
+index 9f36cc4..b9174e5 100644
+--- a/src/app.js
++++ b/src/app.js
+@@ -25,12 +25,7 @@ export function createApp({ store, clock = () => new Date(), policy = defaultPol
+   const uploadItems = async ({ body }) =>
+     json(201, { items: await store.update((state) => importItems(state, body, policy)) });
+ 
+-  const lend = async ({ body }) => {
+-    const state = await store.read();
+-    const loan = checkOut(state, body, now(), policy);
+-    await store.save(state);
+-    return json(201, loan);
+-  };
++  const lend = async ({ body }) => json(201, await store.update((state) => checkOut(state, body, now(), policy)));
+ 
+   const takeBack = async ({ params: [id] }) =>
+     json(200, await store.update((state) => giveBack(state, id, now(), policy)));
+diff --git a/src/store.js b/src/store.js
+index e82f879..0c6ddd9 100644
+--- a/src/store.js
++++ b/src/store.js
+@@ -33,14 +33,22 @@ export function fileBackend(path) {
+ }
+ 
+ export function createStore(backend) {
++  let last = Promise.resolve();
+   return {
+     read: () => backend.load(),
+-    save: (state) => backend.save(state),
+-    /** Loads the state, lets `change` edit it and saves it. Answers what `change` returns. */
+-    async update(change) {
+-      const state = await backend.load();
+-      const result = await change(state);
+-      await backend.save(state);
++    /**
++     * Loads the state, lets `change` edit it and saves it. Answers what `change` returns. Changes
++     * run one after the other, so each sees what the one before it saved. There is no way to save
++     * a state that was read earlier, because that would undo changes made since.
++     */
++    update(change) {
++      const result = last.then(async () => {
++        const state = await backend.load();
++        const answer = await change(state);
++        await backend.save(state);
++        return answer;
++      });
++      last = result.catch(() => {});
+       return result;
+     },
+   };
+diff --git a/test/store.test.js b/test/store.test.js
+index 62cee49..006fc5f 100644
+--- a/test/store.test.js
++++ b/test/store.test.js
+@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
+ import { tmpdir } from 'node:os';
+ import { join } from 'node:path';
+ import { test } from 'node:test';
+-import { createStore, emptyState, fileBackend } from '../src/store.js';
++import { createStore, emptyState, fileBackend, memoryBackend } from '../src/store.js';
+ 
+ test('the state survives in a file', async () => {
+   const dir = await mkdtemp(join(tmpdir(), 'desk-'));
+@@ -18,3 +18,19 @@ test('the state survives in a file', async () => {
+     await rm(dir, { recursive: true });
+   }
+ });
++
++test('changes made at the same time are all kept, and a failed one blocks nobody', async () => {
++  const store = createStore(memoryBackend());
++  const next = () => store.update((state) => state.nextId++);
++  const failing = store.update((state) => {
++    state.nextId = 99;
++    throw new Error('refused');
++  });
++  const [failed, ...ids] = await Promise.allSettled([failing, next(), next(), next()]);
++  assert.equal(failed.status, 'rejected');
++  assert.deepEqual(
++    ids.map((id) => id.value),
++    [1, 2, 3],
++  );
++  assert.equal((await store.read()).nextId, 4);
++});

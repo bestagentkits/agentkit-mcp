@@ -1,0 +1,7 @@
+Exported catalogue falls apart when a title has a comma in it
+
+I download /items.csv every month and open it in a spreadsheet. "Eats, Shoots & Leaves" ends up in two columns, and everything after it moves one to the right. A film whose title has quotation marks in it is broken too, and one record where somebody typed the title on two lines becomes two rows.
+
+When I import such a file again (POST /items/import), the titles don't survive either. An export followed by an import should give me the same titles, authors, kinds and copies. Files saved by the spreadsheet itself should also import: it uses the usual rules (quotes around a field that needs them, quotes inside doubled), sometimes ends lines with a plain newline, and sometimes leaves the last line without one.
+
+Please leave ordinary rows exactly as they are, without quotes around everything. Our label printer reads the same file and only copes with quotes where they are needed. An item without an author should give an empty field.

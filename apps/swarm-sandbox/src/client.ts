@@ -1,0 +1,134 @@
+import type { ArtifactRef, LiveOutput, OutputCursor, Result, SandboxProvider } from '@agentkit-mcp/swarm';
+import {
+  type PreviewRequest,
+  type PreviewState,
+  SandboxError,
+  type SandboxServiceRpc,
+  type WorkspaceMeter,
+  type WorkspaceOutputRpc,
+  type WorkspacePreviewRpc,
+  type WorkspaceTimeRpc,
+} from './protocol.js';
+
+export {
+  PREVIEW_VISIT_HEADERS,
+  type PreviewCloseReason,
+  type PreviewRequest,
+  type PreviewState,
+  SandboxError,
+  type SandboxServiceRpc,
+  type WorkspaceMeter,
+  type WorkspaceOutputRpc,
+  type WorkspacePreviewRpc,
+  type WorkspaceTimeRpc,
+} from './protocol.js';
+
+export interface MeteredSandboxProvider extends SandboxProvider {
+  /**
+   * Pays for running time up to `paidMs` in total and answers with the time used; 0 only reads. The first
+   * payment comes before `open`: a workspace nobody ever paid for has no limit.
+   */
+  fund(key: string, paidMs: number): Promise<WorkspaceMeter>;
+  /**
+   * What the commands printed since `cursor`, or the latest of it without one. Null when there is no output or
+   * it is gone.
+   */
+  output(key: string, cursor?: OutputCursor | null): Promise<LiveOutput | null>;
+}
+
+/**
+ * The one preview server a workspace can have. It does not reach the outside; who visits it is decided
+ * elsewhere.
+ */
+export interface PreviewSandboxProvider {
+  /** Answers with `ready`, or with `closed` and the reason why the server did not start. */
+  startPreview(key: string, request: PreviewRequest): Promise<PreviewState>;
+  stopPreview(key: string, reason?: 'stopped' | 'publishing'): Promise<PreviewState>;
+  previewStatus(key: string): Promise<PreviewState>;
+}
+
+/**
+ * The sandbox Worker as a {@link SandboxProvider}. `service` is a service binding to its
+ * `SandboxService` entrypoint; `loadPatch` reads the artifact store, which only the caller can reach.
+ */
+export function createSandboxProvider(options: {
+  service: SandboxServiceRpc & Partial<WorkspaceTimeRpc & WorkspaceOutputRpc & WorkspacePreviewRpc>;
+  loadPatch: (patch: ArtifactRef) => Promise<Uint8Array | null>;
+}): MeteredSandboxProvider & PreviewSandboxProvider {
+  const { service, loadPatch } = options;
+  // A binding to an earlier release offers every name, and the call then fails.
+  const preview = async (call: Promise<Result<{ preview: PreviewState }>> | undefined) => {
+    const answer = await call?.catch(() => undefined);
+    if (!answer) throw new SandboxError('sandbox_unavailable', 'This sandbox could not run a preview');
+    return unwrap(answer).preview;
+  };
+  return {
+    async open({ key, target, installationId, capabilities }, checkpoint, { attachOnly = false } = {}) {
+      const patch = checkpoint?.patch && !attachOnly ? await loadPatch(checkpoint.patch) : null;
+      const { origin, imageDigest, verificationV1, offlineCheckout } = unwrap(
+        await service.open(key, {
+          target,
+          installationId,
+          capabilities: [...capabilities],
+          checkpoint,
+          patch,
+          attachOnly,
+        }),
+      );
+      if (capabilities.includes('tools.read') && offlineCheckout !== true) {
+        throw new SandboxError('sandbox_unavailable', 'The sandbox did not confirm an offline checkout');
+      }
+      return {
+        origin,
+        imageDigest,
+        verificationV1,
+        async exec({ signal, ...command }) {
+          if (signal?.aborted) throw new SandboxError('cancelled', 'The command was not started');
+          const commandId = crypto.randomUUID();
+          const cancel = () => void service.cancel(key, commandId).catch(() => {});
+          signal?.addEventListener('abort', cancel, { once: true });
+          try {
+            // An answer after an abort still counts: it proves that the command has ended.
+            const { exitCode, output, truncated, timedOut } = unwrap(
+              await service.exec(key, { ...command, argv: [...command.argv], commandId }),
+            );
+            return { exitCode, output, truncated, timedOut };
+          } finally {
+            signal?.removeEventListener('abort', cancel);
+          }
+        },
+        readFile: async (path) => unwrap(await service.readFile(key, path)).content,
+        writeFile: async (path, content) => {
+          unwrap(await service.writeFile(key, path, content));
+        },
+        diff: async () => unwrap(await service.diff(key)).patch,
+        snapshot: async () => unwrap(await service.snapshot(key)).snapshotId,
+        stop: async () => {
+          unwrap(await service.stop(key));
+        },
+      };
+    },
+    async destroy(key) {
+      unwrap(await service.destroy(key));
+    },
+    async fund(key, paidMs) {
+      // A binding to an earlier release offers every name, and the call then fails.
+      const answer = await service.fund?.(key, paidMs).catch(() => undefined);
+      if (!answer) throw new SandboxError('sandbox_unavailable', 'This sandbox could not count the workspace time');
+      return unwrap(answer).meter;
+    },
+    async output(key, cursor = null) {
+      const answer = await service.output?.(key, cursor).catch(() => undefined);
+      if (!answer) throw new SandboxError('sandbox_unavailable', 'This sandbox could not show the output');
+      return unwrap(answer).output;
+    },
+    startPreview: (key, request) => preview(service.startPreview?.(key, { ...request, argv: [...request.argv] })),
+    stopPreview: (key, reason = 'stopped') => preview(service.stopPreview?.(key, reason)),
+    previewStatus: (key) => preview(service.previewStatus?.(key)),
+  };
+}
+
+function unwrap<T>(result: Result<T>): T {
+  if (!result.ok) throw new SandboxError(result.error.code, result.error.message);
+  return result;
+}

@@ -28,6 +28,7 @@ import {
   defaultTools,
   FREE_D1_QUERIES_PER_INVOCATION,
   KEYRING,
+  onlyAgentSends,
   type Payload,
   stubResolver,
 } from './gateway-harness.js';
@@ -652,6 +653,7 @@ describe('gateway response cache: purge failures and races', () => {
     await h.enable('echo');
     const requested = JSON.parse(text(await h.call('hop_meta', { text: 'w' })) ?? '{}');
     expect(requested.status).toBe('approval_required');
+    await onlyAgentSends(h);
     const decided = await h.api('POST', `/approvals/${requested.approvalId}/decision`, h.manager, {
       decision: 'approved',
     });

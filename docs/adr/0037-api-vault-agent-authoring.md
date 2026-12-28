@@ -5,7 +5,8 @@ run that implemented it. It builds on [ADR 0033](0033-api-vault-rest-execution.m
 [ADR 0034](0034-api-vault-collections-and-discovery.md) and
 [ADR 0035](0035-api-vault-import-export-versions.md) and ships behind the same flag,
 `API_VAULT_ENABLED`, off by default. The owner may revise any decision below before an operator
-turns it on.
+turns it on. [ADR 0056](0056-api-drafts-in-automatic-mode.md) amends decisions 1 and 7: in Automatic mode
+the drafting agent saves a new collection itself with `api_draft_save`, without a credential.
 
 ## Context
 

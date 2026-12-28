@@ -7,6 +7,7 @@ import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
+import { BATCH_ITEM_QUERIES, CALL_WAIT_MS } from './limits.js';
 import { guarded, ServerRef, ToolRef } from './meta-shared.js';
 import { stepRequest } from './workflow-runner.js';
 
@@ -30,14 +31,10 @@ import { stepRequest } from './workflow-runner.js';
 /** Most calls in one batch, whatever the deployment's budget. */
 export const MAX_BATCH_CALLS = 10;
 
-/**
- * Worst-case D1 queries (a batch counted as one, as Workers counts them) of one batch item, measured
- * on the REST path and pinned in `gateway-api-vault-batch.test.ts`: a read costs 14, an item a
- * person must approve 15 (the hold), and an item sent with its `approvalId` up to 19 (the approved
- * write rechecks the approval and the operation before it sends).
- */
-export const BATCH_ITEM_QUERIES = 15;
+export { BATCH_ITEM_QUERIES };
 export const BATCH_APPROVED_ITEM_QUERIES = 19;
+/** Most D1 queries one item adds while it waits for room in the rate limit: a few more tries, 3 at most each. */
+export const BATCH_WAIT_QUERIES = 12;
 
 /** The worst-case D1 cost of `calls`, charged before any item runs. */
 export function batchQueryCost(calls: readonly { approvalId?: string | undefined }[]): number {
@@ -71,15 +68,8 @@ const BatchItem = z
 
 export const BatchInput = z
   .object({
-    calls: z
-      .array(BatchItem)
-      .min(1)
-      .max(MAX_BATCH_CALLS)
-      .describe('Each item takes the fields of mcp_call_tool (server, tool, arguments, approvalId, ...)'),
-    stopOnError: z
-      .boolean()
-      .optional()
-      .describe('Skip the items after the first that does not succeed\n\nDefault: run them all.'),
+    calls: z.array(BatchItem).min(1).max(MAX_BATCH_CALLS).describe('Items take the fields of mcp_call_tool'),
+    stopOnError: z.boolean().optional().describe('Skip the rest after a failure\n\nDefault: run them all.'),
   })
   .strict();
 
@@ -109,7 +99,10 @@ function itemOf(index: number, call: { server: string; tool: string }, result: C
         ...(typeof structured.approvalUrl === 'string' ? { approvalUrl: structured.approvalUrl } : {}),
         error: {
           code: 'approval_required',
-          message: 'A person must approve this exact call at approvalUrl; then send it again with this approvalId.',
+          message:
+            structured.running === true
+              ? 'A person approved this call and the gateway is running it now. Send it again with this approvalId in a few seconds for its answer.'
+              : 'A person must approve this exact call at approvalUrl; then send it again with this approvalId.',
           retryable: false,
         },
       };
@@ -186,6 +179,9 @@ export function registerCallBatchTool(
           );
         }
         const ctx = await load();
+        // The items share one wait for the rate limit, and wait only when the queries that adds still fit.
+        const waits = cost + input.calls.length * BATCH_WAIT_QUERIES <= queryBudget;
+        const patienceEnds = ctx.now() + (waits ? (ctx.callWaitMs ?? CALL_WAIT_MS) : 0);
         const items: ItemResult[] = [];
         let stopped = false;
         // Every item shares the batch's trace id and nests under its span (ADR 0046).
@@ -220,7 +216,7 @@ export function registerCallBatchTool(
             // Each item sees the caller's signal but none of its continuation state, input responses,
             // client capabilities or progress channel: an item is always its own plain call.
             const result = await invokeTool(
-              ctx,
+              { ...ctx, callWaitMs: Math.max(0, patienceEnds - ctx.now()) },
               principal,
               { ...invoke, rest: { environment, projection, page } },
               stepRequest(chain.request, request.mcpReq.signal),

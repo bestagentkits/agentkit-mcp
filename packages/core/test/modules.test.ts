@@ -539,10 +539,47 @@ describe('schema migrations', () => {
       '0056_api_vault_observability',
       '0057_api_vault_sync_review',
       '0058_api_credential_requests',
+      '0059_swarm_runs',
+      '0060_swarm_files',
+      '0061_swarm_github',
+      '0062_permission_choices',
+      '0063_api_vault_import_policies',
+      '0064_service_tenant_hosts',
+      '0065_approval_continuation',
+      '0066_approval_continuation_indexes',
+      '0067_compatible_tool_changes',
+      '0068_swarm_limits',
+      '0069_credential_hosts',
+      '0070_api_edit_log',
+      '0071_call_keys',
+      '0072_swarm_start_consent',
+      '0073_owner_stops',
+      '0074_background_calls',
+      '0075_swarm_stuck_told',
+      '0076_background_runs',
+      '0077_service_client_runs',
+      '0078_swarm_triggers',
+      '0079_swarm_trigger_comments',
+      '0080_swarm_spend_limits',
+      '0081_swarm_trigger_updates',
+      '0082_swarm_github_updates',
+      '0083_swarm_connected_tools',
+      '0084_swarm_repository_limits',
+      '0085_swarm_trigger_month',
+      '0086_swarm_project_limits',
+      '0087_swarm_operator_stops',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     // Indexes on columns this test drops would block the drop; the migration recreates them.
-    for (const index of ['api_call_history_caller_at', 'api_call_history_caller_trace', 'api_call_history_chain']) {
+    for (const index of [
+      'api_call_history_caller_at',
+      'api_call_history_caller_trace',
+      'api_call_history_chain',
+      'swarm_runs_content',
+      'approvals_result_expiry',
+      'approvals_held_call_expiry',
+      'api_device_jobs_stoppable',
+    ]) {
       await db.prepare(`DROP INDEX ${index}`).run();
     }
     // A trigger reading a column this test drops would block the drop; the migration recreates it.

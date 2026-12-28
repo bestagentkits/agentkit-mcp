@@ -2,10 +2,12 @@ import { OAuthError } from '@modelcontextprotocol/server';
 import { type Context, Hono, type MiddlewareHandler, type Next } from 'hono';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
+import { stoppedAt } from '../../policy/owner-stop.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import type { RetentionWindows } from './observability-tools.js';
+import { mayStop } from './owner-stop.js';
 import { registerCredentialRequestRoutes } from './rest-api-credential-requests.js';
 import { registerDeviceRuntimeRoutes } from './rest-api-device-runtime.js';
 import { registerDeviceRoutes } from './rest-api-devices.js';
@@ -33,14 +35,16 @@ import { registerJobRoutes } from './rest-jobs.js';
 import { registerMonitoringRoutes } from './rest-monitoring.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerObservabilityRoutes } from './rest-observability.js';
-import { registerPermissionRoutes } from './rest-permissions.js';
+import { registerPermissionRoutes, STOP_PATH } from './rest-permissions.js';
 import { registerProfileRoutes } from './rest-profiles.js';
 import { purgeAfterManagementChange, registerResponseCacheRoutes } from './rest-response-cache.js';
+import { registerSetupRoutes } from './rest-setup.js';
 import { registerSkillLibraryRoutes } from './rest-skills.js';
 import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js';
 import { registerSubscriptionRoutes } from './rest-subscriptions.js';
 import { registerToolRoutes } from './rest-tools.js';
 import { registerWorkflowRoutes } from './rest-workflows.js';
+import { serviceScopedContext } from './service-access.js';
 import { touchServiceTenant } from './service-tenants.js';
 
 /** Add the shared error envelope's fields to an error answer of the management API. */
@@ -48,6 +52,13 @@ export const structuredErrors: MiddlewareHandler<ApiEnv> = async (c, next) => {
   await next();
   c.res = await withStructuredError(c.res);
 };
+
+/** Stopping every agent works whatever was changed before; only a repeated stop is charged. */
+async function isFirstStop(c: Context<ApiEnv>): Promise<boolean> {
+  const { gateway, principal } = c.var;
+  if (!mayStop(principal) || !new URL(c.req.url).pathname.endsWith(STOP_PATH)) return false;
+  return (await stoppedAt(gateway.db, principal)) === null;
+}
 
 /**
  * The part of the management API's gate that follows authentication, shared with the MCP management
@@ -64,8 +75,10 @@ export async function managementGate(c: Context<ApiEnv>, next: Next): Promise<Re
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
     const refused = await refuseIfInvoker(c, `gateway.api.${c.req.method.toLowerCase()}`, new URL(c.req.url).pathname);
     if (refused) return refused;
-    const limited = await refuseIfMutationLimited(c);
-    if (limited) return limited;
+    if (!(await isFirstStop(c))) {
+      const limited = await refuseIfMutationLimited(c);
+      if (limited) return limited;
+    }
   }
   await next();
   c.header('Cache-Control', 'no-store');
@@ -105,7 +118,7 @@ export function registerGatewayRoutes(
       return apiError(c, 403, 'insufficient_scope', `This API requires the ${SCOPES.mcpManage} scope`);
     }
     try {
-      c.set('gateway', await load(services));
+      c.set('gateway', serviceScopedContext(await load(services), auth));
     } catch (error) {
       if (error instanceof GatewayUnavailableError) return apiError(c, 503, 'gateway_unavailable', error.message);
       throw error;
@@ -121,6 +134,7 @@ export function registerGatewayRoutes(
   registerCatalogItemRoutes(api);
   registerApprovalRoutes(api);
   registerPermissionRoutes(api);
+  registerSetupRoutes(api);
   registerProfileRoutes(api);
   registerJobRoutes(api);
   registerArtifactRoutes(api);

@@ -19,6 +19,7 @@ import type {
   SendOptions,
   SharedCallScope,
 } from './execution-adapter.js';
+import { keyElsewhere, keyFits, originOf } from './key-host.js';
 import { API_VAULT_LIMITS, type EnvironmentMode, type RestEnvironment, type RestOperation } from './model.js';
 import {
   INITIAL_PAGINATION_STATE,
@@ -75,6 +76,11 @@ export interface PreparedRestCall {
   connectionIv?: string;
   /** Who called: the owner of an artifact a binary or oversized answer is stored as. */
   principal: Principal;
+  /**
+   * Set for an unattended call: nothing is stored as an artifact, whose signed download URL would
+   * reach the model and outlive the run that asked.
+   */
+  noArtifacts?: boolean;
   projection?: CompiledProjection;
   /** Pagination of a `read` operation that declares a spec and a call that asked for pages. */
   paging?: { spec: PaginationSpec; params: Record<string, string>; follow: number };
@@ -305,7 +311,8 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
   return {
     runtime: 'cloud',
 
-    async prepare({ owner, principal, connection, tool, arguments: args, controls, share }: ExecutionInput) {
+    async prepare(input: ExecutionInput) {
+      const { owner, principal, connection, tool, arguments: args, controls, share, noArtifacts } = input;
       if (!ctx.config.apiVaultEnabled) {
         return refusal('api_vault_disabled', 'REST connections are turned off on this gateway', 'Ask the operator.');
       }
@@ -454,6 +461,7 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
           },
           ...(connectionIv !== undefined ? { connectionIv } : {}),
           principal,
+          ...(noArtifacts ? { noArtifacts: true } : {}),
           credentialQuery: environment.credentialQuery,
           credentialSource: resolved.source,
           ...(share?.maxResponseBytes !== undefined ? { maxBytes: share.maxResponseBytes } : {}),
@@ -568,7 +576,9 @@ async function resolveCredential(
   if (!credential) {
     return refusal(
       'auth_required',
-      `Environment "${environment.name}" has no readable stored credential`,
+      keyElsewhere(environment)
+        ? `The stored credential was entered for another host than ${originOf(environment.baseUrl)} (environment "${environment.name}"), so it is not sent there`
+        : `Environment "${environment.name}" has no readable stored credential`,
       credentialRequestHint(ctx, connectionId),
     );
   }
@@ -641,12 +651,19 @@ async function resolveSharedCredential(
     return { credential: resolved.credential, ownerCredential: resolved.credential, source: 'delegated' };
   }
   if (ownerCredential?.type === 'none') return { credential: ownerCredential, ownerCredential, source: 'owner' };
-  const sealed = await sharing.memberCredential(share.shareId, share.member, environment.id);
-  if (sealed) {
+  const stored = await sharing.memberCredential(share.shareId, share.member, environment.id);
+  if (stored && !keyFits(stored.origin, environment.baseUrl)) {
+    return refusal(
+      'auth_required',
+      `Your credential for environment "${environment.name}" of this share was entered for another host than ${originOf(environment.baseUrl)}, so it is not sent there`,
+      'Check the host with the owner of the collection, then set your credential for this environment of the share again.',
+    );
+  }
+  if (stored) {
     let credential: UpstreamCredential;
     try {
       credential = await ctx.vault.decrypt(
-        sealed,
+        stored.sealed,
         memberCredentialBinding(share.member, share.shareId, environment.id),
       );
     } catch (error) {
@@ -657,7 +674,7 @@ async function resolveSharedCredential(
         'Set your credential for this environment of the share again.',
       );
     }
-    const problem = memberCredentialProblem(ownerCredential, credential, environment.name);
+    const problem = memberCredentialProblem(ownerCredential, credential, environment);
     if (problem) return refusal(problem.code, problem.message, problem.hint);
     return { credential, ownerCredential, source: 'member' };
   }
@@ -738,7 +755,7 @@ function artifactsFor(ctx: GatewayContext, principal: Principal): boolean {
  * the call's request budget (each page is one request) and one byte budget. Each answer is scrubbed
  * as it is read; then, in order: pages are merged into one item list, the projection is applied,
  * and a body that is binary or still larger than the result cap is stored as an artifact of the
- * caller (when this instance serves artifacts) or withheld or refused.
+ * caller (when this instance serves artifacts and the call is attended) or withheld or refused.
  *
  * A 401 is a refusal of the credential: in the active environment it marks the connection
  * `auth_required`, in another environment only that environment. A 403 is a refusal of this
@@ -752,7 +769,7 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
   const store = createApiVaultStore(ctx.db, ctx.now);
   // A share's data limit (ADR 0039) caps what the call reads, its pages and artifacts included.
   const inlineCap = Math.min(ctx.config.upstreamMaxResultBytes, call.maxBytes ?? Number.MAX_SAFE_INTEGER);
-  const artifacts = artifactsFor(ctx, call.principal);
+  const artifacts = !call.noArtifacts && artifactsFor(ctx, call.principal);
   const ceiling = Math.min(
     MAX_UPSTREAM_MAX_RESULT_BYTES,
     artifacts ? ctx.config.artifactsMaxBytes : Number.MAX_SAFE_INTEGER,
@@ -977,7 +994,11 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
     body,
     ...(bodyOmitted ? { bodyOmitted } : {}),
     ...(bodyOmitted === 'binary' && !artifact
-      ? { notice: 'Binary bodies are returned as artifacts only where this gateway serves artifacts' }
+      ? {
+          notice: call.noArtifacts
+            ? 'A binary body cannot be taken by this call'
+            : 'Binary bodies are returned as artifacts only where this gateway serves artifacts',
+        }
       : {}),
     ...(artifact ? { artifact } : {}),
     ...(pagination ? { pagination } : {}),

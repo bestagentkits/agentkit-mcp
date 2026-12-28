@@ -41,10 +41,15 @@ export interface Endpoints {
   'GET /approvals/{id}': T.ApprovalDetailEnvelope;
   'GET /policies': T.PolicyList;
   'GET /permissions': T.PermissionsView;
+  'GET /setup': T.SetupView;
+  'POST /permissions/tighten': T.PermissionTightenEnvelope;
+  'POST /permissions/stop': T.StopEnvelope;
+  'POST /permissions/resume': { stoppedAt: null };
   'GET /profiles': T.ProfileList;
   'POST /profiles': T.ProfileEnvelope;
   'PATCH /profiles/{id}': T.ProfileEnvelope;
   'GET /observability/overview': T.ObservabilityOverviewView;
+  'GET /observability/runs': T.RunSummaryView;
   'GET /observability/audit': T.AuditPageView;
   'GET /observability/logs/{id}': T.LogEnvelopeView;
   'GET /observability/traces': T.TracePageView;
@@ -106,6 +111,33 @@ export interface Endpoints {
   'GET /api-credential-requests/{id}': unknown;
   'POST /api-credential-requests/{id}/fulfill': unknown;
   'POST /api-credential-requests/{id}/decline': unknown;
+  'GET /swarm/runs': { runs: T.SwarmRunView[] };
+  'GET /swarm/runs/{runId}': T.SwarmRunView;
+  'GET /swarm/runs/{runId}/events': T.SwarmEventsView;
+  'GET /swarm/runs/{runId}/assignments/{assignmentId}/output': T.SwarmOutputView;
+  'GET /swarm/runs/{runId}/assignments/{assignmentId}/messages': T.SwarmMessagesView;
+  'GET /swarm/runs/{runId}/result': T.SwarmResultView;
+  'GET /swarm/runs/{runId}/files/{artifactId}': ArrayBuffer;
+  'POST /swarm/runs/{runId}/commands': T.SwarmRunView;
+  'POST /swarm/runs/{runId}/preview': T.SwarmPreviewAnswer;
+  'GET /swarm/approvals': { approvals: T.SwarmApprovalView[] };
+  'POST /swarm/approvals/{approvalId}/decision': T.SwarmApprovalView;
+  'GET /swarm/controls': T.SwarmControlsView;
+  'POST /swarm/controls/stop': { stoppedAt: number | null; runs: number };
+  'POST /swarm/controls/resume': T.SwarmControlsView;
+  'POST /swarm/clients/{clientId}/revoke': { runs: number };
+  'POST /swarm/clients/{clientId}/allow': T.SwarmControlsView;
+  'GET /swarm/limits': T.SwarmLimitsView;
+  'POST /swarm/limits/lower': T.SwarmLimitsLoweredView;
+  'GET /swarm/github': T.SwarmGitHubView;
+  'POST /swarm/github/connect': { url: string };
+  'POST /swarm/github/complete': T.SwarmGitHubView;
+  'POST /swarm/github/disconnect': T.SwarmGitHubView;
+  'GET /swarm/triggers': { triggers: T.SwarmTriggerView[]; total: number };
+  'POST /swarm/triggers': T.SwarmTriggerQuote;
+  'POST /swarm/triggers/{triggerId}/pause': T.SwarmTriggerView;
+  'POST /swarm/triggers/{triggerId}/resume': T.SwarmTriggerView;
+  'POST /swarm/triggers/{triggerId}/revoke': T.SwarmTriggerView;
 }
 
 export type EndpointKey = keyof Endpoints;
@@ -145,10 +177,15 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /approvals/{id}',
   'GET /policies',
   'GET /permissions',
+  'GET /setup',
+  'POST /permissions/tighten',
+  'POST /permissions/stop',
+  'POST /permissions/resume',
   'GET /profiles',
   'POST /profiles',
   'PATCH /profiles/{id}',
   'GET /observability/overview',
+  'GET /observability/runs',
   'GET /observability/audit',
   'GET /observability/logs/{id}',
   'GET /observability/traces',
@@ -208,6 +245,33 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /api-credential-requests/{id}',
   'POST /api-credential-requests/{id}/fulfill',
   'POST /api-credential-requests/{id}/decline',
+  'GET /swarm/runs',
+  'GET /swarm/runs/{runId}',
+  'GET /swarm/runs/{runId}/events',
+  'GET /swarm/runs/{runId}/assignments/{assignmentId}/output',
+  'GET /swarm/runs/{runId}/assignments/{assignmentId}/messages',
+  'GET /swarm/runs/{runId}/result',
+  'GET /swarm/runs/{runId}/files/{artifactId}',
+  'POST /swarm/runs/{runId}/commands',
+  'POST /swarm/runs/{runId}/preview',
+  'GET /swarm/approvals',
+  'POST /swarm/approvals/{approvalId}/decision',
+  'GET /swarm/controls',
+  'POST /swarm/controls/stop',
+  'POST /swarm/controls/resume',
+  'POST /swarm/clients/{clientId}/revoke',
+  'POST /swarm/clients/{clientId}/allow',
+  'GET /swarm/limits',
+  'POST /swarm/limits/lower',
+  'GET /swarm/github',
+  'POST /swarm/github/connect',
+  'POST /swarm/github/complete',
+  'POST /swarm/github/disconnect',
+  'GET /swarm/triggers',
+  'POST /swarm/triggers',
+  'POST /swarm/triggers/{triggerId}/pause',
+  'POST /swarm/triggers/{triggerId}/resume',
+  'POST /swarm/triggers/{triggerId}/revoke',
 ];
 
 export type QueryValue = string | number | boolean | undefined | null;
@@ -387,15 +451,27 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /** A request; one answering `session_refresh_required` is retried once after renewing the session. */
-  async function request<T>(method: string, url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
-    const answer = await send<T>(method, url, init);
+  async function request<T>(
+    method: string,
+    url: string,
+    init: RequestInit = {},
+    as: 'json' | 'bytes' = 'json',
+  ): Promise<ApiResult<T>> {
+    const answer = await send<T>(method, url, init, as);
     if (answer.ok || answer.code !== REFRESH_REQUIRED) return answer;
     const failed = await renew();
-    return failed ?? send<T>(method, url, init);
+    return failed ?? send<T>(method, url, init, as);
   }
 
-  async function send<T>(method: string, url: string, init: RequestInit = {}): Promise<ApiResult<T>> {
+  async function send<T>(
+    method: string,
+    url: string,
+    init: RequestInit = {},
+    as: 'json' | 'bytes' = 'json',
+  ): Promise<ApiResult<T>> {
     let response: Response;
+    let text = '';
+    let bytes: ArrayBuffer | undefined;
     try {
       response = await doFetch(url, {
         method,
@@ -405,6 +481,14 @@ export function createClient(options: ClientOptions = {}) {
         ...init,
         headers: { accept: 'application/json', ...(init.headers as Record<string, string> | undefined) },
       });
+      // A success whose body was cut off brought no data; a refusal still says enough by its status.
+      if (response.ok && as === 'bytes') bytes = await response.arrayBuffer();
+      else {
+        text = await response.text().catch((error) => {
+          if (response.ok) throw error;
+          return '';
+        });
+      }
     } catch {
       const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
       return {
@@ -418,7 +502,6 @@ export function createClient(options: ClientOptions = {}) {
     }
     const receivedAt = now();
     let body: unknown = null;
-    const text = await response.text().catch(() => '');
     if (text) {
       try {
         body = JSON.parse(text);
@@ -426,7 +509,7 @@ export function createClient(options: ClientOptions = {}) {
         body = null;
       }
     }
-    if (response.ok) return { ok: true, data: body as T, status: response.status, receivedAt };
+    if (response.ok) return { ok: true, data: (bytes ?? body) as T, status: response.status, receivedAt };
     return classifyFailure(response.status, body, receivedAt, response.headers.get('retry-after'));
   }
 
@@ -441,8 +524,14 @@ export function createClient(options: ClientOptions = {}) {
       key: K,
       params: Readonly<Record<string, string>> = {},
       query: Query = {},
+      signal?: AbortSignal,
     ): Promise<ApiResult<Endpoints[K]>> {
-      return request('GET', `${API_BASE}${buildPath(key.slice(4), params, query)}`);
+      return request('GET', `${API_BASE}${buildPath(key.slice(4), params, query)}`, signal ? { signal } : {});
+    },
+    /** The bytes of one file of a run. */
+    file(runId: string, artifactId: string): Promise<ApiResult<ArrayBuffer>> {
+      const path = buildPath('/swarm/runs/{runId}/files/{artifactId}', { runId, artifactId });
+      return request('GET', `${API_BASE}${path}`, { headers: { accept: '*/*' } }, 'bytes');
     },
     /** A documented change. Never retried automatically: the outcome of a lost answer is unknown. */
     post<K extends EndpointKey & `POST ${string}`>(

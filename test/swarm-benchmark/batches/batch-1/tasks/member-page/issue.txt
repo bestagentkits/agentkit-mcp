@@ -1,0 +1,12 @@
+Make the member page usable at the desk
+
+GET /members/<id> is a bare list. We look at it dozens of times a day, one of us with a screen reader, and we need:
+
+- The open loans as a table with a caption, a row for each loan, and proper column headers for title, due date and late fee as of today, and under it a line with the total, like "Total late fees: $1.25".
+- "No books on loan" instead of an empty table when there is nothing.
+- A small form at the top to look up another member by number, so that we don't have to edit the address. It goes to /members?id=M2, which should show that member's page. /members alone shows just the form. The field needs a real label.
+- For a number that does not exist, a page (still a 404) that says so in a way a screen reader announces, names the number we typed and has the form for another try. Today we get raw JSON.
+
+One member is registered as "Bobby <b>Tables</b>" and turns half the page bold. Names and titles must show up as they were typed.
+
+It should be a proper page: language, a title with the member's name in it, and readable on the tablet. Plain HTML from src/page.js, please, no framework and nothing loaded from other servers.

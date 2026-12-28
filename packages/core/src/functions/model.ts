@@ -23,7 +23,8 @@ export const FUNCTION_LIMITS = Object.freeze({
   maxDeclaredTools: 20,
   minTimeoutMs: 100,
   defaultTimeoutMs: 30_000,
-  maxTimeoutMs: 120_000,
+  /** Over {@link FUNCTION_LIMITS.defaultTimeoutMs} the call goes on in the background (ADR 0067). */
+  maxTimeoutMs: 600_000,
   defaultMaxToolCalls: 10,
   maxToolCalls: 25,
   maxOutputBytes: 256 * 1024,
@@ -75,7 +76,15 @@ const definitionShape = {
     .max(FUNCTION_LIMITS.maxDeclaredTools)
     .default([])
     .describe('The only tools the code may call; any other call is refused with tool_not_declared'),
-  timeoutMs: z.number().int().min(FUNCTION_LIMITS.minTimeoutMs).max(FUNCTION_LIMITS.maxTimeoutMs).optional(),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(FUNCTION_LIMITS.minTimeoutMs)
+    .max(FUNCTION_LIMITS.maxTimeoutMs)
+    .optional()
+    .describe(
+      `Longest one call may take; over ${FUNCTION_LIMITS.defaultTimeoutMs} it goes on in the background; a gateway without one stops it at 120000\n\nDefault: ${FUNCTION_LIMITS.defaultTimeoutMs}.`,
+    ),
   maxToolCalls: z.number().int().min(0).max(FUNCTION_LIMITS.maxToolCalls).optional(),
 };
 

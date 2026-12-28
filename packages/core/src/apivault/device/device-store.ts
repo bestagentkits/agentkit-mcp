@@ -322,6 +322,18 @@ export function createDeviceStore(db: SqlDatabase) {
       return routeOf(await routeStatement(db, owner, connectionId).first<RouteRow>());
     },
 
+    /** Every device route of the owner by connection id, in one query (one per collection). */
+    async listRoutes(owner: string): Promise<Map<string, DeviceRoute>> {
+      const { results } = await db
+        .prepare(
+          `SELECT connection_id, device_id, secret_scope, workspace_id, vault_id, environments, updated_at
+           FROM api_connection_routes WHERE owner = ? AND runtime = 'device'`,
+        )
+        .bind(owner)
+        .all<RouteRow & { connection_id: string }>();
+      return new Map(results.map((row) => [row.connection_id, routeOf(row) as DeviceRoute]));
+    },
+
     putRoute(owner: string, connectionId: string, route: DeviceRoute): SqlStatement {
       return db
         .prepare(
@@ -359,12 +371,14 @@ export function createDeviceStore(db: SqlDatabase) {
       return results.map((row) => row.connection_id);
     },
 
-    enqueue(job: Omit<DeviceJob, 'status' | 'reason' | 'result'>, now: number): SqlStatement {
+    /** `stopOwner`: whose stop of every agent covers the caller (ADR 0061), or null. */
+    enqueue(job: Omit<DeviceJob, 'status' | 'reason' | 'result'>, stopOwner: string | null, now: number): SqlStatement {
       return db
         .prepare(
           `INSERT INTO api_device_jobs
-             (id, owner, device_id, connection_id, operation, key_id, grant_token, body, status, created_at, claim_by, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+             (id, owner, device_id, connection_id, operation, key_id, grant_token, body, status, created_at, claim_by, expires_at,
+              stop_owner)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
         )
         .bind(
           job.id,
@@ -378,6 +392,7 @@ export function createDeviceStore(db: SqlDatabase) {
           now,
           job.claimBy,
           job.expiresAt,
+          stopOwner,
         );
     },
 
@@ -409,7 +424,8 @@ export function createDeviceStore(db: SqlDatabase) {
 
     /**
      * The device confirms it is about to send: only a grant it claimed, for its current key, within
-     * the start window, while the device is still active. Anything else sends nothing.
+     * the start window, while the device is still active and the caller's owner has not stopped every
+     * agent. Anything else sends nothing.
      */
     start(owner: string, deviceId: string, keyId: string, id: string, startBy: number, now: number): SqlStatement {
       return db
@@ -417,7 +433,8 @@ export function createDeviceStore(db: SqlDatabase) {
           `UPDATE api_device_jobs SET status = 'started', started_at = ?
            WHERE owner = ? AND id = ? AND device_id = ? AND key_id = ? AND status = 'claimed' AND claimed_at >= ?
              AND expires_at > ?
-             AND EXISTS (SELECT 1 FROM api_devices d WHERE d.owner = ? AND d.id = ? AND d.status = 'active' AND d.key_id = ?)`,
+             AND EXISTS (SELECT 1 FROM api_devices d WHERE d.owner = ? AND d.id = ? AND d.status = 'active' AND d.key_id = ?)
+             AND NOT EXISTS (SELECT 1 FROM owner_stops s WHERE s.owner = api_device_jobs.stop_owner)`,
         )
         .bind(now, owner, id, deviceId, keyId, startBy, now, owner, deviceId, keyId);
     },
@@ -576,4 +593,17 @@ export function routeOf(row: RouteRow | null | undefined): DeviceRoute | null {
     environments: JSON.parse(row.environments) as Record<string, DeviceEnvironmentSecret>,
     updatedAt: Number(row.updated_at),
   };
+}
+
+/** Why a job ended when the owner of its caller stopped every agent (ADR 0061). */
+export const STOPPED_REASON = 'stopped';
+
+/** Ends every call that waits for a device and that `owner`'s stop covers; one already sending is left. */
+export function endStoppedJobsStatement(db: SqlDatabase, owner: string, now: number): SqlStatement {
+  return db
+    .prepare(
+      `UPDATE api_device_jobs SET status = 'expired', reason = ?, finished_at = ?
+       WHERE stop_owner = ? AND status IN ('pending', 'claimed')`,
+    )
+    .bind(STOPPED_REASON, now, owner);
 }

@@ -9,7 +9,7 @@ import type {
   ServerContext,
 } from '@modelcontextprotocol/server';
 import type { AuditEvent } from '../../audit/audit.js';
-import { rateLimitKey } from '../../auth/principal.js';
+import { mayCallHost, rateLimitKey } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
   type CatalogItem,
@@ -28,6 +28,7 @@ import {
 } from '../../catalog/catalog-items.js';
 import { capText, MAX_DESCRIPTION_CHARS } from '../../catalog/index.js';
 import { decideConnectionOperation, type PolicyRule } from '../../policy/evaluate.js';
+import { STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE, stoppedAt } from '../../policy/owner-stop.js';
 import { startUpstreamSpan, type UpstreamSpanInfo } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
@@ -46,7 +47,7 @@ import { META_SERVER } from './direct-tools.js';
 import { ALIAS_SEPARATOR, hashedAliasParts, loadOwnerPolicies, MAX_ALIAS_LENGTH, toolAlias } from './exposure.js';
 import { checkPromptArguments, FIRST_PARTY_PROMPT_NAMES } from './first-party-prompts.js';
 import { type ExposureProfile, profileCoversConnection } from './profile-store.js';
-import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
+import { auditRateLimited, consumeOrWait, rateLimitMessage } from './rate-limit.js';
 import {
   expandFromWrapped,
   splitUpstreamUri,
@@ -54,6 +55,7 @@ import {
   wrapResourceUri,
   wrapUriTemplate,
 } from './resource-uris.js';
+import { hostRefusal } from './service-access.js';
 import {
   CALL_BUDGET_EXCEEDED,
   CALL_MAX_REDIRECTS,
@@ -376,10 +378,17 @@ async function consumeLimit(
   principal: Principal,
   action: FederatedAction,
   target: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const bucket = action === 'gateway.completion.complete' ? 'completion' : 'tool_call';
-  const limit = await ctx.rateLimiter.checkAndConsume(rateLimitKey(principal), bucket);
+  const key = rateLimitKey(principal);
+  // A completion follows the user's typing, so a late one is worth nothing; the others wait for room.
+  const limit =
+    bucket === 'completion'
+      ? await ctx.rateLimiter.checkAndConsume(key, bucket)
+      : await consumeOrWait(ctx, key, signal);
   if (limit.ok) return;
+  if (signal?.aborted) throw gatewayError('cancelled', 'The request was cancelled while waiting for the rate limit');
   await auditRateLimited(ctx.audit, principal, action, limit, target.slice(0, 128));
   throw gatewayError('rate_limited', rateLimitMessage(limit), `Wait ${limit.retryAfter} seconds before trying again.`, {
     retryAfter: limit.retryAfter,
@@ -411,7 +420,11 @@ export async function governed<T, R>(
       ...event,
       detail: { ...base, ...event.detail },
     });
-  await consumeLimit(ctx, principal, op.action, connection.id);
+  await consumeLimit(ctx, principal, op.action, connection.id, request.mcpReq.signal);
+  if ((await stoppedAt(ctx.db, principal)) !== null) {
+    await audit({ outcome: 'denied', detail: { reason: STOPPED_BY_OWNER } });
+    throw gatewayError(STOPPED_BY_OWNER, STOPPED_MESSAGE, STOPPED_HINT);
+  }
   const decision = decideConnectionOperation('invoke', connection.id, op.rules);
   if (decision.effect !== 'allow') {
     await audit({ outcome: 'denied', detail: { reason: decision.reason } });
@@ -426,6 +439,11 @@ export async function governed<T, R>(
           'A policy on this connection requires a human approval for every call, which resource reads, prompts and completions cannot obtain (policy_approve)',
           'Ask a person to change the policy through the management API, or use a tool through mcp_call_tool.',
         );
+  }
+  if (!mayCallHost(principal, connection.url)) {
+    await audit({ outcome: 'denied', detail: { reason: 'host_not_allowed' } });
+    const { message, hint } = hostRefusal(ctx, principal);
+    throw gatewayError('policy_denied', message, hint);
   }
   const refusal = op.validate?.() ?? null;
   if (refusal) {

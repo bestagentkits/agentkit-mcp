@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createJob, recoverableJobs } from '../../src/tasks/job-store.js';
 import { r2Fixture } from '../artifacts/artifact-fixtures.js';
-import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, type Payload, payload, stoppedClock } from './gateway-harness.js';
 
 /** Diagnostics export and sharing through the gateway's REST routes and MCP read tools. */
 
@@ -130,7 +130,10 @@ describe('diagnostics export', () => {
   });
 
   it('refuses a window over 7 days and charges a window by its days', async () => {
-    const { h, owner } = await setup(ON, { rateLimits: { observability_query: [{ windowMs: 60_000, limit: 20 }] } });
+    const { h, owner } = await setup(ON, {
+      now: stoppedClock(),
+      rateLimits: { observability_query: [{ windowMs: 60_000, limit: 20 }] },
+    });
     const charged = async () =>
       (
         await h.db

@@ -3,15 +3,17 @@
 // Worker and the Node bundle serve identical bytes from memory; nothing is fetched from a CDN.
 // Same inputs give the same output (esbuild is deterministic and keys are written sorted).
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 export const ASSETS_MODULE = join(ROOT, 'generated', 'console-assets.js');
+const zipLicense = readFileSync(new URL('./LICENSE.txt', import.meta.resolve('client-zip')), 'utf8');
 const BANNER =
-  '/*! AgentKit MCP console, Apache-2.0. Bundles Preact (https://preactjs.com), MIT License, Copyright (c) 2015-present Jason Miller. */';
+  '/*! AgentKit MCP console, Apache-2.0. Bundles Preact (https://preactjs.com), MIT License, Copyright (c) 2015-present Jason Miller. */' +
+  `\n/*! client-zip: ${zipLicense} */`;
 
 const CONTENT_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 

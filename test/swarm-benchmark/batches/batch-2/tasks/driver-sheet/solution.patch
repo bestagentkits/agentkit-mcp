@@ -1,0 +1,136 @@
+HIDDEN round-book solution: never show this file to an agent under test.
+diff --git a/src/sheet.js b/src/sheet.js
+index af6822d..233acc8 100644
+--- a/src/sheet.js
++++ b/src/sheet.js
+@@ -3,17 +3,66 @@ import { setting } from './settings.js';
+ const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+ const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (character) => ENTITIES[character]);
+ 
++// The colours only repeat what the words say.
++const STYLE = `body{font:1.125rem/1.5 system-ui,sans-serif;margin:0 auto;max-width:40rem;padding:1rem}
++ol{padding-left:2rem}li{border-top:1px solid #767676;break-inside:avoid;padding:.75rem 0}
++p{margin:.25rem 0}a{display:inline-block;padding:.5rem 0}.next{border-top:4px solid #000}
++@media print{body{font-size:12pt;max-width:none;padding:0}}`;
++
++/** What was scanned at a stop, or null while the driver still has to go there. */
++function outcome(parcel, day) {
++  if (parcel.status === 'delivered') return `Delivered ${parcel.scannedAt.slice(11, 16)}`;
++  const visitedToday = parcel.scannedAt?.startsWith(day);
++  if (!visitedToday) return null;
++  return `Missed ${parcel.scannedAt.slice(11, 16)}${parcel.reason ? `: ${parcel.reason}` : ''}`;
++}
++
++function phoneLink(phone) {
++  const number = phone.replace(/[^\d+]/g, '');
++  return number ? `<p><a href="tel:${number}">${escapeHtml(phone)}</a></p>` : '';
++}
++
++function stopItem({ parcel, arrive, done, isNext }) {
++  const { id, name, address, phone, kilos, from, until, note } = parcel;
++  const lines = [
++    isNext ? '<p><strong>Next stop</strong></p>' : '',
++    `<p><strong>${arrive}</strong> (window ${from}-${until})</p>`,
++    `<p><strong>${escapeHtml(name)}</strong><br>${escapeHtml(address)}</p>`,
++    `<p>${id}, ${kilos} kg</p>`,
++    phoneLink(phone),
++    note ? `<p>Note: ${escapeHtml(note)}</p>` : '',
++    done ? `<p><strong>${escapeHtml(done)}</strong></p>` : '',
++  ];
++  return `<li${isNext ? ' class="next"' : ''}>\n${lines.filter(Boolean).join('\n')}\n</li>`;
++}
++
++function stopList(stops, book, day) {
++  if (stops.length === 0) return '<p>No stops</p>';
++  const visits = stops.map(({ parcel: id, arrive }) => {
++    const parcel = book.parcel(id);
++    return { parcel, arrive, done: outcome(parcel, day) };
++  });
++  const next = visits.find(({ done }) => !done);
++  const items = visits.map((visit) => stopItem({ ...visit, isNext: visit === next }));
++  const count = visits.filter(({ done }) => done).length;
++  return `<p>${count} of ${visits.length} done</p>\n<ol>\n${items.join('\n')}\n</ol>`;
++}
++
+ /** The page a driver takes along. `stops` are the ones of the plan, `book` knows the parcels. */
+ export function driverSheet({ day, van, stops, book }) {
+-  const lines = stops.map(({ parcel: id, arrive }) => {
+-    const { name, address, phone } = book.parcel(id);
+-    return `${arrive}  ${id}  ${name}, ${address}, ${phone}`;
+-  });
++  const title = `${escapeHtml(van)}, ${day}`;
+   return `<!doctype html>
+-<title>${escapeHtml(setting('name'))}</title>
+-<h1>${escapeHtml(van)}, ${day}</h1>
+-<pre>
+-${escapeHtml(lines.join('\n'))}
+-</pre>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>${title} - ${escapeHtml(setting('name'))}</title>
++<style>${STYLE}</style>
++</head>
++<body>
++<h1>${title}</h1>
++${stopList(stops, book, day)}
++</body>
++</html>
+ `;
+ }
+diff --git a/test/sheet.test.js b/test/sheet.test.js
+new file mode 100644
+index 0000000..ce3b6e3
+--- /dev/null
++++ b/test/sheet.test.js
+@@ -0,0 +1,49 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++const day = '2026-03-02';
++const scan = (type, at, parcel, reason) => JSON.stringify({ type, at, parcel, reason });
++
++async function planned() {
++  const office = openOffice();
++  const [near, far] = [
++    booking('Ines', 10, { window: '08:00-09:00', kilos: '12.5', note: 'dog & cat' }),
++    booking('Otto', 20),
++  ];
++  await office.book(near.replace('555 0101', '+1 (555) 01-01'), far.replace('555 0101', ''));
++  await office.run(`plan ${day}`);
++  return office;
++}
++
++test('a stop has everything a driver needs', async () => {
++  const { text } = await (await planned()).run(`sheet ${day} red`);
++  const [, ines] = /<li[^>]*>((?:(?!<li)[^])*Ines[^]*?)<\/li>/.exec(text);
++  assert.match(ines, /window 08:00-09:00/);
++  assert.match(ines, /12\.5 kg/);
++  assert.match(ines, /<a href="tel:\+15550101">\+1 \(555\) 01-01<\/a>/);
++  assert.match(ines, /Note: dog &amp; cat/);
++  assert.equal(text.match(/tel:/g).length, 1);
++  assert.equal(text.match(/Note/g).length, 1);
++});
++
++test('the sheet says what is done and what comes next', async () => {
++  const office = await planned();
++  const sheet = async (on = day) => (await office.run(`sheet ${on} red`)).text;
++  assert.match(await sheet(), /0 of 2 done/);
++  await office.run('scan', scan('missed', `${day}T08:12:30`, 'P1', '<nobody>'));
++  assert.match(await sheet(), /Missed 08:12: &lt;nobody&gt;/);
++  assert.match(await sheet(), /1 of 2 done/);
++  await office.run('scan', scan('delivered', `${day}T08:40:00`, 'P2'));
++  assert.match(await sheet(), /Delivered 08:40/);
++  assert.match(await sheet(), /2 of 2 done/);
++  assert.doesNotMatch(await sheet(), /Next stop/);
++
++  await office.run('plan 2026-03-03');
++  assert.match(await sheet('2026-03-03'), /0 of 1 done[^]*Next stop/);
++  assert.doesNotMatch(await sheet('2026-03-03'), /Missed/);
++});
++
++test('a van without stops says so', async () => {
++  assert.match((await (await planned()).run(`sheet ${day} tan`)).text, /No stops/);
++});

@@ -1,5 +1,6 @@
 export {
   type Approval,
+  type ApprovalContinuation,
   type ApprovalDecision,
   type ApprovalFailure,
   type ApprovalPage,
@@ -31,6 +32,14 @@ export {
   type PolicyRule,
   toolRisk,
 } from './evaluate.js';
+export {
+  accountIsAutomatic,
+  accountValue,
+  isAutomatic,
+  PERMISSION_PRESETS,
+  type PermissionChoice,
+  type PermissionPreset,
+} from './permission-choice.js';
 export {
   OVERRIDE_MODES,
   type OverrideMode,

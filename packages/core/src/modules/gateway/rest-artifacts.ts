@@ -3,9 +3,11 @@ import * as z from 'zod/v4';
 import { ArtifactError, type ArtifactService, contentDisposition } from '../../artifacts/artifact-service.js';
 import { findOwnedArtifact, listArtifacts } from '../../artifacts/artifact-store.js';
 import { ARTIFACT_MIME_TYPES } from '../../artifacts/content-inspection.js';
+import { STOPPED_BY_OWNER, STOPPED_MESSAGE } from '../../policy/owner-stop.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { hiddenDiagnostics, hidesDiagnostics } from './diagnostics-visibility.js';
+import { refuseStopped } from './owner-stop.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
 import { budgetScope } from './service-tenants.js';
 
@@ -124,7 +126,10 @@ export function registerArtifactRoutes(api: Hono<ApiEnv>): void {
     if (artifacts instanceof Response) return artifacts;
     const body = await readBody(c, PullArtifactBody);
     if (body instanceof Response) return body;
-    const { principal } = c.var;
+    const { gateway, principal } = c.var;
+    if (await refuseStopped(gateway, principal, { action: 'gateway.artifact.pull' })) {
+      return apiError(c, 403, STOPPED_BY_OWNER, STOPPED_MESSAGE);
+    }
     return answer(c, async () =>
       c.json({ artifact: await artifacts.pull(principal, budgetScope(principal), body) }, 201),
     );

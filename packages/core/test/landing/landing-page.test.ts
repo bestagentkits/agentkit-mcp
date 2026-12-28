@@ -32,11 +32,51 @@ describe('root landing page', () => {
     expect(html.match(/<style>/g)).toHaveLength(1);
     expect(html).toContain(RESOURCE);
     expect(html).toContain('incoming');
+    expect(html).toContain('There are millions of MCP servers,</span> <span class="h1-b">but this one is yours.');
 
     const style = html.slice(html.indexOf('<style>') + 7, html.indexOf('</style>'));
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(style)));
     const b64 = btoa(String.fromCharCode(...digest));
     expect(csp).toContain(`'sha256-${b64}'`);
+  });
+
+  it('links to the four main features in order and distinguishes the operator preview from the roadmap', async () => {
+    const { fetchApp } = await createTestApp();
+    const html = await (await fetchApp('https://gw.test/', { headers: { accept: BROWSER_ACCEPT } })).text();
+    const hero = html.split('<section class="hero"')[1]?.split('</section>')[0] ?? '';
+    const features = html.split('<dl class="values">')[1]?.split('</dl>')[0] ?? '';
+    const ordered = [
+      ['skills', 'Skills over MCP'],
+      ['mcps', 'MCPs over MCP'],
+      ['apis', 'APIs over MCP'],
+      ['agents', 'Agents over MCP'],
+    ];
+    expect(
+      Array.from(hero.matchAll(/<a href="#(\w+)"><svg.*?<span>([^<]+)<\/span>/g), ([, id, title]) => [id, title]),
+    ).toEqual(ordered);
+    const groups = Array.from(
+      features.matchAll(/<div class="value"(?: id="(\w+)" tabindex="-1")?>\s*<dt><span[^>]*>\d+<\/span>([^<]+)<\/dt>/g),
+      ([, id, title]) => [id, title],
+    );
+    expect(groups.slice(0, 4)).toEqual(ordered);
+    expect(groups[4]?.[1]).toBe('One MCP for all');
+    expect(new Set(groups.map(([, title]) => title)).size).toBe(groups.length);
+    expect(hero).toContain('AgentKit Swarm staging preview');
+    const preview = features.split('id="agents"')[1]?.split('</dd>')[0] ?? '';
+    for (const text of [
+      'Staging preview',
+      'operators only',
+      '/issues/246',
+      'swarm_preview',
+      'swarm_start',
+      'swarm_status',
+      'swarm_result',
+      'draft pull request',
+      'simulated',
+    ]) {
+      expect(preview).toContain(text);
+    }
+    expect(html.split('<section id="incoming"')[1]?.split('</section>')[0]).not.toContain('AgentKit Swarm');
   });
 
   it('keeps the JSON service description for MCP clients and scripts', async () => {

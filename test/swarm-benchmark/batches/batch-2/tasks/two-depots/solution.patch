@@ -1,0 +1,217 @@
+HIDDEN round-book solution: never show this file to an agent under test.
+diff --git a/src/commands.js b/src/commands.js
+index 77fc7a9..c38b07d 100644
+--- a/src/commands.js
++++ b/src/commands.js
+@@ -3,7 +3,7 @@ import { clockNow, isDay } from './clock.js';
+ import { DayBook } from './day-book.js';
+ import { RoundError } from './errors.js';
+ import { planRounds } from './planner.js';
+-import { configure, defaultSettings } from './settings.js';
++import { defaultSettings } from './settings.js';
+ import { driverSheet } from './sheet.js';
+ 
+ function needDay(day) {
+@@ -79,7 +79,7 @@ async function sheet({ args, book, settings }) {
+   const { rounds } = book.plan(needDay(day));
+   if (!settings.vans.some(({ name }) => name === van)) throw new RoundError(`There is no van ${van ?? ''}.`);
+   const stops = rounds.find((round) => round.van === van)?.stops ?? [];
+-  return { data: { day, van, stops }, text: driverSheet({ day, van, stops, book }) };
++  return { data: { day, van, stops }, text: driverSheet({ courier: settings.name, day, van, stops, book }) };
+ }
+ 
+ async function status({ args, book }) {
+@@ -106,7 +106,6 @@ export async function execute(args, { journal, input = '', settings = defaultSet
+   try {
+     const command = Object.hasOwn(COMMANDS, name) && COMMANDS[name];
+     if (!command) throw new RoundError(`Known commands: ${Object.keys(COMMANDS).join(', ')}.`);
+-    configure(settings);
+     const book = new DayBook(await journal.read());
+     return { ok: true, ...(await command({ args: rest, input, book, journal, settings, now })) };
+   } catch (error) {
+diff --git a/src/geo.js b/src/geo.js
+index a4fab71..bd8bee4 100644
+--- a/src/geo.js
++++ b/src/geo.js
+@@ -1,5 +1,3 @@
+-import { setting } from './settings.js';
+-
+ const EARTH_KM = 6371;
+ const radians = (degrees) => (degrees * Math.PI) / 180;
+ 
+@@ -12,6 +10,6 @@ export function kilometres(a, b) {
+ }
+ 
+ /** Our estimate for the drive from `a` to `b`, in whole minutes. */
+-export function driveMinutes(a, b) {
+-  return Math.round(((kilometres(a, b) * setting('detour')) / setting('speedKmh')) * 60);
++export function driveMinutes(a, b, { detour, speedKmh }) {
++  return Math.round(((kilometres(a, b) * detour) / speedKmh) * 60);
+ }
+diff --git a/src/planner.js b/src/planner.js
+index 1325ed0..26ebf42 100644
+--- a/src/planner.js
++++ b/src/planner.js
+@@ -4,14 +4,14 @@ import { timetable } from './timetable.js';
+ const loadOf = (stops) => stops.reduce((sum, stop) => sum + stop.kilos, 0);
+ 
+ /** The van and the position where `parcel` costs the least time, or null when it fits nowhere. */
+-function findPlace(rounds, parcel, depot) {
++function findPlace(rounds, parcel, settings) {
+   let best = null;
+   for (const round of rounds) {
+     if (loadOf(round.stops) + parcel.kilos > round.van.kilos) continue;
+-    const before = timetable(round.stops, depot).back;
++    const before = timetable(round.stops, settings).back;
+     for (let position = 0; position <= round.stops.length; position += 1) {
+-      const { visits, back } = timetable(round.stops.toSpliced(position, 0, parcel), depot);
+-      if (back > toMinutes(depot.closes)) continue;
++      const { visits, back } = timetable(round.stops.toSpliced(position, 0, parcel), settings);
++      if (back > toMinutes(settings.depot.closes)) continue;
+       if (visits[position].arrive > toMinutes(parcel.until)) continue;
+       const extra = back - before;
+       if (!best || extra < best.extra) best = { round, position, extra };
+@@ -21,8 +21,8 @@ function findPlace(rounds, parcel, depot) {
+ }
+ 
+ /** The stops of a round as they are written into the journal. */
+-export function writeStops(stops, depot) {
+-  return timetable(stops, depot).visits.map(({ parcel, arrive, leave }) => ({
++export function writeStops(stops, settings) {
++  return timetable(stops, settings).visits.map(({ parcel, arrive, leave }) => ({
+     parcel,
+     arrive: toTime(arrive),
+     leave: toTime(leave),
+@@ -33,19 +33,19 @@ export function writeStops(stops, depot) {
+  * Spreads parcels over the vans. The parcel whose time window ends first is placed first. What fits
+  * into no van is `left`.
+  */
+-export function planRounds(parcels, { depot, vans }) {
+-  const rounds = vans.map((van) => ({ van, stops: [] }));
++export function planRounds(parcels, settings) {
++  const rounds = settings.vans.map((van) => ({ van, stops: [] }));
+   const left = [];
+   const queue = parcels.toSorted((a, b) => (a.until < b.until ? -1 : a.until > b.until ? 1 : 0));
+   for (const parcel of queue) {
+-    const place = findPlace(rounds, parcel, depot);
++    const place = findPlace(rounds, parcel, settings);
+     if (place) place.round.stops.splice(place.position, 0, parcel);
+     else left.push(parcel.id);
+   }
+   return {
+     rounds: rounds
+       .filter(({ stops }) => stops.length > 0)
+-      .map(({ van, stops }) => ({ van: van.name, stops: writeStops(stops, depot) })),
++      .map(({ van, stops }) => ({ van: van.name, stops: writeStops(stops, settings) })),
+     left,
+   };
+ }
+diff --git a/src/settings.js b/src/settings.js
+index e01448a..98873e2 100644
+--- a/src/settings.js
++++ b/src/settings.js
+@@ -11,14 +11,3 @@ export const defaultSettings = {
+   detour: 1.3,
+   minutesPerStop: 6,
+ };
+-
+-let current = defaultSettings;
+-
+-/** Sets the settings for everything that happens from now on. */
+-export function configure(settings) {
+-  current = settings;
+-}
+-
+-export function setting(name) {
+-  return current[name];
+-}
+diff --git a/src/sheet.js b/src/sheet.js
+index af6822d..c739fc6 100644
+--- a/src/sheet.js
++++ b/src/sheet.js
+@@ -1,16 +1,17 @@
+-import { setting } from './settings.js';
+-
+ const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+ const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (character) => ENTITIES[character]);
+ 
+-/** The page a driver takes along. `stops` are the ones of the plan, `book` knows the parcels. */
+-export function driverSheet({ day, van, stops, book }) {
++/**
++ * The page a driver takes along. `courier` is the name of the company, `stops` are the ones of the
++ * plan, `book` knows the parcels.
++ */
++export function driverSheet({ courier, day, van, stops, book }) {
+   const lines = stops.map(({ parcel: id, arrive }) => {
+     const { name, address, phone } = book.parcel(id);
+     return `${arrive}  ${id}  ${name}, ${address}, ${phone}`;
+   });
+   return `<!doctype html>
+-<title>${escapeHtml(setting('name'))}</title>
++<title>${escapeHtml(courier)}</title>
+ <h1>${escapeHtml(van)}, ${day}</h1>
+ <pre>
+ ${escapeHtml(lines.join('\n'))}
+diff --git a/src/timetable.js b/src/timetable.js
+index 7bee105..60aa18b 100644
+--- a/src/timetable.js
++++ b/src/timetable.js
+@@ -1,21 +1,21 @@
+ import { toMinutes } from './clock.js';
+ import { driveMinutes } from './geo.js';
+-import { setting } from './settings.js';
+ 
+ /**
+  * Follows a van that makes `stops` in this order: when it arrives at and leaves each of them, and
+  * when it is back at the depot. All in minutes since midnight.
+  */
+-export function timetable(stops, depot) {
++export function timetable(stops, settings) {
++  const { depot, minutesPerStop } = settings;
+   let time = toMinutes(depot.opens);
+   let place = depot;
+   const visits = [];
+   for (const stop of stops) {
+-    const arrive = time + driveMinutes(place, stop);
+-    const leave = arrive + setting('minutesPerStop');
++    const arrive = time + driveMinutes(place, stop, settings);
++    const leave = arrive + minutesPerStop;
+     visits.push({ parcel: stop.id, arrive, leave });
+     time = leave;
+     place = stop;
+   }
+-  return { visits, back: time + driveMinutes(place, depot) };
++  return { visits, back: time + driveMinutes(place, depot, settings) };
+ }
+diff --git a/test/two-depots.test.js b/test/two-depots.test.js
+new file mode 100644
+index 0000000..62b0716
+--- /dev/null
++++ b/test/two-depots.test.js
+@@ -0,0 +1,26 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { defaultSettings } from '../src/settings.js';
++import { booking, openOffice, settings } from './office.js';
++
++test('calls at the same time keep to their own settings', async () => {
++  const harbour = { ...settings, name: 'Harbour', speedKmh: 30, minutesPerStop: 9 };
++  const town = openOffice();
++  const other = openOffice({ settings: harbour });
++  for (const office of [town, other]) await office.book(booking('Ines', 10));
++  const plans = await Promise.all([other.run('plan 2026-03-02'), town.run('plan 2026-03-02')]);
++  assert.deepEqual(
++    plans.map(({ data }) => data.rounds[0].stops),
++    [[{ parcel: 'P1', arrive: '08:20', leave: '08:29' }], [{ parcel: 'P1', arrive: '08:10', leave: '08:15' }]],
++  );
++  const sheets = await Promise.all([other.run('sheet 2026-03-02 red'), town.run('sheet 2026-03-02 red')]);
++  assert.match(sheets[0].text, /Harbour/);
++  assert.match(sheets[1].text, /Test Couriers/);
++});
++
++test('a call without settings gets the default ones', async () => {
++  const office = openOffice({ settings: undefined });
++  await office.run('plan 2026-03-02');
++  const { text } = await office.run('sheet 2026-03-02 blue');
++  assert.ok(text.includes(defaultSettings.name));
++});

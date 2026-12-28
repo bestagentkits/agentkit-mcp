@@ -1,0 +1,1187 @@
+HIDDEN round-book solution: never show this file to an agent under test.
+diff --git a/README.txt b/README.txt
+index 083910e..e2da617 100644
+--- a/README.txt
++++ b/README.txt
+@@ -9,12 +9,16 @@ time, and what became of each parcel. Plain JavaScript on Node, no dependencies.
+ 
+   node bin/rounds.js book < bookings.txt      enter a list of parcels
+   node bin/rounds.js plan 2026-03-02          plan the rounds of a day
++  ROADS_URL and ROADS_KEY                     a routing service for real driving times, if any
++  node bin/rounds.js move 2026-03-02 P12 blue put a parcel into another van
+   node bin/rounds.js show 2026-03-02          the rounds, and what became of each parcel
+   node bin/rounds.js sheet 2026-03-02 blue    the sheet for a driver, as a web page
+   node bin/rounds.js scan < scans.txt         enter what the phones of the drivers recorded
+   node bin/rounds.js status P12               everything about one parcel
++  node bin/rounds.js report 2026-03-02 2026-03-06    how punctual each van was
+ 
+ A booking is one line with these fields, separated by semicolons. Phone and note may be empty.
++Kilos may have a comma and the unit: 12,5 kg.
+ A line that starts with # is a comment. When one line is wrong, nothing of the list is entered.
+ 
+   name; address; latitude; longitude; phone; kilos; day; time window; note
+@@ -29,15 +33,17 @@ Where things are
+ ----------------
+ 
+ bin/rounds.js      the command line around execute
+-src/commands.js    execute(args, { journal, input, settings, now }): every command
++src/commands.js    execute(args, { journal, input, settings, now, roads }): every command
+ src/journal.js     the file with everything that happened, one event on each line
+-src/day-book.js    what the journal adds up to: parcels and plans
++src/day-book.js    what the journal adds up to: parcels, plans and moves
+ src/bookings.js    reads a list of bookings
+ src/planner.js     spreads the parcels over the vans
+ src/timetable.js   when a van is where
+ src/geo.js         distances and driving times
++src/roads.js       driving times from the routing service
+ src/clock.js       times of the day
+ src/sheet.js       the sheet for a driver
++src/statistics.js  how punctual the vans were
+ src/settings.js    what a courier may decide: vans, depot, speed
+ 
+ The office software calls execute itself. It answers { ok: true, data, text } or
+diff --git a/bin/rounds.js b/bin/rounds.js
+index a2b10b6..f9fd358 100644
+--- a/bin/rounds.js
++++ b/bin/rounds.js
+@@ -6,6 +6,7 @@ import { openJournal } from '../src/journal.js';
+ const args = process.argv.slice(2);
+ const answer = await execute(args, {
+   journal: openJournal(process.env.ROUND_BOOK ?? 'round-book.jsonl'),
++  roads: { url: process.env.ROADS_URL, key: process.env.ROADS_KEY },
+   input: ['book', 'scan'].includes(args[0]) ? await text(process.stdin) : '',
+ });
+ 
+diff --git a/src/bookings.js b/src/bookings.js
+index d48b54d..5acd755 100644
+--- a/src/bookings.js
++++ b/src/bookings.js
+@@ -1,6 +1,13 @@
+-import { isDay } from './clock.js';
++import { isDay, isTime, toMinutes, toTime } from './clock.js';
+ import { RoundError } from './errors.js';
+ 
++/** Kilos like 12.5, 12,5 or 12.5 kg as a number, or null when it is not a weight above zero. */
++function readKilos(text) {
++  const [, number] = /^(\d+|\d*[.,]\d+)\s*(?:kg)?$/i.exec(text) ?? [];
++  const kilos = Number(number?.replace(',', '.'));
++  return kilos > 0 ? kilos : null;
++}
++
+ function readLine(line, number) {
+   const refuse = (reason) => {
+     throw new RoundError(`Line ${number}: ${reason} Nothing was booked.`);
+@@ -16,15 +23,18 @@ function readLine(line, number) {
+   }
+   const place = { lat: Number(lat), lon: Number(lon) };
+ 
+-  const weight = Number.parseFloat(kilos);
++  const weight = readKilos(kilos);
++  if (weight === null) refuse(`"${kilos}" is not a weight like 12.5.`);
+ 
+   if (!isDay(day)) refuse(`"${day ?? ''}" is not a day like 2026-03-02.`);
+ 
+   const [from, until] = window.split('-').map((time) => time.trim());
+   if (!from || !until) refuse('the time window is missing, for example 09:00-11:30.');
+-  if (from >= until) refuse(`the time window ${window} ends before it begins.`);
++  for (const time of [from, until]) if (!isTime(time)) refuse(`"${time}" is not a time like 09:00.`);
++  const [opens, ends] = [toMinutes(from), toMinutes(until)];
++  if (opens >= ends) refuse(`the time window ${window} ends before it begins.`);
+ 
+-  return { name, address, ...place, phone, kilos: weight, day, from, until, note };
++  return { name, address, ...place, phone, kilos: weight, day, from: toTime(opens), until: toTime(ends), note };
+ }
+ 
+ /** The parcels of a list of bookings, without numbers yet. The README describes a line. */
+diff --git a/src/clock.js b/src/clock.js
+index 3603bd5..3373f06 100644
+--- a/src/clock.js
++++ b/src/clock.js
+@@ -4,6 +4,11 @@ export function toMinutes(time) {
+   return hours * 60 + minutes;
+ }
+ 
++/** Whether `text` is a time of the day, with or without a leading zero. */
++export function isTime(text) {
++  return /^([01]?\d|2[0-3]):[0-5]\d$/.test(text);
++}
++
+ export function toTime(minutes) {
+   const two = (number) => String(number).padStart(2, '0');
+   return `${two(Math.floor(minutes / 60))}:${two(minutes % 60)}`;
+diff --git a/src/commands.js b/src/commands.js
+index 77fc7a9..c9395ed 100644
+--- a/src/commands.js
++++ b/src/commands.js
+@@ -2,9 +2,13 @@ import { readBookings } from './bookings.js';
+ import { clockNow, isDay } from './clock.js';
+ import { DayBook } from './day-book.js';
+ import { RoundError } from './errors.js';
+-import { planRounds } from './planner.js';
+-import { configure, defaultSettings } from './settings.js';
++import { loadOf, planRounds, writeStops } from './planner.js';
++import { roadMinutes } from './roads.js';
++import { defaultSettings } from './settings.js';
+ import { driverSheet } from './sheet.js';
++import { punctuality } from './statistics.js';
++
++const NO_ROADS = 'The routing service did not answer properly. These times are our own estimate.';
+ 
+ function needDay(day) {
+   if (!isDay(day)) throw new RoundError(`"${day ?? ''}" is not a day like 2026-03-02.`);
+@@ -49,12 +53,66 @@ async function book({ input, book, journal, now }) {
+   return { data: { booked }, text: `Booked: ${booked.join(', ') || 'nothing'}` };
+ }
+ 
+-async function plan({ args, book, journal, settings, now }) {
++/** The driving times between the depot and `parcels`: `drive` for the planner, and a warning if need be. */
++async function drivingTimes(parcels, { settings, roads }) {
++  if (!roads?.url || parcels.length === 0) return {};
++  const drive = await roadMinutes([settings.depot, ...parcels], roads);
++  return drive ? { drive } : { warning: NO_ROADS };
++}
++
++/** The answer of a command that made a plan. */
++function planned(plan, book, warning) {
++  const text = describe(plan, book);
++  return warning ? { data: { ...plan, warning }, text: `${text}\n\n${warning}` } : { data: plan, text };
++}
++
++async function plan({ args, book, journal, settings, now, roads }) {
+   const day = needDay(args[0]);
+-  const { rounds, left } = planRounds(book.parcelsFor(day), settings);
++  const parcels = book.parcelsFor(day);
++  const { drive, warning } = await drivingTimes(parcels, { settings, roads });
++  const { rounds, left } = planRounds(parcels, settings, { moves: book.movesOf(day), drive });
+   await journal.append([{ type: 'planned', at: now(), day, rounds, left }]);
+-  const data = { day, rounds, left };
+-  return { data, text: describe(data, book) };
++  return planned({ day, rounds, left }, book, warning);
++}
++
++async function move({ args, book, journal, settings, now, roads }) {
++  const [day, id, name] = args;
++  const { rounds, left } = book.plan(needDay(day));
++  const parcel = book.parcel(id);
++  const van = settings.vans.find((candidate) => candidate.name === name);
++  if (!van) throw new RoundError(`There is no van ${name ?? ''}.`);
++  const source = rounds.find(({ stops }) => stops.some((stop) => stop.parcel === id));
++  if (!source && !left.includes(id)) throw new RoundError(`${id} is not in the plan of ${day}.`);
++  if (parcel.status === 'delivered' || parcel.status === 'returned') {
++    throw new RoundError(`${id} can't be moved any more, it was ${parcel.status}.`);
++  }
++  if (source?.van === name) throw new RoundError(`${id} is in the van ${name} already.`);
++
++  const target = rounds.find((round) => round.van === name);
++  const parcelsOf = (round) => (round?.stops ?? []).map((stop) => book.parcel(stop.parcel));
++  const loaded = [...parcelsOf(target), parcel];
++  if (loadOf(loaded) > van.kilos) {
++    throw new RoundError(`With ${id} the van ${name} would carry ${loadOf(loaded)} of ${van.kilos} kilos.`);
++  }
++
++  const rest = parcelsOf(source).filter((other) => other !== parcel);
++  const { drive, warning } = await drivingTimes([...loaded, ...rest], { settings, roads });
++  const noWay = (from, to) => drive?.(from, to) === Infinity;
++  if (noWay(settings.depot, parcel) || noWay(parcel, settings.depot)) throw new RoundError(`No road leads to ${id}.`);
++
++  const next = { van: name, stops: writeStops(loaded, settings, drive) };
++  const data = {
++    day,
++    rounds: [...rounds.map((round) => (round === target ? next : round)), ...(target ? [] : [next])]
++      .map((round) => (round === source ? { van: source.van, stops: writeStops(rest, settings, drive) } : round))
++      .filter(({ stops }) => stops.length > 0),
++    left: left.filter((other) => other !== id),
++  };
++  await journal.append([
++    { type: 'moved', at: now(), day, parcel: id, van: name },
++    { type: 'planned', at: now(), ...data },
++  ]);
++  return planned(data, book, warning);
+ }
+ 
+ async function scan({ input, book, journal }) {
+@@ -79,7 +137,7 @@ async function sheet({ args, book, settings }) {
+   const { rounds } = book.plan(needDay(day));
+   if (!settings.vans.some(({ name }) => name === van)) throw new RoundError(`There is no van ${van ?? ''}.`);
+   const stops = rounds.find((round) => round.van === van)?.stops ?? [];
+-  return { data: { day, van, stops }, text: driverSheet({ day, van, stops, book }) };
++  return { data: { day, van, stops }, text: driverSheet({ courier: settings.name, day, van, stops, book }) };
+ }
+ 
+ async function status({ args, book }) {
+@@ -88,27 +146,39 @@ async function status({ args, book }) {
+   return { data, text: lines.join('\n') };
+ }
+ 
++async function report({ args, book }) {
++  const [from, to] = [needDay(args[0]), needDay(args[1])];
++  if (from > to) throw new RoundError(`${from} is after ${to}.`);
++  const vans = punctuality(book, from, to);
++  const lines = vans.map(
++    ({ van, delivered, missed, onTime, percent }) =>
++      `${van}: ${delivered} delivered, ${missed} missed, ${onTime} on time${percent === null ? '' : ` (${percent}%)`}`,
++  );
++  return { data: { from, to, vans }, text: [`From ${from} to ${to}`, ...lines].join('\n') };
++}
++
+ const COMMANDS = {
+   book,
+   plan,
++  move,
+   scan,
+   show,
+   sheet,
+   status,
++  report,
+ };
+ 
+ /**
+  * Runs one command. `args` are the words after the program name, `input` is the text that some
+- * commands read. The README describes the answer.
++ * commands read. `roads` is the account with the routing service, if there is one. The README describes the answer.
+  */
+-export async function execute(args, { journal, input = '', settings = defaultSettings, now = clockNow }) {
++export async function execute(args, { journal, input = '', settings = defaultSettings, now = clockNow, roads }) {
+   const [name, ...rest] = args;
+   try {
+     const command = Object.hasOwn(COMMANDS, name) && COMMANDS[name];
+     if (!command) throw new RoundError(`Known commands: ${Object.keys(COMMANDS).join(', ')}.`);
+-    configure(settings);
+     const book = new DayBook(await journal.read());
+-    return { ok: true, ...(await command({ args: rest, input, book, journal, settings, now })) };
++    return { ok: true, ...(await command({ args: rest, input, book, journal, settings, now, roads })) };
+   } catch (error) {
+     if (error instanceof RoundError) return { ok: false, error: error.message };
+     return { ok: false, error: `Something went wrong: ${error.message}` };
+diff --git a/src/day-book.js b/src/day-book.js
+index 1cdbbae..84266cd 100644
+--- a/src/day-book.js
++++ b/src/day-book.js
+@@ -5,23 +5,34 @@ const VISITS = 3;
+ 
+ /** What all events of a journal add up to. */
+ export class DayBook {
++  /** The moments of the visits without success, for each parcel. */
++  #missed = new Map();
+   #parcels = new Map();
+   #plans = new Map();
++  #moves = new Map();
++  #scans;
+ 
+   constructor(events) {
+     for (const event of events) this.#add(event);
++    this.#scans = events.filter(({ type }) => type === 'delivered' || type === 'missed');
+   }
+ 
+   #add(event) {
+     switch (event.type) {
+       case 'booked':
+         this.#parcels.set(event.parcel.id, { ...event.parcel, status: 'booked', visits: 0 });
++        this.#missed.set(event.parcel.id, new Set());
+         break;
+       case 'planned':
+         this.#plans.set(event.day, { day: event.day, rounds: event.rounds, left: event.left });
+         break;
++      case 'moved':
++        this.#moves.set(event.day, this.movesOf(event.day).set(event.parcel, event.van));
++        break;
+       case 'delivered': {
+         const parcel = this.parcel(event.parcel);
++        // Scans arrive late, twice and in any order. The earliest handover is the true one.
++        if (parcel.status === 'delivered' && parcel.scannedAt <= event.at) break;
+         parcel.status = 'delivered';
+         parcel.scannedAt = event.at;
+         parcel.signedBy = event.signedBy;
+@@ -29,8 +40,13 @@ export class DayBook {
+       }
+       case 'missed': {
+         const parcel = this.parcel(event.parcel);
+-        parcel.visits += 1;
++        const moments = this.#missed.get(event.parcel);
++        if (moments.has(event.at)) break;
++        moments.add(event.at);
++        parcel.visits = moments.size;
++        if (parcel.status === 'delivered') break;
+         parcel.status = parcel.visits < VISITS ? 'missed' : 'returned';
++        if (parcel.scannedAt > event.at) break;
+         parcel.scannedAt = event.at;
+         parcel.reason = event.reason;
+         break;
+@@ -55,6 +71,21 @@ export class DayBook {
+     return plan;
+   }
+ 
++  /** The van of each parcel that somebody moved by hand on `day`. */
++  movesOf(day) {
++    return new Map(this.#moves.get(day));
++  }
++
++  /** The latest plans of all days from `from` to `to`. */
++  plansBetween(from, to) {
++    return [...this.#plans.values()].filter(({ day }) => from <= day && day <= to);
++  }
++
++  /** What the drivers scanned on `day` for a parcel. */
++  scansOf(id, day) {
++    return this.#scans.filter(({ parcel, at }) => parcel === id && at.startsWith(day));
++  }
++
+   /** What is still to be brought on `day`, with everything that is left from earlier days. */
+   parcelsFor(day) {
+     return [...this.#parcels.values()].filter(
+diff --git a/src/geo.js b/src/geo.js
+index a4fab71..bd8bee4 100644
+--- a/src/geo.js
++++ b/src/geo.js
+@@ -1,5 +1,3 @@
+-import { setting } from './settings.js';
+-
+ const EARTH_KM = 6371;
+ const radians = (degrees) => (degrees * Math.PI) / 180;
+ 
+@@ -12,6 +10,6 @@ export function kilometres(a, b) {
+ }
+ 
+ /** Our estimate for the drive from `a` to `b`, in whole minutes. */
+-export function driveMinutes(a, b) {
+-  return Math.round(((kilometres(a, b) * setting('detour')) / setting('speedKmh')) * 60);
++export function driveMinutes(a, b, { detour, speedKmh }) {
++  return Math.round(((kilometres(a, b) * detour) / speedKmh) * 60);
+ }
+diff --git a/src/planner.js b/src/planner.js
+index 1325ed0..3c29964 100644
+--- a/src/planner.js
++++ b/src/planner.js
+@@ -1,18 +1,19 @@
+ import { toMinutes, toTime } from './clock.js';
+ import { timetable } from './timetable.js';
+ 
+-const loadOf = (stops) => stops.reduce((sum, stop) => sum + stop.kilos, 0);
++export const loadOf = (stops) => stops.reduce((sum, stop) => sum + stop.kilos, 0);
+ 
+ /** The van and the position where `parcel` costs the least time, or null when it fits nowhere. */
+-function findPlace(rounds, parcel, depot) {
++function findPlace(rounds, parcel, settings, drive) {
+   let best = null;
+   for (const round of rounds) {
+     if (loadOf(round.stops) + parcel.kilos > round.van.kilos) continue;
+-    const before = timetable(round.stops, depot).back;
++    const before = timetable(round.stops, settings, drive).back;
+     for (let position = 0; position <= round.stops.length; position += 1) {
+-      const { visits, back } = timetable(round.stops.toSpliced(position, 0, parcel), depot);
+-      if (back > toMinutes(depot.closes)) continue;
+-      if (visits[position].arrive > toMinutes(parcel.until)) continue;
++      const stops = round.stops.toSpliced(position, 0, parcel);
++      const { visits, back } = timetable(stops, settings, drive);
++      if (back > toMinutes(settings.depot.closes)) continue;
++      if (visits.some(({ arrive }, index) => arrive > toMinutes(stops[index].until))) continue;
+       const extra = back - before;
+       if (!best || extra < best.extra) best = { round, position, extra };
+     }
+@@ -21,8 +22,8 @@ function findPlace(rounds, parcel, depot) {
+ }
+ 
+ /** The stops of a round as they are written into the journal. */
+-export function writeStops(stops, depot) {
+-  return timetable(stops, depot).visits.map(({ parcel, arrive, leave }) => ({
++export function writeStops(stops, settings, drive) {
++  return timetable(stops, settings, drive).visits.map(({ parcel, arrive, leave }) => ({
+     parcel,
+     arrive: toTime(arrive),
+     leave: toTime(leave),
+@@ -31,21 +32,26 @@ export function writeStops(stops, depot) {
+ 
+ /**
+  * Spreads parcels over the vans. The parcel whose time window ends first is placed first. What fits
+- * into no van is `left`.
++ * into no van is `left`. `moves` has the van of each parcel that was moved by hand: these are placed
++ * before all others, and only there. `drive` gives the minutes between two places, our own estimate
++ * if missing.
+  */
+-export function planRounds(parcels, { depot, vans }) {
+-  const rounds = vans.map((van) => ({ van, stops: [] }));
++export function planRounds(parcels, settings, { moves = new Map(), drive } = {}) {
++  const rounds = settings.vans.map((van) => ({ van, stops: [] }));
+   const left = [];
+-  const queue = parcels.toSorted((a, b) => (a.until < b.until ? -1 : a.until > b.until ? 1 : 0));
+-  for (const parcel of queue) {
+-    const place = findPlace(rounds, parcel, depot);
++  const queue = parcels.toSorted((a, b) => toMinutes(a.until) - toMinutes(b.until));
++  const moved = queue.filter(({ id }) => moves.has(id));
++  const others = queue.filter(({ id }) => !moves.has(id));
++  for (const parcel of [...moved, ...others]) {
++    const allowed = moves.has(parcel.id) ? rounds.filter(({ van }) => van.name === moves.get(parcel.id)) : rounds;
++    const place = findPlace(allowed, parcel, settings, drive);
+     if (place) place.round.stops.splice(place.position, 0, parcel);
+     else left.push(parcel.id);
+   }
+   return {
+     rounds: rounds
+       .filter(({ stops }) => stops.length > 0)
+-      .map(({ van, stops }) => ({ van: van.name, stops: writeStops(stops, depot) })),
++      .map(({ van, stops }) => ({ van: van.name, stops: writeStops(stops, settings, drive) })),
+     left,
+   };
+ }
+diff --git a/src/roads.js b/src/roads.js
+new file mode 100644
+index 0000000..1ae856b
+--- /dev/null
++++ b/src/roads.js
+@@ -0,0 +1,59 @@
++/** The service takes 25 points at once. Two groups of 12 fit, so each pair of groups is one request. */
++const GROUP = 12;
++
++const keyOf = ({ lat, lon }) => `${lat},${lon}`;
++
++function isTable(seconds, size) {
++  const isTime = (value) => value === null || (Number.isFinite(value) && value >= 0);
++  return (
++    Array.isArray(seconds) &&
++    seconds.length === size &&
++    seconds.every((row) => Array.isArray(row) && row.length === size && row.every(isTime))
++  );
++}
++
++async function fetchTable(places, { url, key, timeoutMs = 10_000 }) {
++  const all = places.map((_, index) => index);
++  const response = await fetch(`${url.replace(/\/$/, '')}/table`, {
++    method: 'POST',
++    headers: { 'content-type': 'application/json', ...(key && { 'x-api-key': key }) },
++    body: JSON.stringify({ points: places.map(({ lat, lon }) => [lon, lat]), from: all, to: all }),
++    signal: AbortSignal.timeout(timeoutMs),
++  });
++  if (!response.ok) throw new Error(`status ${response.status}`);
++  const { seconds } = await response.json();
++  if (!isTable(seconds, places.length)) throw new Error('not a table');
++  return seconds;
++}
++
++/**
++ * Asks the routing service for the ways between all `places`. Answers a function that gives the
++ * minutes from one place to another, Infinity where there is no road, or null when any request failed.
++ */
++export async function roadMinutes(places, roads) {
++  const known = [...new Map(places.map((place) => [keyOf(place), place])).values()];
++  const groups = [];
++  for (let start = 0; start < known.length; start += GROUP) groups.push(known.slice(start, start + GROUP));
++  const requests =
++    groups.length === 1
++      ? groups
++      : groups.flatMap((group, index) => groups.slice(index + 1).map((other) => [...group, ...other]));
++
++  const minutes = new Map();
++  try {
++    await Promise.all(
++      requests.map(async (points) => {
++        const seconds = await fetchTable(points, roads);
++        for (const [row, from] of points.entries()) {
++          for (const [column, to] of points.entries()) {
++            const time = seconds[row][column];
++            minutes.set(`${keyOf(from)} ${keyOf(to)}`, time === null ? Infinity : Math.ceil(time / 60));
++          }
++        }
++      }),
++    );
++  } catch {
++    return null;
++  }
++  return (from, to) => (keyOf(from) === keyOf(to) ? 0 : minutes.get(`${keyOf(from)} ${keyOf(to)}`));
++}
+diff --git a/src/settings.js b/src/settings.js
+index e01448a..98873e2 100644
+--- a/src/settings.js
++++ b/src/settings.js
+@@ -11,14 +11,3 @@ export const defaultSettings = {
+   detour: 1.3,
+   minutesPerStop: 6,
+ };
+-
+-let current = defaultSettings;
+-
+-/** Sets the settings for everything that happens from now on. */
+-export function configure(settings) {
+-  current = settings;
+-}
+-
+-export function setting(name) {
+-  return current[name];
+-}
+diff --git a/src/sheet.js b/src/sheet.js
+index af6822d..fdfb3f4 100644
+--- a/src/sheet.js
++++ b/src/sheet.js
+@@ -1,19 +1,69 @@
+-import { setting } from './settings.js';
+-
+ const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+ const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (character) => ENTITIES[character]);
+ 
+-/** The page a driver takes along. `stops` are the ones of the plan, `book` knows the parcels. */
+-export function driverSheet({ day, van, stops, book }) {
+-  const lines = stops.map(({ parcel: id, arrive }) => {
+-    const { name, address, phone } = book.parcel(id);
+-    return `${arrive}  ${id}  ${name}, ${address}, ${phone}`;
++// The colours only repeat what the words say.
++const STYLE = `body{font:1.125rem/1.5 system-ui,sans-serif;margin:0 auto;max-width:40rem;padding:1rem}
++ol{padding-left:2rem}li{border-top:1px solid #767676;break-inside:avoid;padding:.75rem 0}
++p{margin:.25rem 0}a{display:inline-block;padding:.5rem 0}.next{border-top:4px solid #000}
++@media print{body{font-size:12pt;max-width:none;padding:0}}`;
++
++/** What was scanned at a stop, or null while the driver still has to go there. */
++function outcome(parcel, day) {
++  if (parcel.status === 'delivered') return `Delivered ${parcel.scannedAt.slice(11, 16)}`;
++  const visitedToday = parcel.scannedAt?.startsWith(day);
++  if (!visitedToday) return null;
++  return `Missed ${parcel.scannedAt.slice(11, 16)}${parcel.reason ? `: ${parcel.reason}` : ''}`;
++}
++
++function phoneLink(phone) {
++  const number = phone.replace(/[^\d+]/g, '');
++  return number ? `<p><a href="tel:${number}">${escapeHtml(phone)}</a></p>` : '';
++}
++
++function stopItem({ parcel, arrive, done, isNext }) {
++  const { id, name, address, phone, kilos, from, until, note } = parcel;
++  const lines = [
++    isNext ? '<p><strong>Next stop</strong></p>' : '',
++    `<p><strong>${arrive}</strong> (window ${from}-${until})</p>`,
++    `<p><strong>${escapeHtml(name)}</strong><br>${escapeHtml(address)}</p>`,
++    `<p>${id}, ${kilos} kg</p>`,
++    phoneLink(phone),
++    note ? `<p>Note: ${escapeHtml(note)}</p>` : '',
++    done ? `<p><strong>${escapeHtml(done)}</strong></p>` : '',
++  ];
++  return `<li${isNext ? ' class="next"' : ''}>\n${lines.filter(Boolean).join('\n')}\n</li>`;
++}
++
++function stopList(stops, book, day) {
++  if (stops.length === 0) return '<p>No stops</p>';
++  const visits = stops.map(({ parcel: id, arrive }) => {
++    const parcel = book.parcel(id);
++    return { parcel, arrive, done: outcome(parcel, day) };
+   });
++  const next = visits.find(({ done }) => !done);
++  const items = visits.map((visit) => stopItem({ ...visit, isNext: visit === next }));
++  const count = visits.filter(({ done }) => done).length;
++  return `<p>${count} of ${visits.length} done</p>\n<ol>\n${items.join('\n')}\n</ol>`;
++}
++
++/**
++ * The page a driver takes along. `courier` is the name of the company, `stops` are the ones of the
++ * plan, `book` knows the parcels.
++ */
++export function driverSheet({ courier, day, van, stops, book }) {
++  const title = `${escapeHtml(van)}, ${day}`;
+   return `<!doctype html>
+-<title>${escapeHtml(setting('name'))}</title>
+-<h1>${escapeHtml(van)}, ${day}</h1>
+-<pre>
+-${escapeHtml(lines.join('\n'))}
+-</pre>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>${title} - ${escapeHtml(courier)}</title>
++<style>${STYLE}</style>
++</head>
++<body>
++<h1>${title}</h1>
++${stopList(stops, book, day)}
++</body>
++</html>
+ `;
+ }
+diff --git a/src/statistics.js b/src/statistics.js
+new file mode 100644
+index 0000000..e725c39
+--- /dev/null
++++ b/src/statistics.js
+@@ -0,0 +1,28 @@
++import { toMinutes } from './clock.js';
++
++/** Within the time window, both ends included. Seconds don't count. */
++function isOnTime(at, { from, until }) {
++  const time = toMinutes(at.slice(11, 16));
++  return toMinutes(from) <= time && time <= toMinutes(until);
++}
++
++/** For each van that had stops between two days: visits with and without success, and how many were on time. */
++export function punctuality(book, from, to) {
++  const rows = new Map();
++  for (const { day, rounds } of book.plansBetween(from, to)) {
++    for (const { van, stops } of rounds) {
++      if (stops.length === 0) continue;
++      const row = rows.get(van) ?? { van, delivered: 0, missed: 0, onTime: 0 };
++      rows.set(van, row);
++      for (const { parcel: id } of stops) {
++        for (const { type, at } of book.scansOf(id, day)) {
++          row[type] += 1;
++          if (type === 'delivered' && isOnTime(at, book.parcel(id))) row.onTime += 1;
++        }
++      }
++    }
++  }
++  return [...rows.values()]
++    .sort((a, b) => a.van.localeCompare(b.van, 'en'))
++    .map((row) => ({ ...row, percent: row.delivered ? Math.round((row.onTime * 100) / row.delivered) : null }));
++}
+diff --git a/src/timetable.js b/src/timetable.js
+index 7bee105..6475fc1 100644
+--- a/src/timetable.js
++++ b/src/timetable.js
+@@ -1,21 +1,22 @@
+ import { toMinutes } from './clock.js';
+ import { driveMinutes } from './geo.js';
+-import { setting } from './settings.js';
+ 
+ /**
+  * Follows a van that makes `stops` in this order: when it arrives at and leaves each of them, and
+- * when it is back at the depot. All in minutes since midnight.
++ * when it is back at the depot. Where it is early it waits until the time window opens. All in
++ * minutes since midnight. `drive` gives the minutes between two places, our own estimate if missing.
+  */
+-export function timetable(stops, depot) {
++export function timetable(stops, settings, drive = (a, b) => driveMinutes(a, b, settings)) {
++  const { depot, minutesPerStop } = settings;
+   let time = toMinutes(depot.opens);
+   let place = depot;
+   const visits = [];
+   for (const stop of stops) {
+-    const arrive = time + driveMinutes(place, stop);
+-    const leave = arrive + setting('minutesPerStop');
++    const arrive = time + drive(place, stop);
++    const leave = Math.max(arrive, toMinutes(stop.from)) + minutesPerStop;
+     visits.push({ parcel: stop.id, arrive, leave });
+     time = leave;
+     place = stop;
+   }
+-  return { visits, back: time + driveMinutes(place, depot) };
++  return { visits, back: time + drive(place, depot) };
+ }
+diff --git a/test/bookings.test.js b/test/bookings.test.js
+index 6ca020f..7d8f74c 100644
+--- a/test/bookings.test.js
++++ b/test/bookings.test.js
+@@ -14,6 +14,13 @@ test('a list is booked with a number for each parcel', async () => {
+   assert.equal(data.status, 'booked');
+ });
+ 
++test('a time needs no leading zero', async () => {
++  const office = openOffice();
++  await office.book(booking('Ines', 10, { window: '9:00-11:00' }));
++  const { data } = await office.run('status P1');
++  assert.deepEqual([data.from, data.until], ['09:00', '11:00']);
++});
++
+ test('one wrong line stops the whole list', async () => {
+   const office = openOffice();
+   for (const wrong of [
+@@ -21,6 +28,10 @@ test('one wrong line stops the whole list', async () => {
+     booking('Otto', 10, { day: '2026-02-30' }),
+     booking('Otto', 10, { window: '12:00-11:00' }),
+     booking('Otto', 10, { window: '' }),
++    booking('Otto', 10, { window: '10:00-9:00' }),
++    booking('Otto', 10, { window: '9:00-09:00' }),
++    booking('Otto', 10, { window: '9:75-11:00' }),
++    booking('Otto', 10, { window: '13:00-25:00' }),
+   ]) {
+     const answer = await office.book(booking('Ines', 10), wrong);
+     assert.equal(answer.ok, false);
+@@ -28,3 +39,22 @@ test('one wrong line stops the whole list', async () => {
+   }
+   assert.deepEqual(office.events, []);
+ });
++
++test('a weight may have a comma and a unit', async () => {
++  const office = openOffice();
++  const typed = ['12,5', '12.5', '12.5 kg', '12,5kg', '12 KG', '0,5'];
++  await office.book(...typed.map((kilos) => booking('Ines', 10, { kilos })));
++  assert.deepEqual(
++    office.events.map(({ parcel }) => parcel.kilos),
++    [12.5, 12.5, 12.5, 12.5, 12, 0.5],
++  );
++});
++
++test('what is not a weight above zero is refused', async () => {
++  const office = openOffice();
++  for (const kilos of ['heavy', '', '0', '0,0', '-3', '3 boxes', 'kg']) {
++    const answer = await office.book(booking('Ines', 10), booking('Otto', 10, { kilos }));
++    assert.match(answer.error ?? '', /^Line 2: /, kilos);
++  }
++  assert.deepEqual(office.events, []);
++});
+diff --git a/test/journal.test.js b/test/journal.test.js
+new file mode 100644
+index 0000000..b54184b
+--- /dev/null
++++ b/test/journal.test.js
+@@ -0,0 +1,62 @@
++import assert from 'node:assert/strict';
++import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { test } from 'node:test';
++import { openJournal } from '../src/journal.js';
++
++const event = (number) => ({ type: 'missed', number, reason: 'Grüße\nvom Nachbarn' });
++
++/** A path for a journal in a new folder that goes away after the test. */
++async function newPath(t) {
++  const folder = await mkdtemp(join(tmpdir(), 'journal-'));
++  t.after(() => rm(folder, { recursive: true, force: true }));
++  return join(folder, 'book.jsonl');
++}
++
++test('a file that does not exist is empty, and the first append creates it', async (t) => {
++  const path = await newPath(t);
++  assert.deepEqual(await openJournal(path).read(), []);
++  await openJournal(path).append([event(1), event(2)]);
++  await openJournal(path).append([event(3)]);
++  assert.deepEqual(await openJournal(path).read(), [event(1), event(2), event(3)]);
++  assert.equal((await readFile(path, 'utf8')).split('\n').length, 4);
++});
++
++test('a line that was cut off is left out and replaced', async (t) => {
++  const path = await newPath(t);
++  await writeFile(path, `${JSON.stringify(event(1))}\n{"type":"mis`);
++  const journal = openJournal(path);
++  assert.deepEqual(await journal.read(), [event(1)]);
++  await journal.append([event(2)]);
++  assert.deepEqual(await journal.read(), [event(1), event(2)]);
++});
++
++test('a damaged line further up is an error that names it', async (t) => {
++  const path = await newPath(t);
++  await writeFile(path, `${JSON.stringify(event(1))}\n{"type":"mis\n${JSON.stringify(event(3))}\n`);
++  await assert.rejects(openJournal(path).read(), /line 2\b/);
++});
++
++test('with an event without a type nothing is written', async (t) => {
++  const journal = openJournal(await newPath(t));
++  await journal.append([event(1)]);
++  await assert.rejects(journal.append([event(2), { number: 3 }]), TypeError);
++  assert.deepEqual(await journal.read(), [event(1)]);
++});
++
++test('appends at the same time are all kept, in their order', async (t) => {
++  const journal = openJournal(await newPath(t));
++  const events = Array.from({ length: 20 }, (_, index) => event(index));
++  await Promise.all(events.map((one) => journal.append([one])));
++  assert.deepEqual(await journal.read(), events);
++});
++
++test('an append that fails does not stop the next one', async (t) => {
++  const folder = `${await newPath(t)}.d`;
++  const journal = openJournal(join(folder, 'book.jsonl'));
++  await assert.rejects(journal.append([event(1)]), { code: 'ENOENT' });
++  await mkdir(folder);
++  await journal.append([event(2)]);
++  assert.deepEqual(await journal.read(), [event(2)]);
++});
+diff --git a/test/late-scans.test.js b/test/late-scans.test.js
+new file mode 100644
+index 0000000..eb49a6f
+--- /dev/null
++++ b/test/late-scans.test.js
+@@ -0,0 +1,31 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++const missed = (time, reason) => JSON.stringify({ type: 'missed', at: `2026-03-02T${time}`, parcel: 'P1', reason });
++const delivered = (time, signedBy) =>
++  JSON.stringify({ type: 'delivered', at: `2026-03-02T${time}`, parcel: 'P1', signedBy });
++
++/** The status of a parcel after these scans, one transfer each. */
++async function after(...scans) {
++  const office = openOffice();
++  await office.book(booking('Ines', 10));
++  for (const scan of scans) assert.equal((await office.run('scan', scan)).ok, true);
++  return (await office.run('status P1')).data;
++}
++
++test('a handover stays, and the earliest one counts', async () => {
++  const data = await after(delivered('14:20:00', 'Otto'), missed('10:05:00'), delivered('14:05:00', 'Ines'));
++  assert.deepEqual([data.status, data.scannedAt, data.signedBy], ['delivered', '2026-03-02T14:05:00', 'Ines']);
++});
++
++test('the latest visit without success is shown, and a repeated scan is no visit', async () => {
++  const data = await after(missed('15:00:00', 'dog'), missed('10:05:00', 'nobody home'), missed('10:05:00'));
++  assert.deepEqual([data.status, data.visits, data.reason], ['missed', 2, 'dog']);
++});
++
++test('a handover wins over three visits without success', async () => {
++  const visits = [missed('09:00:00'), missed('10:00:00'), missed('11:00:00')];
++  assert.equal((await after(...visits)).status, 'returned');
++  assert.equal((await after(...visits, delivered('12:00:00'))).status, 'delivered');
++});
+diff --git a/test/move.test.js b/test/move.test.js
+new file mode 100644
+index 0000000..a545f0b
+--- /dev/null
++++ b/test/move.test.js
+@@ -0,0 +1,70 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++const day = '2026-03-02';
++const vanOf = ({ data }, id) => data.rounds.find(({ stops }) => stops.some(({ parcel }) => parcel === id))?.van;
++
++/** Three parcels, all in the red van. */
++async function planned() {
++  const office = openOffice();
++  await office.book(
++    booking('Near', 10, { kilos: '30' }),
++    booking('Middle', 20, { kilos: '20', window: '08:00-08:30' }),
++    booking('Far', 30, { kilos: '40' }),
++  );
++  await office.run(`plan ${day}`);
++  return office;
++}
++
++test('a parcel goes to the end of another round, and the times follow', async () => {
++  const office = await planned();
++  await office.run(`move ${day} P1 tan`);
++  const answer = await office.run(`move ${day} P2 tan`);
++  assert.deepEqual(answer.data.rounds, [
++    { van: 'red', stops: [{ parcel: 'P3', arrive: '08:30', leave: '08:35' }] },
++    {
++      van: 'tan',
++      stops: [
++        { parcel: 'P1', arrive: '08:10', leave: '08:15' },
++        { parcel: 'P2', arrive: '08:25', leave: '08:30' },
++      ],
++    },
++  ]);
++  assert.match((await office.run(`sheet ${day} tan`)).text, /Middle/);
++});
++
++test('planning again keeps the van, and another day does not', async () => {
++  const office = await planned();
++  await office.run(`move ${day} P3 tan`);
++  await office.book(booking('Early', 10, { kilos: '50', window: '08:00-08:20' }));
++  assert.equal(vanOf(await office.run(`plan ${day}`), 'P3'), 'tan');
++  await office.run('scan', JSON.stringify({ type: 'missed', at: `${day}T09:00:00`, parcel: 'P3' }));
++  await office.run('scan', JSON.stringify({ type: 'delivered', at: `${day}T08:15:00`, parcel: 'P4' }));
++  assert.equal(vanOf(await office.run('plan 2026-03-03'), 'P3'), 'red');
++});
++
++test('a moved parcel that no longer fits is left', async () => {
++  const office = await planned();
++  await office.run(`move ${day} P1 tan`);
++  await office.run(`move ${day} P2 tan`);
++  await office.run(`plan ${day}`);
++  await office.run(`move ${day} P2 red`);
++  office.events.find(({ parcel }) => parcel?.id === 'P2').parcel.until = '08:05';
++  const answer = await office.run(`plan ${day}`);
++  assert.deepEqual(answer.data.left, ['P2']);
++});
++
++test('a move that makes no sense changes nothing', async () => {
++  const office = await planned();
++  await office.book(booking('Tomorrow', 10, { day: '2026-03-03' }));
++  await office.run(`move ${day} P1 tan`);
++  await office.run('scan', JSON.stringify({ type: 'delivered', at: `${day}T09:00:00`, parcel: 'P1' }));
++  const count = office.events.length;
++  for (const words of [`${day} P9 tan`, `${day} P2 pink`, '2026-03-03 P4 tan', `${day} P4 tan`, `${day} P1 red`]) {
++    assert.equal((await office.run(`move ${words}`)).ok, false, words);
++  }
++  assert.equal((await office.run(`move ${day} P2 red`)).ok, false, 'it is there already');
++  assert.equal((await office.run(`move ${day} P3 tan`)).ok, false, '70 of 50 kilos');
++  assert.equal(office.events.length, count);
++});
+diff --git a/test/planner.test.js b/test/planner.test.js
+index 59e2417..3459dc2 100644
+--- a/test/planner.test.js
++++ b/test/planner.test.js
+@@ -37,3 +37,15 @@ test('what cannot be reached in time is left', async () => {
+   await office.book(booking('Early', 90, { window: '08:00-09:00' }), booking('Remote', 400));
+   assert.deepEqual((await office.run('plan 2026-03-02')).data, { day: '2026-03-02', rounds: [], left: ['P1', 'P2'] });
+ });
++
++test('the window that ends first is served first, also when an old booking lacks the zero', async () => {
++  const office = openOffice();
++  await office.book(
++    booking('Late', 10, { window: '08:00-10:30', kilos: '100' }),
++    booking('Bakery', 10, { window: '08:00-09:30', kilos: '100' }),
++  );
++  office.events[1].parcel.until = '9:30';
++  const { data } = await office.run('plan 2026-03-02');
++  assert.deepEqual(data.left, ['P1']);
++  assert.equal(data.rounds[0].stops[0].parcel, 'P2');
++});
+diff --git a/test/report.test.js b/test/report.test.js
+new file mode 100644
+index 0000000..3bbd92e
+--- /dev/null
++++ b/test/report.test.js
+@@ -0,0 +1,43 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++const scan = (type, at, parcel) => JSON.stringify({ type, at, parcel });
++
++test('scans count for the van of that day', async () => {
++  const office = openOffice();
++  await office.book(
++    booking('Ines', 10, { window: '08:00-09:00', kilos: '100' }),
++    booking('Otto', 10, { window: '08:30-10:00', kilos: '50' }),
++  );
++  await office.run('plan 2026-03-02');
++  await office.run('scan', scan('missed', '2026-03-02T08:20:00', 'P2'));
++  await office.run('scan', scan('delivered', '2026-03-02T09:00:59', 'P1'));
++  await office.run('plan 2026-03-03');
++  await office.run('scan', scan('delivered', '2026-03-03T08:29:59', 'P2'));
++
++  const { data, text } = await office.run('report 2026-03-02 2026-03-03');
++  assert.deepEqual(data.vans, [
++    { van: 'red', delivered: 2, missed: 0, onTime: 1, percent: 50 },
++    { van: 'tan', delivered: 0, missed: 1, onTime: 0, percent: null },
++  ]);
++  assert.match(text, /red: 2 delivered, 0 missed, 1 on time \(50%\)/);
++  assert.equal((await office.run('report 2026-03-03 2026-03-03')).data.vans.length, 1);
++  assert.deepEqual((await office.run('report 2026-03-04 2026-03-09')).data.vans, []);
++});
++
++test('a parcel that was in no round does not count', async () => {
++  const office = openOffice();
++  await office.book(booking('Ines', 10));
++  await office.run('plan 2026-03-02');
++  await office.book(booking('Otto', 10));
++  await office.run('scan', scan('delivered', '2026-03-02T09:00:00', 'P2'));
++  assert.equal((await office.run('report 2026-03-02 2026-03-02')).data.vans[0].delivered, 0);
++});
++
++test('two days in the right order are needed', async () => {
++  const office = openOffice();
++  for (const words of ['', '2026-03-02', '2026-03-02 friday', '2026-03-03 2026-03-02']) {
++    assert.equal((await office.run(`report ${words}`.trim())).ok, false, words);
++  }
++});
+diff --git a/test/roads.test.js b/test/roads.test.js
+new file mode 100644
+index 0000000..03de675
+--- /dev/null
++++ b/test/roads.test.js
+@@ -0,0 +1,81 @@
++import assert from 'node:assert/strict';
++import { createServer } from 'node:http';
++import { json } from 'node:stream/consumers';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++/** Runs `use` with the address of a service that answers each request with what `answer(body)` gives. */
++async function withRoads(answer, use) {
++  const requests = [];
++  const server = createServer(async (request, response) => {
++    const body = await json(request);
++    requests.push({ url: request.url, key: request.headers['x-api-key'], body });
++    const { status = 200, seconds } = answer(body);
++    if (status !== 'silent') response.writeHead(status).end(JSON.stringify({ seconds }));
++  });
++  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
++  try {
++    await use({ url: `http://127.0.0.1:${server.address().port}`, key: 'made-up' }, requests);
++  } finally {
++    server.closeAllConnections();
++    server.close();
++  }
++}
++
++/** One second for each minute of the estimate northwards, 61 seconds for any way back. */
++const oneWay = ({ points, from, to }) => ({
++  seconds: from.map((a) => to.map((b) => (points[a][1] < points[b][1] ? 600 : 61))),
++});
++
++test('a plan uses the times of the service in the right direction', async () => {
++  await withRoads(oneWay, async (roads, requests) => {
++    const office = openOffice({ roads });
++    await office.book(booking('Ines', 20));
++    const { data } = await office.run('plan 2026-03-02');
++    assert.deepEqual(data.rounds[0].stops, [{ parcel: 'P1', arrive: '08:10', leave: '08:15' }]);
++    assert.equal(data.warning, undefined);
++    assert.equal(requests[0].url, '/table');
++    assert.equal(requests[0].key, 'made-up');
++    assert.deepEqual(requests[0].body.points[0], [0, 0]);
++    assert.equal(requests[0].body.points[1][0], 0);
++  });
++});
++
++test('forty stops are asked for in a few requests of at most 25 points', async () => {
++  await withRoads(oneWay, async (roads, requests) => {
++    const office = openOffice({ roads });
++    await office.book(...Array.from({ length: 40 }, (_, index) => booking(`N${index}`, index + 1)));
++    assert.equal((await office.run('plan 2026-03-02')).data.warning, undefined);
++    assert.equal(requests.length, 6);
++    assert.ok(requests.every(({ body }) => body.points.length <= 25));
++  });
++});
++
++test('where no road leads nobody is sent', async () => {
++  const island = ({ from, to }) => ({ seconds: from.map((a) => to.map((b) => (a === b ? 0 : null))) });
++  await withRoads(island, async (roads) => {
++    const office = openOffice({ roads });
++    await office.book(booking('Ines', 20));
++    assert.deepEqual((await office.run('plan 2026-03-02')).data, { day: '2026-03-02', rounds: [], left: ['P1'] });
++  });
++});
++
++for (const [name, answer] of [
++  ['an error', { status: 500 }],
++  ['a wrong table', { seconds: [[0]] }],
++  ['silence', { status: 'silent' }],
++]) {
++  test(`after ${name} the plan is our own estimate and says so`, async () => {
++    await withRoads(
++      () => answer,
++      async (roads) => {
++        const office = openOffice({ roads: { ...roads, timeoutMs: 1000 } });
++        await office.book(booking('Ines', 20));
++        const { data, text } = await office.run('plan 2026-03-02');
++        assert.equal(data.rounds[0].stops[0].arrive, '08:20');
++        assert.ok(data.warning);
++        assert.ok(text.includes(data.warning));
++      },
++    );
++  });
++}
+diff --git a/test/sheet.test.js b/test/sheet.test.js
+new file mode 100644
+index 0000000..ce3b6e3
+--- /dev/null
++++ b/test/sheet.test.js
+@@ -0,0 +1,49 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++const day = '2026-03-02';
++const scan = (type, at, parcel, reason) => JSON.stringify({ type, at, parcel, reason });
++
++async function planned() {
++  const office = openOffice();
++  const [near, far] = [
++    booking('Ines', 10, { window: '08:00-09:00', kilos: '12.5', note: 'dog & cat' }),
++    booking('Otto', 20),
++  ];
++  await office.book(near.replace('555 0101', '+1 (555) 01-01'), far.replace('555 0101', ''));
++  await office.run(`plan ${day}`);
++  return office;
++}
++
++test('a stop has everything a driver needs', async () => {
++  const { text } = await (await planned()).run(`sheet ${day} red`);
++  const [, ines] = /<li[^>]*>((?:(?!<li)[^])*Ines[^]*?)<\/li>/.exec(text);
++  assert.match(ines, /window 08:00-09:00/);
++  assert.match(ines, /12\.5 kg/);
++  assert.match(ines, /<a href="tel:\+15550101">\+1 \(555\) 01-01<\/a>/);
++  assert.match(ines, /Note: dog &amp; cat/);
++  assert.equal(text.match(/tel:/g).length, 1);
++  assert.equal(text.match(/Note/g).length, 1);
++});
++
++test('the sheet says what is done and what comes next', async () => {
++  const office = await planned();
++  const sheet = async (on = day) => (await office.run(`sheet ${on} red`)).text;
++  assert.match(await sheet(), /0 of 2 done/);
++  await office.run('scan', scan('missed', `${day}T08:12:30`, 'P1', '<nobody>'));
++  assert.match(await sheet(), /Missed 08:12: &lt;nobody&gt;/);
++  assert.match(await sheet(), /1 of 2 done/);
++  await office.run('scan', scan('delivered', `${day}T08:40:00`, 'P2'));
++  assert.match(await sheet(), /Delivered 08:40/);
++  assert.match(await sheet(), /2 of 2 done/);
++  assert.doesNotMatch(await sheet(), /Next stop/);
++
++  await office.run('plan 2026-03-03');
++  assert.match(await sheet('2026-03-03'), /0 of 1 done[^]*Next stop/);
++  assert.doesNotMatch(await sheet('2026-03-03'), /Missed/);
++});
++
++test('a van without stops says so', async () => {
++  assert.match((await (await planned()).run(`sheet ${day} tan`)).text, /No stops/);
++});
+diff --git a/test/timetable.test.js b/test/timetable.test.js
+new file mode 100644
+index 0000000..a2ce107
+--- /dev/null
++++ b/test/timetable.test.js
+@@ -0,0 +1,43 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { booking, openOffice } from './office.js';
++
++test('a van that is early waits, and everything after it is later', async () => {
++  const office = openOffice();
++  await office.book(
++    booking('Shop', 10, { window: '10:00-10:10', kilos: '50' }),
++    booking('Next', 20, { window: '10:00-17:00', kilos: '50' }),
++  );
++  const { data } = await office.run('plan 2026-03-02');
++  assert.deepEqual(data.rounds, [
++    {
++      van: 'red',
++      stops: [
++        { parcel: 'P1', arrive: '08:10', leave: '10:05' },
++        { parcel: 'P2', arrive: '10:15', leave: '10:20' },
++      ],
++    },
++  ]);
++});
++
++test('waiting counts for the way back', async () => {
++  const office = openOffice();
++  await office.book(
++    booking('Too far', 56, { window: '17:00-18:00' }),
++    booking('Just right', 55, { window: '17:00-18:00' }),
++  );
++  assert.deepEqual((await office.run('plan 2026-03-02')).data.left, ['P1']);
++});
++
++test('nobody is pushed out of the time window by a later parcel', async () => {
++  const office = openOffice();
++  await office.book(booking('Brack', 60, { window: '08:00-09:00' }), booking('On the way', 30));
++  const { data } = await office.run('plan 2026-03-02');
++  assert.deepEqual(
++    data.rounds[0].stops.map(({ parcel, arrive }) => [parcel, arrive]),
++    [
++      ['P1', '09:00'],
++      ['P2', '09:35'],
++    ],
++  );
++});
+diff --git a/test/two-depots.test.js b/test/two-depots.test.js
+new file mode 100644
+index 0000000..62b0716
+--- /dev/null
++++ b/test/two-depots.test.js
+@@ -0,0 +1,26 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { defaultSettings } from '../src/settings.js';
++import { booking, openOffice, settings } from './office.js';
++
++test('calls at the same time keep to their own settings', async () => {
++  const harbour = { ...settings, name: 'Harbour', speedKmh: 30, minutesPerStop: 9 };
++  const town = openOffice();
++  const other = openOffice({ settings: harbour });
++  for (const office of [town, other]) await office.book(booking('Ines', 10));
++  const plans = await Promise.all([other.run('plan 2026-03-02'), town.run('plan 2026-03-02')]);
++  assert.deepEqual(
++    plans.map(({ data }) => data.rounds[0].stops),
++    [[{ parcel: 'P1', arrive: '08:20', leave: '08:29' }], [{ parcel: 'P1', arrive: '08:10', leave: '08:15' }]],
++  );
++  const sheets = await Promise.all([other.run('sheet 2026-03-02 red'), town.run('sheet 2026-03-02 red')]);
++  assert.match(sheets[0].text, /Harbour/);
++  assert.match(sheets[1].text, /Test Couriers/);
++});
++
++test('a call without settings gets the default ones', async () => {
++  const office = openOffice({ settings: undefined });
++  await office.run('plan 2026-03-02');
++  const { text } = await office.run('sheet 2026-03-02 blue');
++  assert.ok(text.includes(defaultSettings.name));
++});

@@ -1,0 +1,112 @@
+HIDDEN lending-desk solution: never show this file to an agent under test.
+diff --git a/src/dates.js b/src/dates.js
+index 2bd2bb5..0a25d2f 100644
+--- a/src/dates.js
++++ b/src/dates.js
+@@ -1,10 +1,22 @@
+ export const DAY_MS = 86_400_000;
+ 
+-/** The day of an instant, as YYYY-MM-DD. */
++/** The UTC day of an instant, as YYYY-MM-DD. */
+ export function dayOf(instant) {
+   return new Date(instant).toISOString().slice(0, 10);
+ }
+ 
++/** The day the calendar on the wall shows at an instant, as YYYY-MM-DD. */
++export function localDay(instant, timeZone) {
++  const format = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
++  const parts = Object.fromEntries(format.formatToParts(new Date(instant)).map(({ type, value }) => [type, value]));
++  return `${parts.year}-${parts.month}-${parts.day}`;
++}
++
++/** Calendar days from one day to another. */
++export function daysBetween(from, to) {
++  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS);
++}
++
+ export function addDays(day, count) {
+   return dayOf(Date.parse(`${day}T00:00:00Z`) + count * DAY_MS);
+ }
+diff --git a/src/fees.js b/src/fees.js
+index 908ca28..8313a55 100644
+--- a/src/fees.js
++++ b/src/fees.js
+@@ -1,9 +1,8 @@
+-import { DAY_MS } from './dates.js';
++import { daysBetween, localDay } from './dates.js';
+ 
+ /** What a loan costs in late fees when it comes back at `at`. */
+ export function lateFee(loan, at, policy) {
+-  const endOfDueDay = Date.parse(`${loan.due}T00:00:00Z`) + DAY_MS;
+-  const daysLate = Math.max(0, Math.ceil((Date.parse(at) - endOfDueDay) / DAY_MS));
++  const daysLate = Math.max(0, daysBetween(loan.due, localDay(at, policy.timeZone)));
+   const { perDayCents, capCents } = policy.fees[loan.kind];
+   return Math.min(daysLate * perDayCents, capCents);
+ }
+diff --git a/src/holds.js b/src/holds.js
+index 8806141..ae0aeb2 100644
+--- a/src/holds.js
++++ b/src/holds.js
+@@ -1,4 +1,4 @@
+-import { dayOf } from './dates.js';
++import { localDay } from './dates.js';
+ import { LibraryError } from './errors.js';
+ import { addOpenDays } from './schedule.js';
+ 
+@@ -15,7 +15,7 @@ export function setCopiesAside(state, item, now, policy) {
+     if (hold.itemId !== item.id || hold.status !== 'waiting') continue;
+     if (freeCopies(state, item) <= 0) return;
+     hold.status = 'ready';
+-    hold.readyUntil = addOpenDays(dayOf(now), policy.pickupOpenDays, policy);
++    hold.readyUntil = addOpenDays(localDay(now, policy.timeZone), policy.pickupOpenDays, policy);
+   }
+ }
+ 
+diff --git a/src/loans.js b/src/loans.js
+index 2d8cfd5..92c2238 100644
+--- a/src/loans.js
++++ b/src/loans.js
+@@ -1,5 +1,5 @@
+ import { findItem, findMember } from './catalog.js';
+-import { dayOf } from './dates.js';
++import { localDay } from './dates.js';
+ import { LibraryError } from './errors.js';
+ import { lateFee } from './fees.js';
+ import { freeCopies, setCopiesAside } from './holds.js';
+@@ -27,7 +27,7 @@ export function checkOut(state, { itemId, memberId }, now, policy) {
+     memberId: member.id,
+     kind: item.kind,
+     takenAt: now,
+-    due: dueDay(dayOf(now), policy),
++    due: dueDay(localDay(now, policy.timeZone), policy),
+     returnedAt: null,
+     feeCents: 0,
+   };
+diff --git a/test/dates.test.js b/test/dates.test.js
+index 307b0fd..4c21c79 100644
+--- a/test/dates.test.js
++++ b/test/dates.test.js
+@@ -1,6 +1,6 @@
+ import assert from 'node:assert/strict';
+ import { test } from 'node:test';
+-import { addDays, dayOf, weekday } from '../src/dates.js';
++import { addDays, dayOf, daysBetween, localDay, weekday } from '../src/dates.js';
+ 
+ test('days are counted across months and leap days', () => {
+   assert.equal(addDays('2026-01-31', 1), '2026-02-01');
+@@ -12,3 +12,15 @@ test('an instant at noon belongs to its day', () => {
+   assert.equal(dayOf('2026-03-02T17:00:00Z'), '2026-03-02');
+   assert.equal(weekday('2026-03-01'), 0);
+ });
++
++test('the local day changes at local midnight, in winter and in summer', () => {
++  assert.equal(localDay('2026-01-21T04:59:00Z', 'America/Toronto'), '2026-01-20');
++  assert.equal(localDay('2026-01-21T05:00:00Z', 'America/Toronto'), '2026-01-21');
++  assert.equal(localDay('2026-07-21T03:59:00Z', 'America/Toronto'), '2026-07-20');
++  assert.equal(localDay('2026-07-21T04:00:00Z', 'America/Toronto'), '2026-07-21');
++});
++
++test('days between are whole when the clocks change', () => {
++  assert.equal(daysBetween('2026-03-07', '2026-03-09'), 2);
++  assert.equal(daysBetween('2026-03-09', '2026-03-07'), -2);
++});

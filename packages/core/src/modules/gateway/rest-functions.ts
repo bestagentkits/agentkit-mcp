@@ -55,6 +55,7 @@ const VERSION_FIELDS = [
   'createdAt',
   'decidedAt',
   'decidedByClientId',
+  'approval',
 ] as const;
 
 function refused(c: ApiContext, result: Refusal): Response {
@@ -77,7 +78,10 @@ async function answerSave(c: ApiContext, result: SaveResult, status: 200 | 201):
       function: functionView(result.fn, current),
       version: versionView(result.fn.name, result.version),
       compatibility: result.compatibility,
-      review: { approve: approveRoute(result.fn.id, result.version.version), digest: result.version.digest },
+      review:
+        result.version.status === 'proposed'
+          ? { approve: approveRoute(result.fn.id, result.version.version), digest: result.version.digest }
+          : null,
     },
     status,
   );

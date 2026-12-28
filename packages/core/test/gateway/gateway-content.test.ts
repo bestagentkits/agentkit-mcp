@@ -11,7 +11,7 @@ import { INSUFFICIENT_SCOPE_ERROR_CODE } from '../../src/skills/skill-provider.j
 import type { SqlStatement } from '../../src/store/sql.js';
 import { RESOURCE, rpc } from '../helpers.js';
 import { API_KEY, type FakeContent, syntheticPrompts, syntheticTemplates } from '../upstream/fake-upstream.js';
-import { auditRows, createGatewayHarness, standaloneEventOne } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, standaloneEventOne, stoppedClock } from './gateway-harness.js';
 
 const MANAGE = 'mcp:manage';
 const AGENT = 'mcp:discover mcp:invoke';
@@ -266,7 +266,9 @@ describe('gateway content: federated resources', () => {
   });
 
   it('counts reads against the per-owner tool call limit', async () => {
-    const h = await setup({ module: { rateLimits: { tool_call: [{ windowMs: 60_000, limit: 1 }] } } });
+    const h = await setup({
+      module: { now: stoppedClock(), rateLimits: { tool_call: [{ windowMs: 60_000, limit: 1 }] } },
+    });
     await h.agent.readResource({ uri: README });
     expect(await refusal(h.agent.readResource({ uri: README }))).toMatchObject({
       code: GATEWAY_ERROR_CODE,
@@ -935,6 +937,7 @@ describe('gateway content: profiles, probes and completion limits', () => {
   it('charges each probe to the rate limit and stops auditing once it is spent', async () => {
     const h = await setup({
       module: {
+        now: stoppedClock(),
         rateLimits: {
           tool_call: [{ windowMs: 60_000, limit: 2 }],
           completion: [{ windowMs: 60_000, limit: 1 }],
@@ -982,6 +985,7 @@ describe('gateway content: profiles, probes and completion limits', () => {
   it('limits completions in their own bucket, so they never spend the tool call limit', async () => {
     const h = await setup({
       module: {
+        now: stoppedClock(),
         rateLimits: {
           tool_call: [{ windowMs: 60_000, limit: 1 }],
           completion: [{ windowMs: 60_000, limit: 2 }],

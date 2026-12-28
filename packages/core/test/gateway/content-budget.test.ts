@@ -107,7 +107,7 @@ async function budgetHarness(connections: readonly string[], extraResources = 0)
     return { reply, ...measured };
   }
 
-  return { ids, redirects, measure };
+  return { db, ids, redirects, measure };
 }
 
 describe('content budget', () => {
@@ -188,8 +188,16 @@ describe('content budget', () => {
     });
     expect(completed.reply.result.completion.values).toHaveLength(3);
     expect(completed.fetches).toBe(CALL_MAX_REQUESTS * 3);
-    // Lookups, the rate limit counter, the credential and the audit event: 8 queries each.
-    expect([read.d1, prompt.d1, completed.d1]).toEqual([8, 8, 8]);
+    // Lookups, the rate limit counter, the owner's stop, the credential and the audit event: 9 queries each.
+    expect([read.d1, prompt.d1, completed.d1]).toEqual([9, 9, 9]);
+  });
+
+  it('contacts no server for content while the owner stopped every agent', async () => {
+    const h = await budgetHarness(['alpha']);
+    await h.db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+    const read = await h.measure('resources/read', { uri: README });
+    expect(read.reply.error.data.error).toBe('stopped_by_owner');
+    expect(read.fetches).toBe(0);
   });
 
   it(`follows ${CALL_MAX_REDIRECTS} redirects per upstream request inside the limits`, async () => {

@@ -66,6 +66,9 @@ seconds, then closes the remaining connections. Handlers still running after tha
 seconds to finish their state and audit writes before the database closes; if one is still running
 then, the server logs a warning and its audit row can be lost. `/healthz` answers as on the Worker.
 
+AgentKit Swarm is off by default. A Node gateway can start research runs only, on a runtime you deploy to
+your own Cloudflare account; see [Operate Swarm](swarm.md).
+
 ```bash
 pnpm --filter @agentkit-mcp/node build
 MCP_RESOURCE_URL=http://127.0.0.1:8787/mcp OAUTH_ISSUER=https://agentkit.best AUTH_MODE=disabled \

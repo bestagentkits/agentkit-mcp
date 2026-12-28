@@ -72,6 +72,15 @@ export const SCOPES = {
   contributorRead: 'contributor:read',
   /** Propose a mission, submit a publication for review and withdraw one (confirmed). */
   contributorWrite: 'contributor:write',
+  /** Preview a Swarm run and read the caller's own runs, events and results (`SWARM_ENABLED`). */
+  swarmRead: 'swarm:read',
+  /** Start a Swarm run within the owner's limits, pause, resume, steer or cancel it, and lower a limit. */
+  swarmRun: 'swarm:run',
+  /**
+   * Decide what Swarm may spend and stop it: approve a run past a limit, raise the limit of a run,
+   * answer its approval requests, stop an app or everything. For a person on the console only; never with `swarm:run`.
+   */
+  swarmManage: 'swarm:manage',
   /**
    * Read the quota of the subscription accounts the owner granted this client `read` access to, from
    * stored snapshots (never a refresh), and list those accounts. Without a grant it reads nothing.
@@ -130,6 +139,9 @@ export const SUBSCRIPTION_SCOPES: readonly Scope[] = [
  * its flag is separate.
  */
 export const SCHEDULING_SCOPES: readonly Scope[] = [SCOPES.subscriptionsSchedule];
+
+/** The Swarm scopes, served only with `SWARM_ENABLED`. */
+export const SWARM_SCOPES: readonly Scope[] = [SCOPES.swarmRead, SCOPES.swarmRun, SCOPES.swarmManage];
 
 export function hasScope(principal: Principal | undefined, scope: Scope): principal is Principal {
   return principal?.scopes.includes(scope) === true;

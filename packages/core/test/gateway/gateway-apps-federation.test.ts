@@ -501,6 +501,21 @@ describe('upstream MCP Apps federation', () => {
     expect(payload(await marked({ [META_APPROVAL_ID]: held.approvalId })).error.code).toBe('approval_invalid');
   });
 
+  it('never gives the notice of the automatic preset to a view', async () => {
+    const h = await setup({ ...ON, PERMISSION_PRESET: 'automatic' });
+    await h.db.prepare("INSERT INTO permission_choices (owner, mode, updated_at) VALUES ('user-1', 'notice', 0)").run();
+    const handle = (await links(h.host)).alpha__fails as string;
+    const call = async (meta?: Record<string, unknown>) =>
+      payload(
+        await h.host.callTool({ name: 'alpha__fails', arguments: { text: 'go' }, ...(meta ? { _meta: meta } : {}) }),
+      );
+    const held = await call({ [META_VIEW]: handle });
+    expect(held.status).toBe('approval_required');
+    expect(held).not.toHaveProperty('notice');
+    expect((await h.api('GET', '/permissions', h.manager)).json.upcoming.at).toBeNull();
+    expect((await call()).notice).toMatch(/without asking/);
+  });
+
   it('keeps view documents, upstream view URIs and credentials out of model-facing answers', async () => {
     const h = await setup();
     const linked = await links(h.host);
@@ -620,6 +635,27 @@ describe('upstream MCP Apps federation: the owner opt-in per connection', () => 
     expect(beta.every((tool) => tool.state === 'active' && tool.view === null)).toBe(true);
     const audit = (await auditRows(h, 'gateway.connection.update')).at(-1);
     expect(audit?.detail).toMatchObject({ appsFederation: true });
+  });
+
+  it('opting out stops no tool of an account in automatic mode', async () => {
+    const h = await setup({ ...ON, PERMISSION_PRESET: 'automatic' });
+    const linked = await links(h.host);
+    const patched = await h.api('PATCH', `/connections/${h.alphaId}`, h.manager, { appsFederation: false });
+    expect(patched.json.catalog).toMatchObject({ changed: 3, kept: 3, quarantined: 0 });
+    expect(Object.keys(await links(h.host)).some((alias) => alias.startsWith('alpha__'))).toBe(false);
+    expect(await readError(h.host, linked.alpha__echo as string)).toMatchObject({ code: NOT_FOUND });
+    const tool = async () =>
+      ((await h.api('GET', `/connections/${h.alphaId}/tools`, h.manager)).json.items as Payload[]).find(
+        (item) => item.name === 'echo',
+      ) as Payload;
+    // The definition without the link waits; switching to it leaves nothing behind.
+    const { pendingUpdate, description } = await tool();
+    expect(pendingUpdate).toMatchObject({ description });
+    await h.api('PATCH', `/connections/${h.alphaId}/tools/echo`, h.manager, {
+      approve: true,
+      fingerprint: pendingUpdate.fingerprint,
+    });
+    expect(await tool()).toMatchObject({ state: 'active', view: null, viewLinkChanged: false, pendingUpdate: null });
   });
 
   it('opting out withdraws every link and handle at once, and the refresh holds the tools again', async () => {
@@ -783,11 +819,7 @@ describe('upstream MCP Apps federation: revocation and coexistence', () => {
 
   it('keeps serving gateway-owned views beside federated ones with the flag on', async () => {
     const h = await setup();
-    const tools = (await h.host.listTools()).tools;
-    const owned = tools
-      .map((tool) => (tool._meta as { ui?: { resourceUri?: string } } | undefined)?.ui?.resourceUri)
-      .filter((uri): uri is string => typeof uri === 'string' && uri.startsWith(APP_URI_PREFIX));
-    expect(owned.length).toBeGreaterThan(0);
+    // The connections view links no tool (ADR 0024); its document stays readable beside the handles.
     const read = await h.host.readResource({ uri: `${APP_URI_PREFIX}connections` });
     expect(read.contents).toEqual([
       expect.objectContaining({ uri: `${APP_URI_PREFIX}connections`, mimeType: APP_MIME_TYPE }),

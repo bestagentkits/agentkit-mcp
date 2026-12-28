@@ -1,0 +1,151 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { ChangeOutcome, Panel, Resource } from '../components.js';
+import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from '../router.js';
+import { useChange, useConsole, useResource } from '../state.js';
+import { Ago, ConfirmButton } from './swarm-parts.js';
+
+const FIXES = 'When the checks of such a draft fail, your agents may push up to two further commits to it.';
+const REVIEWS =
+  'A reviewer with push access can request changes on the current draft. The agent may send that review to the model and push fixes within the same two attempts and spending limit while the run is active.';
+/** For a connection made while the page did not say that yet. */
+const NOT_YET = `Connect again to allow one more thing. ${FIXES} Until then they do that only in a run you approve after reading so, or for a trigger rule saved with it.`;
+
+/**
+ * Connect, see and disconnect the GitHub account coding runs use. `back` is what GitHub added to the
+ * address: its code and state are used once and leave the address at once; anything else, like an
+ * installation id, is ignored.
+ */
+export function GitHubPanel({ back, now }: { back: URLSearchParams | undefined; now: number }) {
+  const { client } = useConsole();
+  const github = useResource(() => client.get('GET /swarm/github'), []);
+  const change = useChange<string>();
+  const [returned] = useState(back);
+  const [interrupted] = useState(() => window.location.pathname === GITHUB_INTERRUPTED_PATH);
+  const [leaving, setLeaving] = useState(false);
+  const place = useRef<HTMLDivElement>(null);
+  const busy = change.busy !== null || leaving;
+
+  const finish = (code: string, state: string) =>
+    change.run('Connect GitHub', async () => {
+      const answer = await client.post('POST /swarm/github/complete', {}, { code, state });
+      if (answer.ok) return { ...answer, data: 'GitHub is connected. Tell your agent to go ahead.' };
+      if (answer.kind !== 'offline') return answer;
+      // Without an answer nobody knows whether the account was connected. The page asks which one is
+      // now and names it, because it may be the one from before.
+      const current = await client.get('GET /swarm/github');
+      if (!current.ok) return current;
+      const login = current.data.account?.login;
+      if (!login) return answer;
+      const data = `GitHub is connected as ${login}. If that is not the account you chose, try again.`;
+      return { ...current, data };
+    });
+
+  // What GitHub sent is used once, on arrival.
+  useEffect(() => {
+    if (!returned) return;
+    window.history.replaceState(null, '', GITHUB_PATH);
+    place.current?.focus();
+    const [code, state] = [returned.get('code'), returned.get('state')];
+    if (code && state) void finish(code, state).then(github.reload);
+  }, []);
+
+  const connect = async () => {
+    let url = '';
+    await change.run('Connect GitHub', async () => {
+      // Every page that offers this button says what the fixes are, while the gateway makes them.
+      const fixes = github.result?.ok && github.result.data.fixesChecks;
+      const reviews = github.result?.ok && github.result.data.reviewFeedback;
+      const answer = await client.post(
+        'POST /swarm/github/connect',
+        {},
+        fixes ? { updatesDraft: true, ...(reviews && { reviewFeedback: true }) } : {},
+      );
+      if (!answer.ok) return answer;
+      url = answer.data.url;
+      return { ...answer, data: 'Opening GitHub…' };
+    });
+    if (!url.startsWith('https://')) return;
+    setLeaving(true);
+    window.location.assign(url);
+  };
+  const disconnect = async () => {
+    await change.run('Disconnect GitHub', async () => {
+      const answer = await client.post('POST /swarm/github/disconnect');
+      return answer.ok ? { ...answer, data: 'GitHub is disconnected.' } : answer;
+    });
+    github.reload();
+  };
+
+  return (
+    <div ref={place} tabIndex={-1} class="swarm-github">
+      <Panel title="GitHub">
+        {change.last ? (
+          <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
+        ) : interrupted ? (
+          <p role="status">
+            Connecting GitHub was not finished, because you had to sign in here first. Please try again.
+          </p>
+        ) : returned?.has('error') ? (
+          <p role="status">GitHub was not connected. You can try again whenever you like.</p>
+        ) : null}
+        <Resource state={github} now={now} label="your GitHub connection">
+          {({ available, account, fixesChecks, reviewFeedback }) => {
+            if (account) {
+              return (
+                <>
+                  <p>
+                    Connected as <strong>{account.login}</strong>, <Ago value={account.connectedAt} now={now} />. Your
+                    agents can only work on repositories this account can push to, and open draft pull requests there
+                    without asking you again: one for each issue you name, up to ten in one request.
+                    {fixesChecks && account.updatesDraft ? ` ${FIXES}` : ''}
+                    {reviewFeedback && account.reviewFeedback ? ` ${REVIEWS}` : ''}
+                  </p>
+                  {fixesChecks && !account.updatesDraft ? <p>{NOT_YET}</p> : null}
+                  {reviewFeedback && !account.reviewFeedback ? (
+                    <p>Connect again to allow review fixes. {REVIEWS}</p>
+                  ) : null}
+                  <p class="meta">Switching to another account also stops the runs that work with this one.</p>
+                  <div class="actions">
+                    {(fixesChecks && !account.updatesDraft) || (reviewFeedback && !account.reviewFeedback) ? (
+                      <button type="button" class="primary" disabled={busy || !available} onClick={connect}>
+                        Connect again and allow fixes
+                      </button>
+                    ) : null}
+                    <button type="button" disabled={busy || !available} onClick={connect}>
+                      Use another account
+                    </button>
+                    <ConfirmButton
+                      label="Disconnect GitHub"
+                      keepLabel="Keep it connected"
+                      busy={busy}
+                      consequences="Runs that work on your repositories stop and cannot continue, and no new one can start until you connect again. Draft pull requests that are already open stay on GitHub."
+                      onConfirm={disconnect}
+                    />
+                  </div>
+                </>
+              );
+            }
+            if (!available) return <p>This gateway is not set up for GitHub yet. Research runs work without it.</p>;
+            return (
+              <>
+                <p>
+                  Connect GitHub once, and your agents can fix code for you. They can only work on repositories you can
+                  push to.
+                </p>
+                <p>
+                  By connecting, you allow them to open draft pull requests in those repositories without asking you
+                  again: one for each issue you name, so one request may open up to ten. Everyone who can read a
+                  repository sees its drafts.{fixesChecks ? ` ${FIXES}` : ''}
+                  {reviewFeedback ? ` ${REVIEWS}` : ''} Nothing is merged, and you can disconnect at any time.
+                </p>
+                <button type="button" class="primary" disabled={busy} onClick={connect}>
+                  Connect GitHub
+                </button>
+              </>
+            );
+          }}
+        </Resource>
+      </Panel>
+    </div>
+  );
+}

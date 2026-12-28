@@ -445,10 +445,15 @@ describe('rate limiter: rule validation', () => {
       artifact_transfer: DEFAULT_RATE_LIMITS.artifact_transfer,
       observability_query: DEFAULT_RATE_LIMITS.observability_query,
       decision_query: DEFAULT_RATE_LIMITS.decision_query,
+      swarm_repository_lookup: DEFAULT_RATE_LIMITS.swarm_repository_lookup,
       api_webhook: DEFAULT_RATE_LIMITS.api_webhook,
     });
     // Each inbound webhook receiver has its own per-minute budget.
     expect(DEFAULT_RATE_LIMITS.api_webhook).toEqual([{ windowMs: MINUTE, limit: 120 }]);
+    expect(DEFAULT_RATE_LIMITS.swarm_repository_lookup).toEqual([
+      { windowMs: MINUTE, limit: 60 },
+      { windowMs: 24 * 60 * MINUTE, limit: 1_000 },
+    ]);
     expect(DEFAULT_RATE_LIMITS.observability_query).toEqual([
       { windowMs: MINUTE, limit: 60 },
       { windowMs: 24 * 60 * MINUTE, limit: 5_000 },

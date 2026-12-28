@@ -9,8 +9,10 @@ import { evaluatePolicy } from '../../policy/evaluate.js';
 import { DESCRIBE_TOOL, fullToolDefinition } from '../../tools/tool-listing.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
+import { quarantinedTool } from './held-tool.js';
 import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
 import { profileAllowsConnection, profileAllowsTool } from './profile-store.js';
+import { reachableConnections } from './service-access.js';
 import {
   memberSharedServers,
   resolveSharedServer,
@@ -46,7 +48,7 @@ export function registerDiscoveryTools(
   // schema stays exactly what it was.
   const SearchInput = z
     .object({
-      query: z.string().min(1).max(200).describe('Keywords, e.g. "search pull requests"'),
+      query: z.string().min(1).max(200).describe('Keywords'),
       server: ServerRef.optional(),
       // Five hits keep the first answer short; a caller that needs more asks for up to 25.
       limit: z.number().int().min(1).max(25).default(5),
@@ -59,9 +61,7 @@ export function registerDiscoveryTools(
           .min(1)
           .max(8)
           .optional()
-          .describe(
-            'Only REST operations with every one of these tags\n\nA REST collection is a server: filter it with server.',
-          ),
+          .describe('REST operations with all these tags\n\nA REST collection is a server: filter it with server.'),
       }).strict()
     : SearchInput;
 
@@ -79,13 +79,17 @@ export function registerDiscoveryTools(
     () =>
       guarded(async () => {
         const ctx = await load();
-        const [connections, profile, shared] = await Promise.all([
+        const [connections, profile, shared, reachable] = await Promise.all([
           ctx.connections.list(owner),
           ctx.profiles.effective(owner),
           memberSharedServers(ctx, principal),
+          reachableConnections(ctx, principal),
         ]);
         const servers = connections
-          .filter((connection) => connection.enabled && profileAllowsConnection(profile, connection.id))
+          .filter(
+            (connection) =>
+              connection.enabled && profileAllowsConnection(profile, connection.id) && reachable(connection.id),
+          )
           .map((connection) => ({
             name: connection.name,
             status: connection.status,
@@ -138,6 +142,7 @@ export function registerDiscoveryTools(
           targets = await memberSharedServers(ctx, principal);
         }
         const discoverable = await discoverFilter(ctx.db, owner);
+        const reachable = await reachableConnections(ctx, principal);
         const store = createApiVaultStore(ctx.db, ctx.now);
         // The tag filter narrows the candidates like the authorization filter, before ranking.
         const tagged = tags ? await store.operationsTagged(owner, tags) : null;
@@ -154,6 +159,7 @@ export function registerDiscoveryTools(
           filter: (tool) =>
             (tagged === null || tagged.has(`${tool.connectionId}/${tool.name}`)) &&
             profileAllowsTool(profile, tool.connectionId, tool.name) &&
+            reachable(tool.connectionId) &&
             discoverable(tool),
           ...(connectionId ? { connectionId } : {}),
           extra,
@@ -215,7 +221,7 @@ export function registerDiscoveryTools(
         'An upstream tool comes with its input/output schema, fingerprint, revision and risk. Pass the fingerprint to mcp_call_tool to make sure you call the definition you inspected.',
       inputSchema: z
         .object({
-          server: ServerRef.optional().describe('Server name from mcp_list_servers; omit for a gateway tool'),
+          server: ServerRef.optional().describe('Omit for a gateway tool'),
           tool: ToolRef.describe('Tool name'),
         })
         .strict(),
@@ -294,14 +300,7 @@ async function describeOwnTool(server: McpServer, name: string, context: ServerC
 
 /** The answer of `mcp_get_tool` for a discoverable tool, or its quarantine refusal. */
 function describeTool(server: string, tool: CatalogTool) {
-  if (tool.state === 'quarantined') {
-    return toolError(
-      'tool_quarantined',
-      tool.hold === null
-        ? 'This tool is new or changed upstream and awaits approval by a manager'
-        : 'A manager quarantined this tool; it stays hidden until a manager approves its current definition',
-    );
-  }
+  if (tool.state === 'quarantined') return quarantinedTool(tool);
   return jsonResult({
     server,
     tool: tool.name,

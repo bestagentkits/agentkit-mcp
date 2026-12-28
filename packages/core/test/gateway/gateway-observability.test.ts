@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { effectiveScopes } from '../../src/auth/principal.js';
 import { OBSERVABILITY_TOOL_NAMES } from '../../src/modules/gateway/observability-tools.js';
-import { auditRows, createGatewayHarness, payload } from './gateway-harness.js';
+import { auditRows, createGatewayHarness, payload, stoppedClock } from './gateway-harness.js';
 
 /** The observability surface is off unless the instance turns it on. */
 const ON = { OBSERVABILITY_ENABLED: 'true' };
@@ -190,7 +190,10 @@ describe('observability surface', () => {
   });
 
   it('charges every query to the observability_query limit', async () => {
-    const h = await createGatewayHarness(ON, { rateLimits: { observability_query: [{ windowMs: 60_000, limit: 2 }] } });
+    const h = await createGatewayHarness(ON, {
+      now: stoppedClock(),
+      rateLimits: { observability_query: [{ windowMs: 60_000, limit: 2 }] },
+    });
     const bearer = await h.token(READ);
     expect((await h.api('GET', '/observability/telemetry', bearer)).status).toBe(200);
     const client = await h.mcp(bearer);
@@ -350,7 +353,10 @@ describe('observability surface: correlation', () => {
   });
 
   it('records the invocation id on a call the tool call limit refused', async () => {
-    const h = await createGatewayHarness(ON, { rateLimits: { tool_call: [{ windowMs: 60_000, limit: 1 }] } });
+    const h = await createGatewayHarness(ON, {
+      now: stoppedClock(),
+      rateLimits: { tool_call: [{ windowMs: 60_000, limit: 1 }] },
+    });
     expect((await h.addConnection(await h.token(MANAGE, 'user-1', 'console'))).status).toBe(201);
     const agent = await h.mcp(await h.token(AGENT));
     const call = () =>

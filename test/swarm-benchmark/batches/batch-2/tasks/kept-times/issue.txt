@@ -1,0 +1,18 @@
+The plan promises times that nobody can keep
+
+Two things happened this week, and I think they belong together.
+
+On Monday the first stop of the red van was a shop that opens at ten. The van was there at 08:10 and the driver waited until ten, as he should. But the plan had him leave at 08:15 and be at the next customers at 08:30 and 08:50. All of them got their parcels hours later than we had told them, two of them after their time window.
+
+On Tuesday nobody had to wait. Mr. Brack had time until 11:00, and at first he was planned in time. Then the program put another parcel in front of him, and the finished plan said 11:40 for Mr. Brack. It must have known that this was too late.
+
+What I expect of a plan:
+
+- A van that is early waits until the time window opens, hands the parcel over and stays the usual minutes. Everything after that is counted from there, also when the van is back.
+- Nobody in the plan is reached after the end of the time window, also not somebody who was in the round before another parcel was added. The last minute is still in time: 11:00 is fine for a window until 11:00.
+- The van is back when the depot closes, as today. Exactly at closing time is fine.
+- When a parcel doesn't fit in one place, it goes to another place in the round or into another van. Only when there is no such place is it "Not planned".
+
+I am not asking for the best possible plan. The program may go on placing one parcel after the other without moving the earlier ones around.
+
+For a stop where the van is early, "arrive" may be the time it gets there or the time the window opens, whichever is easier. "leave" is the time it really leaves.

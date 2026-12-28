@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
+import type { GatewayModuleOptions } from '../../src/modules/gateway/index.js';
+import { MIGRATIONS } from '../../src/store/sql.js';
 import { CANARY, CANARY_MEMBER, canaryForms, createFakeRest, REST_BASE_URL, REST_HOST } from '../upstream/fake-rest.js';
-import { createGatewayHarness, type Payload, payload } from './gateway-harness.js';
+import { createGatewayHarness, type Payload, payload, stoppedClock } from './gateway-harness.js';
 
 /**
  * Workspace sharing of REST collections (ADR 0039): separate viewer, caller, editor, approver and
@@ -39,7 +41,7 @@ const OPERATIONS = [
   { name: 'large', description: 'A large answer', method: 'GET', path: '/large', risk: 'read' },
 ];
 
-async function setup(env: Record<string, string> = ON) {
+async function setup(env: Record<string, string> = ON, moduleOptions: GatewayModuleOptions = {}) {
   const rest = createFakeRest();
   const logs: string[] = [];
   for (const method of ['log', 'warn', 'error', 'info'] as const) {
@@ -47,7 +49,11 @@ async function setup(env: Record<string, string> = ON) {
       logs.push(args.map(String).join(' '));
     });
   }
-  const h = await createGatewayHarness(env, { resolver: async () => ['93.184.216.34'] }, { intercept: rest.handle });
+  const h = await createGatewayHarness(
+    env,
+    { resolver: async () => ['93.184.216.34'], ...moduleOptions },
+    { intercept: rest.handle },
+  );
   const owner = await h.token(MANAGE, 'owner-1', 'console');
   const ownerReview = await h.token(MANAGE, 'owner-1', 'console-review');
   const manage = (subject: string, client = 'console') => h.token(MANAGE, subject, client);
@@ -221,7 +227,7 @@ describe('API Vault sharing: definitions, never the owner credential', () => {
     expect(refused.error.code).toBe('auth_required');
     expect(h.rest.count()).toBe(0);
 
-    expect((await ws.setCredential('alice')).json).toEqual({ environments: [h.environmentId] });
+    expect((await ws.setCredential('alice')).json).toMatchObject({ environments: [h.environmentId] });
     const answered = await h.call('alice', 'whoami');
     expect(answered.isError).toBeFalsy();
     expect(JSON.stringify(answered.structuredContent)).toContain('member');
@@ -318,7 +324,7 @@ describe('API Vault sharing: roles keep call, edit, approval and sharing apart',
     // An editor's change quarantines the operation: no member call goes out until an approver approves.
     const edited = await h.api('PUT', `${ws.base}/operations/whoami`, await h.manage('dave'), edit);
     expect(edited.status).toBe(200);
-    expect(payload(await h.call('alice', 'whoami')).error.code).toBe('tool_not_found');
+    expect(payload(await h.call('alice', 'whoami')).error.code).toBe('tool_quarantined');
     expect(h.rest.count()).toBe(0);
     const tool = (await h.api('GET', `/connections/${h.connectionId}/tools?limit=100`, h.owner)).json.items.find(
       (item: Payload) => item.name === 'whoami',
@@ -363,6 +369,63 @@ describe('API Vault sharing: roles keep call, edit, approval and sharing apart',
     expect(sent.isError).toBeFalsy();
     expect(h.rest.count()).toBe(2);
     await expectNoCanary(h);
+  });
+});
+
+describe('API Vault sharing: the owner runs in Automatic mode', () => {
+  it('still holds a member call that is not a read, with no notice', async () => {
+    const h = await setup({ ...ON, PERMISSION_PRESET: 'automatic' });
+    const ws = await workspace(h);
+    await ws.setCredential('erin');
+    const mode = (await h.api('GET', '/permissions', h.owner)).json;
+    expect(mode).toMatchObject({ mode: 'allow_all', source: 'preset' });
+    const sent = h.rest.count();
+    const held = payload(await h.call('erin', 'create_item', { body: { label: 'x' } }));
+    expect(held).toMatchObject({ status: 'approval_required', reason: 'risk_write', workspace: 'acme' });
+    expect(held).not.toHaveProperty('notice');
+    // Nor does Automatic the owner chose; an Auto on the operation does, as a decision about this collection.
+    expect((await h.api('PUT', '/permissions', h.owner, { mode: 'allow_all' })).status).toBe(200);
+    expect(payload(await h.call('erin', 'create_item', { body: { label: 'y' } }))).toMatchObject({
+      status: 'approval_required',
+    });
+    expect(h.rest.count()).toBe(sent);
+    await h.api('PUT', `/connections/${h.connectionId}/policy`, h.owner, { operation: 'create_item', mode: 'auto' });
+    expect((await h.call('erin', 'create_item', { body: { label: 'z' } })).isError).toBeFalsy();
+    expect(h.rest.count()).toBe(sent + 1);
+    // The owner's account-wide Deny still reaches members.
+    await h.api('POST', '/policies', h.owner, { action: 'invoke', effect: 'deny' });
+    expect(payload(await h.call('erin', 'create_item', { body: { label: 'w' } })).error.code).toBe('policy_denied');
+  });
+
+  it('keeps the Ask an import wrote where an Auto would start to let members write', async () => {
+    const h = await setup();
+    const ws = await workspace(h);
+    await ws.setCredential('erin');
+    const target = `${h.connectionId}/create_item`;
+    const imported = () =>
+      h.db
+        .prepare(
+          `INSERT OR REPLACE INTO policies (id, owner, level, target, action, effect, created_at, origin)
+           VALUES ('old-import', 'owner-1', 'tool', ?, 'invoke', 'approve', 1, 'import')`,
+        )
+        .bind(target)
+        .run();
+    const migrate = async () => {
+      const migration = MIGRATIONS.find((entry) => entry.id === '0063_api_vault_import_policies');
+      for (const statement of migration?.statements ?? []) await h.db.prepare(statement).run();
+      return (await h.db.prepare("SELECT id FROM policies WHERE origin = 'import'").all()).results.length;
+    };
+    await imported();
+    expect(await migrate()).toBe(0);
+    await imported();
+    const auto = { level: 'connection', target: h.connectionId, action: 'invoke', effect: 'allow' };
+    expect((await h.api('POST', '/policies', h.owner, auto)).status).toBe(201);
+    expect(await migrate()).toBe(1);
+    const held = payload(await h.call('erin', 'create_item', { body: { label: 'x' } }));
+    expect(held).toMatchObject({ status: 'approval_required', reason: 'policy_approve' });
+    // The owner decides that the Auto covers members.
+    await h.api('PUT', `/connections/${h.connectionId}/policy`, h.owner, { operation: 'create_item', mode: 'inherit' });
+    expect((await h.call('erin', 'create_item', { body: { label: 'x' } })).isError).toBeFalsy();
   });
 });
 
@@ -462,7 +525,7 @@ describe('API Vault sharing: limits, each refused with zero sends', () => {
   });
 
   it('never passes a cost budget under parallel calls, and gives back what a refused call took', async () => {
-    const h = await setup();
+    const h = await setup(ON, { now: stoppedClock() });
     const ws = await workspace(h);
     await ws.setCredential('alice');
     await ws.setCredential('erin');

@@ -13,6 +13,7 @@ import {
 import { DIAGNOSTICS_SCHEMA } from '../../observability/envelope.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ObservabilityQueryError, type ObservabilityService } from '../../observability/query-service.js';
+import { RunsQuery } from '../../observability/run-views.js';
 import type { TraceQueryService } from '../../observability/trace-query.js';
 import { TraceId, TraceSearchQuery } from '../../observability/trace-views.js';
 import { type UsageService, usageReportUnits } from '../../observability/usage-query.js';
@@ -29,6 +30,7 @@ import {
   consumeObservabilityQuery,
   observabilityFor,
   type RetentionWindows,
+  runSummaryFor,
   tracesFor,
   usageFor,
 } from './observability-tools.js';
@@ -230,6 +232,12 @@ export function registerObservabilityRoutes(
     const input = parseQuery(c, WindowQuery);
     if (input instanceof Response) return input;
     return answer(c, () => c.var.observability.overview(c.var.principal.subject, input));
+  });
+
+  api.get('/runs', async (c) => {
+    const input = parseQuery(c, RunsQuery);
+    if (input instanceof Response) return input;
+    return answer(c, () => runSummaryFor(c.var.gateway, retention, c.var.principal, input));
   });
 
   api.get('/errors', async (c) => {

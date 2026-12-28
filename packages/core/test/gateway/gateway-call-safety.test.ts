@@ -8,6 +8,7 @@ import {
   CREDENTIAL,
   createGatewayHarness,
   KEYRING,
+  onlyAgentSends,
   payload,
   stubResolver,
   type ToolDef,
@@ -116,6 +117,7 @@ describe('gateway: mcp_call_tool argument validation', () => {
     const pending = await h.call('fails', { n: 1 });
     expect(pending.status).toBe('approval_required');
     const approver = await h.token(MANAGE, 'user-1', 'console');
+    await onlyAgentSends(h);
     await h.api('POST', `/approvals/${pending.approvalId}/decision`, approver, { decision: 'approved' });
     // An invalid call carrying the approval is refused and leaves the approval usable.
     expect((await h.call('fails', { n: 1.5 }, { approvalId: pending.approvalId })).error.code).toBe(

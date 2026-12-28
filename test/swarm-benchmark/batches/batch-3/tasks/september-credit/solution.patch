@@ -1,0 +1,85 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/src/invoices.js b/src/invoices.js
+index 873a136..6fe94e1 100644
+--- a/src/invoices.js
++++ b/src/invoices.js
+@@ -21,6 +21,21 @@ function creditsFor(school, familyId) {
+     .map(({ lesson, date, amountCents }) => ({ lesson, date, amountCents }));
+ }
+ 
++const sumOf = (list) => list.reduce((sum, { amountCents }) => sum + amountCents, 0);
++
++/**
++ * What the invoices of a family could not use up of its credits. An invoice says in `carriedCents`
++ * how much of it was taken over from earlier ones. Older invoices don't have that: they took over
++ * nothing, and what was too much on them is still owed.
++ */
++function creditLeft(school, familyId) {
++  let left = 0;
++  for (const { lines, credits, carriedCents = 0 } of invoicesOf(school, familyId)) {
++    left += Math.max(0, carriedCents + sumOf(credits) - sumOf(lines)) - carriedCents;
++  }
++  return left;
++}
++
+ function draftInvoice(school, family, month) {
+   const lines = [];
+   let totalCents = 0;
+@@ -38,9 +53,11 @@ function draftInvoice(school, family, month) {
+   }
+ 
+   const credits = creditsFor(school, family.id);
++  const carriedCents = creditLeft(school, family.id);
++  totalCents -= carriedCents;
+   for (const { amountCents } of credits) totalCents -= amountCents;
+ 
+-  return { family: family.id, month, lines, credits, totalCents: Math.max(0, Math.round(totalCents)) };
++  return { family: family.id, month, lines, credits, carriedCents, totalCents: Math.max(0, Math.round(totalCents)) };
+ }
+ 
+ /** Issues the invoices of a month to all families that have none for it yet. */
+diff --git a/test/invoices.test.js b/test/invoices.test.js
+index 7d0c256..4526905 100644
+--- a/test/invoices.test.js
++++ b/test/invoices.test.js
+@@ -33,6 +33,40 @@ test('a cancelled lesson is not billed, or credited when it was billed before',
+   assert.deepEqual(december.credits, []);
+ });
+ 
++test('what is left of a credit comes off the next invoices', async (t) => {
++  const office = await openOffice(t);
++  const total = async (month) => (await office.post('/invoices', { month })).body.invoices[0]?.totalCents;
++  await office.post('/lessons', { ...mia, until: '2026-09-28' });
++  assert.equal(await total('2026-09'), 4 * 3200);
++  for (const date of ['2026-09-07', '2026-09-14', '2026-09-21', '2026-09-28']) {
++    await office.post('/lessons/L1/cancellations', { date, by: 'family' });
++  }
++  await office.post('/lessons', { ...mia, from: '2026-10-05', until: '2026-10-05' });
++  assert.equal(await total('2026-10'), 0);
++  assert.equal(await total('2026-11'), undefined);
++  await office.post('/lessons', { ...mia, from: '2027-01-04' });
++  assert.equal(await total('2027-01'), 3200);
++  assert.equal(await total('2027-02'), 4 * 3200);
++});
++
++test('what an older version lost comes off the next invoice, once', async (t) => {
++  const at = '2026-09-01T12:00:00.000Z';
++  const line = (lesson, date) => ({ lesson, date, text: 'Mia, piano', amountCents: 3200 });
++  const invoice = (number, month, lines, credits, totalCents) => ({
++    ...{ type: 'invoice-issued', at, number, family: 'F1', month, lines, credits, totalCents },
++  });
++  const entries = [
++    { type: 'family-joined', at, id: 'F1', name: 'Reed', email: 'reed@example.com', students: [{ id: 'S1', name: 'Mia' }] },
++    { type: 'lesson-booked', at, id: 'L1', ...mia, until: null },
++    invoice(1, '2026-10', [], [line('L1', '2026-09-07'), line('L1', '2026-09-14')], 0),
++    invoice(2, '2026-11', [line('L1', '2026-11-02')], [], 3200),
++  ];
++  const office = await openOffice(t, '2026-09-01', { entries });
++  const total = async (month) => (await office.post('/invoices', { month })).body.invoices[0].totalCents;
++  assert.equal(await total('2027-01'), 4 * 3200 - 6400);
++  assert.equal(await total('2027-02'), 4 * 3200);
++});
++
+ test('payments are taken off what is open', async (t) => {
+   const office = await openOffice(t);
+   await office.post('/lessons', { ...mia, until: mia.from });

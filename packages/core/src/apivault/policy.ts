@@ -7,7 +7,9 @@ import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
  * removes the rule so the next level (and finally the operation's risk default) decides. These are
  * the existing policy lattice's `invoke` effects at the `connection` (collection), `tool`
  * (endpoint) and `environment` levels, not a second policy system: any `deny` at any level wins,
- * then any `approve`, then any `allow`, then the risk default (`read` runs, anything else asks).
+ * then any `approve`, then any `allow`, then the account's
+ * Automatic mode, then the risk default (`read` runs, anything else asks). How an operation came to
+ * exist changes nothing: an imported one gets no rule of its own.
  */
 export const POLICY_MODES = ['auto', 'ask', 'deny', 'inherit'] as const;
 export type PolicyMode = (typeof POLICY_MODES)[number];
@@ -37,7 +39,11 @@ export function modeOf(rules: readonly Pick<PolicyRule, 'effect'>[]): PolicyMode
   return 'auto';
 }
 
-/** Who wrote a policy row: a person (`null`), an import's default, or a migrated environment binding. */
+/**
+ * Who wrote a policy row: a person (`null`), a migrated environment binding, or `import`: the Ask that
+ * earlier versions gave each imported operation. A migration removed those rows; one written since by
+ * an older build still counts as a rule.
+ */
 export type PolicyOrigin = 'import' | 'environment_binding' | null;
 
 /** The policy levels a REST collection's modes are set at. */
@@ -53,14 +59,13 @@ export const UNCAPPED_ORIGIN = 'import';
 
 /**
  * The SQL condition that counts a row against the per-owner policy cap: every row a person wrote,
- * never an imported operation's default (those are bounded by the operation limits instead and go
- * with their operation).
+ * never one an older build wrote for an imported operation (see {@link PolicyOrigin}).
  */
 export const CAPPED_POLICY_SQL = `(origin IS NULL OR origin <> '${UNCAPPED_ORIGIN}')`;
 
 /**
  * Statements that set the `invoke` mode at one target: every `invoke` row at exactly that level and
- * target goes (a person's and an import's default alike), then, unless the mode is `inherit`, one
+ * target goes, then, unless the mode is `inherit`, one
  * row with the mode's effect is written. With `guard`, both run only while the guard holds (for
  * example while the environment it names exists, or while the owner's policy cap, not counting the
  * rows at this target, leaves room), so a refused change removes nothing either.
@@ -111,55 +116,12 @@ export function setModeStatements(
   return statements;
 }
 
-/** How a REST operation came to exist: entered by a manager, or imported from a document. */
-export type OperationOrigin = 'manual' | 'import';
-
 /**
- * The default policy of newly created REST operations, as statements to commit in the same batch
- * as the operations themselves. An imported operation (`origin: "import"`) defaults to Ask: one
- * `tool`-level `invoke` row with effect `approve` and origin `import` per operation, written only
- * while the operation exists and no `invoke` rule targets it yet (a person's rule wins). Such a row
- * does not count against the per-owner policy cap, goes when its operation is deleted (a trigger,
- * and {@link forgetOperationPolicy} with a person's rules), and is replaced when a person sets the
- * operation's mode. A manually entered operation gets no
- * row: its risk default decides (a `read` runs; a write, destructive or unknown operation asks).
- *
- * Ask holds every call for approval even when a broader `auto` rule exists; deny still wins.
- */
-export function defaultImportedPolicy(
-  db: SqlDatabase,
-  input: { owner: string; connectionId: string; operations: readonly string[]; origin: OperationOrigin; now: number },
-): SqlStatement[] {
-  if (input.origin !== 'import') return [];
-  return input.operations.map((name) => {
-    const target = modeTarget('tool', input.connectionId, name);
-    return db
-      .prepare(
-        `INSERT INTO policies (id, owner, level, target, action, effect, created_at, origin)
-         SELECT ?, ?, 'tool', ?, 'invoke', 'approve', ?, 'import'
-         WHERE EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)
-           AND NOT EXISTS (SELECT 1 FROM policies WHERE owner = ? AND level = 'tool' AND target = ? AND action = 'invoke')`,
-      )
-      .bind(
-        crypto.randomUUID(),
-        input.owner,
-        target,
-        input.now,
-        input.owner,
-        input.connectionId,
-        name,
-        input.owner,
-        target,
-      );
-  });
-}
-
-/**
- * Statements that remove the operation-level `invoke` rules of a deleted REST operation, a person's
- * and an import's default alike, to commit after the deletion in its batch. A rule names its
- * operation only by name, so a rule left behind would decide for a later, different operation of
- * that name: a person's Auto would suppress the Ask default of the next import. Runs only once the
- * operation is gone.
+ * Statements that remove the operation-level `allow` rules of a deleted REST operation, to commit
+ * after the deletion in its batch. A rule names its operation only by name, so an Auto left behind
+ * would run a later, different operation of that name. An Ask or Deny stays: a rollback or an import
+ * can bring the operation back, and a person's restriction must not be lost on the way. Runs only
+ * once the operation is gone.
  */
 export function forgetOperationPolicy(
   db: SqlDatabase,
@@ -168,7 +130,7 @@ export function forgetOperationPolicy(
   return [
     db
       .prepare(
-        `DELETE FROM policies WHERE owner = ? AND level = 'tool' AND target = ? AND action = 'invoke'
+        `DELETE FROM policies WHERE owner = ? AND level = 'tool' AND target = ? AND action = 'invoke' AND effect = 'allow'
            AND NOT EXISTS (SELECT 1 FROM api_operations WHERE owner = ? AND connection_id = ? AND name = ?)`,
       )
       .bind(

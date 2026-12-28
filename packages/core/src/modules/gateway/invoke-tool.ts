@@ -2,6 +2,7 @@ import type { CallToolResult, ServerContext } from '@modelcontextprotocol/server
 import { controlsOf, type RestCallControls } from '../../apivault/call-controls.js';
 import { cloudRestAdapter, type PreparedRestCall, restoreRestHealth } from '../../apivault/cloud-rest-adapter.js';
 import { deviceRestAdapter } from '../../apivault/device/device-adapter.js';
+import { isUnsent } from '../../apivault/device/device-call.js';
 import type { DeviceRoute } from '../../apivault/device/device-model.js';
 import { type RouteRow, routeOf, routeStatement } from '../../apivault/device/device-store.js';
 import {
@@ -12,25 +13,36 @@ import {
 } from '../../apivault/execution-adapter.js';
 import { parseSharedServerName, workspaceApprovalOwner } from '../../apivault/sharing-model.js';
 import type { AuditEvent } from '../../audit/audit.js';
+import { mayCallHost } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
 import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { logFailure } from '../../observability/log-line.js';
-import { argsDigest } from '../../policy/approvals.js';
+import {
+  APPROVED_USE_MS,
+  argsDigest,
+  HELD_CALL_TTL_MS,
+  KEPT_RESULT_MS,
+  type OpenCallRow,
+  openCallsStatement,
+} from '../../policy/approvals.js';
 import {
   type Decision,
   decide,
   evaluatePolicy,
-  loadPolicies,
   type PolicyRule,
   policyStatement,
+  toolRisk,
 } from '../../policy/evaluate.js';
+import { type ChoiceAndStop, choiceAndStopStatement, isStopped, STOPPED_BY_OWNER } from '../../policy/owner-stop.js';
+import { callsAutomatically, type PermissionChoice } from '../../policy/permission-choice.js';
+import { toolEffect } from '../../policy/risk.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { credentialSecrets, type UpstreamCredential } from '../../upstream/credential.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
-import { isOutcomeUnknown } from '../../upstream/upstream-error.js';
+import { isOutcomeUnknown, UpstreamError } from '../../upstream/upstream-error.js';
 import { type CallHistoryFacts, recordCallHistory, resultPayload, resultStatus } from './api-history-record.js';
 import {
   approvalAnswer,
@@ -42,10 +54,34 @@ import {
   openApprovalState,
   sealApprovalArguments,
 } from './approval-continuation.js';
+import { callInBackground, mayDetach, mayTakeLong, runningCall } from './background-calls.js';
 import { type CallChain, chainOf, issueSpanId } from './call-chain.js';
+import {
+  claimKey,
+  type Ending,
+  earlierCall,
+  holdKey,
+  isBlankKey,
+  KEPT_ERROR_HINT,
+  KEY_CONFLICT,
+  KEY_RUNNING,
+  KEY_UNKNOWN,
+  type KeyedCall,
+  keyDigest,
+  keyedDigest,
+  NO_UPSTREAM_KEY_HINT,
+  settleKey,
+  UPSTREAM_KEY_HINT,
+  upstreamKeyOf,
+  upstreamKeyProperty,
+} from './call-keys.js';
 import type { GatewayContext } from './context.js';
-import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
+import { keptAnswer, SENT_AT_KEY, sealHeldCall } from './held-call.js';
+import { quarantinedTool } from './held-tool.js';
+import { BACKGROUND_CALL_TIMEOUT_MS, pendingApprovalsFull, REQUEST_CALL_TIMEOUT_MS } from './limits.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
+import { stoppedResult } from './owner-stop.js';
+import { switchNotice } from './permission-notice.js';
 import { type ExposureProfile, profileAllowsTool } from './profile-store.js';
 import { consumeToolCall } from './rate-limit.js';
 import {
@@ -58,6 +94,7 @@ import {
   withoutCacheMeta,
 } from './response-cache.js';
 import { validateArguments } from './schema-validate.js';
+import { approvalUnavailableHint, hostRefusal } from './service-access.js';
 import {
   checkSharedCall,
   consumeShareLimits,
@@ -67,6 +104,7 @@ import {
   sharingOn,
 } from './sharing-access.js';
 import {
+  BACKGROUND_CALL_MAX_RESUMES,
   CALL_BUDGET_EXCEEDED,
   CALL_MAX_REDIRECTS,
   CALL_MAX_REQUESTS,
@@ -96,6 +134,10 @@ export interface InvokeInput {
    * Refused for an MCP tool; joined to the digest an approval and a cached result bind.
    */
   rest?: RestCallControls | undefined;
+  /** The caller's name for a call that writes, so a repeat is answered, not sent again (ADR 0057). */
+  idempotencyKey?: string | undefined;
+  /** The caller expects the call to take minutes and does not want to wait for it (ADR 0064). */
+  background?: boolean | undefined;
 }
 
 /**
@@ -129,12 +171,24 @@ export interface InvokeVia {
   /** The digest of the upstream view handle a view-marked call named, once checked (ADR 0026). */
   view?: string;
   /**
-   * The history entry this call replays (ADR 0036): recorded on its audit and history rows, and a
-   * replay of any operation that is not a `read` always needs a fresh approval, whatever policy says.
+   * The history entry this call replays (ADR 0036), recorded on its audit and history rows. The
+   * replay is decided like any call (ADR 0050).
    */
   replayOf?: string;
   /** Set for an `api_call_batch` item, which a device-routed connection refuses (ADR 0041). */
   batchItem?: boolean;
+  /**
+   * The gateway sends this call itself, because a person approved it (ADR 0053): its approval is marked
+   * so, and losing that approval to the agent's own repeat is not a refusal to record.
+   */
+  continued?: true;
+  /**
+   * The run and step this call belongs to: a call of its own, never the client coming back for an
+   * identical one. Its approval request is not shared; only a call that names its id could use it instead.
+   */
+  workflowStep?: string;
+  /** Never the caller coming back for an earlier identical call: another of its calls already took that one. */
+  newCall?: boolean;
   /** The Code Mode run this call is an SDK call of (ADR 0042), recorded on its audit rows. */
   codeRun?: string;
   /**
@@ -142,14 +196,45 @@ export interface InvokeVia {
    * so the call correlates with its `gateway.function.call` row. It changes no check.
    */
   functionCall?: string;
+  /** The caller can come back for the answer, so a long call may go on without it (ADR 0064). */
+  detachable?: true;
+  /** The call runs in the background, with the time a long call needs. */
+  detached?: true;
+  /** Stream resumes left to the whole run this call is part of. */
+  sharedResumes?: { left: number };
+  /**
+   * A call for a Swarm run, with nobody there to ask (ADR 0074). Whatever the permission mode says, only a
+   * tool that reads and that the rules allow by themselves runs: never an approval, a shared or device
+   * route, a cached answer or a later attempt. `secrets` gets what the call sent, to be looked for in
+   * its answer; neither arguments nor answers are recorded.
+   */
+  unattended?: {
+    runId: string;
+    assignmentId: string;
+    connectionId: string;
+    grantExpiresAt?: number | undefined;
+    mayDispatch: () => Promise<boolean>;
+    secrets: string[];
+  };
 }
+
+/** Whether the tool only reads, by the owner's classification and by the server's own hint. */
+export const onlyReads = (tool: CatalogTool): boolean =>
+  toolRisk(policyRow(tool)).risk === 'read' && toolEffect(tool.annotations, tool.risk) === 'read';
+
+/** The reason a new or changed tool waits for approval, the only one a caller is told. */
+const SCHEMA_DRIFT = 'schema_drift';
+/** A call this slow leaves its tool's next one no margin within a request. */
+const SLOW_CALL_MS = 15_000;
+/** Longest between using up an approval and sending its call. */
+const STARTING_MS = 30_000;
 
 /**
  * Why a tool is hidden from the caller, or null when it is discoverable: excluded by the exposure
- * profile, disabled, held by a manager's quarantine (stale or not), quarantined, or denied by a `discover` policy (a disabled connection is already
- * `server_not_found`).
+ * profile, disabled, held by a manager's quarantine (stale or not), denied by a `discover` policy, or
+ * else new or changed and quarantined (a disabled connection is already `server_not_found`).
  */
-async function hiddenReason(
+export async function hiddenReason(
   ctx: GatewayContext,
   owner: string,
   profile: ExposureProfile,
@@ -158,9 +243,9 @@ async function hiddenReason(
   if (!profileAllowsTool(profile, tool.connectionId, tool.name)) return 'profile_excluded';
   if (!tool.enabled) return 'tool_disabled';
   if (tool.hold !== null) return 'tool_held';
-  if (tool.state === 'quarantined') return 'schema_drift';
   const discover = await evaluatePolicy(ctx.db, { subject: owner, action: 'discover', tool: policyRow(tool) });
-  return discover.effect === 'allow' ? null : `discover_${discover.reason}`;
+  if (discover.effect !== 'allow') return `discover_${discover.reason}`;
+  return tool.state === 'quarantined' ? SCHEMA_DRIFT : null;
 }
 
 /**
@@ -268,7 +353,7 @@ async function governedInvoke(
   const invocationId = via.invocationId ?? crypto.randomUUID();
   trace?.correlate('invocation', invocationId);
   if (!via.limitConsumed) {
-    const rateLimited = await consumeToolCall(ctx, principal, invocationId);
+    const rateLimited = await consumeToolCall(ctx, principal, { signal: request.mcpReq.signal, invocationId });
     if (rateLimited) {
       trace?.setOutcome('rate_limited');
       return rateLimited;
@@ -289,6 +374,9 @@ async function governedInvoke(
     ...(via.replayOf === undefined ? {} : { replayOf: via.replayOf }),
     ...(via.codeRun === undefined ? {} : { codeRun: via.codeRun }),
     ...(via.functionCall === undefined ? {} : { functionCall: via.functionCall }),
+    ...(via.continued ? { continued: 'true' } : {}),
+    ...(via.detached ? { background: 'true' } : {}),
+    ...(via.unattended ? { runId: via.unattended.runId, assignmentId: via.unattended.assignmentId } : {}),
   };
   // A REST call's history row (ADR 0036) is written with each of its audited outcomes once the
   // operation is resolved; `history` holds what that row knows beyond the audit event.
@@ -300,7 +388,7 @@ async function governedInvoke(
     if (event.outcome === 'denied') trace?.setOutcome('refused', 'default');
     await ctx.audit.record(principal, {
       action: 'gateway.tool.invoke',
-      payload: { arguments: input.arguments },
+      ...(via.unattended ? {} : { payload: { arguments: input.arguments } }),
       ...event,
       detail: { ...channel, ...event.detail },
     });
@@ -338,11 +426,11 @@ async function governedInvoke(
             ? 'tool_disabled'
             : tool.hold !== null
               ? 'tool_held'
-              : tool.state === 'quarantined'
-                ? 'schema_drift'
-                : (await sharedDiscoverable(ctx, shared, tool))
-                  ? null
-                  : 'share_excluded';
+              : !(await sharedDiscoverable(ctx, shared, tool))
+                ? 'share_excluded'
+                : tool.state === 'quarantined'
+                  ? SCHEMA_DRIFT
+                  : null;
         return { connection: shared.connection, tool, hidden, profile, shared };
       }
       const connection = await enabledServer(ctx, owner, input.server, profile);
@@ -366,18 +454,26 @@ async function governedInvoke(
   }
   const target = `${connection.id}/${input.tool}`;
   const { tool, hidden } = lookup;
+  if (via.unattended && (shared || connection.id !== via.unattended.connectionId)) {
+    await audit({ outcome: 'denied', target, detail: { connectionId: connection.id, reason: 'not_pinned_server' } });
+    return toolError('server_not_found', 'The server of this tool is not the one the run was approved with');
+  }
   if (!tool || hidden) {
     await audit({
       outcome: 'denied',
       target,
       detail: { connectionId: connection.id, reason: hidden ?? 'tool_not_found' },
     });
+    // The caller could find this tool but for its definition, so it learns why it cannot go on with it.
+    if (tool && hidden === SCHEMA_DRIFT) return quarantinedTool(tool);
     return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
   }
   const detail: Record<string, string> = {
     connectionId: connection.id,
     tool: tool.name,
     fingerprint: tool.fingerprint,
+    // What the call could do, so that a later reader can tell a change from a read (ADR 0062).
+    effect: toolEffect(tool.annotations, tool.risk),
   };
   // The tracing contract (ADR 0033) of a REST call, issued once the operation is resolved, so every
   // history row of the call carries it, refusals included.
@@ -423,27 +519,83 @@ async function governedInvoke(
         : 'List tools again, or inspect it with mcp_get_tool.',
     );
   }
+  if (via.unattended && !onlyReads(tool)) {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'not_read_only' } });
+    return toolError('policy_denied', 'Only a tool that reads can be called here');
+  }
   // The rules are kept: a REST call's environment rules (ADR 0036) decide once its environment is known.
   let rules: PolicyRule[] = [];
   // A REST call also needs its route (ADR 0041): read in the same batch, so it costs no extra D1 call.
   let route: DeviceRoute | null = null;
+  // Automatic mode (ADR 0050, and ADR 0052 for a service client) covers the caller's own calls only: a
+  // member's call of a shared collection keeps its approvals.
+  const ownCall = !shared;
+  let choice: PermissionChoice | null = null;
+  let automatic = false;
+  // What this client already asked for and has not got the answer of (ADR 0053), read with the policy.
+  let openCalls: OpenCallRow[] = [];
+  let stopped = false;
+  const openCallsRead = openCallsStatement(ctx.db, owner, principal.clientId, connection.id, tool.name, ctx.now());
   let decision: Decision = await tracePolicyDecision(trace, 'invoke', async () => {
     if (connection.kind === 'rest') {
-      const [policies, routed] = await ctx.db.batch([
+      const [policies, standing, open, routed] = await ctx.db.batch([
         policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
+        choiceAndStopStatement(ctx.db, definitionOwner, principal),
+        openCallsRead,
         routeStatement(ctx.db, definitionOwner, connection.id),
       ]);
       rules = batchRows<PolicyRule>(policies);
+      ({ choice, stopped } = standingOf(batchRows<ChoiceAndStop>(standing)[0]));
+      openCalls = batchRows<OpenCallRow>(open);
       route = routeOf(batchRows<RouteRow>(routed)[0]);
-    } else rules = await loadPolicies(ctx.db, definitionOwner, 'invoke', connection.id, tool.name);
-    return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool) }, rules);
+    } else {
+      const [policies, standing, open] = await ctx.db.batch([
+        policyStatement(ctx.db, definitionOwner, 'invoke', connection.id, tool.name),
+        choiceAndStopStatement(ctx.db, definitionOwner, principal),
+        openCallsRead,
+      ]);
+      rules = batchRows<PolicyRule>(policies);
+      ({ choice, stopped } = standingOf(batchRows<ChoiceAndStop>(standing)[0]));
+      openCalls = batchRows<OpenCallRow>(open);
+    }
+    // What the owner allowed for the whole account is theirs alone too (ADR 0050): a member's write runs
+    // without the workspace's approval only by an allow rule on the collection, environment or operation.
+    if (shared) rules = rules.filter((rule) => rule.level !== 'user' || rule.effect !== 'allow');
+    automatic =
+      !via.unattended && ownCall && callsAutomatically(principal, choice, ctx.config.permissionPreset, ctx.now());
+    return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
+  // Before the rules' own answer, so an agent hears that everything stopped, not that one tool is denied.
+  const refuseAsStopped = async () => {
+    trace?.setOutcome('policy_denied');
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: STOPPED_BY_OWNER } });
+    return stoppedResult();
+  };
+  if (stopped) return refuseAsStopped();
   if (decision.effect === 'deny') {
     trace?.setOutcome('policy_denied');
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
     return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
   }
-  const check = validateArguments(tool.inputSchema, input.arguments);
+  if (via.unattended && route) {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'device_route' } });
+    return toolError('policy_denied', 'A run cannot use a device');
+  }
+  // A read is safe to repeat, so it needs no key. An upstream that takes one is given its own.
+  const idempotencyKey = tool.risk === 'read' ? undefined : input.idempotencyKey;
+  const keyProperty = idempotencyKey === undefined ? undefined : upstreamKeyProperty(tool.inputSchema);
+  const callerArguments = input.arguments;
+  let upstreamKey = keyProperty !== undefined && !isBlankKey(input.arguments[keyProperty]);
+  let check: ReturnType<typeof validateArguments> | undefined;
+  if (idempotencyKey !== undefined && keyProperty !== undefined && !upstreamKey) {
+    const given = await upstreamKeyOf(principal, connection.id, tool.name, idempotencyKey);
+    const filled = { ...input.arguments, [keyProperty]: given };
+    check = validateArguments(tool.inputSchema, filled);
+    // An upstream that takes keys of another shape is given none, and the caller is told so.
+    upstreamKey = check.ok;
+    if (check.ok) input = { ...input, arguments: filled };
+  }
+  if (!check?.ok) check = validateArguments(tool.inputSchema, input.arguments);
   if (!check.ok) {
     if (check.code === 'invalid_arguments') {
       await audit({
@@ -492,17 +644,57 @@ async function governedInvoke(
   // approval or a cached result for one environment, page or filter never serves another.
   const bound = controls ? { arguments: input.arguments, controls } : input.arguments;
   let digest: string;
+  /** What an approval binds: the arguments, and the key the call is made under. */
+  let boundDigest: string;
+  /** What the call history records: the arguments the caller gave, without a key the gateway added. */
+  let historyDigest: string;
+  let keyed: KeyedCall | undefined;
   try {
     digest = await argsDigest(bound);
+    boundDigest = digest;
+    historyDigest =
+      input.arguments === callerArguments
+        ? digest
+        : await argsDigest(controls ? { arguments: callerArguments, controls } : callerArguments);
+    if (idempotencyKey !== undefined) {
+      keyed = {
+        owner,
+        clientId: principal.clientId,
+        key: await keyDigest(idempotencyKey),
+        connectionId: connection.id,
+        tool: tool.name,
+        argsDigest: digest,
+        destination: connection.url,
+        upstreamKey,
+        invocationId,
+      };
+      // Another key is another call: an approval, or the answer of an approved call, never serves it.
+      boundDigest = await keyedDigest(digest, idempotencyKey);
+    }
   } catch {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'invalid_arguments' } });
     return toolError('invalid_arguments', 'Arguments must be plain JSON values');
   }
+  type DispatchDenial = 'run_stopped' | 'grant_expired';
+  const dispatchDenial = async (run: NonNullable<InvokeVia['unattended']>): Promise<DispatchDenial | undefined> => {
+    if (!(await run.mayDispatch())) return 'run_stopped';
+    if (run.grantExpiresAt !== undefined && ctx.now() >= run.grantExpiresAt) return 'grant_expired';
+    return undefined;
+  };
+  const refuseDispatch = async (reason: DispatchDenial) => {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason } });
+    return toolError(
+      'policy_denied',
+      reason === 'grant_expired'
+        ? 'The API Vault grant for this tool expired. Do not retry'
+        : 'This run no longer accepts tool calls. Do not retry',
+    );
+  };
   // A REST connection's call (ADR 0033) goes through its execution adapter: the request is built and
   // checked against the stored definitions now, before any approval is requested or used up, so a
   // call that could never be sent costs no approval and reaches no approver. Nothing is sent here.
   let restCall: PreparedRestCall | undefined;
-  if (history) history.base.argsDigest = digest;
+  if (history) history.base.argsDigest = historyDigest;
   const shareScope = shared
     ? {
         shareId: shared.access.share.id,
@@ -525,6 +717,11 @@ async function governedInvoke(
       ...(execution.sessionId === null ? {} : { sessionId: execution.sessionId }),
     };
     Object.assign(detail, traceFields);
+    // Resolving the REST environment can renew its OAuth grant.
+    if (via.unattended) {
+      const denial = await dispatchDenial(via.unattended);
+      if (denial) return refuseDispatch(denial);
+    }
     const prepared = await traceStep(trace, 'rest prepare', () =>
       adapter.prepare({
         owner: definitionOwner,
@@ -535,6 +732,7 @@ async function governedInvoke(
         controls,
         share: shareScope,
         argsDigest: digest,
+        noArtifacts: via.unattended !== undefined,
       }),
     );
     if (!prepared.ok) {
@@ -552,7 +750,13 @@ async function governedInvoke(
     // The environment is known now: its `environment` policy rules join the lattice (ADR 0036), so
     // a Deny there refuses and an Ask there holds even a call the other levels would allow.
     decision = decide(
-      { subject: definitionOwner, action: 'invoke', tool: policyRow(tool), environmentId: restCall.environment.id },
+      {
+        subject: definitionOwner,
+        action: 'invoke',
+        tool: policyRow(tool),
+        environmentId: restCall.environment.id,
+        automatic,
+      },
       rules,
     );
     if (decision.effect === 'deny') {
@@ -561,17 +765,22 @@ async function governedInvoke(
       return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
     }
   }
-  // A replay (ADR 0036) of anything but a `read` is re-approved by a person, whatever policy says.
-  if (via.replayOf !== undefined && decision.effect === 'allow' && tool.risk !== 'read') {
-    decision = { effect: 'approval_required', reason: 'replay_requires_approval' };
+  // Before an approval, a cached answer or anything is sent: the hosts a service client's owner named.
+  if (!mayCallHost(principal, restCall ? restCall.request.url : connection.url)) {
+    trace?.setOutcome('policy_denied');
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'host_not_allowed' } });
+    const refusal = hostRefusal(ctx, principal);
+    return toolError('policy_denied', refusal.message, refusal.hint);
   }
+  // The operation in its environment for an API: a call lost there is never sent again elsewhere.
+  if (keyed && restCall) keyed.destination = restCall.fingerprint;
   const tuple = {
     connectionId: connection.id,
     toolName: tool.name,
     // A REST call's approval binds the fingerprint of the operation in the environment it is sent
     // in (the catalog row's for the active one), so it never serves another environment.
     fingerprint: restCall?.fingerprint ?? tool.fingerprint,
-    argsDigest: digest,
+    argsDigest: boundDigest,
   };
   // `resolved`: the id names one of the owner's approvals (sealed by the gateway, or found by the
   // consume), so the record may correlate it; a caller-sent id that matched nothing stays the target
@@ -593,9 +802,81 @@ async function governedInvoke(
     // A refused approval (declined, denied, used up or for another call) ends the call: its history row.
     if (history && reason !== undefined) await recordCallHistory(ctx, event, history);
   };
-  // An in-band retry names its approval through the sealed requestState instead of approvalId.
+  // An in-band retry names its approval through the sealed requestState instead of approvalId. A repeat
+  // that names none but is exactly a call a person approved comes back for that one (ADR 0053), so an
+  // agent that lost the id neither asks again nor sends the call twice. A call made by code or a batch
+  // only gets the answer of one already sent: it never uses an approval it was not handed.
   let approvalId = input.approvalId;
   const rawState = request.mcpReq.requestState();
+  const same =
+    ownCall && !via.unattended && via.workflowStep === undefined
+      ? openCalls.filter((open) => open.args_digest === boundDigest && open.fingerprint === tuple.fingerprint)
+      : [];
+  if (
+    approvalId === undefined &&
+    ownCall &&
+    !via.unattended &&
+    via.view === undefined &&
+    typeof rawState !== 'string'
+  ) {
+    if (!via.newCall) {
+      approvalId = same.find(
+        (open) =>
+          open.status === 'consumed' ||
+          (open.status === 'approved' && (chain === undefined || decision.effect === 'allow')),
+      )?.id;
+    }
+    // Allowed since the client asked for it: this call replaces the request that still waits, so
+    // approving that one later does not send it again. A decision made just now wins instead.
+    const waiting = same.find((open) => open.status === 'pending')?.id;
+    if (approvalId === undefined && waiting !== undefined && decision.effect === 'allow') {
+      const withdrawn = await ctx.approvals.withdraw(owner, principal.clientId, [waiting]);
+      if (withdrawn.length > 0) detail.withdrawnApproval = waiting;
+      else {
+        const decided = await ctx.approvals.get(owner, waiting);
+        if (!via.newCall && (decided?.status === 'approved' || decided?.continuation)) approvalId = waiting;
+      }
+    }
+  }
+  const adopted = approvalId !== undefined && input.approvalId === undefined && typeof rawState !== 'string';
+  const detachable = via.detachable === true && !shared && !chain && via.view === undefined && !restCall;
+  // The exact call under its key, so a repeat finds the one still running.
+  const backgroundKey = `${connection.id}/${tool.name}/${boundDigest}`;
+  // What an earlier call under this key came to, before anything is asked, used up or sent.
+  const repeated = async (call: KeyedCall): Promise<CallToolResult | null> => {
+    const earlier = await earlierCall(ctx, call, request.mcpReq.signal);
+    if (earlier.state === 'free') return null;
+    if (earlier.state === 'running' && detachable) {
+      const running = await runningCall(ctx, principal, backgroundKey, request);
+      if (running) return running.upstream ? upstreamAnswer(running.result) : running.result;
+    }
+    trace?.setOutcome(earlier.state === 'done' ? 'success' : 'refused', 'default');
+    await ctx.audit.record(principal, {
+      action: 'gateway.tool.repeat',
+      outcome: earlier.state === 'done' ? 'success' : 'denied',
+      target,
+      detail: { ...channel, ...detail, argsDigest: digest, reason: `key_${earlier.state}` },
+    });
+    if (earlier.state === 'conflict') return KEY_CONFLICT();
+    if (earlier.state === 'running') return KEY_RUNNING();
+    if (earlier.state === 'unknown') return KEY_UNKNOWN();
+    const { result } = earlier;
+    const answer = {
+      ...result,
+      _meta: { ...result._meta, [SENT_AT_KEY]: new Date(earlier.sentAt).toISOString() },
+    };
+    return earlier.upstream ? upstreamAnswer(answer) : answer;
+  };
+  // The first call used the approval up a moment ago and is about to take its key.
+  const startingNow = async (id: string): Promise<CallToolResult | null> => {
+    const used = await ctx.approvals.get(approvalOwner, id);
+    return used?.status === 'consumed' && ctx.now() - (used.consumedAt ?? 0) < STARTING_MS ? KEY_RUNNING() : null;
+  };
+  // A call the gateway runs for its approval, or that names one, is answered by that approval first.
+  if (keyed && approvalId === undefined && typeof rawState !== 'string') {
+    const answered = await repeated(keyed);
+    if (answered) return answered;
+  }
   if (typeof rawState === 'string') {
     // A shared call is never held in band, so it has no state to resume.
     const state = shared ? null : await openApprovalState(ctx, owner, rawState);
@@ -605,7 +886,7 @@ async function governedInvoke(
       state.principal === (await callerDigest(principal)) &&
       state.connectionId === tuple.connectionId &&
       state.toolName === tuple.toolName &&
-      state.argsDigest === digest &&
+      state.argsDigest === boundDigest &&
       (input.approvalId === undefined || input.approvalId === state.approvalId);
     if (!state || !bound) {
       await auditConsume(state?.approvalId ?? target, 'invalid_state', false);
@@ -616,8 +897,8 @@ async function governedInvoke(
       );
     }
     // The approval binds the tool definition it was requested for; once that changed it can never
-    // be consumed, so asking the person again would loop.
-    if (state.fingerprint !== tuple.fingerprint) {
+    // be consumed, so asking the person again would loop. One the gateway already sent is answered.
+    if (state.fingerprint !== tuple.fingerprint && !(await ctx.approvals.get(owner, state.approvalId))?.continuation) {
       await auditConsume(state.approvalId, 'tool_changed', true);
       return toolError(
         'approval_invalid',
@@ -664,7 +945,46 @@ async function governedInvoke(
         'Do not repeat it unless the person asks you to; a new attempt requests a new approval.',
       );
     }
+    // The person may have stopped every agent during the wait; the approval stays unused.
+    if (await isStopped(ctx.db, principal)) return refuseAsStopped();
   }
+  // Everything that could refuse the call was asked. What is left may take minutes, so it is done where
+  // it outlives this request, checks included: nothing was used up here (ADR 0064).
+  if (
+    detachable &&
+    ctx.callBackground &&
+    mayDetach(principal) &&
+    (input.background === true || mayTakeLong(tool, ctx.now())) &&
+    (approvalId === undefined
+      ? decision.effect === 'allow'
+      : (await ctx.approvals.get(approvalOwner, approvalId))?.status === 'approved')
+  ) {
+    const read = tool.risk === 'read' && approvalId === undefined;
+    const readKey = tool.risk === 'read' ? input.idempotencyKey : undefined;
+    const callKey = keyed
+      ? backgroundKey
+      : readKey && `${connection.id}/${tool.name}/${await keyedDigest(digest, readKey)}`;
+    const answer = await callInBackground(
+      ctx,
+      principal,
+      { ...input, arguments: callerArguments, approvalId },
+      request,
+      {
+        connectionId: connection.id,
+        read,
+        // An agent that lost its connection before it had the callId finds its call by repeating it under
+        // its key. Without one it is another call: a read may be repeated to see what changed since.
+        ...(callKey === undefined ? {} : { key: callKey }),
+        invocationId,
+        alias: via.alias,
+      },
+    );
+    if (answer) {
+      trace?.setOutcome(answer.result.isError ? 'error' : 'success');
+      return answer.upstream ? upstreamAnswer(answer.result) : answer.result;
+    }
+  }
+  const timeoutMs = via.detached ? BACKGROUND_CALL_TIMEOUT_MS : REQUEST_CALL_TIMEOUT_MS;
   // A shared call about to be sent consumes the share's counted limits (ADR 0039) now, before any
   // approval is used up: a refused call sends nothing and costs nothing, and the counters are given
   // back if the call is refused later, before sending.
@@ -687,7 +1007,7 @@ async function governedInvoke(
     (approvalId !== undefined || decision.effect === 'allow');
   if (writesCache) {
     try {
-      await startCacheWrite(ctx, definitionOwner, connection.id);
+      await startCacheWrite(ctx, definitionOwner, connection.id, timeoutMs);
     } catch (error) {
       await releaseLimits?.();
       logFailure('gateway.cache', 'cache_purge_failed', error, { invocationId, connectionId: connection.id });
@@ -704,15 +1024,52 @@ async function governedInvoke(
   }
   if (approvalId !== undefined) {
     const consumedId = approvalId;
+    const consumer = { ...tuple, requesterClientId: principal.clientId };
     // The workspace's current approval lifetime applies to approvals granted before it was lowered.
     if (shared) await capWorkspaceApproval(ctx, approvalOwner, consumedId, shared.access.workspace.maxApprovalTtlMs);
     const consumed = await traceStep(
       trace,
       'approval consume',
-      () =>
-        ctx.approvals.consumeApproval(consumedId, approvalOwner, { ...tuple, requesterClientId: principal.clientId }),
+      () => ctx.approvals.consumeApproval(consumedId, approvalOwner, consumer, via.continued === true),
       { label: (result) => ({ outcome: result.ok ? 'consumed' : result.reason }) },
     );
+    // The gateway already sent this call when the person approved it: its answer is what the repeat is
+    // for (ADR 0053). Nothing is sent, so nothing else of this call applies.
+    if (!consumed.ok && consumed.reason === 'not_approved' && !shared) {
+      const kept = via.continued
+        ? null
+        : await keptAnswer(ctx, owner, consumedId, consumer, {
+            wait: !chain,
+            adopted,
+            signal: request.mcpReq.signal,
+          });
+      if (kept || via.continued) {
+        if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+        if (!kept) return toolError('approval_invalid', 'The agent already used this approval');
+        trace?.setOutcome(kept.ready ? 'success' : 'approval_required');
+        await ctx.audit.record(principal, {
+          action: 'gateway.approval.collect',
+          outcome: kept.ready ? 'success' : 'approval_required',
+          target: consumedId,
+          detail: { ...channel, ...detail, argsDigest: digest, approvalId: consumedId },
+        });
+        return kept.upstream ? upstreamAnswer(kept.result) : kept.result;
+      }
+    }
+    // The agent sent the approved call itself, under its key: the first answer is what the repeat is for.
+    if (!consumed.ok && consumed.reason === 'not_approved' && keyed && !via.continued) {
+      const answered = (await repeated(keyed)) ?? (await startingNow(consumedId));
+      if (answered) {
+        await releaseLimits?.();
+        if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+        return answered;
+      }
+    }
+    // The approval was found, not named, and something else used it first: this is a call of its own.
+    if (!consumed.ok && adopted) {
+      if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+      return governedInvoke(ctx, principal, input, request, { ...via, newCall: true, limitConsumed: true }, trace, ids);
+    }
     await auditConsume(
       approvalId,
       consumed.ok ? undefined : consumed.reason,
@@ -731,40 +1088,69 @@ async function governedInvoke(
   } else if (decision.effect === 'approval_required') {
     // A service principal's tenant is its own client ID, which no person signs in as, so nobody
     // could decide its approval. Refuse at once instead of leaving a request no one can answer.
+    if (via.unattended) {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'approval_unavailable' } });
+      return toolError(
+        'approval_unavailable',
+        `This call needs human approval (${decision.reason}), which nobody can give while a run works`,
+      );
+    }
     if (principal.kind === 'service') {
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'approval_unavailable' } });
       return toolError(
         'approval_unavailable',
         `This call needs human approval (${decision.reason}), which a service principal cannot obtain`,
-        'Call read-only tools only, or have a person make this call with their own token.',
+        approvalUnavailableHint(ctx, principal, decision.reason),
       );
     }
-    if ((await countPendingApprovals(ctx.db, approvalOwner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {
+    // A repeat of a call that already waits adds no request.
+    const full = same.some((open) => open.status === 'pending')
+      ? null
+      : await pendingApprovalsFull(ctx.db, approvalOwner, principal.clientId, ctx.now());
+    if (full) {
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'limit_reached' } });
       return toolError(
         'limit_reached',
-        `${MAX_PENDING_APPROVALS_PER_OWNER} approval requests are already waiting for a decision`,
+        full,
         'Ask a human to decide or let pending approvals expire, then repeat the call.',
       );
     }
     // The connection's own stored credential values are hidden from the page too, as from recorded
     // audit payloads; when the credential cannot be read the page shows only the digest.
     let argsSealed: string | undefined;
+    let callSealed: string | undefined;
     try {
       // A REST call hides the credential it would send (the environment's own, when it has one).
       const credential = restCall ? restCall.credential : await ctx.connections.peekCredential(owner, connection.id);
       const secrets = credential ? credentialSecrets(credential) : [];
-      argsSealed = await sealApprovalArguments(ctx, approvalOwner, bound, digest, secrets);
+      argsSealed = await sealApprovalArguments(ctx, approvalOwner, bound, boundDigest, secrets);
+      // The gateway sends the call itself once approved (ADR 0053), but only one the person can read
+      // on the page, and never one an upstream's view asked for.
+      if (argsSealed !== undefined && !shared && via.view === undefined) {
+        // Without a key the gateway added: the call is given the same one again when it runs.
+        callSealed = await sealHeldCall(ctx, principal, { ...input, arguments: callerArguments });
+      }
     } catch {
       argsSealed = undefined;
+      callSealed = undefined;
     }
     const sealedArgs = argsSealed;
-    const requested = await traceStep(trace, 'approval request', () =>
-      ctx.approvals.requestApproval({
+    const sealedCall = callSealed;
+    // Another call took the key since it was looked up: say so before a person is asked.
+    if (keyed && !(await holdKey(ctx.db, keyed, ctx.now()))) {
+      const answered = await repeated(keyed);
+      if (answered) return answered;
+    }
+    const { id: requested, runsWhenApproved } = await traceStep(trace, 'approval request', () =>
+      ctx.approvals.request({
         ...tuple,
         owner: approvalOwner,
         requesterClientId: principal.clientId,
         ...(sealedArgs === undefined ? {} : { argsSealed: sealedArgs }),
+        ...(sealedCall === undefined ? {} : { callSealed: sealedCall }),
+        ...(via.workflowStep === undefined ? {} : { callScope: via.workflowStep }),
+        // A workspace sets its own lifetime (ADR 0039).
+        ...(shared ? {} : { ttlMs: HELD_CALL_TTL_MS }),
       }),
     );
     if (shared) await capWorkspaceApproval(ctx, approvalOwner, requested, shared.access.workspace.maxApprovalTtlMs);
@@ -782,6 +1168,13 @@ async function governedInvoke(
         ...(inBand ? { inBand: true } : {}),
       },
     });
+    // The notice before an older account switches to the automatic preset: only with a call the risk
+    // default held, and only on an answer the caller itself reads, not one nested in a chain or given
+    // to an upstream view.
+    const notice =
+      ownCall && !chain && via.view === undefined && decision.reason.startsWith('risk_')
+        ? await switchNotice(ctx, principal, choice)
+        : null;
     if (inBand) {
       const stored = await ctx.approvals.get(owner, requested);
       return approvalInputRequired(
@@ -792,9 +1185,11 @@ async function governedInvoke(
           approvalId: requested,
           ...tuple,
           principal: await callerDigest(principal),
-          exp: stored?.expiresAt ?? ctx.now(),
+          // It outlives the request: after the decision it is what the kept answer is asked for with.
+          exp: (stored?.expiresAt ?? ctx.now()) + APPROVED_USE_MS + KEPT_RESULT_MS,
         },
         false,
+        notice,
       );
     }
     if (shared) {
@@ -815,16 +1210,25 @@ async function governedInvoke(
       approvalId: requested,
       approvalUrl: approvalPageUrl(ctx, requested),
       reason: decision.reason,
+      ...(notice === null ? {} : { notice }),
       ...(via.alias === undefined
-        ? { message: 'A human must approve this exact call at approvalUrl; then repeat it with approvalId.' }
+        ? {
+            message: runsWhenApproved
+              ? 'A human must approve this exact call at approvalUrl. The gateway then runs it once by itself; ' +
+                'repeat it with approvalId to get the answer. The request stays open for 24 hours.'
+              : 'A human must approve this exact call at approvalUrl; then repeat it with approvalId.',
+          }
         : {
             // A host cannot add approvalId to a direct tool's own arguments, so the retry goes
             // through mcp_call_tool, which consumes the same approval for the same exact call.
             server: connection.name,
             tool: tool.name,
             message:
-              'A human must approve this exact call at approvalUrl; then repeat it with mcp_call_tool using ' +
-              'this server, tool, the same arguments and approvalId.',
+              (runsWhenApproved
+                ? 'A human must approve this exact call at approvalUrl. The gateway then runs it once by itself; to ' +
+                  'get the answer, '
+                : 'A human must approve this exact call at approvalUrl; then ') +
+              'repeat it with mcp_call_tool using this server, tool, the same arguments and approvalId.',
           }),
     });
   }
@@ -833,6 +1237,7 @@ async function governedInvoke(
   let cachePlan: CachePlan | null = null;
   if (
     ctx.config.gatewayResponseCacheEnabled &&
+    !via.unattended &&
     !shared &&
     decision.effect === 'allow' &&
     approvalId === undefined &&
@@ -885,6 +1290,7 @@ async function governedInvoke(
         controls,
         share: shareScope,
         argsDigest: digest,
+        noArtifacts: via.unattended !== undefined,
       }),
     );
     const changed = !fresh.ok
@@ -912,7 +1318,42 @@ async function governedInvoke(
   }
   // The request as the payload history keeps it: arguments and controls named apart, so a replay
   // never reads an argument as a control (ADR 0036).
-  const replayable = { arguments: input.arguments, ...(controls ? { controls } : {}) };
+  const replayable = {
+    arguments: callerArguments,
+    ...(controls ? { controls } : {}),
+    ...(input.arguments === callerArguments ? {} : { upstreamKey: true }),
+  };
+  // Resolving policy, the environment and the request can itself outlast a Swarm grant.
+  if (via.unattended?.grantExpiresAt !== undefined && ctx.now() >= via.unattended.grantExpiresAt) {
+    await releaseLimits?.();
+    return refuseDispatch('grant_expired');
+  }
+  // The key is taken last, so a call refused before it leaves the key free.
+  const claimedAt = ctx.now();
+  if (keyed) {
+    let claimed: boolean | undefined;
+    try {
+      claimed = await claimKey(ctx.db, keyed, claimedAt);
+    } catch (error) {
+      logFailure('gateway.tool', 'call_key_not_claimed', error, { invocationId, connectionId: connection.id });
+    }
+    if (!claimed) {
+      await releaseLimits?.();
+      if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
+      if (claimed === false) return (await repeated(keyed)) ?? KEY_RUNNING();
+      trace?.setOutcome('error');
+      await audit({ outcome: 'error', target, detail: { ...detail, code: 'call_key_unavailable' } });
+      return toolError(
+        'unavailable',
+        'The gateway could not record the idempotencyKey of this call, so the call was not sent',
+        approvalId === undefined
+          ? 'Repeat the call shortly with the same idempotencyKey; nothing was sent upstream.'
+          : 'Nothing was sent upstream, but the approval is used up: repeat the call without approvalId to request a new one.',
+        { retryable: approvalId === undefined },
+      );
+    }
+  }
+  let ending: Ending = 'unknown';
   const startedAt = Date.now();
   // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
   // from then on it may have run the tool, whatever ends the call (a refused resume included). A
@@ -921,6 +1362,7 @@ async function governedInvoke(
   const budget = requestBudget(CALL_MAX_REQUESTS, {
     maxRedirects: CALL_MAX_REDIRECTS,
     reseal: true,
+    ...(via.detached ? { maxResumes: BACKGROUND_CALL_MAX_RESUMES, sharedResumes: via.sharedResumes } : {}),
     onAnswer: (init) => {
       if (isToolCallRequest(init?.body)) callAnswered = true;
     },
@@ -938,6 +1380,22 @@ async function governedInvoke(
     toolName: tool.name,
     ...(connection.kind === 'rest' ? { protocol: 'rest' as const } : {}),
   });
+  // A stop can commit during policy checks, an MCP handshake or REST authorization. Check each
+  // outbound request of a reserved Swarm call, including later pages, before charging the HTTP budget.
+  let dispatchDenied: DispatchDenial | undefined;
+  const checkDispatch = async (run: NonNullable<InvokeVia['unattended']>) => {
+    const denial = await dispatchDenial(run);
+    dispatchDenied ??= denial;
+    if (dispatchDenied) throw new Error(dispatchDenied);
+  };
+  const duringRun = (send: UpstreamTarget['fetch']): UpstreamTarget['fetch'] => {
+    const run = via.unattended;
+    if (!run) return send;
+    return async (url, init) => {
+      await checkDispatch(run);
+      return send(url, init);
+    };
+  };
   try {
     const progressToken = request.mcpReq._meta?.progressToken;
     let result: CallToolResult;
@@ -948,18 +1406,21 @@ async function governedInvoke(
       span.span?.setAttribute('gateway.execution.runtime', restCall.device ? 'device' : 'cloud');
       result = await (restAdapter ?? cloudRestAdapter(ctx)).send(restCall, {
         signal: request.mcpReq.signal,
-        instrument: (inner, role) => span.instrumentFetch(budget.wrap(inner), role),
+        instrument: (inner, role) => duringRun(span.instrumentFetch(budget.wrap(inner), role)),
         trace: execution as ExecutionTrace,
         metrics,
       });
     } else {
-      upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span });
+      // Reading an MCP credential can itself renew an OAuth grant.
+      if (via.unattended) await checkDispatch(via.unattended);
+      upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span }, timeoutMs);
       used = upstream.credential;
       result = await callTool(
-        { ...upstream, fetch: span.instrumentFetch(upstream.fetch) },
+        { ...upstream, fetch: duringRun(span.instrumentFetch(upstream.fetch)) },
         { name: tool.name, arguments: input.arguments },
         {
           signal: request.mcpReq.signal,
+          timeoutMs,
           maxResultBytes: ctx.config.upstreamMaxResultBytes,
           // The allowance never refills, so a refused resume would leave the call waiting out its deadline.
           resumeFailureIsFinal: (error) => budget.caused(error),
@@ -984,6 +1445,15 @@ async function governedInvoke(
         },
       );
     }
+    via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
+    // Settled before the bookkeeping below, which may fail. An error the caller may try again under
+    // the same key is not kept: the upstream refused the request, or it takes the key itself.
+    const status = restCall ? resultStatus(result) : undefined;
+    const refusedByUpstream = status !== undefined && status >= 400 && status < 500;
+    ending =
+      result.isError && (upstreamKey || refusedByUpstream || isUnsent(result))
+        ? 'not_applied'
+        : { kept: ctx.config.gatewayResponseCacheEnabled ? withoutCacheMeta(result) : result, upstream: true };
     span.end(result.isError ? 'tool_error' : 'success');
     trace?.setOutcome(result.isError ? 'tool_error' : 'success');
     // The upstream accepted the credential (a tool-level error is still an authenticated
@@ -997,8 +1467,9 @@ async function governedInvoke(
     } else if (connection.status === 'auth_required' && used) {
       await ctx.connections.restoreConnected(owner, connection.id, used);
     }
-    await noteUse(ctx, definitionOwner, connection.id, tool.name, listChanged, invocationId);
     const durationMs = Date.now() - startedAt;
+    const slow = !restCall && durationMs >= SLOW_CALL_MS;
+    await noteUse(ctx, definitionOwner, connection.id, tool.name, { listChanged, slow }, invocationId);
     const cached = cachePlan
       ? await storeCache(ctx, cachePlan, result, durationMs, used ? credentialSecrets(used) : [])
       : null;
@@ -1008,7 +1479,7 @@ async function governedInvoke(
       const status = resultStatus(result);
       if (status !== undefined) history.status = status;
       // A member's call keeps no payload in the owner's history: its arguments are the member's.
-      if (!shared) history.payload = { request: replayable, response: resultPayload(result) };
+      if (!shared && !via.unattended) history.payload = { request: replayable, response: resultPayload(result) };
       history.secrets = restCall.secrets;
     }
     await audit({
@@ -1028,6 +1499,11 @@ async function governedInvoke(
       cached?.result ?? (ctx.config.gatewayResponseCacheEnabled ? withoutCacheMeta(result) : result),
     );
   } catch (error) {
+    via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
+    if (dispatchDenied) {
+      span.end('policy_denied');
+      return refuseDispatch(dispatchDenied);
+    }
     // A refused request was never sent, so the upstream did not fail and nothing is recorded on it.
     const refused = budget.caused(error);
     const budgetFailure = callAnswered ? CALL_BUDGET_EXCEEDED_AFTER_ANSWER : CALL_BUDGET_EXCEEDED;
@@ -1038,11 +1514,23 @@ async function governedInvoke(
     const environmentScoped =
       restCall !== undefined && (!restCall.environment.active || restCall.credentialSource === 'member');
     if (failure.code === 'auth_required' && !environmentScoped) await recordFailure(ctx, connection, failure, used);
-    if (listChanged) await noteUse(ctx, definitionOwner, connection.id, null, true, invocationId);
+    // The next call of a tool that ran out of time gets the time it needs.
+    const slow = !restCall && Date.now() - startedAt >= SLOW_CALL_MS;
+    if (slow) await noteSlow(ctx, definitionOwner, connection.id, tool.name, invocationId);
+    if (listChanged) await noteUse(ctx, definitionOwner, connection.id, null, { listChanged }, invocationId);
     // Once the upstream answered the call, a refusal of a later request (the client resuming a
     // broken response stream) leaves the outcome as open as a broken connection does. A call
     // refused while it was still being redirected never reached a handler, so nothing ran.
     const unknown = refused ? callAnswered : isOutcomeUnknown(error);
+    // The key is free again only when the upstream certainly did nothing; an error of the gateway's own
+    // says nothing of that, and bookkeeping that failed after the answer arrived does not undo it.
+    // A JSON-RPC error answer may come from a tool that failed halfway, so it stays the key's answer.
+    const answeredError = error instanceof UpstreamError && error.code === 'tool_error' && !upstreamKey;
+    if (ending === 'unknown' && answeredError) {
+      ending = { kept: toolError(failure.code, failure.message, KEPT_ERROR_HINT), upstream: false };
+    } else if (ending === 'unknown' && !unknown && (refused || error instanceof UpstreamError)) {
+      ending = 'not_applied';
+    }
     trace?.setOutcome(unknown ? 'outcome_unknown' : 'error');
     // A shared call that certainly left nothing upstream is not charged to the share's limits
     // (ADR 0039): the SSRF guard refused the destination at send time, the grant's renewal was busy,
@@ -1060,7 +1548,9 @@ async function governedInvoke(
       history.base.pages = metrics.pages;
       const status = (error as { status?: unknown }).status;
       if (typeof status === 'number') history.status = status;
-      if (!shared) history.payload = { request: replayable, response: { error: { code: failure.code } } };
+      if (!shared && !via.unattended) {
+        history.payload = { request: replayable, response: { error: { code: failure.code } } };
+      }
       history.secrets = restCall.secrets;
     }
     await audit({
@@ -1080,9 +1570,19 @@ async function governedInvoke(
         retryAfterSeconds: RENEWAL_BUSY_RETRY_AFTER_S,
       });
     }
-    if (unknown) return unknownOutcome(failure, tool.risk === 'read');
-    return toolError(failure.code, failure.message);
+    if (unknown) {
+      return unknownOutcome(
+        failure,
+        tool.risk === 'read',
+        keyed,
+        detachable && slow && ctx.callBackground !== undefined,
+      );
+    }
+    return keyed && answeredError
+      ? toolError(failure.code, failure.message, KEPT_ERROR_HINT)
+      : toolError(failure.code, failure.message);
   } finally {
+    if (keyed) await settleKey(ctx, keyed, claimedAt, ending);
     await era.store(ctx, connection);
     if (writesCache) await endCacheWrite(ctx, definitionOwner, connection.id);
   }
@@ -1106,6 +1606,11 @@ async function capWorkspaceApproval(
     .bind(ttlMs, approvalId, approvalOwner, ttlMs)
     .run();
 }
+
+const sentSecrets = (credential: UpstreamCredential | undefined, rest: readonly string[] | undefined) => [
+  ...(credential ? credentialSecrets(credential) : []),
+  ...(rest ?? []),
+];
 
 /** Whether two credentials are the same: type and every header name and value. */
 function sameCredential(a: UpstreamCredential, b: UpstreamCredential): boolean {
@@ -1142,17 +1647,28 @@ function isToolCallRequest(body: BodyInit | null | undefined): boolean {
 
 /**
  * The answer to a call the upstream may have run although no result came back. The gateway never
- * repeats a tool call itself. Only a call to a `read` tool is marked retryable: repeating a write
- * could apply it twice, so the caller is told to check its effect first (and an approved call needs
+ * repeats a tool call itself. Only a call to a `read` tool, or one whose upstream was given an
+ * idempotency key, is marked retryable: repeating another write could apply it twice, so the caller is
+ * told to check its effect first (and an approved call needs
  * a new approval, since approvals are single use).
  */
-function unknownOutcome(failure: { code: string; message: string }, safeToRepeat: boolean): CallToolResult {
+function unknownOutcome(
+  failure: { code: string; message: string },
+  isRead: boolean,
+  keyed: KeyedCall | undefined,
+  /** Whether the tool's next call goes to the background, because this one ran out of time. */
+  longerNext: boolean,
+): CallToolResult {
+  const safeToRepeat = isRead || keyed?.upstreamKey === true;
+  const hint = isRead
+    ? 'The upstream may or may not have run this read-only tool; repeating the call is safe.'
+    : keyed
+      ? `The upstream may have run this call. ${keyed.upstreamKey ? UPSTREAM_KEY_HINT : NO_UPSTREAM_KEY_HINT}`
+      : 'The upstream may have run this call. Check whether its effect happened before repeating it.';
   return toolError(
     failure.code,
     failure.message,
-    safeToRepeat
-      ? 'The upstream may or may not have run this read-only tool; repeating the call is safe.'
-      : 'The upstream may have run this call. Check whether its effect happened before repeating it.',
+    longerNext ? `${hint} Its next call may take up to ${BACKGROUND_CALL_TIMEOUT_MS / 60_000} minutes.` : hint,
     { outcome: 'unknown', retryable: safeToRepeat },
   );
 }
@@ -1167,13 +1683,31 @@ async function noteUse(
   owner: string,
   connectionId: string,
   toolName: string | null,
-  listChanged: boolean,
+  { listChanged, slow = false }: { listChanged: boolean; slow?: boolean },
   invocationId: string,
 ): Promise<void> {
   try {
-    if (toolName !== null) await ctx.catalog.recordUse(owner, connectionId, toolName);
+    if (toolName !== null) await ctx.catalog.recordUse(owner, connectionId, toolName, slow);
     if (listChanged) await markCatalogStale(ctx.db, owner, connectionId, ctx.now());
   } catch (error) {
     logFailure('gateway.tool', 'call_bookkeeping_failed', error, { invocationId, connectionId });
   }
+}
+
+/** Remember that the tool ran out of time. Best effort, like {@link noteUse}. */
+async function noteSlow(ctx: GatewayContext, owner: string, connectionId: string, tool: string, invocationId: string) {
+  try {
+    await ctx.catalog.recordSlow(owner, connectionId, tool);
+  } catch (error) {
+    logFailure('gateway.tool', 'call_bookkeeping_failed', error, { invocationId, connectionId });
+  }
+}
+
+/** The caller's stored permission choice and whether their owner's stop holds, from their one shared row. */
+function standingOf(row: ChoiceAndStop | undefined): { choice: PermissionChoice | null; stopped: boolean } {
+  const mode = row?.mode ?? null;
+  return {
+    choice: mode === null ? null : { mode, automatic_at: row?.automatic_at ?? null },
+    stopped: (row?.stopped_at ?? null) !== null,
+  };
 }

@@ -262,7 +262,7 @@ describe('API Vault protocols: OAuth client credentials', () => {
     expect(moved.status).toBe(200);
     expect((await h.tools(id)).every((tool) => tool.state === 'quarantined')).toBe(true);
     // A quarantined operation is not offered to the agent.
-    expect(payload(await h.call('get_me')).error.code).toBe('tool_not_found');
+    expect(payload(await h.call('get_me')).error.code).toBe('tool_quarantined');
     await h.expectNoLeak();
   });
 

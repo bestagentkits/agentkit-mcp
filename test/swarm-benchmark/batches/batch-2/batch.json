@@ -1,0 +1,26 @@
+{
+  "id": "batch-2",
+  "fixtureCommit": "bd8fb908bf0d456e558ecf767e251265fed443bc",
+  "tasks": [
+    { "id": "morning-windows", "kind": "bug", "difficulty": "easy" },
+    { "id": "overloaded-van", "kind": "bug", "difficulty": "easy" },
+    { "id": "patchy-signal", "kind": "bug", "difficulty": "medium" },
+    { "id": "kept-times", "kind": "bug", "difficulty": "medium" },
+    { "id": "move-parcel", "kind": "feature", "difficulty": "small" },
+    { "id": "week-report", "kind": "feature", "difficulty": "small" },
+    { "id": "two-depots", "kind": "refactor", "difficulty": "medium" },
+    { "id": "journal-tests", "kind": "test", "difficulty": "medium" },
+    { "id": "driver-sheet", "kind": "ui", "difficulty": "medium" },
+    { "id": "road-times", "kind": "integration", "difficulty": "medium" }
+  ],
+  "conflicts": [
+    ["morning-windows", "move-parcel"],
+    ["kept-times", "two-depots"],
+    ["kept-times", "road-times"],
+    ["move-parcel", "week-report"],
+    ["move-parcel", "two-depots"],
+    ["move-parcel", "road-times"],
+    ["two-depots", "driver-sheet"],
+    ["two-depots", "road-times"]
+  ]
+}

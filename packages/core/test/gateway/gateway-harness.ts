@@ -150,6 +150,16 @@ export function recordingDatabase(inner: SqlDatabase) {
 /** Stub DNS: `rebind.test` resolves to the metadata address, everything else to a public one. */
 export const stubResolver = async (host: string) => (host === 'rebind.test' ? ['169.254.169.254'] : ['93.184.216.34']);
 
+/**
+ * A clock stopped at the current time. Rate limit windows are aligned to the Unix epoch, so a test
+ * that expects a limit to be reached passes this as the module's `now`: on the running clock, a
+ * window could end between its calls and the expected refusal would not come.
+ */
+export function stoppedClock(): () => number {
+  const at = Date.now();
+  return () => at;
+}
+
 /** A gateway app with the module enabled, a SQLite store and an in-process upstream. */
 export async function createGatewayHarness(
   extraEnv: Record<string, string> = {},
@@ -157,7 +167,8 @@ export async function createGatewayHarness(
   // Fake-upstream options plus the app dependencies a test may inject (the OTLP export fetch).
   // `wrapDb` wraps the database the app uses (the harness's `db` stays the raw one). `intercept`
   // answers outbound requests it recognizes (for example a fake IdP's JWKS) before the upstream.
-  // `extraModules` are served next to the gateway (MODULES must name them).
+  // `extraModules` are served next to the gateway (MODULES must name them), and mounted before it as
+  // in the registry: the gateway answers every other path under `/api/v1`.
   extra: Omit<FakeUpstreamOptions, 'requiredKey' | 'tools'> &
     Pick<
       GatewayAppDeps,
@@ -228,12 +239,13 @@ export async function createGatewayHarness(
         return answer ?? upstream.fetch(input, init);
       }
     : upstream.fetch;
-  const module = createGatewayModule({ fetch: outbound, resolver: stubResolver, ...moduleOptions });
+  // A full rate limit refuses at once unless a test asks for the wait, so no test hangs on the clock.
+  const module = createGatewayModule({ fetch: outbound, resolver: stubResolver, callWaitMs: 0, ...moduleOptions });
   const { issuer, fetchApp } = await createTestApp(
     { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...extraEnv },
     {
       db: wrapDb ? wrapDb(db) : db,
-      modules: [module, ...extraModules],
+      modules: [...extraModules, module],
       ...appDeps,
       ...(wrapVerifier ? { wrapVerifier } : {}),
     },
@@ -289,6 +301,14 @@ export async function auditRows(h: Harness, action: string) {
 }
 
 /** The `n` column of a `SELECT COUNT(*) AS n ...` query. */
+/**
+ * Leave the waiting approvals to the agent: without the sealed call the gateway cannot send it once
+ * approved (ADR 0053), as for a call too large to show, so the agent's repeat uses the approval.
+ */
+export async function onlyAgentSends(h: Pick<Harness, 'db'>) {
+  await h.db.prepare("UPDATE approvals SET call_sealed = NULL WHERE status = 'pending'").run();
+}
+
 export async function countRows(h: Harness, sql: string, ...values: string[]): Promise<number | undefined> {
   return (
     await h.db

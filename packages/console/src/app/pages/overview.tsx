@@ -6,6 +6,7 @@ import { href, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { IncidentList } from './health.js';
 import { GettingStarted } from './onboarding.js';
+import { RunSummaryPanel } from './run-summary.js';
 
 const MANAGE = 'mcp:manage';
 const READ = 'observability:read';
@@ -48,6 +49,7 @@ export function OverviewPage() {
         <h1>Overview</h1>
         <RefreshButton onClick={refreshAll} busy={busy} />
       </div>
+      <RunSummaryPanel generation={generation} />
       <GettingStarted
         generation={generation}
         pending={

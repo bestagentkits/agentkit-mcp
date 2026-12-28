@@ -1,3 +1,4 @@
+import type { PendingUpdate } from '../../catalog/catalog-model.js';
 import { type CatalogTool, capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, policyRow } from '../../catalog/index.js';
 import type { Approval } from '../../policy/approvals.js';
 import { decide, type PolicyRule } from '../../policy/evaluate.js';
@@ -53,6 +54,13 @@ export function toolSummary(tool: CatalogTool, server: string) {
   };
 }
 
+/** The newer definition a tool waits with, for the person who reviews it; never for an agent. */
+function pendingUpdateView(update: PendingUpdate | null): PendingUpdate | null {
+  if (!update) return null;
+  const { fingerprint, title, description, inputSchema, outputSchema, annotations, risk, seenAt } = update;
+  return { fingerprint, title, description, inputSchema, outputSchema, annotations, risk, seenAt };
+}
+
 /** Full management view of a catalog row. */
 export function toolDetail(tool: CatalogTool) {
   return {
@@ -64,6 +72,8 @@ export function toolDetail(tool: CatalogTool) {
     annotations: tool.annotations,
     view: tool.view,
     viewLinkChanged: tool.viewLinkChanged,
+    pendingUpdate: pendingUpdateView(tool.pendingUpdate),
+    changeReasons: tool.changeReasons,
     fingerprint: tool.fingerprint,
     approvedFingerprint: tool.approvedFingerprint,
     hold: tool.hold,
@@ -89,6 +99,9 @@ export function approvalView(approval: Approval) {
     expiresAt: approval.expiresAt,
     decidedAt: approval.decidedAt,
     consumedAt: approval.consumedAt,
+    runsWhenApproved: approval.runsWhenApproved,
+    continuation: approval.continuation,
+    workflowStep: approval.workflowStep,
   };
 }
 

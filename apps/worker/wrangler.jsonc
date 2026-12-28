@@ -7,7 +7,8 @@
   // Cloudflare account that owns the staging and production Workers, D1 and R2. An identifier, not a
   // secret; pinning it stops wrangler asking which account to use on machines signed in to several.
   "account_id": "009dc0fcd0da3e503fbf38eb2b586e4b", // gitleaks:allow (account id, not a secret)
-  "main": "src/index.ts",
+  // src/entry.ts adds the class that other Workers bind to the app of src/index.ts.
+  "main": "src/entry.ts",
   "compatibility_date": "2026-11-01",
   // `enable_request_signal` delivers client disconnects on `request.signal`, so cancelling a JSON-mode
   // `mcp_call_tool` response aborts the upstream call too (not only a cancelled SSE body). Environments
@@ -29,6 +30,14 @@
   // refreshes at most 2 catalogs; on Workers Paid set `SCHEDULED_RUN_BUDGET` to `paid` and raise
   // `SCHEDULED_REFRESH_LIMIT` (1 to 100) to refresh more per run (see README).
   "triggers": { "crons": ["*/15 * * * *"] },
+  // Tool calls that take long run in a Durable Object of their own (ADR 0064), one per call. A deploy
+  // lets the calls in progress end first: `max_delay` (seconds) is longer than any call may take.
+  // Bindings are not inherited, so each environment repeats them; the migration is.
+  "durable_objects": {
+    "bindings": [{ "name": "BACKGROUND_CALLS", "class_name": "BackgroundCalls" }],
+    "code_update_strategy": { "mode": "deferred", "max_delay": 900 }
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BackgroundCalls"] }],
   "vars": {
     "MCP_RESOURCE_URL": "http://127.0.0.1:8787/mcp",
     "OAUTH_ISSUER": "https://staging.agentkit.best",
@@ -47,6 +56,10 @@
       "limits": { "cpu_ms": 10000 },
       "routes": [{ "pattern": "staging.mcp.agentkit.best", "custom_domain": true }],
       "triggers": { "crons": ["*/15 * * * *"] },
+      "durable_objects": {
+        "bindings": [{ "name": "BACKGROUND_CALLS", "class_name": "BackgroundCalls" }],
+        "code_update_strategy": { "mode": "deferred", "max_delay": 900 }
+      },
       "vars": {
         "MCP_RESOURCE_URL": "https://staging.mcp.agentkit.best/mcp",
         "OAUTH_ISSUER": "https://staging.agentkit.best",
@@ -78,6 +91,32 @@
         // CONSOLE_OAUTH_CLIENT_ID above (startup refuses the flag without it). Staging only;
         // SUBSCRIPTION_SCHEDULING_ENABLED and SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED stay unset (off).
         "SUBSCRIPTIONS_ENABLED": "true",
+        // Swarm with coding runs (ADR 0049) is on here and unset in production. Turn both off together, and
+        // cancel the running runs first; see docs/release-and-deploy.md, "Swarm on staging".
+        "SWARM_ENABLED": "true",
+        "SWARM_GITHUB_ENABLED": "true",
+        // On by the owner's decision (2026-12-26): runs take skills and read-only connected tools, whose
+        // answers go to the model provider, and may push fixes for failing checks to their drafts. Tools
+        // also need the GATEWAY binding that `pnpm deploy:swarm:staging` adds to the runtime.
+        "SWARM_SKILLS_ENABLED": "true",
+        "SWARM_TOOLS_ENABLED": "true",
+        "SWARM_CI_FIX_ENABLED": "true",
+        // Previews of coding runs, served by the preview Worker on this domain and by nothing else.
+        "SWARM_PREVIEW_DOMAIN": "devpocket.app",
+        // Anyone with an account can sign in to staging, and we pay for every run, so only the person in
+        // the secret SWARM_OPENCODE_OWNER can start one. Startup refuses this setting without that secret.
+        "SWARM_OWNER_ONLY": "true",
+        // For the supervised runs with several issues, which must pass before production sets it (ADR 0065).
+        "SWARM_ISSUES_PER_RUN": "10",
+        // Owner-only G2 trial. Both spend limits remain unchanged.
+        "SWARM_G2_LIMITS_ENABLED": "true",
+        // What Swarm runs may cost here in US dollars per UTC day, per person and for everyone. We pay
+        // for them, so both stay set.
+        "SWARM_MAX_USD_PER_OWNER_DAY": "20",
+        "SWARM_MAX_USD_PER_DAY": "25",
+        // The authorization server's own client for its account pages, the only one that may raise or
+        // remove a person's Swarm limits. Its token endpoint issues no token for it.
+        "SWARM_LIMITS_CLIENT_ID": "agentkit-mcp-approvals",
         // Serves the artifact gateway (ADR 0017) with bytes in the ARTIFACTS bucket below.
         // ARTIFACTS_TRANSFER_HOSTS stays unset, so `artifact_pull` refuses every URL on staging.
         "ARTIFACTS_ENABLED": "true",
@@ -116,6 +155,13 @@
       // and CONTRIBUTOR_API_AUDIENCE before they can be enabled.
       // Artifact bytes; the scheduled GC removes expired objects, so the bucket has no lifecycle rule.
       "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "agentkit-mcp-artifacts-staging" }],
+      // The Swarm Workers, used only while SWARM_ENABLED is set. Both have to
+      // exist, or Cloudflare refuses the deploy and the version that serves now stays.
+      "services": [
+        { "binding": "SWARM_RUNTIME", "service": "agentkit-swarm-runtime-staging" },
+        { "binding": "SWARM_GITHUB", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubConnection" },
+        { "binding": "SWARM_GITHUB_STATUS", "service": "agentkit-swarm-github-staging", "entrypoint": "GitHubStatus" }
+      ],
       "d1_databases": [
         {
           "binding": "DB",
@@ -131,6 +177,10 @@
       "limits": { "cpu_ms": 10000 },
       "routes": [{ "pattern": "mcp.agentkit.best", "custom_domain": true }],
       "triggers": { "crons": ["*/15 * * * *"] },
+      "durable_objects": {
+        "bindings": [{ "name": "BACKGROUND_CALLS", "class_name": "BackgroundCalls" }],
+        "code_update_strategy": { "mode": "deferred", "max_delay": 900 }
+      },
       // Mirrors env.staging against the production authorization server and host.
       "vars": {
         "MCP_RESOURCE_URL": "https://mcp.agentkit.best/mcp",
@@ -160,6 +210,9 @@
         "GATEWAY_CODE_MODE_ENABLED": "true",
         "GATEWAY_FUNCTIONS_ENABLED": "true",
         "SCHEDULED_RUN_BUDGET": "paid",
+        "SWARM_MAX_USD_PER_OWNER_DAY": "20",
+        "SWARM_MAX_USD_PER_DAY": "100",
+        "SWARM_LIMITS_CLIENT_ID": "agentkit-mcp-approvals",
         "AGENTKIT_MCP_GATEWAY_CLIENT_ID": "agentkit-mcp-gateway",
         "BUILD_WITH_AK_AUDIENCE": "https://agentkit.best/api/build-with-ak"
       },

@@ -25,6 +25,7 @@ import { type BatchExtension, batchChanges, type SqlDatabase } from '../../store
 import { OPENCODE_GO_MAX_RESPONSE_BYTES, OPENCODE_GO_TIMEOUT_MS } from '../../subscriptions/opencode-go.js';
 import { refreshPort } from '../../subscriptions/refresh.js';
 import type { SubscriptionRefreshPort } from '../../subscriptions/refresh-port.js';
+import type { AttemptNews } from '../../tasks/job-runner.js';
 import type { OtlpExporter } from '../../telemetry/otlp-exporter.js';
 import { type ConnectionStore, createConnectionStore } from '../../upstream/connection-store.js';
 import { credentialSecrets } from '../../upstream/credential.js';
@@ -93,6 +94,8 @@ export interface GatewayModuleOptions {
   approvalTtlMs?: number;
   /** Longest wait on an in-band approval retry for a pending decision; defaults to 15 seconds. */
   approvalWaitMs?: number;
+  /** Longest a tool call waits for room in the owner's rate limit; defaults to `CALL_WAIT_MS`, 0 never waits. */
+  callWaitMs?: number;
   /**
    * Per-owner rate limits and budgets, replacing the defaults of the named bucket
    * (`DEFAULT_RATE_LIMITS`). An empty list turns that bucket's limits off.
@@ -146,6 +149,14 @@ export interface GatewayModuleOptions {
    */
   background?: (work: Promise<unknown>) => void;
   /**
+   * Where tool calls go on after their request ended (ADR 0064): `in-process` for a process that
+   * outlives its requests (Node), or a runtime's own place for them (the Worker's Durable Object).
+   * Without it every call ends with its request.
+   */
+  callBackground?: 'in-process' | CallBackground;
+  /** Longest a request waits for a call that runs in the background; `CALL_WAIT_MS` by default. */
+  callBackgroundWaitMs?: number;
+  /**
    * Builds the subscription refresh port over this runtime's gateway context, once per context and
    * only with `SUBSCRIPTIONS_ENABLED`, in place of the default: the device refresh of #76
    * (`refreshPort` in `subscriptions/refresh.ts`). The contract is in `subscriptions/refresh-port.ts`.
@@ -157,6 +168,16 @@ export interface GatewayModuleOptions {
    * inject `UNAVAILABLE_FUNCTION_RUNTIME` to turn execution off; tests wrap the default's broker.
    */
   functionRuntime?: FunctionRuntime;
+}
+
+/** A place where the attempt of a background job runs, whatever becomes of the request that made it. */
+export interface CallBackground {
+  /** Hand the job over. Resolves once it is certain to be tried; a job already running is left alone. */
+  start(jobId: string): Promise<void>;
+  /** Wait for the attempt to end or to report progress after `seen`, at most `waitMs`. */
+  watch(jobId: string, options: { waitMs: number; seen: number }): Promise<AttemptNews>;
+  /** Stop the attempt now, if it runs. */
+  cancel(jobId: string): Promise<void>;
 }
 
 /** What an entitlement decision is about, besides the linked AgentKit user. */
@@ -206,6 +227,8 @@ export interface GatewayContext {
   profiles: ProfileStore;
   /** Upstream OAuth: discovery, authorization flows, refresh and revocation. */
   oauth: OAuthService;
+  /** The same two services with OAuth discovery, registration, sign-in and renewal held to these hosts. */
+  grantsWithin(onlyHosts: readonly string[]): Pick<GatewayContext, 'oauth' | 'connections'>;
   /** Per-owner rate limits and budgets for tool calls and management changes. */
   rateLimiter: RateLimiter;
   destinationPolicy: DestinationPolicy;
@@ -235,6 +258,8 @@ export interface GatewayContext {
   now: () => number;
   /** Longest wait on an in-band approval retry (see {@link GatewayModuleOptions.approvalWaitMs}). */
   approvalWaitMs?: number;
+  /** Longest wait for the call limit (see {@link GatewayModuleOptions.callWaitMs}). */
+  callWaitMs?: number;
   /** Waits between reads of a pending approval (see {@link GatewayModuleOptions.sleep}). */
   sleep?: (ms: number) => Promise<void>;
   /** The client's network address, if known (see {@link GatewayModuleOptions.clientAddress}). */
@@ -256,12 +281,22 @@ export interface GatewayContext {
   subscriptionRefresh?: SubscriptionRefreshPort;
   /** The injected function runtime (see {@link GatewayModuleOptions.functionRuntime}), if any. */
   functionRuntime?: FunctionRuntime;
+  /** Where long tool calls run; absent when this instance ends every call with its request. */
+  callBackground?: CallBackground;
+  /** Keeps work going past the request it began in (see {@link GatewayModuleOptions.background}). */
+  background?: (work: Promise<unknown>) => void;
+  /** Longest a request waits for one (see {@link GatewayModuleOptions.callBackgroundWaitMs}). */
+  callBackgroundWaitMs?: number;
+  /** Ends at once what other modules still run for an owner who stopped every agent. */
+  endStoppedWork?: (owner: string) => Promise<void>;
 }
 
 export interface UpstreamFetchOptions {
   maxRedirects?: number;
   maxResponseBytes?: number;
   timeoutMs?: number;
+  /** The only hosts a request, or a redirect of it, may go to (`serviceScopedContext`). */
+  onlyHosts?: readonly string[];
 }
 
 export class GatewayUnavailableError extends Error {
@@ -279,14 +314,18 @@ export function destinationPolicyFor(config: GatewayConfig, resolver: Resolver):
 }
 
 /** Returns a per-runtime memoized context loader. A failed keyring import is retried on the next call. */
-export function contextLoader(options: GatewayModuleOptions) {
+export function contextLoader(
+  options: GatewayModuleOptions,
+  /** Where this context's long calls run (see {@link GatewayModuleOptions.callBackground}). */
+  callBackground: (context: GatewayContext) => CallBackground | undefined = () => undefined,
+) {
   // Validated now, so a bad option fails when the module is created rather than on a request.
   const rules = resolveRateLimitRules(options.rateLimits);
   const cache = new WeakMap<ModuleServices, Promise<GatewayContext>>();
   return (services: ModuleServices): Promise<GatewayContext> => {
     let pending = cache.get(services);
     if (!pending) {
-      pending = build(services, options, rules).catch((error: unknown) => {
+      pending = build(services, options, rules, callBackground).catch((error: unknown) => {
         cache.delete(services);
         // Never surface keyring details: the error names only that the keyring is unusable.
         logFailure('gateway.context', 'keyring_unavailable', error);
@@ -298,10 +337,14 @@ export function contextLoader(options: GatewayModuleOptions) {
   };
 }
 
+/** Host lists one runtime keeps services for before it forgets them all and builds them again. */
+const MAX_LIMITED_GRANTS = 500;
+
 async function build(
   services: ModuleServices,
   options: GatewayModuleOptions,
   rules: RateLimitRules,
+  callBackground: (context: GatewayContext) => CallBackground | undefined,
 ): Promise<GatewayContext> {
   const { db, config } = services;
   if (!db || !config.dataEncryptionKeys) throw new GatewayUnavailableError('gateway prerequisites missing');
@@ -309,14 +352,16 @@ async function build(
   const now = options.now ?? Date.now;
   const destinationPolicy = destinationPolicyFor(config, options.resolver ?? createDohResolver());
   const vault = createCredentialVault(keyring);
-  const oauth = createOAuthService({
-    db,
-    vault,
-    policy: destinationPolicy,
-    now,
-    publicOrigin: new URL(config.resourceUrl).origin,
-    ...(options.fetch ? { fetch: options.fetch } : {}),
-  });
+  const oauthUnder = (policy: DestinationPolicy) =>
+    createOAuthService({
+      db,
+      vault,
+      policy,
+      now,
+      publicOrigin: new URL(config.resourceUrl).origin,
+      ...(options.fetch ? { fetch: options.fetch } : {}),
+    });
+  const oauth = oauthUnder(destinationPolicy);
   // With events off nothing below writes to the outbox: no hooks are installed.
   const events = config.mcpEventsEnabled
     ? createEventsService({
@@ -330,23 +375,27 @@ async function build(
       })
     : undefined;
   const outbox = events ? eventHooks(events, options.background) : undefined;
-  const connections = createConnectionStore(db, vault, now, {
-    refreshOAuth: oauth.refresh,
-    revokeOAuth: oauth.revoke,
-    maxConnections: MAX_CONNECTIONS_PER_OWNER,
-    ...(options.sleep ? { sleep: options.sleep } : {}),
-    ...(outbox ? { onFailure: async (failure) => outbox(await serverDisconnectedEvent(db, failure)) } : {}),
-    // A renewed OAuth grant is security evidence, recorded best effort: no person's request waits
-    // on it (the scheduler's, or a call that already holds the renewed token), so a failed write
-    // never undoes the renewal. A renewal no request caused is the gateway's own, for the owner.
-    onRenewed: (owner, connectionId, by) =>
-      audit.record(by ?? renewalPrincipal(owner), {
-        action: 'gateway.connection.renew',
-        outcome: 'success',
-        target: connectionId,
-      }),
-  });
-  const audit =
+  const connectionsWith = ({ refresh, revoke }: Pick<OAuthService, 'refresh' | 'revoke'>): ConnectionStore =>
+    createConnectionStore(db, vault, now, {
+      refreshOAuth: refresh,
+      revokeOAuth: revoke,
+      maxConnections: MAX_CONNECTIONS_PER_OWNER,
+      ...(options.sleep ? { sleep: options.sleep } : {}),
+      ...(outbox ? { onFailure: async (failure) => outbox(await serverDisconnectedEvent(db, failure)) } : {}),
+      // A renewed OAuth grant is security evidence, recorded best effort: no person's request waits
+      // on it (the scheduler's, or a call that already holds the renewed token), so a failed write
+      // never undoes the renewal. A renewal no request caused is the gateway's own, for the owner.
+      onRenewed: (owner, connectionId, by) =>
+        audit.record(by ?? renewalPrincipal(owner), {
+          action: 'gateway.connection.renew',
+          outcome: 'success',
+          target: connectionId,
+        }),
+    });
+  const connections = connectionsWith(oauth);
+  // Kept per host list, so a client's concurrent calls share one renewal as everyone else's do.
+  const limitedGrants = new Map<string, Pick<GatewayContext, 'oauth' | 'connections'>>();
+  const audit: AuditSink =
     options.recordAuditPayloads === true
       ? stripConnectionSecrets(services.audit, connections)
       : withoutPayloads(services.audit);
@@ -357,6 +406,7 @@ async function build(
       ...(fetchOptions.maxRedirects !== undefined ? { maxRedirects: fetchOptions.maxRedirects } : {}),
       ...(fetchOptions.maxResponseBytes !== undefined ? { maxResponseBytes: fetchOptions.maxResponseBytes } : {}),
       ...(fetchOptions.timeoutMs !== undefined ? { timeoutMs: fetchOptions.timeoutMs } : {}),
+      ...(fetchOptions.onlyHosts ? { onlyHosts: fetchOptions.onlyHosts } : {}),
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
   const rateLimiter = createRateLimiter(db, { now, rules });
@@ -425,6 +475,18 @@ async function build(
     audit,
     connections,
     oauth,
+    grantsWithin: (onlyHosts) => {
+      const key = JSON.stringify(onlyHosts);
+      const kept = limitedGrants.get(key);
+      if (kept) return kept;
+      // Revoking stays open: it ends a grant the owner's client no longer uses, at the server that
+      // issued it, and only once.
+      const limited = { ...oauthUnder({ ...destinationPolicy, onlyHosts }), revoke: oauth.revoke };
+      const grants = { oauth: limited, connections: connectionsWith(limited) };
+      if (limitedGrants.size >= MAX_LIMITED_GRANTS) limitedGrants.clear();
+      limitedGrants.set(key, grants);
+      return grants;
+    },
     catalog: createCatalog(
       db,
       now,
@@ -452,6 +514,7 @@ async function build(
     artifacts,
     now,
     ...(options.approvalWaitMs !== undefined ? { approvalWaitMs: options.approvalWaitMs } : {}),
+    ...(options.callWaitMs !== undefined ? { callWaitMs: options.callWaitMs } : {}),
     ...(options.sleep ? { sleep: options.sleep } : {}),
     clientAddress: options.clientAddress ?? cloudflareClientAddress,
     enterprise: config.ema
@@ -461,8 +524,13 @@ async function build(
     ...(outbox ? { outbox } : {}),
     ...(services.traceStore ? { traceStore: services.traceStore } : {}),
     ...(services.telemetry ? { telemetry: services.telemetry } : {}),
+    ...(services.endStoppedWork ? { endStoppedWork: services.endStoppedWork } : {}),
     ...(options.functionRuntime ? { functionRuntime: options.functionRuntime } : {}),
   };
+  const place = config.backgroundCallsEnabled ? callBackground(context) : undefined;
+  if (place) context.callBackground = place;
+  if (options.background) context.background = options.background;
+  if (options.callBackgroundWaitMs !== undefined) context.callBackgroundWaitMs = options.callBackgroundWaitMs;
   if (config.subscriptionsEnabled) {
     // The device refresh of #76 by default; a host may supply its own port.
     context.subscriptionRefresh = options.subscriptionRefresh ? options.subscriptionRefresh(context) : refreshPort(db);

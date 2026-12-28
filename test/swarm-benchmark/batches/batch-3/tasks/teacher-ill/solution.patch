@@ -1,0 +1,104 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/src/bookings.js b/src/bookings.js
+index 9700ebe..0389d11 100644
+--- a/src/bookings.js
++++ b/src/bookings.js
+@@ -1,4 +1,4 @@
+-import { daysBetween, isDate, lessonsOn, toMinutes } from './calendar.js';
++import { addDays, daysBetween, isDate, lessonsOn, toMinutes } from './calendar.js';
+ import { Refusal } from './school.js';
+ 
+ function overlap(a, b) {
+@@ -59,3 +59,24 @@ export function cancelLesson(school, lessonId, { date, by }) {
+   school.record('lesson-cancelled', { lesson: lessonId, date, by, credited: by === 'school' || isInTime(school, date) });
+   return school.cancellationOf(lessonId, date);
+ }
++
++const LONGEST_ABSENCE_DAYS = 60;
++
++/** Cancels, for the school, what a teacher still has from the first to the last day. Answers what was cancelled. */
++export function cancelForAbsence(school, teacherId, { from, to }) {
++  const teacher = school.find('teacher', teacherId);
++  if (!isDate(from) || !isDate(to)) throw new Refusal(400, 'The first and the last day have to be dates like 2026-09-14.');
++  const days = daysBetween(from, to) + 1;
++  if (days < 1) throw new Refusal(400, 'The last day is before the first one.');
++  if (days > LONGEST_ABSENCE_DAYS) throw new Refusal(400, `More than ${LONGEST_ABSENCE_DAYS} days must be a mistake.`);
++
++  return Array.from({ length: days }, (_, index) => lessonsOn(school, addDays(from, index)))
++    .flat()
++    .filter((lesson) => lesson.teacher === teacher.id && !lesson.cancelled)
++    .map(({ id, date, time, student: studentId }) => {
++      cancelLesson(school, id, { date, by: 'school' });
++      const student = school.find('student', studentId);
++      const family = school.find('family', student.family);
++      return { lesson: id, date, time, student: student.name, family: family.name, email: family.email };
++    });
++}
+diff --git a/src/routes.js b/src/routes.js
+index cf9afd7..5d0fe3f 100644
+--- a/src/routes.js
++++ b/src/routes.js
+@@ -1,4 +1,4 @@
+-import { bookLesson, cancelLesson } from './bookings.js';
++import { bookLesson, cancelForAbsence, cancelLesson } from './bookings.js';
+ import { isDate, lessonsOn } from './calendar.js';
+ import { issueInvoices, receivePayment, showInvoice } from './invoices.js';
+ import { familyPage } from './pages.js';
+@@ -53,6 +53,8 @@ export const routes = {
+ 
+   'POST /lessons': ({ school, body }) => created(bookLesson(school, body)),
+   'POST /lessons/:id/cancellations': ({ school, params, body }) => created(cancelLesson(school, params.id, body)),
++  'POST /teachers/:id/absences': ({ school, params, body }) =>
++    created({ cancelled: cancelForAbsence(school, params.id, body) }),
+ 
+   'GET /invoices': listInvoices,
+   'POST /invoices': ({ school, body }) => created({ invoices: issueInvoices(school, body.month) }),
+diff --git a/test/absences.test.js b/test/absences.test.js
+new file mode 100644
+index 0000000..7729053
+--- /dev/null
++++ b/test/absences.test.js
+@@ -0,0 +1,43 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { mia, openOffice } from './office.js';
++
++test('an absence cancels what the teacher still has in that time', async (t) => {
++  const office = await openOffice(t, '2026-09-13');
++  await office.post('/lessons', mia);
++  await office.post('/lessons', { ...mia, student: 'S2', from: '2026-09-09', time: '15:00' });
++  await office.post('/lessons', { ...mia, student: 'S2', teacher: 'T2', room: 'R2' });
++  await office.post('/lessons/L1/cancellations', { date: '2026-09-14', by: 'family' });
++  const report = (to) => office.post('/teachers/T1/absences', { from: '2026-09-09', to });
++
++  const first = await report('2026-09-16');
++  assert.equal(first.status, 201);
++  const tom = { lesson: 'L2', time: '15:00', student: 'Tom', family: 'Reed', email: 'reed@example.com' };
++  assert.deepEqual(first.body.cancelled, [
++    { ...tom, date: '2026-09-09' },
++    { ...tom, date: '2026-09-16' },
++  ]);
++  const longer = (await report('2026-09-21')).body.cancelled;
++  assert.deepEqual(
++    longer.map(({ lesson, date }) => [lesson, date]),
++    [['L1', '2026-09-21']],
++  );
++  assert.deepEqual(await report('2026-09-21'), { status: 201, body: { cancelled: [] } });
++  const { lessons } = (await office.get('/days/2026-09-21')).body;
++  assert.equal(lessons.find(({ id }) => id === 'L3').cancelled, false);
++});
++
++test('an absence that makes no sense is refused and cancels nothing', async (t) => {
++  const office = await openOffice(t);
++  await office.post('/lessons', mia);
++  for (const [teacher, from, to, status] of [
++    ['T9', '2026-09-07', '2026-09-08', 404],
++    ['T1', '2026-09-07', undefined, 400],
++    ['T1', '2026-09-07', '2026-09-31', 400],
++    ['T1', '2026-09-08', '2026-09-07', 400],
++    ['T1', '2026-09-07', '2026-11-06', 400],
++  ]) {
++    assert.equal((await office.post(`/teachers/${teacher}/absences`, { from, to })).status, status, `${from} ${to}`);
++  }
++  assert.equal((await office.get('/days/2026-09-07')).body.lessons[0].cancelled, false);
++});

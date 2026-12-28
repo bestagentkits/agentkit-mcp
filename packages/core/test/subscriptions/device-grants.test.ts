@@ -988,8 +988,9 @@ describe('write-only device grants', () => {
       refresh: null,
       pollAfterSeconds: 60,
     });
-    // The status names no account, figure or digest.
-    expect(JSON.stringify(status)).not.toMatch(/sa_|usedPercent|akd1_/);
+    // The status names no account, figure or digest. An account id is a whole value, so look for its
+    // opening quote: the random part of a grant or binding id can contain the same letters.
+    expect(JSON.stringify(status)).not.toMatch(/"sa_|usedPercent|akd1_/);
   });
 
   it('validates size, document, timestamps and generation, deduplicates retries and refuses stale writes', async () => {

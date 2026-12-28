@@ -15,10 +15,16 @@ RUN corepack enable
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/core/package.json packages/core/
 COPY packages/console/package.json packages/console/
+COPY packages/swarm/package.json packages/swarm/
 COPY apps/node/package.json apps/node/
 COPY apps/worker/package.json apps/worker/
+COPY apps/swarm-runtime/package.json apps/swarm-runtime/
+COPY apps/swarm-github/package.json apps/swarm-github/
+COPY apps/swarm-sandbox/package.json apps/swarm-sandbox/
+COPY apps/swarm-preview/package.json apps/swarm-preview/
 COPY apps/fixture-upstream/package.json apps/fixture-upstream/
 COPY test/conformance/package.json test/conformance/
+COPY test/swarm-benchmark/package.json test/swarm-benchmark/
 RUN pnpm install --frozen-lockfile --filter "@agentkit-mcp/node..."
 COPY . .
 RUN pnpm --filter @agentkit-mcp/node build

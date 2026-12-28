@@ -20,6 +20,7 @@ import type {
   IncidentEnvelope,
   IncidentPage,
 } from '../observability/attention-views.js';
+import type { RunSummary } from '../observability/run-views.js';
 import type {
   DiagnosticsExport,
   DiagnosticsExportArtifact,
@@ -58,6 +59,7 @@ export type ToolEnvelope = z.infer<typeof S.ToolEnvelope>;
 export type ApprovalView = z.infer<typeof S.ApprovalView>;
 export type ApprovalList = z.infer<typeof S.ApprovalList>;
 export type ObservabilityOverviewView = z.infer<typeof ObservabilityOverview>;
+export type RunSummaryView = z.infer<typeof RunSummary>;
 export type AuditPageView = z.infer<typeof AuditPage>;
 export type LogEnvelopeView = z.infer<typeof LogEnvelope>;
 export type ObservabilityHealthView = z.infer<typeof ObservabilityHealth>;
@@ -92,6 +94,9 @@ export type ApprovalDetailEnvelope = z.infer<typeof S.ApprovalDetailEnvelope>;
 export type PolicyView = z.infer<typeof S.PolicyView>;
 export type PolicyList = z.infer<typeof S.PolicyList>;
 export type PermissionsView = z.infer<typeof S.PermissionsView>;
+export type { SetupServerView, SetupView } from '../modules/gateway/run-setup.js';
+export type StopEnvelope = z.infer<typeof S.StopEnvelope>;
+export type PermissionTightenEnvelope = z.infer<typeof S.PermissionTightenEnvelope>;
 export type ProfileView = z.infer<typeof S.ProfileView>;
 export type ProfileList = z.infer<typeof S.ProfileList>;
 export type ProfileEnvelope = z.infer<typeof S.ProfileEnvelope>;
@@ -148,4 +153,21 @@ export type { ServerCatalog } from './server-catalog.js';
 export type SkillInstallationView = z.infer<typeof S.SkillInstallationView>;
 export type SkillInstallationList = z.infer<typeof S.SkillInstallationList>;
 export type SkillInstallationEnvelope = z.infer<typeof S.SkillInstallationEnvelope>;
+export type {
+  RunMessage as SwarmMessageView,
+  RunMessages as SwarmMessagesView,
+  RunOutput as SwarmOutputView,
+} from '@agentkit-mcp/swarm';
+export type { GitHubView as SwarmGitHubView } from '../swarm/github-access.js';
+export type {
+  ApprovalView as SwarmApprovalView,
+  ControlsView as SwarmControlsView,
+  EventsView as SwarmEventsView,
+  LimitsLoweredView as SwarmLimitsLoweredView,
+  LimitsView as SwarmLimitsView,
+  PreviewAnswer as SwarmPreviewAnswer,
+  ResultView as SwarmResultView,
+  RunView as SwarmRunView,
+} from '../swarm/service.js';
+export type { TriggerQuote as SwarmTriggerQuote, TriggerView as SwarmTriggerView } from '../swarm/triggers/service.js';
 export type { SkillCatalog } from './skill-catalog.js';

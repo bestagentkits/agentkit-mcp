@@ -39,7 +39,7 @@ const RETRYABLE_CODES = new Set([
 const REMEDIATIONS: Record<string, string> = {
   insufficient_scope: 'Use a token that holds the scope this operation names.',
   separation_of_duties:
-    'Make this change with a management client whose token has mcp:manage without mcp:invoke, such as the console.',
+    'Ask the user to do this in the console, or use a management client whose token has mcp:manage without mcp:invoke and that did not make the change itself.',
   invalid_token: 'Sign in again or mint a new access token.',
   rate_limited: 'Wait for retryAfter seconds, then repeat the request.',
   not_found: 'List the collection, operation, environment or version again and use an id it returns.',
@@ -47,7 +47,7 @@ const REMEDIATIONS: Record<string, string> = {
   name_taken: 'Choose another name, or update the existing item instead.',
   limit_reached: 'Delete an item you no longer need, then repeat the request.',
   import_stale: 'Preview again and apply the digest the new preview returns.',
-  version_stale: 'List the versions again and roll back against the latest one.',
+  version_stale: 'Read the item again, check what changed, then repeat the change against its current state.',
   environment_active: 'Activate another environment first.',
   invalid_request: 'Fix the fields the message names and repeat the request.',
   credential_not_accepted:

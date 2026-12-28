@@ -1,7 +1,7 @@
 import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 import type { CollectionSnapshot, SnapshotEnvironment } from './diff.js';
+import type { Editor } from './edit-log.js';
 import { parseStoredOperation, type RestOperation } from './model.js';
-import type { Editor } from './store.js';
 
 /**
  * Immutable versions of a REST collection (ADR 0035). Every change to a collection's definitions

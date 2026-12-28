@@ -111,10 +111,12 @@ send the call itself.
    local policy maps to that workspace. Whether the owner still administers the workspace is
    checked again at every call, not only when the route is set: once the owner is no longer an admin
    there, nothing is queued. Any other combination is refused before anything is queued
-   (`secret_scope_refused`). A route whose placement no longer matches its environment (the
-   environment's `credentialQuery` changed after the route was set) is refused at call time
-   (`device_route_stale`), listed in `staleEnvironments` by `GET …/route` and in readiness, until the
-   route is set again; setting it again changes the fingerprint and so quarantines the operations. The gateway never receives the secret: jobs, grants, results, audit and
+   (`secret_scope_refused`). A route that no longer matches its environment (the environment's
+   `credentialQuery` changed, or it moved to another host, after the route was set) is refused at
+   call time (`device_route_stale`), listed in `staleEnvironments` by `GET …/route` and in
+   readiness, until the route is set again; setting it again quarantines the operations. A secret
+   thus goes only to the host its route was set for
+   ([ADR 0034](0034-api-vault-collections-and-discovery.md)). The gateway never receives the secret: jobs, grants, results, audit and
    history hold the reference only.
 8. **Results are scrubbed, capped and audited, and never trusted for health.** The device strips the
    credential from the answer (body, headers, error text) before posting it, keeps it under the
@@ -210,8 +212,7 @@ any error text before posting `result`. Never log the value, the request headers
 
 Every REST call reads its route in the same D1 batch as its policies, so cloud calls cost exactly
 what they did before. Measured with `countingDatabase` in the in-process tests: a device call issues
-21 D1 queries on the
-calling invocation (governance, enqueue and the bounded wait); a poll that returns a job 6; `start`
+23 D1 queries on the calling invocation, each statement of a batch counted (governance, enqueue and the bounded wait); a poll that returns a job 6; `start`
 plus `result` 12 across the two requests; an idle poll 5 and an idle 20 s long poll at most 14.
 Each is well under the 50-query budget per invocation. An idle poll writes one row (the device's
 lease), so an idle device polling every 20 s writes about 4,300 rows a day; on the Workers Free

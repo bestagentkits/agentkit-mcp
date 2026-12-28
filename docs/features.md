@@ -20,7 +20,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   - An inbound W3C `traceparent` continues into the gateway's traces.
 - **Native Skills over MCP** (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`
   and digest-verified `resources/read`, plus compatibility tools (`skills_search`,
-  `skills_list_available`, `skills_read`) for hosts without native skills support.
+  `skills_list_available`, `skills_read`) for hosts without native skills support. Search ignores
+  case and diacritics, so Vietnamese works with and without them.
 - **SkillX packages** (`SKILLX_PACKAGES`, off by default): pinned public packages from the SkillX
   registry are served next to the built-in skills, with signed-manifest digests checked on every
   read. Built-in skills win any URI collision, and a SkillX outage leaves the built-ins serving while
@@ -68,8 +69,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
   its client ID. It never sees its owner's connections or inherits the owner's kits or admin rights,
   holds at most `skills:read` and the `mcp:*` scopes (any other scope on its token is ignored),
   reaches only modules that opt in (the gateway; never `account`, `contributor` or `build_with_ak`),
-  cannot decide approvals, add `allow` policies or approve tools, resources or prompts, and gets
-  `approval_unavailable` for a call that needs approval. All clients of one owner share one set of
+  cannot decide approvals, add `allow` policies or approve tools, resources or prompts. Its owner
+  decides on the account page whether its writes run (Automatic, the preset of a new client) or are
+  refused with `approval_unavailable`, and may name the only servers it can use
+  ([ADR 0052](adr/0052-service-agent-access-in-the-token.md)). All clients of one owner share one set of
   rate limits and caps, and a client unseen for 30 days has its tenant deleted by the scheduler.
   Audit events name the principal kind, the delegation chain and the service owner.
   See the [auth contract](auth-contract.md#service-principals-oauth-client-credentials) and
@@ -104,10 +107,17 @@ turns them on; anything marked "off by default" does nothing until an operator e
     short: summary descriptions, compact input schemas, no output schemas. `mcp_get_tool` with `tool`
     alone returns one in full; calls are still validated against the full schema
     ([ADR 0047](adr/0047-compact-tool-listing.md));
-  - `mcp_diagnose` (also `mcp:discover`) returns one server's health, the secret-free view of
+  - `mcp_diagnose` (also `mcp:discover`) says before a long run whether it can start: pass the
+    `tools` it will call or a saved `workflow`, or nothing to check every enabled server. It answers
+    everything that is missing at once (an ended sign-in, a missing or refused key, a server that is
+    off, a changed tool, a rule that denies or asks, no calls left) with one `setupUrl`, the console
+    page where the owner completes all of it. A sign-in that ends soon is renewed on the way. A saved
+    workflow is checked the same way before its first step and refused with `setup_required` when it
+    would stop ([ADR 0058](adr/0058-check-a-run-before-it-starts.md));
+  - with `server`, `mcp_diagnose` returns one server's health, the secret-free view of
     `GET /api/v1/connections/{id}/health` without its free-text error message (which may quote the
-    upstream), with the error code and a hint naming the exact REST route to fix it. It is
-    read-only: it never contacts the upstream, refreshes a token or changes state, so a person still
+    upstream), with the error code and a hint naming the exact REST route to fix it. That answer
+    never contacts the upstream, refreshes a token or changes state, so a person still
     makes every fix through the management API;
   - `capabilities_search`, `decisions_route`, `decisions_test` and `decisions_get_config` (also
     `mcp:discover`) are unified discovery and the deterministic Decision Layer
@@ -116,7 +126,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
     few for a task with an explanation: identity and version, matched terms, applied preference rules,
     trust, risk, whether approval is needed and how to use each one. Only capabilities that pass the
     token's scopes, the enabled state, the exposure profile, the owner's policies and the tool state
-    gates are ranked, so a result can never name one the caller cannot use. It grants nothing:
+    gates are ranked, so a result can never name one the caller cannot use. A REST operation is judged
+    in its collection's active environment, as a call that names none is. It grants nothing:
     using a tool still runs every policy and approval. The owner's preference rules (`prefer` or
     `avoid` by kind, connection or tag, with a weight) reorder relevant candidates only; a person
     changes them with `PUT /api/v1/decisions/config` and `decisions_test` dry-runs a config without
@@ -132,16 +143,38 @@ turns them on; anything marked "off by default" does nothing until an operator e
     `fallback` saying why. Keys are sealed with the data keyring and never returned, logged or
     audited, and no MCP tool takes one; `decisions_get_config` shows the non-secret status. See the
     [ADR 0025 addendum](adr/0025-unified-discovery-and-decision-layer.md#addendum-bring-your-own-key-semantic-rerank);
-  - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies: tools that are not read-only
-    return `approval_required`, and a different client of the owner approves the exact call once.
+  - `mcp_call_tool` needs `mcp:invoke` and runs the owner's policies. In Automatic mode, the preset,
+    it calls the tool at once unless a rule asks or denies. In review mode tools that are not
+    read-only return `approval_required`, and a different client of the owner approves the exact call once.
     It only calls tools the caller could discover (enabled, not quarantined, not hidden by a
-    `discover` deny). An approval is single use and is consumed when the call starts, so a call
-    whose upstream then fails needs a new approval.
+    `discover` deny). A request waits up to 24 hours. Once approved, the gateway sends the call itself,
+    once, and keeps the answer for the agent, which gets it by repeating the call
+    ([ADR 0053](adr/0053-gateway-runs-the-approved-call.md)). An approval is single use and is consumed
+    when the call starts, so a call whose upstream then fails needs a new approval.
     - The outcome can be unknown when a call breaks after its request was sent. This covers a
       transport failure, a timeout, a cancellation, or an oversized or malformed answer. The error
       then carries `outcome: "unknown"`, and `retryable: true` only for a read tool. For any other
       tool, the remediation asks the caller to check the call's effect before repeating it. The
       gateway never repeats a tool call itself.
+    - A write can carry an `idempotencyKey`, any unique name the agent chooses. The gateway sends the
+      call once per key, client and owner within 24 hours and answers every repeat with the first answer,
+      marked with `_meta["best.agentkit/sentAt"]`. An upstream whose input has an idempotency key
+      property, or an API operation that declares the `Idempotency-Key` header, is given a derived key, so a
+      lost call may be repeated. Without one the gateway says that it cannot tell, and does not send
+      the call again under that key; an error answer stays the key's answer too. Answers are kept up to
+      64 KiB each, about the latest 1,000 of an owner. A repeat is audited as `gateway.tool.repeat` and does not count as an
+      invocation ([ADR 0057](adr/0057-bursts-wait-and-writes-repeat-safely.md)).
+    - A call that takes long goes on in the background, for up to 12 minutes, even when the agent
+      disconnects ([ADR 0064](adr/0064-long-calls-go-on-in-the-background.md)). The gateway sends a
+      tool there when it was slow in the last 30 days or never answered before, or when the agent says
+      `background: true`. The request waits up to 20 seconds; past that it answers
+      `{status: "running", callId}`, and `mcp_get_call_result` with that `callId` gives the answer, for
+      24 hours, or stops the call with `cancel: true`. A client that declares MCP Tasks gets a task
+      instead. An agent that lost its connection before it had the `callId` repeats the call with its
+      `idempotencyKey` and is given the one that still runs. Any other call ends
+      with its request, within 30 seconds. An interrupted write is never sent again: it ends as
+      `outcome_unknown`. On by default; `GATEWAY_BACKGROUND_CALLS_ENABLED=false`
+      turns it off.
     - Arguments are checked against the tool's catalogued input schema before any approval or
       upstream call. The dialect is JSON Schema 2020-12 when `$schema` is absent or names no
       recognizable draft; draft-04, draft-06 (checked as draft-07), draft-07 and 2019-09 apply
@@ -279,7 +312,12 @@ turns them on; anything marked "off by default" does nothing until an operator e
         list tools.
     - A call that reached the upstream counts as one use of the tool for hybrid ranking.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
-    quarantined until the owner approves the new version. Upstream titles are capped at 200
+    quarantined until the owner approves the new version. In Automatic mode a compatible change (new
+    wording, a new optional field; never one that could break a call or declares more risk) stops
+    nothing: the tool keeps running on its approved definition, agents never see the new one, and the
+    owner switches to it from the tool's page or with `PATCH .../tools/{name}`. A call of a changed
+    tool that did stop answers `tool_quarantined` with what kind of change it was and how to go on
+    ([ADR 0054](adr/0054-compatible-tool-changes.md)). Upstream titles are capped at 200
     characters and descriptions at 4000, truncated with `…`.
   - **Resources, prompts and completions** ([ADR 0008](adr/0008-federated-resources-and-prompts.md)): the server advertises `resources`, `prompts` and
     `completions`. `listChanged` follows the tools rule above: it is true only on the 2026 era and
@@ -507,9 +545,15 @@ turns them on; anything marked "off by default" does nothing until an operator e
   `tools` with enable and approve), `resources` and `prompts` (the stored upstream catalog, with
   approve), `approvals` (list, decide), `policies` (user, connection and
   tool level allow, deny or approval rules), `permissions` (the account's permission mode,
-  `default` or `allow_all`, which skips approval prompts for every tool of every connection, and
+  `allow_all` (Automatic, the preset: no approval prompts) or `default` (Review risky actions), and
   connection or tool overrides back to `ask` or `deny`, or to `auto`; see
-  [ADR 0047](adr/0040-allow-all-permission-mode.md)) and `profiles` (exposure profiles: list with the
+  [ADR 0040](adr/0040-allow-all-permission-mode.md) and
+  [ADR 0050](adr/0050-automatic-permission-preset.md); an agent reads it and turns review on, or sets
+  `ask` or `deny`, with the `permission_mode` tool, and only the person loosens it, see
+  [ADR 0051](adr/0051-permission-mode-in-chat-and-console.md); `POST /permissions/stop`, the console's
+  **Stop all agents** or `permission_mode` with mode `stop` ends every background task and Swarm run
+  of the person and refuses every new call of their agents with `stopped_by_owner`, until the person
+  signed in directly resumes, see [ADR 0061](adr/0061-stop-every-agent.md)) and `profiles` (exposure profiles: list with the
   effective profile, create, read, `PATCH`, delete; `isDefault: true` moves the owner's one default,
   and deleting or demoting the default returns the owner to the built-in hybrid default, which
   reaches every connection, so removing a restrictive default widens what agents can reach) and
@@ -530,14 +574,16 @@ turns them on; anything marked "off by default" does nothing until an operator e
   - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything
     (every POST, PATCH and DELETE answers `403 separation_of_duties`), so an agent can neither lift
     nor undo the controls on its own calls. Use a management client whose token has `mcp:manage` only.
-  - Per-owner caps: 50 connections, 200 policies, 100 pending approvals and 20 profiles. Past a cap the API
+  - Per-owner caps: 50 connections, 200 policies, 100 pending approvals (50 per client) and 20 profiles. Past a cap the API
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
   - Per-owner rate limits and daily budgets (UTC days), counted in the database so they hold across
-    Worker isolates: 60 `mcp_call_tool` calls per minute and 5,000 per day, 30 management changes
+    Worker isolates: 30 `mcp_call_tool` calls per 10 seconds and 20,000 per day, 30 management changes
     per minute and 1,000 per day, and 10 `mcp_refresh_catalog` calls per minute and 300 per day (the
     `catalog_refresh` bucket, separate so an agent never spends the change budget a person needs). Past a limit the API answers `429 rate_limited` with `Retry-After`
-    and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. Every call that
+    and `mcp_call_tool` returns a `rate_limited` error with `retryAfter` in seconds. A tool call over the
+    short limit first waits for room, up to 25 seconds, so a burst completes without a retry by the agent
+    ([ADR 0057](adr/0057-bursts-wait-and-writes-repeat-safely.md)). Every call that
     reaches the limiter counts, including a management change that then fails validation (`400`,
     `404`, `409`) and a tool call the gateway then refuses or answers with `approval_required`, so
     repeating an approved call uses a second call. A call refused by the limit itself, by scope or
@@ -681,23 +727,32 @@ turns them on; anything marked "off by default" does nothing until an operator e
   save time. Agents list them with `mcp_list_workflows` (`mcp:discover`) and run them with
   `mcp_run_workflow` (`mcp:invoke`): every step goes through the same governed call path as
   `mcp_call_tool` (policy, approvals, rate limits, argument checks, audit), a step that needs approval
-  blocks the run until it is resumed with `runId` and `approvalId`, only read-only steps are retried,
-  and a write whose outcome is unknown stops the run with `outcomeUnknown`. `GET
+  blocks the run until it is resumed with `runId` and `approvalId` (later steps marked `independent`
+  still run), only read-only steps are retried,
+  and a write whose outcome is unknown stops the run with `outcomeUnknown`. A run that takes long goes on
+  in the background for up to 60 minutes (30 unless `deadlineMs` says otherwise; a step 5, at most 10),
+  even when the agent disconnects or the gateway restarts: past 20 seconds it answers
+  `{status: "running", callId}` and `mcp_get_call_result` gives the answer. It goes on from the last
+  finished step, and never repeats a step that may have changed something. The same `idempotencyKey` finds
+  the same run again ([ADR 0066](adr/0066-workflow-runs-go-on-in-the-background.md)). `GET
 /api/v1/workflows/{id}/skill` exports a workflow as SKILL.md text; run history keeps statuses, codes,
   digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)).
 
 - **Reusable functions** (`GATEWAY_FUNCTIONS_ENABLED=true` with `MODULES=gateway`, off by default):
   typed JS/TS functions (`async function main(input, tools)`) with an input and an output JSON
   Schema and a list of the tools they may call, saved under `/api/v1/functions` as immutable
-  versions. Every version, including one an agent proposes with `mcp_propose_function`, runs only
-  after a person on another client approves its digest. Agents list, describe and call them with
+  versions. In Automatic mode with Code Mode on, a version runs as soon as it is saved, also one an agent saves with
+  `mcp_propose_function`, and `mcp_rollback_function` undoes it in one step
+  ([ADR 0055](adr/0055-agent-functions-in-automatic-mode.md)); with review on, it runs only after a
+  person on another client approves its digest. Agents list, describe and call them with
   `mcp_list_functions`, `mcp_describe_function` (`mcp:discover`) and `mcp_call_function`
   (`mcp:invoke`), pinning a `version` or `major`; each tool call the code makes goes through the
   `mcp_call_tool` path with the caller's rights as they stand at that moment. Schema edits that
   would break callers need a new major; diff, restore, rollback and stubbed test runs are included,
   and `api_functions` (`mcp:manage`) reaches the same routes. Functions run on the Code Mode
   QuickJS sandbox even with `GATEWAY_CODE_MODE_ENABLED` off, which gates only `mcp_run_code`
-  ([ADR 0043](adr/0043-api-vault-functions.md)).
+  ([ADR 0043](adr/0043-api-vault-functions.md)). A function whose `timeoutMs` is over 30 seconds, at most 10
+  minutes, goes on in the background like long code ([ADR 0067](adr/0067-code-and-functions-go-on-in-the-background.md)).
 
 - **REST connections, the API Vault** (`API_VAULT_ENABLED=true` with `MODULES=gateway`, off by
   default): a person with an `mcp:manage` token (without `mcp:invoke`) adds a REST API as a
@@ -737,8 +792,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   restored operations ([ADR 0035](adr/0035-api-vault-import-export-versions.md)).
   `PUT /connections/{id}/policy` sets Auto, Ask or Deny for the collection, an operation or an
   environment as ordinary policy rows (deny wins, Ask needs approval, Auto allows; a stored `invoke`
-  binding becomes an environment row). Writes, destructive and unknown operations still ask by
-  default, and imported operations start at Ask. Every REST call keeps metadata (operation,
+  binding becomes an environment row). Without a rule an operation,
+  imported or not, follows the account's permission mode. Every REST call keeps metadata (operation,
   environment, status, outcome, timing, sizes, trace, agent and session, user or agent) for 30 days
   by default (`API_VAULT_HISTORY_RETENTION_DAYS`, 1 to 90), purged by scheduled maintenance.
   `PUT /connections/{id}/history-settings` opts one collection into redacted, sealed request and
@@ -746,16 +801,20 @@ turns them on; anything marked "off by default" does nothing until an operator e
   caching. `GET /api/v1/api-history` searches, `GET /api/v1/api-history/{id}` reads and `GET
 /api/v1/api-history/compare` diffs two calls; the MCP tools `api_history_search`
   (`observability:read`) and `api_history_replay` (`mcp:invoke`) search and replay under current
-  grants, a replayed write needs a fresh approval, and a changed operation is refused unless
+  grants, a replay is approved like the call itself, and a changed operation is refused unless
   `acceptCurrentDefinition` is set ([ADR 0036](adr/0036-api-vault-policy-and-history.md)).
   An agent can author a collection from documentation it read: `api_draft_from_source` turns
   Markdown, OpenAPI, Postman or cURL text (plus the agent's own structured reading) into a draft
   with missing inputs, conflicts, removed secrets and flagged instruction-like text; nothing in the
   source is fetched or followed, and the base URL comes only from an explicit argument.
   `api_draft_test` sends one request only after a person approves that exact request, and
-  `api_draft_propose_save` previews the save, which a person then makes from another client
+  `api_draft_propose_save` previews the save. In Automatic mode the agent then saves a new collection
+  itself with `api_draft_save` and its operations can be called at once; a person only enters the key,
+  if the API needs one, and the operations keep running
+  ([ADR 0056](adr/0056-api-drafts-in-automatic-mode.md)). With review on, into an existing collection, or
+  when the source held instruction-like text, a person saves it from another client
   (`POST /api/v1/api-drafts/{id}/save`), leaving every operation quarantined for their approval
-  and, like any import, at Ask ([ADR 0037](adr/0037-api-vault-agent-authoring.md), companion
+  ([ADR 0037](adr/0037-api-vault-agent-authoring.md), companion
   skill [`api-vault-authoring`](skills/api-vault-authoring/SKILL.md)).
   The console (`/console/api-vault`), the management API and the MCP tools offer the same
   operations with the same checks: a management token gets `api_collections`, `api_import`,
@@ -840,13 +899,18 @@ turns them on; anything marked "off by default" does nothing until an operator e
   total sized by `SCHEDULED_RUN_BUDGET`). Every call is its own governed call with its own policy
   decision, limit charge and audit row; a call that needs approval stops the run. `mcp_code_types`
   (`mcp:discover`) returns TypeScript declarations of the tools you may call
-  ([ADR 0042](adr/0042-api-vault-code-mode.md)).
+  ([ADR 0042](adr/0042-api-vault-code-mode.md)). Code that asks for more than 30 seconds (`timeoutMs`, at
+  most 10 minutes) goes on in the background, even when the agent disconnects: past 20 seconds it answers
+  `{status: "running", callId}` and `mcp_get_call_result` gives the answer. Code that is cut off is never
+  run again; its answer names the calls it had made. The same `idempotencyKey` finds the same run again
+  ([ADR 0067](adr/0067-code-and-functions-go-on-in-the-background.md)).
 
 - **MCP Events webhooks** (`MCP_EVENTS_ENABLED=true` with `MODULES=gateway`, off by default): a
   person with an `mcp:manage` token (a person acting directly, not a service principal or delegated token, and without `mcp:invoke`)
   subscribes an `https` endpoint to `approval.required`, `mcp.tool.schema_changed`,
-  `mcp.server.disconnected` and (with observability on) `attention.incident.opened` under
-  `/api/v1/events/subscriptions`. The signing secret and the full
+  `mcp.server.disconnected`, `run.finished` and `run.stuck` (a saved workflow or Swarm run ended, or waits
+  for a person, told for each waiting issue of a run with several; [ADR 0062](adr/0062-what-agents-did.md)) and (with observability on)
+  `attention.incident.opened` under `/api/v1/events/subscriptions`. The signing secret and the full
   URL are answered once, at creation; later reads show the URL as scheme, host and port with
   `/REDACTED` in place of its path and query, which may carry the receiver's token. The endpoint
   receives nothing until it echoes a signed verification challenge. Events are
@@ -957,6 +1021,99 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     (`ACCOUNT_API_AUDIENCE` or `CONTRIBUTOR_API_AUDIENCE`) are set.
 - Diagnostics tools: `server_info` (which embeds the same capability registry as
   `GET /api/v1/capabilities`), `server_health`.
+- AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;
+  [ADR 0049](adr/0049-swarm-execution-contracts.md)): an agent starts a cloud run with `swarm_start`,
+  after an optional `swarm_preview`, and follows it with `swarm_status`, `swarm_events`, `swarm_result`
+  and `swarm_control`. With Tasks enabled, a client declaring the extension with both run and
+  read access gets the admitted job as a [task](adr/0014-durable-jobs-and-mcp-tasks.md#swarm-runs).
+  Other starts return a receipt. The run starts at once when it fits every limit; a person is asked on the
+  console first only near a limit they set
+  ([ADR 0059](adr/0059-swarm-starts-within-limits.md)). The run continues without the client. The owner
+  can raise the limit of a run, stop everything at once, or stop one app and allow it again. Limits for
+  each run and for each day are set and lowered at once in chat (`swarm_limits`), on the console's Swarm
+  page or over the management API, and raised or removed only on the account page. The operator can set
+  daily limits of their own. A caller can also name a limit on the model tokens (`maxTokens`, at least
+  50,000) and on the tool calls (`maxToolCalls`) of one run; all its agents share both, and neither has a
+  preset. They are part of the terms a person sees and approves, and status and the console show what is
+  used. Reaching one ends the work that needs more, keeps what was saved and says which limit it was; it
+  cannot be raised on a working run, so the work goes on in a new run. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
+  steps; the two take turns to go first, so on `free` either waits at most one run for the other.
+  - Each event from `swarm_events` or `GET /api/v1/swarm/runs/{runId}/events` carries `version: 1`,
+    the format the gateway returns even for earlier runs. Older gateways omit it and use the same format.
+    Use `seq` for the order within a run and pass the page's `nextAfter` as `after` to resume.
+  - With artifact storage and a runtime that moves files, patch, report, test evidence and logs of a
+    finished or partial run become artifacts of its owner and client. `swarm_result` lists them by
+    reference; `artifact_get` and its short-lived link hand them out. Uploads made with the artifact
+    tools go in as `files`. Files with an obvious credential are refused by name, ZIP and HTML files
+    are quarantined, and run files have a quota of their own. A file has an `artifactId` once it is
+    ready, and shows as deleted after the caller deleted it or it expired.
+  - One request can hold several issues of a repository, or several research tasks, up to
+    `SWARM_ISSUES_PER_RUN` (1 by default, at most 10;
+    [ADR 0065](adr/0065-several-issues-in-one-swarm-request.md)). The free preview shows the plan. One
+    refusal lists every problem with a corrected call. Each issue gets its own agent and draft pull request,
+    `after` sets the order, and a closing review reads all results. One spending limit covers everything.
+    With `maxAssignments` the list is only what may be worked on, and the plan names what is left for later.
+    The plan warns when two issues name the same file, or a file and its test.
+    One issue can be stopped alone, and one that has not started can be moved in the order. The result says what came of each and how to continue the
+    unfinished ones, without paying again for finished ones.
+  - The limit covers what the AI model costs and, for coding, the time the agent's workspace runs.
+    Workspace time lost through a failure of the platform is paid by the platform but still counts
+    toward the limit. A finished run says that its cost is final only when nothing is reserved or
+    unknown any more. A repeated request keeps the terms its approval showed, where it needed one. If the gateway's model, prices or limits changed so that they
+    no longer run, it is refused before anything starts, and the agent asks again with a new key.
+  - While a coding agent works, the owner can watch on the run page what its commands print. It is read
+    only while somebody looks, as plain text, never through an MCP tool, and
+    `SWARM_LIVE_OUTPUT_ENABLED=false` turns it off. Known kinds of secrets are removed; an unusual one may
+    still show. All open sections, tabs and devices share the limit on how often a run is read, so each
+    one is updated less often the more of them are open.
+  - Research runs search and read the public web only where the operator set up a search provider on the
+    runtime ([runtime README](../apps/swarm-runtime/README.md#web-search-and-reading-pages),
+    [ADR 0071](adr/0071-research-runs-search-and-read-the-web.md)). Each search is paid and counts toward
+    the run's limit. The result is `report.md` and `sources.json`; citations of sources that no tool
+    returned are marked as unsupported. Without a provider the preview and the result say so.
+  - With `SWARM_PREVIEW_DOMAIN` (off by default) a coding agent can serve the app it builds, and the owner
+    opens it from the run page in a new tab on that separate domain, or closes it there. Only the owner gets
+    in; agents get no address. It is unreviewed code, so the page warns before opening. It closes when the
+    agent finishes, waits or publishes, and when the run is paused, cancelled or stopped
+    ([ADR 0069](adr/0069-live-preview-isolation.md)).
+  - For coding, the preview and approval show `terms.acceptanceChecks`. By default each agent making a change
+    is asked to build, lint, check types, run relevant tests and inspect the diff. Give specific directions
+    in `instructions`. The checks share the space for instructions with those directions and the quoted issue.
+    Look at the agent's report for what passed, failed or was skipped and why.
+  - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
+    page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
+    the gateway finds the commit and checks that this person may push there, again when the run
+    starts. Not connected, the agent gets a link to pass on. A successful coding run opens
+    one draft pull request for each issue; connecting GitHub is the consent for it, and disconnecting ends coding runs
+    that still work. If that is not possible, the person gets the patch
+    file and the reason.
+  - With `SWARM_CI_FIX_ENABLED` (off by default, on in staging) failing checks of that draft go back to the agent, which
+    may add at most two fixes to it, within the same limit. A run that nobody approves does so too, unless the
+    GitHub connection or its trigger rule declined it. When the runtime supports reviews, connecting
+    GitHub also lets new interactive runs address change requests from reviewers with push access
+    on the current draft. Review fixes and CI fixes share the same two attempts
+    ([ADR 0072](adr/0072-swarm-fixes-failing-checks-of-its-draft.md)).
+  - With the [App webhook](swarm.md#when-github-access-ends) configured, a suspension, uninstallation
+    or repository removal stops affected work even with issue triggers off. It also voids outstanding
+    approvals and revokes affected rules.
+  - With `SWARM_GITHUB_TRIGGERS_ENABLED` (off by default) an issue can start the work
+    ([ADR 0070](adr/0070-github-events-start-swarm-runs.md)): the owner makes a rule per repository on the
+    console's **Work from GitHub** page (who may ask, what a run and a day may cost, when the rule ends),
+    checks what it would do, turns it on, and can pause or end it there. One comment on the issue says how
+    the work stands, where the GitHub App may write issues.
+  - `privacy` is chosen before the start; the preview and an approval show retention and who sees the content.
+    `standard` keeps goal, results and files 30 days and logs 14. `private` keeps results for one
+    hour after the run so they can be taken out, then deletes them and the attached files; a
+    cancelled private run is deleted at once. Private runs are offered only with a model approved for
+    private work; none is yet, so the preview refuses them with `private_unavailable`. The action
+    `purge` deletes the content of any finished run now. State, cost and audit records without
+    content stay. Settings: [configuration](configuration.md); limits:
+    [`limits.ts`](../packages/core/src/swarm/limits.ts). The built-in bilingual
+    [`swarm` skill](../packages/core/src/skills/swarm/SKILL.md) teaches a client this flow from a plain
+    English or Vietnamese sentence; it is listed only while Swarm is on. Costs are simulated and
+    AgentKit charges nothing; runs with a real model have completed on staging ([operate it](swarm.md)). The console's
+    [Swarm pages](console-guide.md#follow-swarm-runs) show the requests, runs, spend, limits, timeline, results
+    and files, and take the owner's decisions, deleting a run's content included.
 - Subscription quota (gateway module with `SUBSCRIPTIONS_ENABLED=true`, off by default;
   [ADR 0027](adr/0027-subscriptions-v1-and-quota-storage.md#addendum-mcp-tools-and-management-api-77)):
   how much of a coding subscription is left across devices, for the accounts the owner granted
@@ -986,6 +1143,12 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   `observability:read`): the caller's own diagnostics in
   one versioned `diagnostics/v1` envelope, from the audit log, connection health, approvals, jobs
   and MCP Events deliveries the gateway already keeps.
+  - What your agents did ([ADR 0062](adr/0062-what-agents-did.md)): `observability_get_run_summary`,
+    `GET /api/v1/observability/runs` and the console's Overview answer with one entry per run of an app
+    (no pause longer than 30 minutes), its changes, problems and saved workflows, the Swarm runs the
+    caller may see, and what still waits for the person, each with a link. On the console it includes the
+    person's own service clients ([ADR 0068](adr/0068-a-person-sees-their-service-clients-work.md)). Never
+    arguments or results.
   - Tools `observability_get_overview`, `observability_list_errors`, `observability_search_logs`,
     `observability_get_log`, `observability_get_invocation` (every record of one tool call, by the
     server-issued `invocationId` on its audit records, plus records linked through its approval)
@@ -1065,15 +1228,16 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
       owner's records or ids. The only place instance-wide figures appear. See the
       [addendum](adr/0019-hybrid-observability-diagnostics.md#addendum-tenant-and-operator-views).
 - MCP Apps views (gateway module with `MCP_APPS_ENABLED=true`, off by default; 2026-07-28 era
-  only): to a host that declares `io.modelcontextprotocol/ui`, eight read-only gateway-owned views
-  are linked from existing tools. They cover capabilities and skills (`server_info`, `skills_*`),
-  connections and health (`mcp_list_servers`, `mcp_diagnose`), tool schema review (`mcp_list_tools`,
-  `mcp_search_tools`, `mcp_get_tool`), operational status with error drill-down
+  only): to a host that declares `io.modelcontextprotocol/ui`, read-only gateway-owned views are
+  served. Each opens as one line with a "Show details" button; a pending approval also shows its
+  target, risk, expiry and approval-page button at once. Opened details scroll as one region. Tools a model calls as steps (`server_info`, `skills_*`, `mcp_list_servers`, `mcp_diagnose`,
+  `mcp_list_tools`, `mcp_search_tools`, `mcp_get_tool`) link no view. Existing tools link the views of
+  operational status with error drill-down
   (`observability_get_overview`, `observability_list_errors`, `observability_get_log`), approval
   cards (`observability_list_approvals`, `observability_get_approval`), health and the Attention
   Inbox (`observability_get_health_snapshot`, `observability_*_incident*`), usage
-  (`observability_get_usage`, `observability_list_usage_tools`) and artifacts (`artifact_list`,
-  `artifact_get`). Each view needs the scope of the tools it renders. Tool results do not change.
+  (`observability_get_usage`, `observability_list_usage_tools`), artifacts (`artifact_list`,
+  `artifact_get`) and subscription quota (`subscription_usage`, `subscription_list`). Each view needs the scope of the tools it renders. Tool results do not change.
   The approvals view decides nothing: its button asks the host to open the approval page. Views
   render from the console's design tokens. `pnpm apps:reference-host` renders every view through the
   official ext-apps host bridge (`AppBridge`) in headless Chromium, and

@@ -12,11 +12,14 @@ import {
 import { assertPublicUrl, DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy } from './net/destination-policy.js';
 import { MAX_TRACES_PER_OWNER, TRACE_RETENTION_DAYS } from './observability/trace-views.js';
 import { parseUsageRateCard, type UsageRateCard } from './observability/usage-cost.js';
+import { PERMISSION_PRESETS, type PermissionPreset } from './policy/permission-choice.js';
 import { normalizeBaseUrl, SKILLX_DEFAULT_BASE_URL } from './skillx/client.js';
 import { SkillxError } from './skillx/errors.js';
 import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
 import { isValidVersion } from './skillx/schema-fields.js';
 import { parsePackageRef } from './skillx/skillx-skill-provider.js';
+import { DEFAULT_RETENTION, type RetentionSettings, SWARM_LIMITS } from './swarm/limits.js';
+import type { OperatorLimits } from './swarm/spend-limits.js';
 
 export type AuthMode = 'required' | 'optional' | 'disabled';
 
@@ -54,6 +57,11 @@ export interface GatewayConfig {
   dataEncryptionKeys?: string;
   /** `DATA_ENCRYPTION_KEY_ID`: id of the key new ciphertexts use; optional for a one-key ring. */
   dataEncryptionKeyId?: string;
+  /**
+   * `PERMISSION_PRESET`: the permission mode of an account that never chose one (ADR 0050):
+   * `automatic` (the default) or `review`, which holds every call that is not a `read`.
+   */
+  permissionPreset: PermissionPreset;
   /** `UPSTREAM_ALLOW_PRIVATE_NETWORKS`: let upstream connections reach loopback/private hosts (loopback dev only). */
   upstreamAllowPrivateNetworks: boolean;
   /** `UPSTREAM_REQUIRE_TOOL_APPROVAL`: newly discovered upstream tools stay quarantined until a manager approves them. */
@@ -70,6 +78,12 @@ export interface GatewayConfig {
    * `initialize`. Off means no routes, no outbox writes and no deliveries.
    */
   mcpEventsEnabled: boolean;
+  /**
+   * `GATEWAY_BACKGROUND_CALLS_ENABLED` (on unless `false`): tool calls that take long go on after their
+   * request ended, where the runtime has a place for them (ADR 0064). Off, every call ends with its
+   * request, within 30 seconds.
+   */
+  backgroundCallsEnabled: boolean;
   /**
    * `GATEWAY_WORKFLOWS_ENABLED`: saved gateway workflows (ADR 0030): the `/api/v1/workflows` routes,
    * the `mcp_list_workflows` and `mcp_run_workflow` meta-tools and their run history. Off by default;
@@ -271,6 +285,85 @@ export interface GatewayConfig {
    * scheduling policy routes are neither served nor advertised. It never enables execution.
    */
   subscriptionSchedulingEnabled: boolean;
+  /**
+   * `SWARM_ENABLED`: durable agent runs on a separate Swarm runtime (ADR 0049). Off by default; adds
+   * the `swarm` module, and needs the `gateway` module, `CONSOLE_OAUTH_CLIENT_ID` (the only client a
+   * person may approve spending from), `SWARM_RUNTIME_KEY` and a way to reach the runtime. Off, no
+   * Swarm route, tool or scope is served or advertised and nothing contacts a runtime.
+   */
+  swarmEnabled: boolean;
+  /**
+   * `SWARM_GITHUB_ENABLED`: a person connects GitHub once, and coding runs name a repository that
+   * person can push to. Off by default and only with `SWARM_ENABLED`. On, but without a way to reach
+   * the GitHub App (the Worker's `SWARM_GITHUB` service binding), coding runs are refused.
+   */
+  swarmGitHubEnabled: boolean;
+  /**
+   * `SWARM_CI_FIX_ENABLED`: after a draft pull request opens, its failing checks go back to the agent,
+   * which may push fixes to that draft (ADR 0072). Off by default: the runtime and the GitHub Worker have
+   * to be deployed first. Only with `SWARM_GITHUB_ENABLED`.
+   */
+  swarmCiFixEnabled: boolean;
+  /**
+   * `SWARM_SKILLS_ENABLED`: a run can be given skills (ADR 0073). Off by default: the runtime has to be
+   * deployed first. Only with `SWARM_ENABLED`.
+   */
+  swarmSkillsEnabled: boolean;
+  /**
+   * `SWARM_TOOLS_ENABLED`: research and patch-only coding runs can use read-only connected tools without web access
+   * (ADRs 0074 and 0075). Off by default. Only with `SWARM_ENABLED`, on a gateway the runtime can call back.
+   */
+  swarmToolsEnabled: boolean;
+  /**
+   * `SWARM_GITHUB_TRIGGERS_ENABLED`: GitHub events may start work under a rule a person made (ADR
+   * 0070). Off by default: it needs a webhook set up on the GitHub App and is not proven on GitHub.
+   */
+  swarmGitHubTriggersEnabled: boolean;
+  /** `SWARM_GITHUB_WEBHOOK_SECRET`. Not enumerable, so it never appears in a dump of the settings. */
+  swarmGitHubWebhookSecret?: string;
+  /**
+   * `SWARM_LIVE_OUTPUT_ENABLED`: the owner may watch in the console what the commands of a coding agent
+   * print. On unless set to false; always false without `SWARM_ENABLED`.
+   */
+  swarmLiveOutputEnabled: boolean;
+  /**
+   * `SWARM_PREVIEW_DOMAIN`: the registrable domain of the preview Worker. With it, coding runs may show
+   * the person a server of their workspace. Unset, there are no previews.
+   */
+  swarmPreviewDomain?: string;
+  /**
+   * How long Swarm keeps files and results (`SWARM_FILE_RETENTION_DAYS`), logs
+   * (`SWARM_LOG_RETENTION_DAYS`), the content of a private run (`SWARM_PRIVATE_EXPORT_MINUTES`) and
+   * records without content (`SWARM_RECORD_RETENTION_DAYS`). A run keeps what was approved with it.
+   */
+  swarmRetention?: RetentionSettings;
+  /**
+   * What the operator lets Swarm runs cost a UTC day: the runs of one owner
+   * (`SWARM_MAX_USD_PER_OWNER_DAY`) and those of all owners (`SWARM_MAX_USD_PER_DAY`), in micro-dollars.
+   * Without a setting there is no such limit.
+   */
+  swarmOperatorLimits?: OperatorLimits;
+  /** `SWARM_ISSUES_PER_RUN`: how many issues or tasks one request may hold, 1 to 10. Preset 1. */
+  swarmIssuesPerRun?: number;
+  /** Explicit staging trial. Never inferred from a team size or a model. */
+  swarmG2LimitsEnabled?: boolean;
+  /**
+   * `SWARM_LIMITS_CLIENT_ID`: the client of the page where a person raises or removes their Swarm
+   * limits, the only one that may. The authorization server must never issue a token to an app for it.
+   * Without it a limit can only be set or lowered.
+   */
+  swarmLimitsClientId?: string;
+  /**
+   * `SWARM_OPENCODE_OWNER`: the one owner whose runs use their own OpenCode Go subscription, as the
+   * runtime's setting of the same name says. Personal data, so non-enumerable.
+   */
+  swarmOpenCodeOwner?: string;
+  /** `SWARM_OWNER_ONLY`: only the person named in `SWARM_OPENCODE_OWNER` can ask for new runs. */
+  swarmOwnerOnly?: boolean;
+  /** `SWARM_RUNTIME_KEY`: signs the requests to the Swarm runtime. Non-enumerable. */
+  swarmRuntimeKey?: string;
+  /** `SWARM_RUNTIME_URL`: the runtime's https URL, where no service binding reaches it. */
+  swarmRuntimeUrl?: string;
   /**
    * SkillX packages served next to the built-in skills (`SKILLX_PACKAGES`, `SKILLX_BASE_URL`).
    * Absent when no package is configured. Reads are anonymous, so only public packages are served.
@@ -534,10 +627,12 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     enabledModules: [...new Set(csv(env.MODULES))],
     environment: env.DEPLOY_ENV ?? 'development',
     version: env.APP_VERSION ?? defaults.version,
+    permissionPreset: parsePermissionPreset(env),
     upstreamAllowPrivateNetworks: parseBoolean(env, 'UPSTREAM_ALLOW_PRIVATE_NETWORKS'),
     upstreamRequireToolApproval: parseBoolean(env, 'UPSTREAM_REQUIRE_TOOL_APPROVAL'),
     mcpTasksEnabled: parseBoolean(env, 'MCP_TASKS_ENABLED'),
     mcpEventsEnabled: parseBoolean(env, 'MCP_EVENTS_ENABLED'),
+    backgroundCallsEnabled: parseBoolean(env, 'GATEWAY_BACKGROUND_CALLS_ENABLED', true),
     gatewayWorkflowsEnabled: parseBoolean(env, 'GATEWAY_WORKFLOWS_ENABLED'),
     gatewayFunctionsEnabled: parseBoolean(env, 'GATEWAY_FUNCTIONS_ENABLED'),
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
@@ -573,6 +668,13 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     subscriptionsEnabled: parseBoolean(env, 'SUBSCRIPTIONS_ENABLED'),
     subscriptionsOpenCodeGoGatewayEnabled: parseBoolean(env, 'SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED'),
     subscriptionSchedulingEnabled: parseBoolean(env, 'SUBSCRIPTION_SCHEDULING_ENABLED'),
+    swarmEnabled: parseBoolean(env, 'SWARM_ENABLED'),
+    swarmGitHubEnabled: parseBoolean(env, 'SWARM_GITHUB_ENABLED'),
+    swarmGitHubTriggersEnabled: parseBoolean(env, 'SWARM_GITHUB_TRIGGERS_ENABLED'),
+    swarmCiFixEnabled: parseBoolean(env, 'SWARM_CI_FIX_ENABLED'),
+    swarmSkillsEnabled: parseBoolean(env, 'SWARM_SKILLS_ENABLED'),
+    swarmToolsEnabled: parseBoolean(env, 'SWARM_TOOLS_ENABLED'),
+    swarmLiveOutputEnabled: parseBoolean(env, 'SWARM_LIVE_OUTPUT_ENABLED', true) && parseBoolean(env, 'SWARM_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',
@@ -717,6 +819,39 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
       'SUBSCRIPTIONS_ENABLED needs CONSOLE_OAUTH_CLIENT_ID, the only client that may decide subscription consent and device pairings: set CONSOLE_OAUTH_CLIENT_ID (with CONSOLE_ENABLED=true) or unset SUBSCRIPTIONS_ENABLED',
     );
   }
+  if (parseBoolean(env, 'SWARM_G2_LIMITS_ENABLED')) {
+    if (
+      !config.swarmEnabled ||
+      config.environment !== 'staging' ||
+      config.resourceUrl !== 'https://staging.mcp.agentkit.best/mcp' ||
+      config.issuer !== 'https://staging.agentkit.best'
+    ) {
+      throw new Error('SWARM_G2_LIMITS_ENABLED needs Swarm on the staging gateway and staging issuer');
+    }
+    config.swarmG2LimitsEnabled = true;
+  }
+  if (config.swarmEnabled) applySwarm(config, env);
+  else if (config.swarmGitHubEnabled) throw new Error('SWARM_GITHUB_ENABLED needs SWARM_ENABLED=true');
+  if (config.swarmSkillsEnabled && !config.swarmEnabled) {
+    throw new Error('SWARM_SKILLS_ENABLED needs SWARM_ENABLED=true');
+  }
+  if (config.swarmToolsEnabled && !config.swarmEnabled) {
+    throw new Error('SWARM_TOOLS_ENABLED needs SWARM_ENABLED=true');
+  }
+  if (config.swarmCiFixEnabled && !config.swarmGitHubEnabled) {
+    throw new Error('SWARM_CI_FIX_ENABLED needs SWARM_GITHUB_ENABLED=true');
+  }
+  if (config.swarmGitHubTriggersEnabled && !config.swarmGitHubEnabled) {
+    throw new Error('SWARM_GITHUB_TRIGGERS_ENABLED needs SWARM_GITHUB_ENABLED=true');
+  }
+  // An installation can lose access even when issues cannot start work.
+  const webhook = env.SWARM_GITHUB_WEBHOOK_SECRET;
+  if (config.swarmGitHubEnabled && (webhook || config.swarmGitHubTriggersEnabled)) {
+    if (!webhook || webhook.length < 32) {
+      throw new Error('SWARM_GITHUB_WEBHOOK_SECRET needs at least 32 characters and is required for GitHub triggers');
+    }
+    Object.defineProperty(config, 'swarmGitHubWebhookSecret', { value: webhook, enumerable: false });
+  }
   if (config.upstreamAllowPrivateNetworks && !isLoopback(resourceHost)) {
     throw new Error('UPSTREAM_ALLOW_PRIVATE_NETWORKS is only allowed when MCP_RESOURCE_URL is a loopback address');
   }
@@ -763,7 +898,38 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (ema) config.ema = ema;
   const operators = parseOperatorSubjects(env, config);
   if (operators) config.observabilityOperatorSubjects = operators;
+  const previewDomain = parsePreviewDomain(env, config);
+  if (previewDomain) config.swarmPreviewDomain = previewDomain;
   return config;
+}
+
+/**
+ * A preview shows whatever an agent wrote, so its domain must share no cookies and no origin rules with
+ * anything of this gateway: not the same name, not above or below it, and not under the same last two
+ * labels.
+ */
+function parsePreviewDomain(env: Record<string, string | undefined>, config: GatewayConfig): string | undefined {
+  const domain = env.SWARM_PREVIEW_DOMAIN?.trim().toLowerCase();
+  if (!domain) return undefined;
+  if (!config.swarmEnabled) throw new Error('SWARM_PREVIEW_DOMAIN needs SWARM_ENABLED=true');
+  if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(domain) || domain.length > 200) {
+    throw new Error('SWARM_PREVIEW_DOMAIN must be a domain name such as previews.example, without scheme or port');
+  }
+  const ours = [
+    config.resourceUrl,
+    config.issuer,
+    config.ema?.issuer,
+    config.accountApiUrl,
+    config.contributorApiUrl,
+    config.approvalPageUrl,
+  ].flatMap((url) => (url ? [new URL(url).hostname] : []));
+  const site = (host: string) => host.split('.').slice(-2).join('.');
+  if ([...ours, ...config.allowedHosts].some((host) => site(host.toLowerCase()) === site(domain))) {
+    throw new Error(
+      'SWARM_PREVIEW_DOMAIN must be a separate domain: it shares its last two labels with an address of this gateway or its sign-in server',
+    );
+  }
+  return domain;
 }
 
 /** Most `OBSERVABILITY_OPERATOR_SUBJECTS` entries. */
@@ -1328,9 +1494,17 @@ function skillxBaseUrl(env: Record<string, string | undefined>): string {
   }
 }
 
-function parseBoolean(env: Record<string, string | undefined>, key: string): boolean {
+function parsePermissionPreset(env: Record<string, string | undefined>): PermissionPreset {
+  const value = env.PERMISSION_PRESET?.trim().toLowerCase() || 'automatic';
+  const preset = PERMISSION_PRESETS.find((known) => known === value);
+  if (!preset) throw new Error(`PERMISSION_PRESET must be one of ${PERMISSION_PRESETS.join(', ')}`);
+  return preset;
+}
+
+function parseBoolean(env: Record<string, string | undefined>, key: string, fallback = false): boolean {
   const value = env[key]?.trim().toLowerCase();
-  if (value === undefined || value === '' || value === 'false' || value === '0') return false;
+  if (value === undefined || value === '') return fallback;
+  if (value === 'false' || value === '0') return false;
   if (value === 'true' || value === '1') return true;
   throw new Error(`${key} must be true or false`);
 }
@@ -1392,4 +1566,80 @@ function canonicalSeed(seed: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The runtime key signs every request, so a short one is refused. */
+const MIN_SWARM_KEY_BYTES = 32;
+
+function applySwarm(config: GatewayConfig, env: Record<string, string | undefined>): void {
+  if (!config.enabledModules.includes('gateway')) {
+    throw new Error('SWARM_ENABLED needs the gateway module: add gateway to MODULES or unset SWARM_ENABLED');
+  }
+  if (!config.consoleOAuthClientId) {
+    throw new Error(
+      'SWARM_ENABLED needs CONSOLE_OAUTH_CLIENT_ID, the only client that may approve spending: set CONSOLE_OAUTH_CLIENT_ID (with CONSOLE_ENABLED=true) or unset SWARM_ENABLED',
+    );
+  }
+  const key = env.SWARM_RUNTIME_KEY ?? '';
+  if (new TextEncoder().encode(key).length < MIN_SWARM_KEY_BYTES) {
+    throw new Error(
+      `SWARM_ENABLED needs SWARM_RUNTIME_KEY, at least ${MIN_SWARM_KEY_BYTES} bytes and the same value as the Swarm runtime`,
+    );
+  }
+  Object.defineProperty(config, 'swarmRuntimeKey', { value: key, enumerable: false });
+  if (env.SWARM_RUNTIME_URL) {
+    const url = requireUrl(env, 'SWARM_RUNTIME_URL');
+    if (!url.startsWith('https://')) throw new Error('SWARM_RUNTIME_URL must be an https URL');
+    config.swarmRuntimeUrl = url;
+  }
+  const openCodeOwner = env.SWARM_OPENCODE_OWNER?.trim();
+  if (openCodeOwner) {
+    if (!/^[\x21-\x7e]{1,512}$/.test(openCodeOwner)) {
+      throw new Error('SWARM_OPENCODE_OWNER must be one owner id: printable characters without spaces');
+    }
+    Object.defineProperty(config, 'swarmOpenCodeOwner', { value: openCodeOwner, enumerable: false });
+  }
+  if (parseBoolean(env, 'SWARM_OWNER_ONLY')) {
+    if (!openCodeOwner) {
+      throw new Error('SWARM_OWNER_ONLY needs SWARM_OPENCODE_OWNER, the one person who may start runs');
+    }
+    config.swarmOwnerOnly = true;
+  }
+  const limitsClientId = env.SWARM_LIMITS_CLIENT_ID?.trim();
+  if (limitsClientId) {
+    if (!/^[\x21-\x7e]{1,255}$/.test(limitsClientId)) {
+      throw new Error('SWARM_LIMITS_CLIENT_ID must be 1 to 255 printable characters without spaces');
+    }
+    if (limitsClientId === config.consoleOAuthClientId) {
+      throw new Error(
+        "SWARM_LIMITS_CLIENT_ID must not be the console's client: a script in its page could then raise a limit",
+      );
+    }
+    config.swarmLimitsClientId = limitsClientId;
+  }
+  const retention = { ...DEFAULT_RETENTION };
+  const days = (key: string, min: number, max: number) => parseBoundedInteger(env, key, min, max, 'days');
+  const files = days('SWARM_FILE_RETENTION_DAYS', 1, 90);
+  const logs = days('SWARM_LOG_RETENTION_DAYS', 1, 90);
+  const records = days('SWARM_RECORD_RETENTION_DAYS', 30, 365);
+  const exportMinutes = parseBoundedInteger(env, 'SWARM_PRIVATE_EXPORT_MINUTES', 5, 1440, 'minutes');
+  if (files !== undefined) retention.filesMs = files * 86_400_000;
+  if (logs !== undefined) retention.logsMs = logs * 86_400_000;
+  if (records !== undefined) retention.recordsMs = records * 86_400_000;
+  if (exportMinutes !== undefined) retention.exportMs = exportMinutes * 60_000;
+  if (retention.recordsMs < retention.filesMs) {
+    throw new Error('SWARM_RECORD_RETENTION_DAYS must be at least SWARM_FILE_RETENTION_DAYS');
+  }
+  config.swarmRetention = retention;
+  const micros = (key: string) => {
+    const amount = parseBoundedInteger(env, key, 1, 999_999, 'US dollars');
+    return amount === undefined ? null : amount * 1_000_000;
+  };
+  config.swarmOperatorLimits = {
+    perOwnerDayMicros: micros('SWARM_MAX_USD_PER_OWNER_DAY'),
+    perDayMicros: micros('SWARM_MAX_USD_PER_DAY'),
+  };
+  const issues = parseBoundedInteger(env, 'SWARM_ISSUES_PER_RUN', 1, SWARM_LIMITS.team.issues, 'issues');
+  if (issues !== undefined) config.swarmIssuesPerRun = issues;
+  if (!config.enabledModules.includes('swarm')) config.enabledModules.push('swarm');
 }

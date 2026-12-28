@@ -14,13 +14,13 @@ Every example below uses the management API under `/api/v1`. The console
 
 ## Rights you need
 
-| Step                                  | Token or person                                                                  |
-| ------------------------------------- | -------------------------------------------------------------------------------- |
-| Import, edit, set credentials, policy | `mcp:manage` **without** `mcp:invoke`                                            |
-| Approve an operation                  | A person with `mcp:manage`, on a **different OAuth client** than the last editor |
-| Decide a held call                    | A person, on a different client than the requester                               |
-| Discover and call                     | An agent token with `mcp:discover mcp:invoke`                                    |
-| Share into a workspace                | The collection's owner, `admin` of the workspace                                 |
+| Step                                  | Token or person                                                              |
+| ------------------------------------- | ---------------------------------------------------------------------------- |
+| Import, edit, set credentials, policy | `mcp:manage` **without** `mcp:invoke`                                        |
+| Approve an operation                  | A person with `mcp:manage`, on a **different OAuth client** than its editors |
+| Decide a held call                    | A person, on a different client than the requester                           |
+| Discover and call                     | An agent token with `mcp:discover mcp:invoke`                                |
+| Share into a workspace                | The collection's owner, `admin` of the workspace                             |
 
 A credential is never accepted from an agent or an MCP tool (`credential_not_accepted`); a person
 sets it in the console or through the management API, or answers an agent's credential request
@@ -71,7 +71,7 @@ POST /api/v1/connections/rest-import/apply
 
 The preview lists the operations and environments as they would be stored, omissions (every secret
 the document held is dropped and listed, never kept), and `needsCredential` per environment. Every
-imported operation starts **quarantined** and at **Ask**.
+imported operation starts **quarantined**; once approved it follows the account's permission mode.
 
 ## 3. Set the credential
 
@@ -85,8 +85,19 @@ PUT /api/v1/connections/{id}/environments/{envId}/credential
 
 Types: `bearer`, `basic` (`username`, `password`), `api_key` (one header, or one query parameter
 when the environment declares `credentialQuery`). On the active environment this rebuilds the
-catalog: a first credential, a removal, or a new header or type quarantines the operations again,
+catalog: a first credential (except one a person sets in Automatic mode, which keeps the running
+operations running, [ADR 0056](adr/0056-api-drafts-in-automatic-mode.md)), a removal, or a new header or type quarantines the operations again,
 so approve **after** setting the credential. Add `?dryRun=true` to see the effects first.
+
+A key goes only to the host it was entered for. After moving an environment to another host (not
+only another path), or adding one there without a credential of its own, its view shows
+`needsCredential: true` and calls answer `auth_required` until a person enters a key for that host.
+Moving back needs no new key. A connection's own credential is entered for the host of its active
+environment. Send the `baseUrl` you were shown along with a credential to have it refused
+(`version_stale`) if the environment went elsewhere meanwhile; the console always does. An entry of a
+device route takes `baseUrl` the same way. A workspace member reads the hosts of a share in
+`destinations` of `GET .../shares/{share}/credentials`. Replacing a connection's credential answers
+`warnings` naming the environments at other hosts that sent the old one.
 
 An agent that finds an environment without a credential asks for it with `api_credential_request`
 instead ([ADR 0048](adr/0048-api-vault-credential-requests.md)): the person opens the link it
@@ -96,7 +107,8 @@ credential (sealed through the route above) or, for a collection routed to a dev
 Vault secret (the route is set again for that environment). The same page declines. The request
 expires after 30 minutes; the agent reads only its status. Management API:
 `GET /api/v1/api-credential-requests/{id}`, `POST .../fulfill` with exactly one of `credential`
-and `vaultReference`, `POST .../decline` (a person, on a client other than the one that asked).
+and `vaultReference`, and optionally the `baseUrl` that was shown, `POST .../decline` (a person, on
+a client other than the one that asked).
 Audit rows `gateway.api_vault.credential_request.*`.
 
 ## 4. Approve
@@ -115,8 +127,8 @@ Then decide how calls run, per collection, operation or environment (Deny wins, 
 PUT /api/v1/connections/{id}/policy   { "operation": "get_user", "mode": "auto" }
 ```
 
-Leave writes and destructive operations at Ask unless a person accepts that an agent runs them
-without asking. A held call answers `approval_required` with an `approvalId`; a person decides it
+Without a rule the account's permission mode decides: Automatic runs the call, Review risky actions
+asks for anything but a `read`. Set `ask` on an operation a person should approve every time. A held call answers `approval_required` with an `approvalId`; a person decides it
 with `POST /api/v1/approvals/{id}/decision` and the agent repeats the same call with the id.
 
 ## 5. First call
@@ -248,7 +260,10 @@ agents over MCP ([ADR 0043](adr/0043-api-vault-functions.md); request and answer
   that flag only adds `mcp_run_code` for agents, so you can offer reviewed functions without
   arbitrary code.
 - **Save and review**: `POST /api/v1/functions` with `name`, `source`, `inputSchema`,
-  `outputSchema` and the `tools` it may call; every save is a proposed version. A person on
+  `outputSchema` and the `tools` it may call. In Automatic mode with Code Mode on, the version runs
+  at once (`review` is null, `approval` is `automatic`), also one an agent saves with
+  `mcp_propose_function`; undo it with `POST .../rollback` or `mcp_rollback_function`. Otherwise,
+  and always for an organization's client, every save is a proposed version. A person on
   another client approves it with `POST .../versions/{v}/approve {"digest": "..."}` (the save
   answers the route and digest). Agents propose with `mcp_propose_function`; their versions wait
   for the same review.
@@ -315,7 +330,7 @@ one at a time on a non-production instance first.
   consent again).
 - **GraphQL** (`graphql`): an operation with `"method": "POST"` and `graphql: {document,
   operationName?, persisted?, introspection?, variables?}`. A `read` holds queries only; a mutation
-  needs `write` or `destructive` and is held for approval like any write. A GraphQL operation may not
+  needs `write` or `destructive` and follows the account's permission mode like any write. A GraphQL operation may not
   declare a URL query parameter or fixed value named `query`, `operationName`, `variables` or
   `extensions` (in any case): a server could read it as the request instead of the stored document.
 - **Inbound webhooks** (`webhooks`): `POST .../webhooks {"name": "events"}` creates a Standard

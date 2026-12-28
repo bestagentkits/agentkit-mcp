@@ -1,5 +1,6 @@
 import type { ReadResourceResult, Resource, ResourceTemplateType } from '@modelcontextprotocol/server';
 import type { Principal } from '../../auth/principal.js';
+import { callsAutomatically, isAutomatic, loadChoice } from '../../policy/permission-choice.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { loadOwnerPolicies } from './exposure.js';
@@ -80,8 +81,18 @@ function jsonContents(uri: string, value: unknown): ReadResourceResult {
  * left out, so it never names a connection or tool outside what the caller may reach; user-level
  * rules always apply and are always shown.
  */
-async function policySummary(ctx: GatewayContext, owner: string, scoped: boolean) {
-  const [rules, connections] = await Promise.all([loadOwnerPolicies(ctx.db, owner), ctx.connections.list(owner)]);
+async function policySummary(ctx: GatewayContext, owner: string, principal: Principal | undefined) {
+  const scoped = principal?.kind === 'enterprise';
+  const [rules, connections, choice] = await Promise.all([
+    loadOwnerPolicies(ctx.db, owner),
+    ctx.connections.list(owner),
+    loadChoice(ctx.db, owner),
+  ]);
+  const now = ctx.now();
+  const automatic = principal
+    ? callsAutomatically(principal, choice, ctx.config.permissionPreset, now)
+    : isAutomatic(choice, ctx.config.permissionPreset, now);
+  const hosts = principal?.agentAccess?.hosts;
   const names = new Map(connections.map((connection) => [connection.id, connection.name]));
   const connectionOf = (rule: (typeof rules)[number]) => {
     const slash = rule.target.indexOf('/');
@@ -104,14 +115,16 @@ async function policySummary(ctx: GatewayContext, owner: string, scoped: boolean
         effect: rule.effect,
       };
     }),
+    ...(hosts ? { onlyHosts: hosts } : {}),
     defaults: {
       precedence: 'A deny at any level wins, then approve, then allow; a discover deny hides a tool everywhere.',
-      tools:
-        'Without a matching invoke rule, tools the gateway classifies as read-only run directly and every other tool needs a human approval.',
+      tools: automatic
+        ? 'The account runs in Automatic mode: without a matching invoke rule every tool runs without approval.'
+        : 'The account reviews risky actions: without a matching invoke rule, tools the gateway classifies as read-only run directly and every other tool needs a human approval.',
       resourcesPromptsAndCompletions:
         'Reading an upstream resource, getting an upstream prompt and completing their arguments are read-only operations governed by your user- and connection-level invoke rules; a deny refuses them and so does an approve rule, since they cannot be approved.',
       changes:
-        'Policies change only through the management API (/api/v1/policies, and /api/v1/permissions for the allow-all mode and its overrides) with an mcp:manage token that cannot invoke tools.',
+        'Policies change only through the management API (/api/v1/policies, and /api/v1/permissions for the permission mode and its overrides) with an mcp:manage token that cannot invoke tools; the permission_mode tool can only make calls ask more or be refused.',
     },
   };
 }
@@ -119,7 +132,7 @@ async function policySummary(ctx: GatewayContext, owner: string, scoped: boolean
 /**
  * Read one first-party resource of the owner, or null when the URI names none (also for a connection
  * id the owner does not have). `principal` is the caller, whose kind tells whether `ctx` is narrowed.
- * Costs at most 2 D1 queries.
+ * Costs at most 3 D1 queries.
  */
 export async function readFirstParty(
   ctx: GatewayContext,
@@ -128,7 +141,7 @@ export async function readFirstParty(
   principal?: Principal,
 ): Promise<ReadResourceResult | null> {
   if (uri === POLICY_SUMMARY_URI) {
-    return jsonContents(uri, await policySummary(ctx, owner, principal?.kind === 'enterprise'));
+    return jsonContents(uri, await policySummary(ctx, owner, principal));
   }
   if (uri === EFFECTIVE_PROFILE_URI) {
     return jsonContents(uri, { profile: profileView(await ctx.profiles.effective(owner)) });

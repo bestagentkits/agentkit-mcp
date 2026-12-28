@@ -17,7 +17,7 @@ export function toolError(
   code: string,
   message: string,
   remediation?: string,
-  extra?: Record<string, string | number | boolean>,
+  extra?: Record<string, unknown>,
 ): CallToolResult {
   const retryable = typeof extra?.retryable === 'boolean' ? extra.retryable : isRetryableCode(code);
   const body = { error: { ...extra, code, message, ...(remediation ? { remediation } : {}), retryable } };

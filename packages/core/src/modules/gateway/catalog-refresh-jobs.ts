@@ -3,11 +3,15 @@ import * as z from 'zod/v4';
 import { rateLimitKey } from '../../auth/principal.js';
 import { hasScope, SCOPES, type Scope } from '../../auth/scopes.js';
 import { type Principal, principalOf } from '../../auth/verifier.js';
+import { swarmRunKind } from '../../swarm/job-kind.js';
 import { createJobRunner, JobDeferred, type JobKind, type JobRunner } from '../../tasks/job-runner.js';
 import {
+  CODE_RUN_JOB,
   type CreateJobResult,
   createJob,
   findJobForPrincipal,
+  hasCallResult,
+  isCallJob,
   type Job,
   type JobOrigin,
   type JobPrincipal,
@@ -15,9 +19,15 @@ import {
 import { clientDeclaresTasks, createTaskResult, runInBackground, type TaskAccess } from '../../tasks/mcp-tasks.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
+import { approvedCallKind, openCallResult, resumeCall, toolCallKind } from './background-calls.js';
+import { codeRunKind } from './background-code.js';
+import { workflowRunKind } from './background-runs.js';
+import { stoppedTask } from './code-run-record.js';
 import type { GatewayContext } from './context.js';
 import { diagnosticsExportKind } from './diagnostics-export.js';
+import { lostResult } from './held-call.js';
 import { enabledServer, guarded, isToolResult, ServerRef } from './meta-shared.js';
+import { refuseStopped } from './owner-stop.js';
 import { auditRateLimited, rateLimitedToolResult } from './rate-limit.js';
 import { connectionWarnings, withRenewal } from './rest-connections.js';
 import type { RunCost } from './run-budget.js';
@@ -28,6 +38,7 @@ import {
   SCHEDULED_REFRESH_DEFAULTS,
   scheduledConnectionCost,
 } from './scheduled-refresh.js';
+import { storedHostConnection } from './service-access.js';
 import {
   auditRefresh,
   BUDGET_EXCEEDED,
@@ -169,14 +180,17 @@ function refreshedJustNow(
  * so a resumed attempt never refreshes a connection that was deleted or disabled meanwhile.
  */
 async function refreshCatalog(
-  gateway: GatewayContext,
+  context: GatewayContext,
   owner: string,
   connectionId: string,
   principal: Principal,
   signal?: AbortSignal,
   { bounded = false, cooldown = false }: { bounded?: boolean; cooldown?: boolean } = {},
 ): Promise<CallToolResult> {
-  const connection = await gateway.connections.get(owner, connectionId);
+  // A scheduled run holds no caller's token, so the tenant's stored host limit applies.
+  const { gateway, connection } = bounded
+    ? await storedHostConnection(context, owner, connectionId)
+    : { gateway: context, connection: await context.connections.get(owner, connectionId) };
   if (!connection?.enabled) {
     return toolError(
       'server_not_found',
@@ -261,8 +275,19 @@ export function gatewayJobRunner(gateway: GatewayContext): JobRunner {
   if (!runner) {
     runner = createJobRunner({
       db: gateway.db,
-      kinds: [catalogRefreshKind(gateway), diagnosticsExportKind(gateway)],
+      kinds: [
+        catalogRefreshKind(gateway),
+        diagnosticsExportKind(gateway),
+        toolCallKind(gateway),
+        approvedCallKind(gateway),
+        workflowRunKind(gateway),
+        codeRunKind(gateway),
+        ...(gateway.config.swarmEnabled ? [swarmRunKind] : []),
+      ],
       now: gateway.now,
+      abortElsewhere: async (job) => {
+        if (isCallJob(job.kind)) await gateway.callBackground?.cancel(job.id);
+      },
     });
     runners.set(gateway, runner);
   }
@@ -330,7 +355,8 @@ export async function pollJob(
 /**
  * MCP access to the caller's tasks. A task is the caller's only when owner, client and grant all
  * match the token, the token still holds the scope the creating tool needed, and the resource the
- * job acted on still exists; anything else reads as not found. A poll that finds a job abandoned by
+ * job acted on still exists; anything else reads as not found. Cancelling may need a further scope
+ * that the job's kind names. A poll that finds a job abandoned by
  * a stopped runtime starts recovery in the background, or settles it when it was being cancelled.
  */
 export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGraceMs: number): TaskAccess {
@@ -346,20 +372,29 @@ export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGrac
     const runner = gatewayJobRunner(gateway);
     const kind = runner.kinds.get(job.kind);
     if (!kind || !(await kind.visible(job))) return undefined;
-    return { job, gateway, runner, authInfo };
+    return { job, kind, principal, gateway, runner, authInfo };
   }
   return {
     async get(taskId, ctx) {
       const found = await lookup(taskId, ctx);
       if (found === undefined || found === 'expired') return found;
       const { job, gateway, runner, authInfo } = found;
-      return pollJob(runner, job, gateway.now(), startGraceMs, () =>
-        runInBackground(authInfo, () => runner.execute(job.id)),
+      const polled = await pollJob(runner, job, gateway.now(), startGraceMs, () =>
+        isCallJob(job.kind) ? resumeCall(gateway, job.id) : runInBackground(authInfo, () => runner.execute(job.id)),
       );
+      // A call's answer is kept sealed; its caller gets it as the call would have answered.
+      if (polled.kind === CODE_RUN_JOB && (polled.status === 'failed' || polled.status === 'cancelled')) {
+        return stoppedTask(gateway, polled);
+      }
+      if (polled.status !== 'completed' || !hasCallResult(polled.kind)) return polled;
+      const { result } = (await openCallResult(gateway, polled)) ?? { result: lostResult() };
+      return { ...polled, result: result as unknown as Record<string, unknown> };
     },
     async cancel(taskId, ctx) {
       const found = await lookup(taskId, ctx);
       if (found === undefined || found === 'expired') return false;
+      const { cancelScope } = found.kind;
+      if (cancelScope && !found.principal.scopes.includes(cancelScope)) return false;
       // Cancelling changes only the job's own state, through the same binding a read needs; it never
       // reaches the upstream or the catalog beyond stopping the attempt in flight.
       await found.runner.cancel(found.job.id);
@@ -404,6 +439,11 @@ export function registerRefreshTask(
     ({ server: name, idempotencyKey }, ctx) =>
       guarded(async () => {
         const gateway = await load();
+        const stopped = await refuseStopped(gateway, principal, {
+          action: 'gateway.connection.refresh',
+          detail: { server: name },
+        });
+        if (stopped) return stopped;
         // The owner's refresh budget, spent before either answer mode, so neither a task nor a
         // synchronous refresh can flood upstreams. Not the management budget: an agent must never
         // be able to spend what a person needs to disable a connection or add a deny policy.

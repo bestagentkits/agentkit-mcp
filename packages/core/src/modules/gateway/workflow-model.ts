@@ -65,6 +65,12 @@ const StepBody = z
       .max(MAX_STEP_RETRIES)
       .optional()
       .describe('Automatic retries of a retryable failure; applied only to tools whose risk is read'),
+    independent: z
+      .boolean()
+      .optional()
+      .describe(
+        'True when the step does not have to wait for the steps before it: while one of them waits for approval, this one still runs, unless it references a step that has not finished',
+      ),
   })
   .strict();
 
@@ -620,15 +626,18 @@ function credentialRefusal(path: string): DefinitionRefusal {
 
 /** The reference paths a definition uses, by the step they read (for keeping only needed outputs). */
 export function referencedSteps(definition: Pick<WorkflowDefinition, 'steps'>): Set<string> {
+  return new Set(allSteps(definition).flatMap((step) => [...stepReferences(step)]));
+}
+
+/** The steps one step reads, in its arguments or its condition. */
+export function stepReferences(step: WorkflowStep): Set<string> {
   const used = new Set<string>();
-  for (const step of allSteps(definition)) {
-    const refs: { path: string; ref: string }[] = [];
-    templateRefs(step.arguments, '', refs);
-    if (step.when !== undefined) checkCondition(step.when, '', refs, { nodes: MAX_CONDITION_NODES });
-    for (const { ref } of refs) {
-      const parsed = parseRef(ref);
-      if (!('error' in parsed) && parsed.root === 'steps') used.add(parsed.step);
-    }
+  const refs: { path: string; ref: string }[] = [];
+  templateRefs(step.arguments, '', refs);
+  if (step.when !== undefined) checkCondition(step.when, '', refs, { nodes: MAX_CONDITION_NODES });
+  for (const { ref } of refs) {
+    const parsed = parseRef(ref);
+    if (!('error' in parsed) && parsed.root === 'steps') used.add(parsed.step);
   }
   return used;
 }

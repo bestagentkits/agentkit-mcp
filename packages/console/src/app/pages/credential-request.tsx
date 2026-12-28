@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, KeyValues, Locked, Resource, Status, Time, useNow } from '../components.js';
 import {
+  answerFor,
   type CredentialRequestRow,
   credentialRequestTone,
   REQUEST_CREDENTIAL_TYPES,
@@ -85,9 +86,9 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
     ],
     ['Expires', <Time key="expires" value={row.expiresAt} now={now} />],
   ];
-  const send = async (label: string, body: unknown) => {
+  const send = async (label: string, body: object) => {
     const result = await change.run(label, () =>
-      client.post('POST /api-credential-requests/{id}/fulfill', { id: row.id }, body),
+      client.post('POST /api-credential-requests/{id}/fulfill', { id: row.id }, answerFor(row, body)),
     );
     if (result?.ok) onAnswered();
   };
@@ -123,18 +124,22 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
               <>
                 The value goes once to this gateway, which seals it and sends it only to{' '}
                 <code>{row.environment.baseUrl}</code>; the agent never sees it. Setting it voids this collection's open
-                approvals, and its operations may wait for your approval again.
+                approvals. In Automatic mode its running operations, writes included, use the credential at once;
+                otherwise they wait for your approval again.
               </>
             )}
           </div>
           {row.runtime === 'device' ? (
             <VaultReferenceForm row={row} busy={change.busy !== null} onSubmit={(body) => send('Use AK Vault', body)} />
           ) : (
-            <TypedCredentialForm
-              row={row}
-              busy={change.busy !== null}
-              onSubmit={(body) => send('Seal credential', body)}
-            />
+            <>
+              <h2>Type the credential</h2>
+              <TypedCredentialForm
+                row={row}
+                busy={change.busy !== null}
+                onSubmit={(body) => send('Seal credential', body)}
+              />
+            </>
           )}
           <div class="filters">
             <button type="button" disabled={change.busy !== null} onClick={decline}>
@@ -161,7 +166,10 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
   );
 }
 
-function initialType(row: CredentialRequestRow): RequestCredentialType {
+/** What a form suggests: the type and header the agent expected, when it said. */
+type ExpectedCredential = Pick<CredentialRequestRow, 'credentialType' | 'header'>;
+
+function initialType(row: ExpectedCredential): RequestCredentialType {
   return row.credentialType ?? 'bearer';
 }
 
@@ -186,14 +194,20 @@ function TypeSelect({
   );
 }
 
-function TypedCredentialForm({
+export function TypedCredentialForm({
   row,
   busy,
   onSubmit,
+  submit = 'Seal credential',
+  label = 'Type the credential',
 }: {
-  row: CredentialRequestRow;
+  row: ExpectedCredential;
+  /** The button's text. */
+  submit?: string;
+  /** The form's name for a screen reader. */
+  label?: string;
   busy: boolean;
-  onSubmit: (body: unknown) => void;
+  onSubmit: (body: { credential: Record<string, unknown> }) => void;
 }) {
   const [type, setType] = useState<RequestCredentialType>(initialType(row));
   const [header, setHeader] = useState(row.header ?? 'X-API-Key');
@@ -202,7 +216,7 @@ function TypedCredentialForm({
   const [problem, setProblem] = useState<string | null>(null);
   return (
     <form
-      aria-label="Type the credential"
+      aria-label={label}
       onSubmit={(event) => {
         event.preventDefault();
         const built = typedCredentialBody(type, value, { header, username });
@@ -216,7 +230,6 @@ function TypedCredentialForm({
         onSubmit(built.body);
       }}
     >
-      <h2>Type the credential</h2>
       <div class="filters">
         <TypeSelect value={type} onChange={setType} />
         {type === 'api_key' ? (
@@ -252,7 +265,7 @@ function TypedCredentialForm({
         </p>
       ) : null}
       <button type="submit" class="primary" disabled={busy}>
-        {busy ? 'Saving…' : 'Seal credential'}
+        {busy ? 'Saving…' : submit}
       </button>
     </form>
   );
@@ -265,7 +278,7 @@ function VaultReferenceForm({
 }: {
   row: CredentialRequestRow;
   busy: boolean;
-  onSubmit: (body: unknown) => void;
+  onSubmit: (body: object) => void;
 }) {
   const [type, setType] = useState<RequestCredentialType>(initialType(row));
   const [header, setHeader] = useState(row.header ?? '');

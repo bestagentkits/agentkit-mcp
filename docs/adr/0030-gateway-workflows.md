@@ -2,7 +2,9 @@
 
 Status: accepted for #155 on 2026-12-17 by the owner-directed run that implemented it. The feature
 ships **disabled** behind its own flag, `GATEWAY_WORKFLOWS_ENABLED`, which needs the `gateway`
-module. The owner may revise any decision below before an operator turns it on.
+module. The owner may revise any decision below before an operator turns it on. Since
+[ADR 0066](0066-workflow-runs-go-on-in-the-background.md) (2026-12-24) a run goes on in the background and
+the limits in 9 and 10 apply only to a run that stays in its request; the stored state holds up to 512 KiB.
 
 ## Context
 
@@ -88,13 +90,14 @@ operation** is a catalogued upstream tool: one of the owner's connections plus a
 8. **Approvals block, then resume.** A step that needs approval stops the run as `blocked` with the
    approval id. The `approval_required` shape counts only when the owner really has that approval
    pending for the same connection, tool and argument digest, so an upstream result cannot fake a
-   block. The caller resumes with `mcp_run_workflow {runId, approvalId}` from the same client; the
+   block. The caller resumes with `mcp_run_workflow {runId, approvalId}` from the same client and,
+   for an organization, the same sign-in ([ADR 0066](0066-workflow-runs-go-on-in-the-background.md)); the
    run is claimed with a compare-and-set, continues from the blocked entry with the stored outputs,
    and the blocked step consumes its approval through the same single-use check. A resume is refused
    when the window ended (`resume_expired`, 24 hours) or the workflow changed or was deleted
    (`workflow_changed`); either ends the run.
 9. **Sealed, bounded resume state.** A blocked run keeps its inputs and only the outputs some step
-   references, at most 64 KiB, sealed with the data keyring (`sealData`, purpose
+   references, at most 64 KiB (now 512), sealed with the data keyring (`sealData`, purpose
    `gateway.workflow_resume`, bound to the owner and the run id) as approvals seal arguments. The
    state is cleared when the run leaves `blocked`; a state over the cap fails the run
    (`resume_state_too_large`) instead of storing it.
@@ -113,7 +116,7 @@ operation** is a catalogued upstream tool: one of the owner's connections plus a
     (not the first failure in step order) is the run's `failedStep`. A member that blocked on an
     approval in a group that failed keeps its `blocked` row with the approval id, and the caller's
     answer (`abandonedApprovals`) and the run audit name those approvals: the run never uses them,
-    and they expire unused.
+    and they are withdrawn, so approving one later sends nothing ([ADR 0053](0053-gateway-runs-the-approved-call.md)).
 11. **Redacted history.** A run row holds the workflow revision, client, status
     (`running|completed|blocked|failed`), error code, failed step and `outcomeUnknown`; a step row
     holds status (`completed|skipped|denied|failed|blocked|timeout`), error code, attempts, duration,

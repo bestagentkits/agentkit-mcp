@@ -2,6 +2,7 @@ import type { AuditEvent, AuditSink } from '../../src/audit/audit.js';
 import type { Principal } from '../../src/auth/verifier.js';
 import { createAccountModule } from '../../src/modules/account/index.js';
 import { createContributorModule } from '../../src/modules/contributor/index.js';
+import type { SqlDatabase } from '../../src/store/sql.js';
 import { connectClient, createTestApp, RESOURCE, rpc } from '../helpers.js';
 import {
   ACCOUNT_AUDIENCE,
@@ -29,7 +30,9 @@ export interface RecordedAudit {
   event: AuditEvent;
 }
 
-export async function createAccountHarness(options: { env?: Record<string, string>; timeoutMs?: number } = {}) {
+export async function createAccountHarness(
+  options: { env?: Record<string, string>; timeoutMs?: number; db?: SqlDatabase } = {},
+) {
   const fake = createFakeAccountApi();
   const clock = { now: Date.now() };
   const audits: RecordedAudit[] = [];
@@ -52,7 +55,11 @@ export async function createAccountHarness(options: { env?: Record<string, strin
       CONTRIBUTOR_API_AUDIENCE: CONTRIBUTOR_AUDIENCE,
       ...options.env,
     },
-    { modules: [createAccountModule(moduleOptions), createContributorModule(moduleOptions)], audit },
+    {
+      modules: [createAccountModule(moduleOptions), createContributorModule(moduleOptions)],
+      audit,
+      ...(options.db ? { db: options.db } : {}),
+    },
   );
   const token = (scope: string, sub = 'user-1', grantId = 'grant-1') =>
     issuer.sign({ scope, sub, client_id: 'client-1', grant_id: grantId });

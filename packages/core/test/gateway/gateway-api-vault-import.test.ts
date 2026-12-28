@@ -138,7 +138,7 @@ async function setup(env: Record<string, string> = ON) {
       for (const text of haystacks) expect(text).not.toContain(form);
     }
   };
-  /** A person sets one operation's call mode (imported operations start at Ask). */
+  /** A person sets one operation's call mode. */
   const setMode = async (id: string, operation: string, mode: string) => {
     const set = await h.api('PUT', `/connections/${id}/policy`, manager, { operation, mode });
     expect(set.status).toBe(200);
@@ -224,10 +224,9 @@ describe('API Vault import: a new collection from a document', () => {
     });
     expect(own.json.error).toBe('separation_of_duties');
     await h.approveAll(id);
-    // An imported operation starts at Ask, even a read; a person's Auto lets it run.
-    expect(payload(await h.call('get_user', { id: '42' }))).toMatchObject({ status: 'approval_required' });
+    // An imported operation follows the risk default like any other: in review mode a read runs, a write asks.
+    expect(payload(await h.call('delete_item', { id: '42' }))).toMatchObject({ status: 'approval_required' });
     expect(h.rest.requests).toHaveLength(0);
-    await h.setMode(id, 'get_user', 'auto');
     const answer = await h.call('get_user', { id: '42' });
     expect(answer.structuredContent?.body).toMatchObject({ id: '42', name: 'Ada' });
     expect(h.rest.requests.map((r) => [r.host, r.path, r.headers.authorization])).toEqual([
@@ -493,19 +492,8 @@ describe('API Vault import: resync into an existing collection', () => {
     await h.expectNoCanary();
   });
 
-  it("starts every operation an import writes at Ask, keeping a person's rule and leaving manual operations alone", async () => {
+  it("writes no rule for an imported operation, and keeps a person's rule on one it replaces", async () => {
     const { h, id } = await existing();
-    const importRules = async () =>
-      (
-        await h.db
-          .prepare("SELECT target, effect FROM policies WHERE origin = 'import' AND action = 'invoke' ORDER BY target")
-          .all()
-      ).results;
-    // Creating the collection from a document gave each of its operations the Ask default.
-    expect(await importRules()).toEqual(
-      ['create_item', 'delete_item', 'get_user'].map((name) => ({ target: `${id}/${name}`, effect: 'approve' })),
-    );
-    // A person sets one operation to Auto; an operation entered by hand gets no default.
     await h.setMode(id, 'get_user', 'auto');
     const manual = await h.api('POST', `/connections/${id}/operations`, h.manager, {
       name: 'inspect',
@@ -514,7 +502,6 @@ describe('API Vault import: resync into an existing collection', () => {
       risk: 'read',
     });
     expect(manual.status).toBe(201);
-    expect((await importRules()).map((row) => row.target)).toEqual([`${id}/create_item`, `${id}/delete_item`]);
 
     // A resync that replaces the person's operation and adds a new one.
     const next = billingSpec({
@@ -539,23 +526,21 @@ describe('API Vault import: resync into an existing collection', () => {
     });
     expect(applied.status).toBe(200);
     expect(applied.json.applied).toMatchObject({ added: ['list_invoices'], replaced: ['get_user'] });
-    // The new operation starts at Ask; the person's Auto on the replaced one stands, never doubled.
-    expect((await importRules()).map((row) => row.target)).toEqual([
-      `${id}/create_item`,
-      `${id}/delete_item`,
-      `${id}/list_invoices`,
-    ]);
+    // The person's Auto on the replaced operation stands, and nothing else has a rule.
     const view = (await h.api('GET', `/connections/${id}/policy`, h.manager)).json.operations as Payload[];
     const modes = Object.fromEntries(view.map((op) => [op.name, [op.mode, op.imported]]));
     expect(modes).toMatchObject({
       get_user: ['auto', false],
-      list_invoices: ['ask', true],
+      delete_item: ['inherit', false],
+      list_invoices: ['inherit', false],
       inspect: ['inherit', false],
     });
-    // Ask holds the imported read even once a person approved its definition.
     await h.approveAll(id);
-    expect(payload(await h.call('list_invoices'))).toMatchObject({ status: 'approval_required' });
-    expect(h.rest.requests).toHaveLength(0);
+    // The imported read is sent (the fake API has no such path), the imported delete is held.
+    await h.call('list_invoices');
+    expect(h.rest.requests.map((r) => r.path)).toEqual(['/v1/invoices']);
+    expect(payload(await h.call('delete_item', { id: '1' }))).toMatchObject({ status: 'approval_required' });
+    expect(h.rest.requests).toHaveLength(1);
   });
 
   it('refuses selections the preview does not allow, writing nothing', async () => {

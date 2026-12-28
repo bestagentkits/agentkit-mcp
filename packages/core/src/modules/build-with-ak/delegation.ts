@@ -7,6 +7,8 @@ import type { GatewayConfig } from '../../config.js';
 import { createDohResolver, type Resolver } from '../../net/dns.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { createSafeFetch } from '../../net/safe-fetch.js';
+import { isStopped, STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE } from '../../policy/owner-stop.js';
+import { mayHaveChanged } from '../../policy/risk.js';
 import { traceTokenExchange } from '../../telemetry/instrument.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { destinationPolicyFor } from '../gateway/context.js';
@@ -41,6 +43,8 @@ export interface BuildWithAkContext {
   /** SSRF-guarded fetch for presigned upload URLs: public destinations only, no redirects. */
   uploadFetch: typeof fetch;
   now: () => number;
+  /** Whether the owner stopped every agent (ADR 0061). */
+  stopped(principal: Principal): Promise<boolean>;
 }
 
 export function contextLoader(options: BuildWithAkModuleOptions): (services: ModuleServices) => BuildWithAkContext {
@@ -64,6 +68,7 @@ export function contextLoader(options: BuildWithAkModuleOptions): (services: Mod
           ...fetchOption,
         }),
         now,
+        stopped: (principal) => isStopped(services.db, principal),
       };
       cache.set(services, context);
     }
@@ -125,24 +130,30 @@ export async function withDelegation<T>(
   ctx: BuildWithAkContext,
   principal: Principal,
   request: ServerContext,
-  audit: { action: string; target: string },
+  audit: { action: string; target: string; detail?: Record<string, string> },
   scope: Scope,
   operation: (session: DelegatedSession) => Promise<T>,
 ): Promise<T> {
   const startedAt = ctx.now();
   let apiRequests = 0;
-  const record = (outcome: 'success' | 'error', detail: Record<string, string | number | boolean | null> = {}) =>
+  const record = (
+    outcome: 'success' | 'error' | 'denied',
+    detail: Record<string, string | number | boolean | null> = {},
+  ) =>
     ctx.audit
       .record(principal, {
         action: audit.action,
         outcome,
         target: audit.target,
-        detail: { scope, apiRequests, durationMs: ctx.now() - startedAt, ...detail },
+        detail: { scope, apiRequests, durationMs: ctx.now() - startedAt, ...audit.detail, ...detail },
       })
       .catch((error: unknown) => {
         console.error('build_with_ak audit failed', error instanceof Error ? error.name : 'unknown');
       });
   try {
+    if (await ctx.stopped(principal)) {
+      throw new TokenExchangeError(STOPPED_BY_OWNER, STOPPED_MESSAGE, STOPPED_HINT);
+    }
     const subject = subjectToken(request);
     if (!subject) {
       throw new TokenExchangeError(
@@ -181,7 +192,12 @@ export async function withDelegation<T>(
   } catch (error) {
     const failure = describeDelegationFailure(error);
     const status = typeof failure.extra.status === 'number' ? failure.extra.status : null;
-    await record('error', { code: failure.code, status });
+    const unknown = mayHaveChanged({ effect: audit.detail?.effect, sent: apiRequests, code: failure.code, status });
+    await record(failure.code === STOPPED_BY_OWNER ? 'denied' : 'error', {
+      code: failure.code,
+      status,
+      ...(unknown ? { outcomeUnknown: true } : {}),
+    });
     throw error;
   }
 }

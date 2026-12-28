@@ -9,6 +9,7 @@ const icon = (paths: string): string =>
   `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
 export const ICONS = {
+  api: icon('<path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/>'),
   plug: icon('<path d="M9 2v6M15 2v6"/><path d="M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v5"/>'),
   shield: icon('<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>'),
   lock: icon('<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>'),
@@ -36,36 +37,38 @@ export const BRAND_MARK =
   '<svg class="brand-mark" viewBox="153 217 717 590" aria-hidden="true" focusable="false"><use href="#ak-icon"/></svg>';
 
 /** The agent panel: an agent finds a tool through the gateway and meets an approval gate. */
-export function chatMockup(mcpHost: string): string {
-  return `<figure class="chat" role="img" aria-label="Illustration: an agent searches tools through AgentKit MCP, and a deploy call waits for approval">
-<div class="chat-hd"><span class="chat-dot" aria-hidden="true"></span>agentkit · ${mcpHost}<span class="chat-tag">agent session</span></div>
-<div class="msg"><span class="who">You</span><div><p>Find our deploy tool and ship the staging build.</p></div></div>
-<div class="msg agent"><span class="who">Agent</span><div><p><b>mcp_search_tools</b><span class="ok">✓</span>query "deploy staging"</p><span class="chip"><em>found</em> deploy</span></div></div>
-<div class="msg agent"><span class="who">Agent</span><div><p><b>mcp_call_tool</b> deploy { "env": "staging" }</p><span class="chip"><em>checked</em> token audience</span><span class="chip"><em>checked</em> scope</span><span class="chip chip-warn"><em>held</em> needs approval</span></div></div>
-<div class="msg gate"><span class="who">Gateway</span><div><p><b>approval_required</b> This tool waits for approval before it runs. Open the approval page from the link, decide once, and the call goes through.</p></div></div>
+export function chatMockup(mcpHost: string, lang: 'en' | 'vi' = 'en'): string {
+  const vi = lang === 'vi';
+  return `<figure class="chat" role="img" aria-label="${vi ? 'Minh họa agent tìm công cụ qua AgentKit MCP và chờ bạn duyệt yêu cầu triển khai' : 'Illustration: an agent searches tools through AgentKit MCP, and a deploy call waits for approval'}">
+<div class="chat-hd"><span class="chat-dot" aria-hidden="true"></span>agentkit · ${mcpHost}<span class="chat-tag">${vi ? 'Phiên agent' : 'agent session'}</span></div>
+<div class="msg"><span class="who">${vi ? 'Bạn' : 'You'}</span><div><p>${vi ? 'Tìm công cụ triển khai và đưa bản dựng lên staging.' : 'Find our deploy tool and ship the staging build.'}</p></div></div>
+<div class="msg agent"><span class="who">Agent</span><div><p><b>mcp_search_tools</b><span class="ok">✓</span>${vi ? 'tìm “deploy staging”' : 'query "deploy staging"'}</p><span class="chip"><em>${vi ? 'đã tìm thấy' : 'found'}</em> deploy</span></div></div>
+<div class="msg agent"><span class="who">Agent</span><div><p><b>mcp_call_tool</b> deploy { "env": "staging" }</p><span class="chip"><em>${vi ? 'đã kiểm tra' : 'checked'}</em> ${vi ? 'đích của token' : 'token audience'}</span><span class="chip"><em>${vi ? 'đã kiểm tra' : 'checked'}</em> ${vi ? 'phạm vi quyền' : 'scope'}</span><span class="chip chip-warn"><em>${vi ? 'tạm giữ' : 'held'}</em> ${vi ? 'chờ duyệt' : 'needs approval'}</span></div></div>
+<div class="msg gate"><span class="who">${vi ? 'Cổng MCP' : 'Gateway'}</span><div><p><b>approval_required</b> ${vi ? 'Công cụ này cần bạn duyệt trước khi chạy. Mở liên kết và duyệt một lần để tiếp tục lượt gọi này.' : 'This tool waits for approval before it runs. Open the approval page from the link, decide once, and the call goes through.'}</p></div></div>
 </figure>`;
 }
 
 /** Console mockup: the approvals queue and connection health, with no invented figures. */
-export function consoleMockup(gatewayHost: string): string {
-  return `<div class="window" role="img" aria-label="Illustration of the web console: an approvals queue and upstream connection health">
+export function consoleMockup(gatewayHost: string, lang: 'en' | 'vi' = 'en'): string {
+  const vi = lang === 'vi';
+  return `<div class="window" role="img" aria-label="${vi ? 'Minh họa bảng điều khiển với các yêu cầu chờ duyệt và trạng thái kết nối máy chủ' : 'Illustration of the web console: an approvals queue and upstream connection health'}">
 <div class="window-bar"><span class="dots"><i></i><i></i><i></i></span><span class="title">${gatewayHost}/console</span></div>
 <div class="console">
-<div class="console-nav" aria-hidden="true"><span>Overview</span><span>Connections</span><span class="on">Approvals</span><span>Audit</span><span>Traces</span><span>Health</span></div>
+<div class="console-nav" aria-hidden="true"><span>${vi ? 'Tổng quan' : 'Overview'}</span><span>${vi ? 'Kết nối' : 'Connections'}</span><span class="on">${vi ? 'Phê duyệt' : 'Approvals'}</span><span>${vi ? 'Nhật ký' : 'Audit'}</span><span>${vi ? 'Truy vết' : 'Traces'}</span><span>${vi ? 'Trạng thái' : 'Health'}</span></div>
 <div class="console-main">
-<h4>Approvals and tool reviews</h4>
+<h4>${vi ? 'Phê duyệt và kiểm tra công cụ' : 'Approvals and tool reviews'}</h4>
 <div class="rows">
-<div class="row"><span class="name">deploy<small>held call · decided on the approval page</small></span><span class="mini-btns"><span class="yes">Open approval page</span></span></div>
-<div class="row"><span class="name">create_issue<small>changed definition · quarantined</small></span><span class="mini-btns"><span>Review</span><span class="yes">Approve fingerprint</span></span></div>
+<div class="row"><span class="name">deploy<small>${vi ? 'đang chờ · xử lý trên trang phê duyệt' : 'held call · decided on the approval page'}</small></span><span class="mini-btns"><span class="yes">${vi ? 'Mở trang duyệt' : 'Open approval page'}</span></span></div>
+<div class="row"><span class="name">create_issue<small>${vi ? 'định nghĩa đã đổi · đang cách ly' : 'changed definition · quarantined'}</small></span><span class="mini-btns"><span>${vi ? 'Xem lại' : 'Review'}</span><span class="yes">${vi ? 'Duyệt mã nhận dạng' : 'Approve fingerprint'}</span></span></div>
 </div>
-<h4>Connections</h4>
+<h4>${vi ? 'Kết nối' : 'Connections'}</h4>
 <div class="rows">
-<div class="row"><span class="name">issue-tracker<small>OAuth · hybrid profile</small></span><span class="pill pill-ok">healthy</span></div>
-<div class="row"><span class="name">docs-search<small>API key · on demand</small></span><span class="pill pill-ok">healthy</span></div>
-<div class="row"><span class="name">deploy-bot<small>OAuth · sign-in needed</small></span><span class="pill pill-warn">action needed</span></div>
+<div class="row"><span class="name">issue-tracker<small>${vi ? 'OAuth · hiển thị kết hợp' : 'OAuth · hybrid profile'}</small></span><span class="pill pill-ok">${vi ? 'ổn định' : 'healthy'}</span></div>
+<div class="row"><span class="name">docs-search<small>${vi ? 'Khóa API · theo nhu cầu' : 'API key · on demand'}</small></span><span class="pill pill-ok">${vi ? 'ổn định' : 'healthy'}</span></div>
+<div class="row"><span class="name">deploy-bot<small>${vi ? 'OAuth · cần đăng nhập' : 'OAuth · sign-in needed'}</small></span><span class="pill pill-warn">${vi ? 'cần xử lý' : 'action needed'}</span></div>
 </div>
 </div>
 </div>
 </div>
-<p class="caption">Illustration. Connection names are examples.</p>`;
+<p class="caption">${vi ? 'Hình minh họa dùng tên kết nối giả định.' : 'Illustration. Connection names are examples.'}</p>`;
 }

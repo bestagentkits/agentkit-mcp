@@ -2237,7 +2237,646 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS api_credential_requests_open ON api_credential_requests (owner, status, expires_at)',
     ],
   },
+  {
+    id: '0059_swarm_runs',
+    // Swarm runs (ADR 0049), written only with SWARM_ENABLED. `swarm_runs` holds the exact request
+    // sent to the runtime, the job and lease that stand for the run, and the last snapshot read.
+    // `swarm_approvals` holds what a person was asked to allow and their decision. `swarm_ledger`
+    // is append-only: integer micro-dollars, simulated, no payment behind it. `swarm_controls`
+    // holds the owner's emergency stop. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_runs (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        grant_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        request_digest TEXT NOT NULL,
+        request TEXT NOT NULL,
+        origin TEXT NOT NULL,
+        approval_id TEXT NOT NULL,
+        job_id TEXT,
+        lease_id TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        submitted_at INTEGER,
+        state TEXT NOT NULL,
+        reason TEXT,
+        snapshot TEXT,
+        last_seq INTEGER NOT NULL DEFAULT 0,
+        cap_micros INTEGER NOT NULL,
+        price_version TEXT NOT NULL,
+        notice_percent INTEGER NOT NULL DEFAULT 0,
+        ending TEXT,
+        owner_paused INTEGER NOT NULL DEFAULT 0,
+        checked_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        deadline_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS swarm_runs_key ON swarm_runs (owner, client_id, grant_id, idempotency_key)',
+      'CREATE INDEX IF NOT EXISTS swarm_runs_newest ON swarm_runs (owner, created_at, id)',
+      'CREATE INDEX IF NOT EXISTS swarm_runs_due ON swarm_runs (phase, checked_at)',
+      `CREATE TABLE IF NOT EXISTS swarm_approvals (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        grant_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        terms_digest TEXT NOT NULL,
+        terms TEXT NOT NULL,
+        state TEXT NOT NULL,
+        run_id TEXT,
+        decided_by TEXT,
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS swarm_approvals_key ON swarm_approvals (owner, client_id, grant_id, idempotency_key)',
+      'CREATE INDEX IF NOT EXISTS swarm_approvals_expiry ON swarm_approvals (expires_at)',
+      `CREATE TABLE IF NOT EXISTS swarm_ledger (
+        owner TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        amount_micros INTEGER NOT NULL,
+        price_version TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (run_id, seq)
+      )`,
+      `CREATE TABLE IF NOT EXISTS swarm_controls (
+        owner TEXT NOT NULL PRIMARY KEY,
+        stopped_at INTEGER,
+        updated_at INTEGER NOT NULL
+      )`,
+    ],
+  },
+  {
+    id: '0060_swarm_files',
+    // What a Swarm run took in and gave back, and how long its content stays. `swarm_files` is the
+    // provenance of each file: the bytes are an artifact, this row says which run and assignment they
+    // belong to and how far their delivery or deletion got. The run's own columns drive collecting,
+    // keeping and deleting its content; `content_next_at` is the queue the scheduled pass reads.
+    // `swarm_file_writes` names every storage key before bytes are written under it, so a write that
+    // outlives its caller, its artifact row or its run is still found and deleted.
+    // Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_files (
+        owner TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        direction TEXT NOT NULL,
+        assignment_id TEXT,
+        runtime_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        artifact_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        reason TEXT,
+        tries INTEGER NOT NULL DEFAULT 0,
+        until INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (run_id, ref)
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_files_artifact ON swarm_files (artifact_id)',
+      `CREATE TABLE IF NOT EXISTS swarm_file_writes (
+        storage_key TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        artifact_id TEXT NOT NULL,
+        check_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_file_writes_check ON swarm_file_writes (check_at)',
+    ],
+    columns: [
+      { table: 'swarm_runs', column: 'content_state', definition: "TEXT NOT NULL DEFAULT 'open'" },
+      { table: 'swarm_runs', column: 'content_until', definition: 'INTEGER' },
+      { table: 'swarm_runs', column: 'content_next_at', definition: 'INTEGER' },
+      { table: 'swarm_runs', column: 'content_tries', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'swarm_runs', column: 'retention', definition: 'TEXT' },
+      { table: 'swarm_runs', column: 'runtime_purge', definition: 'TEXT' },
+      { table: 'swarm_runs', column: 'withheld', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+    after: [
+      'CREATE INDEX IF NOT EXISTS swarm_runs_content ON swarm_runs (content_next_at)',
+      // Runs that ended before their content was tracked are due at once.
+      `UPDATE swarm_runs SET content_next_at = updated_at
+       WHERE phase = 'ended' AND content_state = 'open' AND content_next_at IS NULL`,
+    ],
+  },
+  {
+    id: '0061_swarm_github',
+    // The GitHub account a person connected, and sign-ins that wait for them to come back. No GitHub
+    // token is stored, and of a sign-in's state only its hash. A sign-in is used up at `used_at` and
+    // stays until GitHub has answered, so that a disconnect in between still ends it. `installation_id` says through which
+    // App installation the repository of a request or run is reached.
+    // Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_github_accounts (
+        owner TEXT NOT NULL PRIMARY KEY,
+        github_user_id INTEGER NOT NULL,
+        login TEXT NOT NULL,
+        connected_at INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS swarm_github_states (
+        state_hash TEXT NOT NULL PRIMARY KEY,
+        owner TEXT NOT NULL,
+        verifier TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_github_states_owner ON swarm_github_states (owner)',
+      'CREATE INDEX IF NOT EXISTS swarm_github_states_expiry ON swarm_github_states (expires_at)',
+    ],
+    columns: [
+      { table: 'swarm_approvals', column: 'installation_id', definition: 'INTEGER' },
+      { table: 'swarm_runs', column: 'installation_id', definition: 'INTEGER' },
+    ],
+  },
+  {
+    id: '0062_permission_choices',
+    // Whether an owner chose a permission mode (ADR 0050). Until here "ask" was stored as no rule, so
+    // it looked like never having chosen. An account-wide `allow` or `approve` rule, or any
+    // recorded mode change, is a choice and stays: without a rule left, the choice is to be asked. Any
+    // other owner with a connection keeps asking until told (`notice`). An owner without a row never chose and gets
+    // the instance preset. A service tenant has no person to choose.
+    // Additive; `OR IGNORE` keeps the first match and makes a second run change nothing.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS permission_choices (
+        owner TEXT NOT NULL PRIMARY KEY,
+        mode TEXT NOT NULL,
+        automatic_at INTEGER,
+        updated_at INTEGER NOT NULL
+      )`,
+      `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
+       SELECT owner, 'chosen', MAX(created_at)
+       FROM policies WHERE level = 'user' AND target = '*' AND action = 'invoke' AND effect IN ('allow', 'approve')
+       GROUP BY owner`,
+      `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
+       SELECT subject, 'chosen', MAX(at) FROM audit_events
+       WHERE action = 'gateway.permission_mode.set' AND outcome = 'success' AND subject IS NOT NULL
+       GROUP BY subject`,
+      `INSERT OR IGNORE INTO permission_choices (owner, mode, updated_at)
+       SELECT owner, 'notice', MAX(created_at) FROM upstream_connections
+       WHERE substr(owner, 1, 6) <> 'aksvc_' GROUP BY owner`,
+    ],
+  },
+  {
+    id: '0063_api_vault_import_policies',
+    // Imported operations follow the account's permission mode like any other (ADR 0050): the Ask rule
+    // each import wrote goes. A rule a person wrote has no origin and stays. In a shared collection
+    // with an Auto on the collection, an environment or the operation, the rows stay too: that Auto
+    // never let members write while the Ask outranked it, and starting to is the owner's to decide.
+    statements: [
+      `DELETE FROM policies WHERE origin = 'import' AND NOT EXISTS (
+         SELECT 1 FROM api_workspace_shares s JOIN policies a ON a.owner = s.owner
+         WHERE s.owner = policies.owner AND s.connection_id = substr(policies.target, 1, instr(policies.target, '/') - 1)
+           AND a.action = 'invoke' AND a.effect = 'allow' AND (
+             (a.level = 'connection' AND a.target = s.connection_id)
+             OR (a.level = 'environment' AND substr(a.target, 1, length(s.connection_id) + 1) = s.connection_id || '/')
+             OR (a.level = 'tool' AND a.target = policies.target)
+           )
+       )`,
+    ],
+  },
+  {
+    id: '0064_service_tenant_hosts',
+    // The hosts the owner of a service client limits it to (ADR 0052), from its newest token, for the
+    // scheduled work that runs without one; NULL is any host. `agent_hosts_exp` is that token's expiry,
+    // so an older token still in use never puts an older limit back.
+    statements: [],
+    columns: [
+      { table: 'service_tenants', column: 'agent_hosts', definition: 'TEXT' },
+      { table: 'service_tenants', column: 'agent_hosts_exp', definition: 'INTEGER' },
+    ],
+  },
+  {
+    id: '0065_approval_continuation',
+    // The gateway sends a held call itself once a person approves it (ADR 0053). `call_sealed` is the
+    // exact call and who asked for it, `continued_at` when the gateway used the approval to send it,
+    // and `result_sealed` the answer kept for the agent, both sealed with the data key;
+    // `result_outcome` is its fixed label and `result_read_at` when the agent first got it. `call_scope`
+    // names the workflow step a call belongs to; null for a call a client may repeat by itself.
+    statements: [],
+    columns: [
+      { table: 'approvals', column: 'call_sealed', definition: 'TEXT' },
+      { table: 'approvals', column: 'continued_at', definition: 'INTEGER' },
+      { table: 'approvals', column: 'result_sealed', definition: 'TEXT' },
+      { table: 'approvals', column: 'result_outcome', definition: 'TEXT' },
+      { table: 'approvals', column: 'result_read_at', definition: 'INTEGER' },
+      { table: 'approvals', column: 'call_scope', definition: 'TEXT' },
+    ],
+  },
+  {
+    id: '0066_approval_continuation_indexes',
+    // Every tool call looks up what its client already asked for with the same tool, and each approval
+    // request clears kept answers past their time. Statements run before columns, so not in 0065.
+    statements: [
+      `CREATE INDEX IF NOT EXISTS approvals_call
+         ON approvals (owner, connection_id, tool_name, requester_client_id, created_at)`,
+      'CREATE INDEX IF NOT EXISTS approvals_result_expiry ON approvals (continued_at) WHERE result_sealed IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS approvals_held_call_expiry ON approvals (expires_at) WHERE call_sealed IS NOT NULL',
+    ],
+  },
+  {
+    id: '0067_compatible_tool_changes',
+    // What happened to a tool its upstream redefined (ADR 0054). `pending_definition` is the newer,
+    // compatible definition a tool that keeps running as approved waits with; `change_reasons` lists
+    // the fixed codes of why a quarantined one is not compatible, `[]` when it is and NULL when unknown.
+    // `agent_mode` is the permission mode in the newest token of a service tenant (ADR 0052), for the
+    // scheduled work that runs without one.
+    statements: [],
+    columns: [
+      { table: 'catalog_tools', column: 'pending_definition', definition: 'TEXT' },
+      { table: 'catalog_tools', column: 'change_reasons', definition: 'TEXT' },
+      { table: 'service_tenants', column: 'agent_mode', definition: 'TEXT' },
+    ],
+  },
+  {
+    id: '0068_swarm_limits',
+    // What an owner lets runs cost, in micro-dollars: each run, and all runs started on one UTC day.
+    // NULL is no limit. `limits_version` grows with every change; an approval keeps the version it
+    // was asked under and no longer counts once that is not the current one. The index is for the
+    // operator's limit over the runs of all owners of a day. Additive.
+    statements: ['CREATE INDEX IF NOT EXISTS swarm_runs_started ON swarm_runs (created_at)'],
+    columns: [
+      { table: 'swarm_controls', column: 'run_limit', definition: 'INTEGER' },
+      { table: 'swarm_controls', column: 'day_limit', definition: 'INTEGER' },
+      { table: 'swarm_controls', column: 'limits_version', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { table: 'swarm_approvals', column: 'limits_version', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
+  {
+    id: '0069_credential_hosts',
+    // The host a sealed REST credential was entered for, the only one it is sent to (ADR 0034). NULL
+    // is no host: that credential is not sent until a person enters it again.
+    statements: [],
+    columns: [
+      { table: 'upstream_credentials', column: 'origins', definition: 'TEXT' },
+      { table: 'api_environments', column: 'credential_origin', definition: 'TEXT' },
+      { table: 'api_share_credentials', column: 'origin', definition: 'TEXT' },
+    ],
+    // A credential stored earlier keeps going where it already went: an environment's own and a
+    // member's to that environment's host, a connection's to the host of each environment that sends it.
+    after: [
+      `UPDATE api_environments SET credential_origin = ${originSql('base_url')}
+         WHERE credential_origin IS NULL AND credential_key_id IS NOT NULL`,
+      `UPDATE api_share_credentials SET origin =
+         (SELECT ${originSql('e.base_url')} FROM api_environments e WHERE e.id = api_share_credentials.environment_id)
+         WHERE origin IS NULL`,
+      `UPDATE upstream_credentials SET origins =
+         (SELECT group_concat(host, ' ') FROM
+           (SELECT DISTINCT ${originSql('e.base_url')} AS host FROM api_environments e
+             WHERE e.owner = upstream_credentials.owner AND e.connection_id = upstream_credentials.connection_id
+               AND e.secret_ref = 'connection:' || e.connection_id))
+         WHERE origins IS NULL
+           AND connection_id IN (SELECT id FROM upstream_connections WHERE kind = 'rest')`,
+    ],
+  },
+  {
+    id: '0070_api_edit_log',
+    // Who changed which part of a REST collection, and how far each operation's approval covers it
+    // (ADR 0033, "Rights"; `edit-log.ts`). `seq` counts the changes of a collection. An operation
+    // starts with the last editor its row names, covered when its current definition is approved. A
+    // trigger deletes a connection's rows with it.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS api_edits (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        client TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, scope, subject, client)
+      )`,
+      `CREATE TABLE IF NOT EXISTS api_edit_reviews (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, name, scope)
+      )`,
+      `CREATE TRIGGER IF NOT EXISTS api_vault_forget_edits AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM api_edits WHERE owner = OLD.owner AND connection_id = OLD.id;
+          DELETE FROM api_edit_reviews WHERE owner = OLD.owner AND connection_id = OLD.id;
+        END`,
+      `INSERT OR IGNORE INTO api_edits (owner, connection_id, scope, subject, client, seq)
+         SELECT owner, connection_id, 'operation:' || name, COALESCE(edited_by_subject, owner), edited_by_client, 1
+         FROM api_operations WHERE edited_by_client IS NOT NULL`,
+      `INSERT OR IGNORE INTO api_edit_reviews (owner, connection_id, name, scope, seq)
+         SELECT o.owner, o.connection_id, o.name, 'operation:' || o.name, 1
+         FROM api_operations o JOIN catalog_tools t
+           ON t.connection_id = o.connection_id AND t.owner = o.owner AND t.name = o.name
+         WHERE t.approved_fingerprint = t.fingerprint`,
+      `INSERT OR IGNORE INTO api_edit_reviews (owner, connection_id, name, scope, seq)
+         SELECT owner, connection_id, name, 'last', seq FROM api_edit_reviews WHERE scope LIKE 'operation:%'`,
+    ],
+  },
+  {
+    id: '0071_call_keys',
+    // What became of a call its caller named with an idempotency key (ADR 0057): `held` while it waits
+    // for a person, `sent` while it runs, `done` with the answer sealed with the data key, `unknown`
+    // when none arrived. Only a digest of the key is stored. A trigger deletes a connection's rows, a
+    // workspace member's included, with it. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS call_keys (
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        key_digest TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        args_digest TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        state TEXT NOT NULL,
+        result_sealed TEXT,
+        sent_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, client_id, key_digest)
+      )`,
+      'CREATE INDEX IF NOT EXISTS call_keys_expiry ON call_keys (expires_at)',
+      'CREATE INDEX IF NOT EXISTS call_keys_connection ON call_keys (connection_id)',
+      'CREATE INDEX IF NOT EXISTS call_keys_answers ON call_keys (owner, sent_at) WHERE result_sealed IS NOT NULL',
+      `CREATE TRIGGER IF NOT EXISTS call_keys_forget_connection AFTER DELETE ON upstream_connections
+        BEGIN
+          DELETE FROM call_keys WHERE connection_id = OLD.id;
+        END`,
+    ],
+  },
+  {
+    id: '0072_swarm_start_consent',
+    // The apps an owner stopped: their tokens may still be valid, but they start nothing. Connecting
+    // GitHub is now the consent for draft pull requests. Accounts connected before were promised a
+    // question before every run, so their owners connect again and read the new text.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_stopped_clients (
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        stopped_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, client_id)
+      )`,
+      'DELETE FROM swarm_github_accounts',
+      'DELETE FROM swarm_github_states',
+    ],
+  },
+  {
+    id: '0073_owner_stops',
+    // A person's stop of every agent of theirs (ADR 0061): the row exists while it holds. A device's
+    // job names whose stop covers its caller, who is not always the owner of the device. Additive.
+    statements: ['CREATE TABLE IF NOT EXISTS owner_stops (owner TEXT PRIMARY KEY, stopped_at INTEGER NOT NULL)'],
+    columns: [{ table: 'api_device_jobs', column: 'stop_owner', definition: 'TEXT' }],
+    after: [
+      `CREATE INDEX IF NOT EXISTS api_device_jobs_stoppable ON api_device_jobs (stop_owner)
+       WHERE status IN ('pending', 'claimed')`,
+    ],
+  },
+  {
+    id: '0074_background_calls',
+    // Calls that go on in the background (ADR 0064): when a tool last took so long that its next call runs
+    // there, and which call a key was sent for, so an interrupted one settles no other. Additive.
+    statements: [],
+    columns: [
+      { table: 'catalog_tools', column: 'slow_at', definition: 'INTEGER' },
+      { table: 'call_keys', column: 'invocation_id', definition: 'TEXT' },
+    ],
+  },
+  {
+    id: '0075_swarm_stuck_told',
+    // Which pieces of a Swarm run the owner was told wait for them, as a JSON list, for as long as
+    // each of them waits (ADR 0062). Null until the run is next looked at. Additive.
+    statements: [],
+    columns: [{ table: 'swarm_runs', column: 'stuck_told', definition: 'TEXT' }],
+  },
+  {
+    id: '0076_background_runs',
+    // Workflow runs that go on without their request (ADR 0066): the entry a run goes on from (its sealed
+    // state is `resume_state`), its latest job, that job's last attempt to take it, whether that one still
+    // holds it, and when it ends at the latest. Additive.
+    statements: [],
+    columns: [
+      { table: 'gateway_workflow_runs', column: 'next_entry', definition: 'INTEGER' },
+      { table: 'gateway_workflow_runs', column: 'job_id', definition: 'TEXT' },
+      { table: 'gateway_workflow_runs', column: 'attempt', definition: 'INTEGER' },
+      { table: 'gateway_workflow_runs', column: 'attempt_live', definition: 'INTEGER' },
+      { table: 'gateway_workflow_runs', column: 'deadline_at', definition: 'INTEGER' },
+    ],
+  },
+  {
+    id: '0077_service_client_runs',
+    // Since when the tokens of a service client name `owned_by`, who sees its runs from then on
+    // (ADR 0068), and the name in its newest token. Null until its next request. An older build changes
+    // `service_owner` alone; the two then differ and nobody sees the runs. Additive.
+    statements: [],
+    columns: [
+      { table: 'service_tenants', column: 'owned_by', definition: 'TEXT' },
+      { table: 'service_tenants', column: 'owned_since', definition: 'INTEGER' },
+      { table: 'service_tenants', column: 'client_name', definition: 'TEXT' },
+    ],
+  },
+  {
+    id: '0078_swarm_triggers',
+    // Which GitHub events may start work (ADR 0070): one live rule per repository, the runs asked for
+    // each issue, and the digests of recent deliveries. No content of an issue is stored. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_triggers (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        repository_id INTEGER NOT NULL,
+        repository TEXT NOT NULL,
+        installation_id INTEGER NOT NULL,
+        github_user_id INTEGER NOT NULL,
+        triggers TEXT NOT NULL,
+        actors TEXT NOT NULL,
+        assignee TEXT NOT NULL,
+        per_run_micros INTEGER NOT NULL,
+        per_day_micros INTEGER NOT NULL,
+        model TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        owner_seen_at INTEGER NOT NULL,
+        quiet_audit_at INTEGER,
+        outcomes TEXT NOT NULL DEFAULT '[]'
+      )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS swarm_triggers_repository ON swarm_triggers (repository_id)
+       WHERE state <> 'revoked'`,
+      'CREATE INDEX IF NOT EXISTS swarm_triggers_owner ON swarm_triggers (owner, client_id)',
+      `CREATE TABLE IF NOT EXISTS swarm_trigger_intents (
+        owner TEXT NOT NULL,
+        repository_id INTEGER NOT NULL,
+        issue INTEGER NOT NULL,
+        generation INTEGER NOT NULL,
+        rule_id TEXT NOT NULL,
+        run_id TEXT,
+        cap_micros INTEGER NOT NULL,
+        occurred_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, repository_id, issue, generation)
+      )`,
+      `CREATE TABLE IF NOT EXISTS swarm_trigger_deliveries (
+        body_digest TEXT PRIMARY KEY,
+        received_at INTEGER NOT NULL,
+        outcome TEXT
+      )`,
+    ],
+  },
+  {
+    id: '0079_swarm_trigger_comments',
+    // The one status comment of a triggered intent on its issue (ADR 0070): ids, a state and a fixed
+    // reason, no text. `comment_block` says why a rule gets none. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_trigger_comments (
+        owner TEXT NOT NULL,
+        repository_id INTEGER NOT NULL,
+        issue INTEGER NOT NULL,
+        generation INTEGER NOT NULL,
+        rule_id TEXT NOT NULL,
+        run_id TEXT,
+        refusal TEXT,
+        posted TEXT,
+        comment_id INTEGER,
+        tries INTEGER NOT NULL DEFAULT 0,
+        next_at INTEGER,
+        lease_until INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, repository_id, issue, generation)
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_trigger_comments_due ON swarm_trigger_comments (next_at)',
+    ],
+    columns: [{ table: 'swarm_triggers', column: 'comment_block', definition: 'TEXT' }],
+  },
+  {
+    id: '0080_swarm_spend_limits',
+    // What an owner lets the runs of one UTC month cost, and the limits for the runs of one app; NULL
+    // is no limit. The first ledger entry of a run names its app, so that a month is counted right
+    // after records were deleted. Additive.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_client_limits (
+        owner TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        run_limit INTEGER,
+        day_limit INTEGER,
+        month_limit INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, client_id)
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_ledger_starts ON swarm_ledger (owner, created_at) WHERE seq = 0',
+    ],
+    columns: [
+      { table: 'swarm_controls', column: 'month_limit', definition: 'INTEGER' },
+      { table: 'swarm_ledger', column: 'client_id', definition: 'TEXT' },
+    ],
+  },
+  {
+    id: '0081_swarm_trigger_updates',
+    // Whether the person saved a trigger rule while its text said that runs push fixes for failing
+    // checks to their draft. 0 means declined; NULL, as in a rule saved before, means accepted. Additive.
+    statements: [],
+    columns: [{ table: 'swarm_triggers', column: 'updates_draft', definition: 'INTEGER' }],
+  },
+  {
+    id: '0082_swarm_github_updates',
+    // Whether the page that connected GitHub said that runs push fixes for failing checks to their draft:
+    // kept with the sign-in that began there, then with the account. 0 means declined; NULL, as for a
+    // connection made before, means accepted. Additive.
+    statements: [],
+    columns: [
+      { table: 'swarm_github_states', column: 'updates_draft', definition: 'INTEGER' },
+      { table: 'swarm_github_accounts', column: 'updates_draft', definition: 'INTEGER' },
+    ],
+  },
+  {
+    id: '0083_swarm_connected_tools',
+    // The connected tools of a run (ADR 0074): the pinned tools with the sealed caller, and how many
+    // calls the run made. Null for every other run. Additive.
+    statements: [],
+    columns: [
+      { table: 'swarm_runs', column: 'connected_tools', definition: 'TEXT' },
+      { table: 'swarm_runs', column: 'tool_calls', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
+  {
+    id: '0084_swarm_repository_limits',
+    // The first hold keeps the GitHub id across renames and record deletion. Existing holds keep
+    // their amounts. Only runs still on file can be attributed when this migration runs.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_repository_limits (
+        owner TEXT NOT NULL,
+        repository_id INTEGER NOT NULL,
+        run_limit INTEGER,
+        day_limit INTEGER,
+        month_limit INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, repository_id)
+      )`,
+    ],
+    columns: [{ table: 'swarm_ledger', column: 'repository_id', definition: 'INTEGER' }],
+    after: [
+      `UPDATE swarm_ledger SET repository_id = (
+         SELECT json_extract(r.request, '$.assignments[0].target.repositoryId') FROM swarm_runs r
+         WHERE r.owner = swarm_ledger.owner AND r.id = swarm_ledger.run_id
+       ) WHERE seq = 0 AND repository_id IS NULL AND run_id IN (SELECT id FROM swarm_runs)`,
+    ],
+  },
+  {
+    id: '0085_swarm_trigger_month',
+    // Existing GitHub trigger rules keep their run and day limits, with no monthly limit.
+    statements: [
+      'CREATE INDEX IF NOT EXISTS swarm_trigger_intents_period ON swarm_trigger_intents (owner, repository_id, created_at)',
+    ],
+    columns: [{ table: 'swarm_triggers', column: 'per_month_micros', definition: 'INTEGER' }],
+  },
+  {
+    id: '0086_swarm_project_limits',
+    // The sorted set is the key. A run never supplies or chooses a project.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_project_limits (
+        owner TEXT NOT NULL,
+        repository_ids TEXT NOT NULL,
+        run_limit INTEGER,
+        day_limit INTEGER,
+        month_limit INTEGER,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, repository_ids)
+      )`,
+    ],
+  },
+  {
+    id: '0087_swarm_operator_stops',
+    // Each accepted command leaves a receipt independent of audit retention. The latest version
+    // is also the operator's stop, separate from either of the owner's emergency stops.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_operator_stops (
+        owner TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        operator_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        stopped_at INTEGER,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, version),
+        UNIQUE (owner, request_id)
+      )`,
+    ],
+  },
 ];
+
+/** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
+function originSql(column: string): string {
+  return `substr(${column}, 1, instr(${column}, '//') + instr(substr(${column}, instr(${column}, '//') + 2) || '/', '/'))`;
+}
 
 /** The statements of a trigger body that bump `columns` of the owner's revision row. */
 function bump(owner: string, columns: readonly string[]): string {

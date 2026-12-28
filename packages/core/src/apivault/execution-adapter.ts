@@ -59,6 +59,8 @@ export interface ExecutionInput {
    * never the owner's by default.
    */
   share?: SharedCallScope | undefined;
+  /** An unattended call keeps no artifact: its answer is returned inline or refused. */
+  noArtifacts?: boolean | undefined;
   /** The digest of the call's arguments and controls, which a device grant binds (ADR 0041). */
   argsDigest?: string | undefined;
 }

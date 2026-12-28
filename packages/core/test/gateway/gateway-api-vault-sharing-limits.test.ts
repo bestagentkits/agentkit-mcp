@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { payload, recordingDatabase } from './gateway-harness.js';
+import { payload, recordingDatabase, stoppedClock } from './gateway-harness.js';
 import { PUBLIC_ADDRESS, sharedWorkspace, sharingSetup } from './sharing-harness.js';
 
 /**
@@ -83,7 +83,7 @@ describe('API Vault sharing: parameter constraints', () => {
 
 describe('API Vault sharing: count windows', () => {
   it('counts a call once in each of two windows of the same length and scope', async () => {
-    const h = await sharingSetup();
+    const h = await sharingSetup({ moduleOptions: { now: stoppedClock() } });
     const ws = await sharedWorkspace(h);
     await ws.setCredential('alice');
     const saved = await ws.limits({
@@ -105,7 +105,7 @@ describe('API Vault sharing: count windows', () => {
 
 describe('API Vault sharing: unsent calls', () => {
   it('gives the counters back when the SSRF guard refuses the destination at send time', async () => {
-    const h = await sharingSetup();
+    const h = await sharingSetup({ moduleOptions: { now: stoppedClock() } });
     const ws = await sharedWorkspace(h);
     await ws.setCredential('alice');
     const saved = await ws.limits({

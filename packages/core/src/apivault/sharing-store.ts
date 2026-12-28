@@ -1,5 +1,6 @@
 import type { SqlDatabase, SqlStatement } from '../store/sql.js';
 import type { EncryptedCredential } from '../upstream/credential-vault.js';
+import { keyFits, originOf } from './key-host.js';
 import {
   OWNER_IN_RANGE,
   parseNameList,
@@ -560,34 +561,53 @@ export function createSharingStore(db: SqlDatabase, now: () => number) {
       shareId: string,
       member: string,
       environmentId: string,
-    ): Promise<EncryptedCredential | null> {
+    ): Promise<{ sealed: EncryptedCredential; origin: string | null } | null> {
       const row = await db
         .prepare(
-          'SELECT key_id, iv, ciphertext FROM api_share_credentials WHERE share_id = ? AND member = ? AND environment_id = ?',
+          'SELECT key_id, iv, ciphertext, origin FROM api_share_credentials WHERE share_id = ? AND member = ? AND environment_id = ?',
         )
         .bind(shareId, member, environmentId)
-        .first<{ key_id: string; iv: string; ciphertext: string }>();
-      return row ? { keyId: row.key_id, iv: row.iv, ciphertext: row.ciphertext } : null;
+        .first<{ key_id: string; iv: string; ciphertext: string; origin: string | null }>();
+      return row ? { sealed: { keyId: row.key_id, iv: row.iv, ciphertext: row.ciphertext }, origin: row.origin } : null;
     },
 
+    /** The environments the member's own credentials are for; not one that has moved to another host since. */
     async memberCredentialEnvironments(shareId: string, member: string): Promise<string[]> {
       const { results } = await db
-        .prepare('SELECT environment_id FROM api_share_credentials WHERE share_id = ? AND member = ? LIMIT 20')
+        .prepare(
+          `SELECT c.environment_id, c.origin, e.base_url FROM api_share_credentials c
+           JOIN api_environments e ON e.id = c.environment_id WHERE c.share_id = ? AND c.member = ? LIMIT 20`,
+        )
         .bind(shareId, member)
-        .all<{ environment_id: string }>();
-      return results.map((row) => row.environment_id);
+        .all<{ environment_id: string; origin: string | null; base_url: string }>();
+      return results.filter((row) => keyFits(row.origin, row.base_url)).map((row) => row.environment_id);
     },
 
-    putMemberCredential(shareId: string, member: string, environmentId: string, sealed: EncryptedCredential) {
+    /** Store a member's credential for the host of `environment` as the caller read it (ADR 0034). */
+    putMemberCredential(
+      shareId: string,
+      member: string,
+      environment: { id: string; baseUrl: string },
+      sealed: EncryptedCredential,
+    ) {
       return db
         .prepare(
-          `INSERT INTO api_share_credentials (share_id, member, environment_id, key_id, iv, ciphertext, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO api_share_credentials (share_id, member, environment_id, key_id, iv, ciphertext, created_at, origin)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (share_id, member, environment_id)
              DO UPDATE SET key_id = excluded.key_id, iv = excluded.iv, ciphertext = excluded.ciphertext,
-               created_at = excluded.created_at`,
+               created_at = excluded.created_at, origin = excluded.origin`,
         )
-        .bind(shareId, member, environmentId, sealed.keyId, sealed.iv, sealed.ciphertext, now());
+        .bind(
+          shareId,
+          member,
+          environment.id,
+          sealed.keyId,
+          sealed.iv,
+          sealed.ciphertext,
+          now(),
+          originOf(environment.baseUrl),
+        );
     },
 
     deleteMemberCredential(shareId: string, member: string, environmentId: string): SqlStatement {

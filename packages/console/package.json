@@ -16,6 +16,7 @@
     "@agentkit-mcp/core": "workspace:*"
   },
   "devDependencies": {
+    "client-zip": "2.5.0",
     "esbuild": "0.28.2",
     "preact": "11.3.0"
   }

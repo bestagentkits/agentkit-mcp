@@ -23,6 +23,8 @@ export interface EnvironmentRow {
   baseUrl: string;
   active: boolean;
   hasCredential: boolean;
+  /** Its stored credential was entered for another host, so none is sent. */
+  needsCredential: boolean;
   secretRef: string;
   invoke: string;
 }
@@ -135,11 +137,24 @@ export function readEnvironments(value: unknown): Page<EnvironmentRow> {
       baseUrl,
       active: e.active === true,
       hasCredential: e.hasCredential === true,
+      needsCredential: e.needsCredential === true,
       secretRef: text(e.secretRef) ?? 'unknown',
       invoke: text(e.invoke) ?? 'inherit',
     };
   });
 }
+
+/** What the environments table says of a credential. */
+export const credentialLabel = (
+  environment: Pick<EnvironmentRow, 'secretRef' | 'hasCredential' | 'needsCredential'>,
+) =>
+  environment.needsCredential
+    ? 'needed for this host'
+    : ownsCredential(environment)
+      ? environment.hasCredential
+        ? 'own, set'
+        : 'own, empty'
+      : "the collection's";
 
 /** Whether the environment sends its own credential slot (`environment:<id>`), not the collection's. */
 export const ownsCredential = (environment: Pick<EnvironmentRow, 'secretRef'>) =>

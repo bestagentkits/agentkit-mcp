@@ -1,0 +1,40 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/src/calendar.js b/src/calendar.js
+index 530ad42..b51d5d8 100644
+--- a/src/calendar.js
++++ b/src/calendar.js
+@@ -48,7 +48,7 @@ export function lessonsOn(school, date) {
+   return [...school.lessons.values()]
+     .filter((lesson) => takesPlaceOn(lesson, date))
+     .map((lesson) => ({ ...lesson, date, cancelled: Boolean(school.cancellationOf(lesson.id, date)) }))
+-    .sort((a, b) => (a.time < b.time ? -1 : 1));
++    .sort((a, b) => toMinutes(a.time) - toMinutes(b.time));
+ }
+ 
+ /** What a family has in the next `days` days, today included. */
+diff --git a/test/bookings.test.js b/test/bookings.test.js
+index a7ca69c..593a8e6 100644
+--- a/test/bookings.test.js
++++ b/test/bookings.test.js
+@@ -40,6 +40,21 @@ test('the sheet of a day shows names', async (t) => {
+   });
+ });
+ 
++test('a day is in the order of the clock, however the times are typed', async (t) => {
++  const office = await openOffice(t);
++  const typed = ['14:00', '9:30', '19:00', '09:15', '10:00'];
++  for (const time of typed) {
++    const { body } = await office.post('/lessons', { ...mia, until: mia.from, time, minutes: 15 });
++    assert.equal(body.time, time);
++  }
++  const { lessons } = (await office.get('/days/2026-09-07')).body;
++  assert.deepEqual(
++    lessons.map(({ time }) => time),
++    ['09:15', '9:30', '10:00', '14:00', '19:00'],
++  );
++  assert.match((await office.get('/families/F1')).body, /09:15[^]*\D9:30[^]*10:00[^]*14:00[^]*19:00/);
++});
++
+ test('a room and a teacher can only be in one lesson at a time', async (t) => {
+   const office = await openOffice(t);
+   await office.post('/lessons', mia);

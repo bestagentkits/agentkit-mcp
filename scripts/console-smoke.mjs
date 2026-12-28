@@ -3,13 +3,16 @@
 // token, opens every page, and fails on a Content-Security-Policy violation, a page error, or a
 // missing landmark. It needs a built Node adapter (`pnpm --filter @agentkit-mcp/node build`) and the
 // `playwright` package with Chromium already installed; it is not part of `pnpm test`.
-// Usage: node scripts/console-smoke.mjs   (CONSOLE_SMOKE_PORT picks the gateway port, default 8798)
+// The Swarm pages run against a second gateway with scripted agents (console-smoke-swarm.mjs).
+// Usage: node scripts/console-smoke.mjs   (CONSOLE_SMOKE_PORT picks the gateway port, default 8798; the
+// Swarm gateway takes the next one. CONSOLE_SMOKE_SHOTS names a directory for Swarm screenshots)
 import { spawn } from 'node:child_process';
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { smokeSwarm } from './console-smoke-swarm.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const entry = resolve(root, 'apps/node/dist/main.js');
@@ -44,14 +47,14 @@ await new Promise((done) => issuerServer.listen(0, '127.0.0.1', done));
 const issuer = `http://127.0.0.1:${issuerServer.address().port}`;
 
 const b64 = (value) => Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)).toString('base64url');
-function mint(scope, subject = 'smoke-person') {
+function mint(scope, subject = 'smoke-person', { client = 'smoke-client', audience = resource } = {}) {
   const now = Math.floor(Date.now() / 1000);
   const header = b64({ alg: 'ES256', typ: 'at+jwt', kid: 'smoke' });
   const payload = b64({
     iss: issuer,
-    aud: resource,
+    aud: audience,
     sub: subject,
-    client_id: 'smoke-client',
+    client_id: client,
     scope,
     iat: now,
     exp: now + 600,
@@ -108,17 +111,24 @@ try {
     await new Promise((done) => setTimeout(done, 250));
   }
 
+  const agentCall = (token, params) =>
+    fetch(resource, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-11-25',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }),
+    }).catch(() => undefined);
   // One failed tool call, so the trace explorer has a stored (error) request to draw.
-  await fetch(resource, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${mint('mcp:invoke', 'smoke-agent')}`,
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      'mcp-protocol-version': '2025-11-25',
-    },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'no_such_tool' } }),
-  }).catch(() => undefined);
+  await agentCall(mint('mcp:invoke', 'smoke-agent'), { name: 'no_such_tool' });
+  // One refused call by an app of the person, so the Overview has a run to tell of.
+  await agentCall(mint('mcp:invoke', 'smoke-person', { client: 'smoke-app' }), {
+    name: 'mcp_call_tool',
+    arguments: { server: 'missing', tool: 'send_mail', arguments: {} },
+  });
 
   // Reads the gateway's own state as the signed-in person, so each step checks what it left behind.
   const gatewayRead = async (path) => {
@@ -209,6 +219,12 @@ try {
     );
   }
 
+  check((await nav.getByRole('link', { name: 'Swarm' }).count()) === 0, 'Swarm is not listed while its module is off');
+  await page.goto(`${origin}/console/swarm`);
+  await page.getByRole('heading', { name: 'Not found', level: 1 }).waitFor();
+  check(true, 'the Swarm page does not exist while its module is off');
+  await page.goto(`${origin}/console`);
+
   // First-run onboarding reads what the gateway reports: with no connection, adding one is next.
   await page.getByText('Server setup checklist').click();
   await page.getByRole('heading', { name: 'Get started' }).waitFor();
@@ -279,6 +295,98 @@ try {
     'the approvals page shows the pending queue the gateway holds (empty)',
   );
 
+  await page.getByRole('button', { name: 'Review risky actions instead' }).click();
+  await page.getByText('It applies from the next call.', { exact: false }).waitFor();
+  const permissions = await gatewayRead('/permissions');
+  check(
+    permissions?.mode === 'default' && permissions.source === 'chosen',
+    'the approvals page turns review on, stored as chosen',
+  );
+
+  // Stopping every agent: asked once, held on every page, undone on the banner; keyboard only.
+  const stopButton = page.getByRole('banner').getByRole('button', { name: 'Stop all agents' });
+  const question = page.getByRole('group', { name: 'Stop all agents?' });
+  // The focus is set right after the question is drawn; a key pressed before that lands on the safe answer.
+  const asked = () =>
+    page.waitForFunction(() => document.activeElement?.textContent === 'Keep working', null, { timeout: 2000 });
+  await stopButton.press('Enter');
+  await question.waitFor();
+  await asked();
+  check(true, 'the question about stopping starts on the harmless answer');
+  const fitsAt = async (name) => {
+    for (const theme of ['light', 'dark']) {
+      await page.getByLabel('Theme').selectOption(theme);
+      for (const width of [390, 768, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        check(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+          `${name} fits ${width} px (${theme})`,
+        );
+        if (process.env.CONSOLE_SMOKE_SHOTS) {
+          await page.screenshot({ path: `${process.env.CONSOLE_SMOKE_SHOTS}/${name}-${theme}-${width}.png` });
+        }
+      }
+    }
+    await page.getByLabel('Theme').selectOption('system');
+    await page.setViewportSize({ width: 1280, height: 800 });
+  };
+  await fitsAt('stop-question');
+  await question.getByRole('button', { name: 'Keep working' }).focus();
+  await page.keyboard.press('Escape');
+  await question.waitFor({ state: 'detached' });
+  check(
+    (await page.evaluate(() => document.activeElement?.closest('header') !== null)) &&
+      (await gatewayRead('/permissions'))?.stoppedAt === null,
+    'Escape stops nothing and returns the focus to the button',
+  );
+  await stopButton.press('Enter');
+  await asked();
+  await question.getByRole('button', { name: 'Stop all agents' }).press('Enter');
+  await page.getByText('All your agents are stopped.').waitFor();
+  check(typeof (await gatewayRead('/permissions'))?.stoppedAt === 'number', 'one confirmation stops every agent');
+  check((await stopButton.count()) === 0, 'the stop button is gone while agents are stopped');
+  const focused = () => page.evaluate(() => document.activeElement?.textContent ?? '');
+  check((await focused()).includes('All your agents are stopped.'), 'the focus follows to what the stop did');
+  await fitsAt('stopped-banner');
+  await page.goto(`${origin}/console/connections`);
+  await page.getByText('All your agents are stopped.').waitFor();
+  await page.getByRole('button', { name: 'Let agents work again' }).press('Enter');
+  await page.getByText('Your agents can work again.', { exact: false }).waitFor();
+  await stopButton.waitFor();
+  check((await focused()).includes('Your agents can work again.'), 'the focus follows to what the resume did');
+  check((await gatewayRead('/permissions'))?.stoppedAt === null, 'agents work again from the banner of any page');
+
+  // What the agents did, from the calls made before this browser opened.
+  await page.goto(`${origin}/console`);
+  const runs = page.getByRole('region', { name: 'What your agents did' });
+  await runs.locator('.run-list details').first().waitFor();
+  const firstRun = runs.locator('.run-list summary').first();
+  await firstRun.focus();
+  await page.keyboard.press('Enter');
+  check((await runs.locator('.run-list details[open]').count()) === 1, 'a run opens with the keyboard');
+  await fitsAt('run-summary');
+  const week = page.waitForResponse((answer) => answer.url().includes('/observability/runs'));
+  await runs.getByRole('combobox').selectOption('7');
+  check((await week).ok(), 'the last 7 days can be read');
+
+  // The answer to a stop is lost on the way back: the next read shows what holds, and nothing contradicts it.
+  await page.route('**/permissions/stop', async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await stopButton.press('Enter');
+  await asked();
+  await question.getByRole('button', { name: 'Stop all agents' }).press('Enter');
+  await page.getByText('All your agents are stopped.').waitFor();
+  check(
+    (await page.getByText('the stop was not confirmed', { exact: false }).count()) === 0 &&
+      (await page.getByText('Your agents can work again.', { exact: false }).count()) === 0,
+    'a stop whose answer was lost shows only that agents are stopped',
+  );
+  await page.unroute('**/permissions/stop');
+  await page.getByRole('button', { name: 'Let agents work again' }).press('Enter');
+  await stopButton.waitFor();
+
   await page.goto(`${origin}/console/observability/traces`);
   await page.getByRole('heading', { name: 'Traces', level: 1 }).waitFor();
   const traceLink = page.locator('a[href^="/console/observability/traces/"]').first();
@@ -335,6 +443,114 @@ try {
   await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
   await page.setViewportSize({ width: 1280, height: 800 });
 
+  // The setup page an agent's one link opens. No real server can be reached from here, so the gateway's
+  // answers are stood in for: one server of each kind of need, and the one change is recorded.
+  const need = (code, message, blocks = true) => ({ code, message, blocks });
+  const server = (name, needs, more = {}) => ({
+    name,
+    connectionId: `id-${name}`,
+    kind: 'mcp',
+    authType: 'oauth',
+    url: `https://${name}.example/mcp`,
+    environment: null,
+    runtime: null,
+    needs,
+    toolsWaiting: 0,
+    ...more,
+  });
+  let turnedOn = null;
+  let offline = false;
+  let keyAddress = 'https://billing.example/v1';
+  let signIns = 0;
+  await page.route('**/console/api/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/setup')) {
+      if (offline) return route.fulfill({ status: 503, json: { error: 'unavailable', message: 'Setup is away' } });
+      const servers = [
+        server('notes', turnedOn ? [] : [need('server_disabled', 'The server is turned off')]),
+        server('billing', [need('credential_missing', 'The server has no key')], {
+          kind: 'rest',
+          authType: 'header',
+          environment: { id: 'env-1', name: 'production', ownKey: true },
+          runtime: 'cloud',
+          url: keyAddress,
+        }),
+        server('issues', [need('sign_in_ends', 'The sign-in ends in 3 hours', false)]),
+        server('a-server-with-a-quite-long-name-that-wraps', [], { toolsWaiting: 2 }),
+        server('missing', [need('server_missing', 'No server has this name')], { connectionId: null, url: null }),
+      ];
+      return route.fulfill({ json: { ready: false, servers } });
+    }
+    if (path.endsWith('/oauth/start')) {
+      signIns += 1;
+      return route.fulfill({
+        json: {
+          authorizationUrl: 'https://issues.example/authorize',
+          issuer: 'https://issues.example',
+          expiresAt: Date.now() + 600_000,
+        },
+      });
+    }
+    if (path.endsWith('/connections/id-notes') && request.method() === 'PATCH') {
+      turnedOn = request.postDataJSON();
+      return route.fulfill({ json: { connection: {} } });
+    }
+    return route.fallback();
+  });
+  await page.goto(`${origin}/console/setup/notes/billing/issues/missing`);
+  await page.getByText('3 of 5 servers need you.').waitFor();
+  for (const theme of ['light', 'dark']) {
+    await page.getByLabel('Theme').selectOption(theme);
+    for (const width of [390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      check(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        `the setup page fits ${width} px (${theme})`,
+      );
+      if (process.env.CONSOLE_SMOKE_SHOTS) {
+        await page.screenshot({
+          path: `${process.env.CONSOLE_SMOKE_SHOTS}/setup-${theme}-${width}.png`,
+          fullPage: true,
+        });
+      }
+    }
+  }
+  await page.getByLabel('Theme').selectOption('system');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole('button', { name: 'Turn on notes' }).press('Enter');
+  await page.getByText('2 of 5 servers need you.').waitFor();
+  check(turnedOn?.enabled === true, 'the setup page turns a server on with the keyboard and checks again');
+  check(
+    (await page.evaluate(() => document.activeElement?.textContent))?.includes('servers need you') === true,
+    'the focus moves from a completed step to what is left',
+  );
+  const key = page.getByRole('form', { name: 'Key for billing' }).getByLabel('Value');
+  await key.fill('typed');
+  await page.getByRole('button', { name: 'Sign in to issues' }).press('Enter');
+  await page.getByRole('link', { name: 'Open the sign-in page of issues' }).waitFor();
+  offline = true;
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await page.getByText('Setup is away').waitFor();
+  check(
+    (await key.inputValue()) === 'typed' &&
+      (await page.getByRole('link', { name: 'Open the sign-in page of issues' }).isVisible()),
+    'a check that fails keeps the typed key and the started sign-in',
+  );
+  offline = false;
+  keyAddress = 'https://elsewhere.example/v1';
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await page.getByText('The address changed while this page was open').waitFor();
+  check((await key.inputValue()) === '', 'a typed key is not kept for another address');
+  await page.getByRole('button', { name: 'Start the sign-in again' }).press('Enter');
+  await page.waitForTimeout(300);
+  check(
+    signIns === 2 &&
+      (await page.evaluate(() => document.activeElement?.textContent)) === 'Open the sign-in page of issues',
+    'a sign-in can be started again, and the focus moves to its link',
+  );
+  await page.unroute('**/console/api/**');
+
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
   check(
@@ -345,8 +561,11 @@ try {
   const violations = await page.evaluate(() => window.__violations);
   check(violations.length === 0, `no CSP violation (${violations.join('; ') || 'none'})`);
   check(pageErrors.length === 0, `no page error (${pageErrors.join('; ') || 'none'})`);
+
+  await smokeSwarm({ chromium, issuer, port: port + 1, check, mint });
 } catch (error) {
-  failures.push(error instanceof Error ? error.message : String(error));
+  // A browser error may quote what was typed, so a pasted token is cut out of it.
+  failures.push(String(error?.message ?? error).replace(/eyJ[\w.-]+/g, '[token]'));
 } finally {
   await browser?.close().catch(() => undefined);
   gateway.kill('SIGTERM');

@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ensureSchema } from '@agentkit-mcp/core';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   createInFlightTracker,
   createNodeGateway,
@@ -196,7 +196,9 @@ describe('Node server', () => {
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
     tempDirs.push(dir);
     const target = join(dir, 'elsewhere');
-    writeFileSync(target, '', { mode: 0o644 });
+    writeFileSync(target, '');
+    // Creation honors the caller's umask. Establish the mode that the gateway must preserve.
+    chmodSync(target, 0o644);
     const linked = join(dir, 'linked.db');
     symlinkSync(target, linked);
     await expect(createNodeGateway({ ...BASE_ENV, DATABASE_PATH: linked })).rejects.toThrow(/must not be symlinks/);
@@ -211,7 +213,8 @@ describe('Node server', () => {
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
     tempDirs.push(dir);
     const path = join(dir, 'gateway.db');
-    writeFileSync(path, '', { mode: 0o644 });
+    writeFileSync(path, '');
+    chmodSync(path, 0o644);
     const gateway = await createNodeGateway({ ...BASE_ENV, DATABASE_PATH: path });
     gateway.close();
     expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -250,6 +253,11 @@ describe('Node server', () => {
   );
 
   it('limits the OAuth callback per socket address and ignores a client-sent CF-Connecting-IP', async () => {
+    // The limit counts per epoch-aligned minute: stop the date so all requests fall into one.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-node-'));
     tempDirs.push(dir);
     const path = join(dir, 'gateway.db');
@@ -624,6 +632,45 @@ describe('scheduled gateway maintenance', () => {
       check.close();
     }
     expect(warnings).toEqual([]);
+  });
+
+  it('settles a call a crash interrupted soon after the start, once its lease ran out', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentkit-mcp-calls-'));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, 'gateway.db');
+    const seeded = openNodeSqlite(path);
+    await ensureSchema(seeded);
+    const at = Date.now();
+    await seeded
+      .prepare(
+        `INSERT INTO jobs (id, owner, client_id, required_scope, kind, target, params, request_digest, origin, status,
+           attempts, lease_id, lease_until, poll_interval_ms, created_at, updated_at, expires_at)
+         VALUES ('call', 'user-1', 'agent', 'mcp:invoke', 'tool_call', 'conn', '{"tool":"send","read":false}', 'd', 'mcp',
+           'working', 1, 'crashed', ?, 5000, ?, ?, ?)`,
+      )
+      .bind(at + 400, at, at, at + 60_000)
+      .run();
+    seeded.close();
+    const server = await startNodeServer(
+      { ...BASE_ENV, MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, DATABASE_PATH: path },
+      { warn: () => undefined, recoveryDelayMs: 600 },
+    );
+    const check = openNodeSqlite(path);
+    try {
+      await vi.waitFor(
+        async () =>
+          expect(await check.prepare("SELECT status FROM jobs WHERE id = 'call'").first()).toEqual({
+            status: 'failed',
+          }),
+        { timeout: 4_000, interval: 50 },
+      );
+      expect(
+        await check.prepare("SELECT outcome FROM audit_events WHERE action = 'gateway.tool.invoke'").first(),
+      ).toEqual({ outcome: 'error' });
+    } finally {
+      check.close();
+      await server.close();
+    }
   });
 
   it('runs the maintenance on a timer without warnings and stops it on close', async () => {

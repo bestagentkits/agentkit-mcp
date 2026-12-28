@@ -28,10 +28,15 @@ export const CONSOLE_OAUTH_SCOPES = ['mcp:manage', 'observability:read'] as cons
  * The console's scope request. With `SUBSCRIPTIONS_ENABLED` it adds `subscriptions:manage`, so the
  * console is the owner's trusted decision surface for subscriptions; it never asks for a quota
  * scope (`subscriptions:read`, `:refresh`, `:diagnose`), `subscriptions:report` or `mcp:invoke`,
- * any of which would make the decider gate refuse its decisions.
+ * any of which would make the decider gate refuse its decisions. With `SWARM_ENABLED` it adds
+ * `swarm:manage` for the same reason, and never `swarm:run`.
  */
-export function consoleOAuthScopes(subscriptionsEnabled: boolean): string[] {
-  return subscriptionsEnabled ? [...CONSOLE_OAUTH_SCOPES, 'subscriptions:manage'] : [...CONSOLE_OAUTH_SCOPES];
+export function consoleOAuthScopes(subscriptionsEnabled: boolean, swarmEnabled = false): string[] {
+  return [
+    ...CONSOLE_OAUTH_SCOPES,
+    ...(subscriptionsEnabled ? ['subscriptions:manage'] : []),
+    ...(swarmEnabled ? ['swarm:manage'] : []),
+  ];
 }
 
 export type ConsoleAuthorizationErrorKind =

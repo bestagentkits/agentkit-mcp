@@ -1,11 +1,13 @@
 import * as z from 'zod/v4';
 import type { ArtifactErrorCode } from '../artifacts/artifact-service.js';
 import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
+import { CHANGE_REASONS } from '../catalog/definition-change.js';
 import { CREDENTIAL_STATES, MONITORED_CATEGORIES, MONITORED_STATES } from '../modules/gateway/monitoring-states.js';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
 import { OVERRIDE_MODES, PERMISSION_MODES } from '../policy/permission-mode.js';
+import { SWARM_FAILURE_CODES } from '../swarm/failure.js';
 import { JOB_STATUSES } from '../tasks/job-store.js';
 import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
 import type { OAuthFlowErrorCode } from '../upstream/oauth-http.js';
@@ -234,6 +236,7 @@ export const API_ERROR_CODES = [
     'device_not_linked',
     'conflict',
     'refresh_unavailable',
+    'stopped_by_owner',
     'disconnect_incomplete',
     // Upstream OAuth renewal.
     'not_oauth',
@@ -293,6 +296,8 @@ export const API_ERROR_CODES = [
     'invalid_signature',
     'unsupported_payload',
     'store_unavailable',
+    // Swarm runs (SWARM_ENABLED).
+    ...SWARM_FAILURE_CODES,
   ]),
 ].sort();
 
@@ -319,6 +324,20 @@ export const ErrorEnvelope = z
       .int()
       .optional()
       .describe('Seconds to wait before retrying (with `rate_limited`, next to the Retry-After header)'),
+    problems: z
+      .array(
+        z.object({
+          issue: z.number().int().positive().optional().describe('The issue, or the position of the task'),
+          code: z.string(),
+          message: z.string(),
+        }),
+      )
+      .optional()
+      .describe('With `request_not_usable`: everything that is wrong with the request'),
+    correctedCall: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe('With `request_not_usable`: the same request without what cannot be used, when that is enough'),
   })
   .describe('Management API error envelope');
 
@@ -360,6 +379,10 @@ export const RefreshSummary = z.object({
   total: z.number().int(),
   added: z.number().int(),
   changed: z.number().int().describe('Tools whose fingerprint changed'),
+  kept: z
+    .number()
+    .int()
+    .describe('Tools that keep running on their approved definition while a newer compatible one waits for review'),
   quarantined: z.number().int().describe('Tools quarantined after this refresh'),
   removed: z
     .number()
@@ -449,6 +472,27 @@ export const ToolDetail = z.object({
     .describe(
       'True when the current definition waits for approval only because the catalog now keeps its MCP Apps view link (federation turned on for its connection): the approved fingerprint is the one the tool has without the link',
     ),
+  pendingUpdate: z
+    .object({
+      fingerprint: z.string(),
+      title: z.string().nullable(),
+      description: z.string().nullable(),
+      inputSchema: objectRecord(),
+      outputSchema: objectRecord().nullable(),
+      annotations: objectRecord().nullable(),
+      risk: z.string(),
+      seenAt: timestamp(),
+    })
+    .nullable()
+    .describe(
+      'A newer definition the upstream lists while the tool keeps running on its approved one, in an account in Automatic mode whose upstream changed the tool compatibly. Agents never see it. Approve its fingerprint to run on it; null when none waits',
+    ),
+  changeReasons: z
+    .array(z.enum(CHANGE_REASONS))
+    .nullable()
+    .describe(
+      'Why the current, unapproved definition may break calls made for the approved one; empty when it is compatible (the account reviews every change), null when nothing changed or it is not known',
+    ),
   fingerprint: z.string(),
   approvedFingerprint: z
     .string()
@@ -526,6 +570,22 @@ export const ApprovalView = z.object({
   expiresAt: timestamp(),
   decidedAt: timestamp().nullable(),
   consumedAt: timestamp().nullable(),
+  runsWhenApproved: z
+    .boolean()
+    .describe('While pending: whether the gateway sends the call itself once approved; otherwise the agent repeats it'),
+  continuation: z
+    .object({
+      status: z
+        .enum(['running', 'success', 'error', 'unknown'])
+        .describe('How the call ended; `unknown` when it may have run without an answer'),
+      startedAt: timestamp(),
+    })
+    .nullable()
+    .describe('Set once the gateway sent the approved call; the agent gets the answer when it repeats the call'),
+  workflowStep: z
+    .object({ runId: z.string(), step: z.string() })
+    .nullable()
+    .describe('The workflow run and step that asked for the call; null for a call outside a workflow'),
 });
 
 export const EventSubscriptionView = z.object({
@@ -578,7 +638,7 @@ export const PolicyView = z.object({
     .enum(['import', 'environment_binding'])
     .nullable()
     .describe(
-      'Null for a rule a person added; `import` for the Ask default of an imported REST operation (outside the policy cap, removed with its operation); `environment_binding` for an environment call policy set through the environment routes',
+      'Null for a rule a person added; `import` for the Ask an earlier version gave an imported REST operation (no longer written); `environment_binding` for an environment call policy set through the environment routes',
     ),
   createdAt: timestamp(),
 });
@@ -734,7 +794,7 @@ const connectionWarnings = () =>
     .array(z.string())
     .optional()
     .describe(
-      'Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools',
+      'Non-blocking notes on the connection, present only when there is one, such as a connection to the standalone Build with AK MCP while the build_with_ak module serves the same tools, or environments of a REST connection that a replaced credential no longer serves',
     );
 export const ConnectionSetupResult = z
   .object({
@@ -846,9 +906,12 @@ export const JobView = z.object({
   kind: z
     .string()
     .describe(
-      'What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact',
+      'What the job runs: `catalog_refresh` re-reads one connection catalog; `observability_export` writes a large diagnostics export as an artifact; `tool_call` and `approved_call` are tool calls that go on in the background, whose answers only their client gets; `workflow_run` and `code_run` are workflow runs, and code or functions, that do',
     ),
-  connectionId: z.string().nullable().describe('The connection a catalog refresh acts on; null for an export'),
+  connectionId: z
+    .string()
+    .nullable()
+    .describe('The connection a catalog refresh or a tool call acts on; null for an export and for a workflow run'),
   origin: z.enum(['mcp', 'rest']).describe('Where the job was created: an MCP task or this API'),
   status: z.enum(JOB_STATUSES),
   statusMessage: z.string().nullable(),
@@ -899,6 +962,12 @@ export const ApprovalDetailEnvelope = z.object({
     argumentsRedacted: z
       .boolean()
       .describe('Whether a credential value was hidden from `arguments` (always false when `arguments` is null)'),
+    alwaysAllowTarget: z
+      .string()
+      .nullable()
+      .describe(
+        'While pending: the `target` of a tool-level `allow` policy that would let this tool run without asking, or null when another rule would still ask or refuse',
+      ),
   }),
 });
 export const EventTypeList = z.object({ items: z.array(EventTypeView) });
@@ -928,12 +997,53 @@ export const PermissionsView = z.object({
   mode: z
     .enum([...PERMISSION_MODES, 'custom'])
     .describe(
-      'default: risk defaults (read runs, anything else asks). allow_all: every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies',
+      'default (Review risky actions): read runs, anything else asks. allow_all (Automatic): every tool runs without an approval prompt, unless an override asks or denies. custom: account-wide rules written through POST /policies',
     ),
-  userPolicyIds: z.array(z.string()).describe('The account-wide invoke rules the mode is made of'),
+  source: z
+    .enum(['chosen', 'preset'])
+    .describe(
+      'Whether the owner chose the mode, or never chose and has the preset of the instance; an account-wide deny alone is not a choice',
+    ),
+  upcoming: z
+    .object({
+      mode: z.literal('allow_all'),
+      at: z.number().nullable().describe('Unix milliseconds; null until a held call announced it'),
+    })
+    .nullable()
+    .describe(
+      'The switch to Automatic ahead of an older account that never chose a mode; choosing any mode cancels it',
+    ),
+  userPolicyIds: z
+    .array(z.string())
+    .describe('The account-wide invoke rules the mode is made of; empty when it comes from a preset'),
   overrides: z
     .array(PermissionOverrideView.safeExtend({ policyIds: z.array(z.string()) }))
     .describe('Connection and tool invoke overrides; the most restrictive rule wins (deny, then ask, then auto)'),
+  autoEnvironments: z
+    .array(z.object({ connectionId: z.string(), environmentId: z.string() }))
+    .describe(
+      'REST environments with an auto rule of their own: their calls run without asking in every mode, unless another rule asks or denies',
+    ),
+  stoppedAt: z
+    .number()
+    .nullable()
+    .describe(
+      'Unix milliseconds since when the owner stopped every agent: every call is refused, whatever the mode says, until `POST /permissions/resume`. Null while agents may work',
+    ),
+  settingsUrl: z
+    .string()
+    .nullable()
+    .describe('The account page where a person changes the mode and its overrides; null when this instance has none'),
+});
+export const StopEnvelope = z.object({
+  stoppedAt: z.number().describe('Unix milliseconds of the first stop, also when it is repeated'),
+  tasks: z.number().describe('Background tasks told to stop by this request'),
+  swarmRuns: z.number().describe('Swarm runs told to stop by this request'),
+});
+export const ResumeEnvelope = z.object({ stoppedAt: z.null() });
+export const PermissionTightenEnvelope = z.object({
+  changed: z.boolean().describe('False when nothing had to change, or a stricter rule was already in place and stays'),
+  permissions: PermissionsView,
 });
 export const PermissionModeEnvelope = z.object({ mode: z.enum(PERMISSION_MODES) });
 export const PermissionOverrideEnvelope = z.object({ override: PermissionOverrideView });
@@ -957,7 +1067,7 @@ export const ArtifactView = z
       .string()
       .nullable()
       .describe('Why a quarantined artifact is not served: `archive`, `active_content` or `mime_mismatch`'),
-    origin: z.enum(['upload', 'pull', 'diagnostics']),
+    origin: z.enum(['upload', 'pull', 'diagnostics', 'swarm']),
     uploaded: z.boolean().describe('Whether bytes were received'),
     sourceHost: z.string().nullable().describe('Host a pulled artifact came from; the full URL is never shown'),
     connectionId: z.string().nullable(),

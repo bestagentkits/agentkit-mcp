@@ -2,6 +2,7 @@ import { classifyToolRisk, type ToolRisk } from '../policy/risk.js';
 import {
   type BatchExtension,
   batchChanges,
+  batchRows,
   type ChangeCommit,
   plainCommit,
   type SqlDatabase,
@@ -19,11 +20,19 @@ import {
   isAppOnlyTool,
   MAX_DESCRIPTION_CHARS,
   MAX_TITLE_CHARS,
+  type StoredPendingUpdate,
   TOOL_NAME,
   toCatalogTool,
   toolTitle,
   type UpstreamToolDefinition,
 } from './catalog-model.js';
+import {
+  type ChangeReason,
+  type ComparisonBudget,
+  comparisonBudget,
+  definitionChange,
+  JUDGEMENT,
+} from './definition-change.js';
 import { toolFingerprint, toolNameHash } from './fingerprint.js';
 import { storedView, upstreamToolView } from './upstream-view.js';
 
@@ -49,6 +58,18 @@ export interface RefreshOptions {
    * declared, which replaces the annotation classifier. Never set for an upstream MCP listing.
    */
   bindings?: ReadonlyMap<string, { binding: unknown; risk: ToolRisk }>;
+  /**
+   * Lets an approved tool whose upstream changed it compatibly keep running, as it was approved, with
+   * the newer definition waiting beside it (ADR 0054). `read` is one value read along with the
+   * stored tools and `allowed` decides from it, so the account's mode costs no query of its own.
+   * Absent, every changed tool is quarantined. Never applies to a tool with a binding.
+   */
+  keepCompatible?: { read: { sql: string; params: SqlValue[] }; allowed: (value: unknown) => boolean };
+  /**
+   * Fingerprints approved in this refresh, by tool name: for a definition the caller settled already
+   * (ADR 0056). Only a tool listed with exactly that fingerprint and without a manager's hold.
+   */
+  approves?: ReadonlyMap<string, string>;
 }
 
 export interface RefreshSummary {
@@ -56,6 +77,8 @@ export interface RefreshSummary {
   added: number;
   /** Tools whose fingerprint changed. */
   changed: number;
+  /** Tools that keep running on their approved definition while a newer compatible one waits (see `keepCompatible`). */
+  kept: number;
   /** Tools that are quarantined after this refresh (drifted or awaiting first approval). */
   quarantined: number;
   /**
@@ -73,9 +96,12 @@ export interface RefreshSummary {
 
 export interface ToolUpdate {
   enabled?: boolean;
-  /** Approve the current fingerprint, clearing drift quarantine. */
+  /**
+   * Approve the current fingerprint, clearing drift quarantine; or the one of a waiting compatible
+   * update, which then replaces the definition the tool runs on.
+   */
   approve?: boolean;
-  /** Required when approving: the fingerprint the manager reviewed; a different current one is refused. */
+  /** Required when approving: the fingerprint the manager reviewed; any other one is refused. */
   expectedFingerprint?: string;
   /**
    * Quarantine the tool on a manager's request: its approval is replaced by a hold, so agents can
@@ -87,6 +113,8 @@ export interface ToolUpdate {
    * operation's separation of duties). When it does not hold nothing changes: `guard_failed`.
    */
   approveGuard?: { sql: string; params: SqlValue[] };
+  /** With `approve`: a statement that runs after the approval in its batch. */
+  afterApprove?: SqlStatement;
 }
 
 export type ToolUpdateResult =
@@ -104,7 +132,8 @@ const UPSERT_ASSIGNMENTS = `title = excluded.title, description = excluded.descr
   ui_view = excluded.ui_view, ui_base_fingerprint = excluded.ui_base_fingerprint, revision = catalog_tools.revision + (CASE WHEN catalog_tools.fingerprint = excluded.fingerprint THEN 0 ELSE 1 END),
   fingerprint = excluded.fingerprint, risk = excluded.risk,
   state = CASE WHEN catalog_tools.approved_fingerprint IS excluded.fingerprint THEN 'active' ELSE 'quarantined' END,
-  discovered_at = excluded.discovered_at, name_hash = excluded.name_hash`;
+  discovered_at = excluded.discovered_at, name_hash = excluded.name_hash, pending_definition = NULL,
+  change_reasons = NULL`;
 
 const json = (value: unknown) => (value === undefined || value === null ? null : JSON.stringify(value));
 
@@ -120,7 +149,8 @@ export interface SchemaChange {
 /**
  * Per-owner cache of upstream tool metadata in `catalog_tools`. Every query filters on `owner`. A
  * refresh replaces one connection's rows atomically: new tools are added, a changed fingerprint
- * quarantines the tool until its new fingerprint is approved, and tools that disappeared become
+ * quarantines the tool until its new fingerprint is approved (or, where `keepCompatible` allows it and
+ * the change breaks nothing, leaves the approved definition in place with the new one waiting), and tools that disappeared become
  * `stale` (kept for display, never invocable). A tool the upstream marks app-only (see
  * {@link isAppOnlyTool}) is never stored, and a stored row of it is deleted, approval included,
  * because stale rows stay visible to discovery; listed for the model again later, it is a new tool.
@@ -137,8 +167,9 @@ export interface SchemaChange {
  */
 export interface CatalogOptions {
   /**
-   * Statements appended to a refresh's batch when it redefines existing tools (the MCP Events
-   * outbox). Not called when no existing tool's fingerprint changed; `afterCommit` runs once the
+   * Statements appended to the batch that redefines existing tools (the MCP Events outbox): a refresh,
+   * or the approval that switches a tool to its waiting update. Not called when no stored definition
+   * changed, so not for a tool a refresh keeps on its approved one; `afterCommit` runs once the
    * batch committed.
    */
   onSchemaChanged?: (
@@ -183,6 +214,58 @@ export function forgetToolApprovalsStatement(
     );
 }
 
+/** The fixed codes of why the listed definition may break a caller that knows the stored one. */
+function changeOf(
+  row: CatalogRow,
+  tool: UpstreamToolDefinition,
+  view: string | null,
+  budget: ComparisonBudget,
+): ChangeReason[] {
+  const { inputSchema, outputSchema, annotations } = toCatalogTool(row);
+  return definitionChange(
+    { inputSchema, outputSchema, annotations, view: row.ui_view ?? null },
+    {
+      inputSchema: tool.inputSchema ?? {},
+      outputSchema: tool.outputSchema ?? null,
+      annotations: tool.annotations ?? null,
+      view,
+    },
+    budget,
+  );
+}
+
+/**
+ * Puts a waiting compatible update in the place of the definition the tool runs on. Only while the
+ * tool still runs on that definition and still waits with exactly this update; the caller approves it
+ * in the same batch.
+ */
+function adoptStatement(db: SqlDatabase, tool: CatalogTool, update: StoredPendingUpdate): SqlStatement {
+  return db
+    .prepare(
+      `UPDATE catalog_tools SET title = ?, description = ?, input_schema = ?, output_schema = ?, annotations = ?,
+         ui_base_fingerprint = CASE WHEN ui_view IS NULL THEN NULL ELSE ? END, risk = ?, revision = revision + 1,
+         fingerprint = ?, approved_fingerprint = ?, pending_definition = NULL, change_reasons = NULL
+       WHERE owner = ? AND connection_id = ? AND name = ? AND fingerprint = ? AND approved_fingerprint = fingerprint
+         AND json_extract(pending_definition, '$.fingerprint') = ?`,
+    )
+    .bind(
+      update.title,
+      update.description,
+      json(update.inputSchema) ?? '{}',
+      json(update.outputSchema),
+      json(update.annotations),
+      update.baseFingerprint,
+      update.risk,
+      update.fingerprint,
+      update.fingerprint,
+      tool.owner,
+      tool.connectionId,
+      tool.name,
+      tool.fingerprint,
+      update.fingerprint,
+    );
+}
+
 export function createCatalog(db: SqlDatabase, now: () => number = Date.now, catalogOptions: CatalogOptions = {}) {
   async function get(owner: string, connectionId: string, name: string): Promise<CatalogTool | null> {
     const row = await db
@@ -195,6 +278,52 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
   return {
     get,
 
+    /**
+     * The catalogued tools among `refs`, by `<connection id>/<tool name>`: one statement per connection,
+     * in one batch. Takes at most 98 tools of one connection (a D1 statement binds 100 values).
+     */
+    async getMany(
+      owner: string,
+      refs: readonly { connectionId: string; name: string }[],
+    ): Promise<Map<string, CatalogTool>> {
+      const wanted = new Map<string, Set<string>>();
+      for (const { connectionId, name } of refs) {
+        wanted.set(connectionId, (wanted.get(connectionId) ?? new Set()).add(name));
+      }
+      if (wanted.size === 0) return new Map();
+      const results = await db.batch(
+        [...wanted].map(([connectionId, names]) =>
+          db
+            .prepare(
+              `SELECT * FROM catalog_tools
+               WHERE owner = ? AND connection_id = ? AND name IN (${[...names].map(() => '?').join(', ')})`,
+            )
+            .bind(owner, connectionId, ...names),
+        ),
+      );
+      return new Map(
+        results
+          .flatMap((result) => batchRows<CatalogRow>(result))
+          .map(toCatalogTool)
+          .map((tool) => [`${tool.connectionId}/${tool.name}`, tool]),
+      );
+    },
+
+    /** How many enabled tools of each connection wait for approval (at most 98 connections, one query). */
+    async countWaiting(owner: string, connectionIds: readonly string[]): Promise<Map<string, number>> {
+      if (connectionIds.length === 0) return new Map();
+      const { results } = await db
+        .prepare(
+          `SELECT connection_id, COUNT(*) AS waiting FROM catalog_tools
+           WHERE owner = ? AND connection_id IN (${connectionIds.map(() => '?').join(', ')})
+             AND state = 'quarantined' AND enabled = 1
+           GROUP BY connection_id`,
+        )
+        .bind(owner, ...connectionIds)
+        .all<{ connection_id: string; waiting: number }>();
+      return new Map(results.map((row) => [row.connection_id, Number(row.waiting)]));
+    },
+
     async refresh(
       owner: string,
       connectionId: string,
@@ -203,18 +332,34 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
     ): Promise<RefreshSummary> {
       if (!owner || !connectionId) throw new Error('owner and connection id are required');
       const at = now();
+      const account = options.keepCompatible?.read;
       const { results } = await db
-        .prepare('SELECT * FROM catalog_tools WHERE owner = ? AND connection_id = ?')
-        .bind(owner, connectionId)
-        .all<CatalogRow>();
+        .prepare(
+          `SELECT *${account ? `, ${account.sql} AS account` : ''} FROM catalog_tools
+           WHERE owner = ? AND connection_id = ?`,
+        )
+        .bind(...(account?.params ?? []), owner, connectionId)
+        .all<CatalogRow & { account?: unknown }>();
+      // Without a stored tool there is nothing to keep.
+      const keepCompatible = options.keepCompatible?.allowed(results[0]?.account) ?? false;
       const existing = new Map(results.map((row) => [row.name, row]));
       // While a connection quarantine still holds any of its tools, a tool it lists for the first
       // time is held too: quarantining the connection holds what it adds later, until every held
       // tool was reviewed. Read from the rows above, so the refresh runs no extra query.
       const connectionHeld = results.some((row) => row.approved_fingerprint === HOLD_MARKERS.connection);
       const seen = new Set<string>();
+      const budget = comparisonBudget();
+      const settledNames: string[] = [];
       const statements: SqlStatement[] = [];
-      const summary: RefreshSummary = { total: 0, added: 0, changed: 0, quarantined: 0, removed: 0, skipped: 0 };
+      const summary: RefreshSummary = {
+        total: 0,
+        added: 0,
+        changed: 0,
+        kept: 0,
+        quarantined: 0,
+        removed: 0,
+        skipped: 0,
+      };
       const changes: SchemaChange[] = [];
       // Names the upstream lists app-only in any copy; their stored rows leave the catalog (or stay
       // `stale` while held), and a model-visible copy of the same name is skipped as a duplicate.
@@ -255,6 +400,52 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
           bound?.risk ?? classifyToolRisk(tool.annotations ?? null).risk,
         ] as const;
         const previous = existing.get(tool.name);
+        const running = previous !== undefined && previous.approved_fingerprint === previous.fingerprint;
+        let reasons: ChangeReason[] | null = null;
+        if (running && !bound && previous.fingerprint !== fingerprint) {
+          const pending = toCatalogTool(previous).pendingUpdate;
+          const known = pending?.fingerprint === fingerprint;
+          // Found compatible with this same approved definition, by the same rules.
+          const judged = known && pending.judgement === JUDGEMENT;
+          reasons = judged ? [] : changeOf(previous, tool, storedView(view), budget);
+          if (keepCompatible && reasons.length === 0) {
+            if (!known) summary.changed += 1;
+            summary.kept += 1;
+            const [title, description, , , , , , , risk] = metadata;
+            const update: StoredPendingUpdate = {
+              fingerprint,
+              title,
+              description,
+              inputSchema: tool.inputSchema as Record<string, unknown>,
+              outputSchema: (tool.outputSchema as Record<string, unknown> | undefined) ?? null,
+              annotations: (tool.annotations as Record<string, unknown> | undefined) ?? null,
+              risk,
+              seenAt: known ? pending.seenAt : at,
+              baseFingerprint,
+              judgement: JUDGEMENT,
+            };
+            // Guarded on the approval it rests on: a hold or another refresh committed meanwhile stays.
+            statements.push(
+              db
+                .prepare(
+                  `UPDATE catalog_tools SET state = 'active', discovered_at = ?,
+                     pending_definition = CASE WHEN ? THEN pending_definition ELSE ? END
+                   WHERE owner = ? AND connection_id = ? AND name = ?
+                     AND fingerprint = ? AND approved_fingerprint = fingerprint`,
+                )
+                .bind(
+                  at,
+                  judged ? 1 : 0,
+                  judged ? null : JSON.stringify(update),
+                  owner,
+                  connectionId,
+                  tool.name,
+                  previous.fingerprint,
+                ),
+            );
+            continue;
+          }
+        }
         const approved = previous
           ? previous.approved_fingerprint
           : connectionHeld
@@ -262,8 +453,11 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
             : options.requireApprovalForNewTools
               ? null
               : fingerprint;
+        // A hold marker is an approval state of its own, so it stays.
+        const settled = options.approves?.get(tool.name) === fingerprint && holdOf(approved) === null;
+        if (settled) settledNames.push(tool.name);
         const state: CatalogState = approved === fingerprint ? 'active' : 'quarantined';
-        if (state === 'quarantined') summary.quarantined += 1;
+        if (state === 'quarantined' && !settled) summary.quarantined += 1;
         if (!previous) {
           summary.added += 1;
           // A concurrent refresh may have inserted the row since the read above: keep its approval.
@@ -296,10 +490,23 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
               `UPDATE catalog_tools SET title = ?, description = ?, input_schema = ?, output_schema = ?, annotations = ?,
                  ui_view = ?, ui_base_fingerprint = ?, fingerprint = ?, risk = ?, revision = revision + (CASE WHEN fingerprint = ? THEN 0 ELSE 1 END),
                  state = CASE WHEN approved_fingerprint IS ? THEN 'active' ELSE 'quarantined' END, discovered_at = ?,
-                 name_hash = ?
+                 name_hash = ?, pending_definition = NULL,
+                 change_reasons = CASE WHEN approved_fingerprint IS ? THEN NULL WHEN fingerprint = ? THEN change_reasons ELSE ? END
                WHERE owner = ? AND connection_id = ? AND name = ?`,
             )
-            .bind(...metadata, fingerprint, fingerprint, at, nameHash, owner, connectionId, tool.name),
+            .bind(
+              ...metadata,
+              fingerprint,
+              fingerprint,
+              at,
+              nameHash,
+              fingerprint,
+              fingerprint,
+              json(reasons),
+              owner,
+              connectionId,
+              tool.name,
+            ),
         );
       }
       for (const row of results) {
@@ -340,6 +547,20 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
             .bind(owner, connectionId, owner, connectionId),
         );
       }
+      if (settledNames.length > 0) {
+        // After the writes above, so it approves the definition this refresh stored and no other.
+        const approves = settledNames.map((name) => [name, options.approves?.get(name)]);
+        statements.push(
+          db
+            .prepare(
+              `UPDATE catalog_tools SET approved_fingerprint = fingerprint, state = 'active', change_reasons = NULL
+               WHERE owner = ? AND connection_id = ? AND approved_fingerprint IS NULL AND state != 'stale'
+                 AND (name, fingerprint) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]')
+                                             FROM json_each(?))`,
+            )
+            .bind(owner, connectionId, JSON.stringify(approves)),
+        );
+      }
       statements.push(...(options.alsoRun ?? []));
       const also =
         changes.length > 0 && catalogOptions.onSchemaChanged
@@ -368,13 +589,25 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       };
     },
 
-    /** Count one call that reached the upstream (one statement); ranks the tool for hybrid exposure. */
-    async recordUse(owner: string, connectionId: string, name: string): Promise<void> {
+    /**
+     * Count one call that reached the upstream (one statement); ranks the tool for hybrid exposure.
+     * `slow` when the call took long enough for the next one to run in the background.
+     */
+    async recordUse(owner: string, connectionId: string, name: string, slow = false): Promise<void> {
+      const at = now();
       await db
         .prepare(
-          `UPDATE catalog_tools SET use_count = use_count + 1, last_used_at = ?
+          `UPDATE catalog_tools SET use_count = use_count + 1, last_used_at = ?, slow_at = COALESCE(?, slow_at)
            WHERE owner = ? AND connection_id = ? AND name = ?`,
         )
+        .bind(at, slow ? at : null, owner, connectionId, name)
+        .run();
+    },
+
+    /** Remember that a call of the tool ran out of time, so the next one runs in the background. */
+    async recordSlow(owner: string, connectionId: string, name: string): Promise<void> {
+      await db
+        .prepare('UPDATE catalog_tools SET slow_at = ? WHERE owner = ? AND connection_id = ? AND name = ?')
         .bind(now(), owner, connectionId, name)
         .run();
     },
@@ -395,15 +628,22 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       if (patch.approve && patch.quarantine) throw new Error('approve and quarantine cannot be combined');
       const current = await get(owner, connectionId, name);
       if (!current) return { ok: false, reason: 'not_found' };
+      let adopted: StoredPendingUpdate | null = null;
       if (patch.approve) {
         // Approving needs the reviewed fingerprint, so a definition nobody saw is never approved.
         if (patch.expectedFingerprint === undefined) return { ok: false, reason: 'fingerprint_required' };
-        if (patch.expectedFingerprint !== current.fingerprint) return { ok: false, reason: 'fingerprint_mismatch' };
+        if (patch.expectedFingerprint !== current.fingerprint) {
+          if (patch.expectedFingerprint !== current.pendingUpdate?.fingerprint) {
+            return { ok: false, reason: 'fingerprint_mismatch' };
+          }
+          adopted = current.pendingUpdate;
+        }
       }
       // Every statement and the evidence row share one condition: the tool still exists and, when
       // approving, still has the reviewed fingerprint. A refresh that changed the tool between the
       // read and the batch therefore leaves both the flag and the approval unchanged and records
       // nothing, never an access change without its row.
+      const reviewed = adopted?.fingerprint ?? current.fingerprint;
       const guard = patch.approve ? patch.approveGuard : undefined;
       const where =
         `owner = ? AND connection_id = ? AND name = ?${patch.approve ? ' AND fingerprint = ?' : ''}` +
@@ -412,10 +652,14 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
         owner,
         connectionId,
         name,
-        ...(patch.approve ? [current.fingerprint] : []),
+        ...(patch.approve ? [reviewed] : []),
         ...(guard ? guard.params : []),
       ];
       const statements: SqlStatement[] = [];
+      if (adopted) {
+        // First, so that every later statement and the evidence find the row at the adopted fingerprint.
+        statements.push(adoptStatement(db, current, adopted));
+      }
       if (patch.enabled !== undefined) {
         statements.push(
           db.prepare(`UPDATE catalog_tools SET enabled = ? WHERE ${where}`).bind(patch.enabled ? 1 : 0, ...params),
@@ -439,15 +683,34 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
       }
       if (statements.length > 0) {
         const last = statements.length - 1;
+        // Agents see another definition from now on, which no refresh will announce.
+        const also = adopted
+          ? await catalogOptions.onSchemaChanged?.(
+              owner,
+              connectionId,
+              [
+                {
+                  name,
+                  previousFingerprint: current.fingerprint,
+                  fingerprint: adopted.fingerprint,
+                  previousRevision: current.revision,
+                },
+              ],
+              now(),
+            )
+          : null;
+        if (also) statements.push(...also.statements);
+        if (patch.approve && patch.afterApprove) statements.push(patch.afterApprove);
         const results = await commit(statements, {
           guard: { sql: `EXISTS (SELECT 1 FROM catalog_tools WHERE ${where})`, params },
           applied: (written) => batchChanges(written[last]) > 0,
-          detail: { enabled: patch.enabled ?? current.enabled, fingerprint: current.fingerprint },
+          detail: { enabled: patch.enabled ?? current.enabled, fingerprint: reviewed },
         });
+        if (also?.afterCommit) also.afterCommit(results.slice(last + 1, last + 1 + also.statements.length));
         if (batchChanges(results[last]) === 0) {
           const now = await get(owner, connectionId, name);
           if (!now || !patch.approve) return { ok: false, reason: 'not_found' };
-          return now.fingerprint === current.fingerprint && guard
+          return now.fingerprint === reviewed && guard
             ? { ok: false, reason: 'guard_failed' }
             : { ok: false, reason: 'fingerprint_mismatch' };
         }

@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import type { SwarmRuntime } from '@agentkit-mcp/swarm';
 import { describe, expect, it } from 'vitest';
 import type * as z from 'zod/v4';
 import { toB64url as b64url } from '../src/apivault/device/device-crypto.js';
@@ -35,6 +36,7 @@ import type {
 import type { jobView } from '../src/modules/gateway/rest-jobs.js';
 import { SUBSCRIPTION_ERRORS } from '../src/modules/gateway/subscription-surface.js';
 import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
+import { createSwarmModule } from '../src/modules/swarm/index.js';
 import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
 import type * as S from '../src/openapi/schemas.js';
 import { API_ERROR_CODES } from '../src/openapi/schemas.js';
@@ -44,6 +46,7 @@ import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import type { DeviceGrant, DeviceStatus, SubmissionResult } from '../src/subscriptions/device-grants.js';
 import { KEYRING, SUBSCRIPTIONS_ON } from './gateway/gateway-harness.js';
 import { createTestApp } from './helpers.js';
+import { SWARM_ON } from './swarm/swarm-harness.js';
 
 const DOC_PATH = fileURLToPath(new URL('../../../docs/openapi.yaml', import.meta.url));
 const AUTH_CONTRACT = fileURLToPath(new URL('../../../docs/auth-contract.md', import.meta.url));
@@ -172,6 +175,8 @@ const DEVICE_ON = () => ({
   API_VAULT_DEVICE_GRANT_KEY: b64url(crypto.getRandomValues(new Uint8Array(32))),
 });
 
+const TRIGGERS_ON = { SWARM_GITHUB_TRIGGERS_ENABLED: 'true', SWARM_GITHUB_WEBHOOK_SECRET: 'w'.repeat(32) };
+
 describe('OpenAPI contract', () => {
   const yaml = toYaml(buildOpenApiDocument());
 
@@ -189,7 +194,7 @@ describe('OpenAPI contract', () => {
   const mountedRoutes = async (env: Record<string, string>) => {
     const built = await createTestApp(
       { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...env },
-      { db: openNodeSqlite(), modules: [createGatewayModule()] },
+      { db: openNodeSqlite(), modules: [createSwarmModule({ runtime: {} as SwarmRuntime }), createGatewayModule()] },
     );
     return new Set(
       built.app.routes
@@ -215,6 +220,10 @@ describe('OpenAPI contract', () => {
       API_VAULT_SYNC_ENABLED: 'true',
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
+      ...SWARM_ON,
+      SWARM_GITHUB_ENABLED: 'true',
+      SWARM_PREVIEW_DOMAIN: 'previews.example',
+      ...TRIGGERS_ON,
     });
     expect([...mounted].sort()).toEqual([...new Set(documentedOperations())].sort());
   });
@@ -305,7 +314,7 @@ describe('OpenAPI contract', () => {
   it('mounts no observability route with OBSERVABILITY_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', EMA_ENABLED: 'true', EMA_ADMIN_SUBJECTS: 'a' });
     const observability = documentedOperations().filter((op) => op.includes(' /observability/'));
-    expect(observability.length).toBe(36);
+    expect(observability.length).toBe(37);
     expect(observability.filter((op) => mounted.has(op))).toEqual([]);
   });
 
@@ -319,6 +328,45 @@ describe('OpenAPI contract', () => {
     // the five gateway-source routes.
     expect(subscriptions.length).toBe(35);
     expect(subscriptions.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no Swarm route with SWARM_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
+    const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
+    expect(swarm.length).toBe(31);
+    expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
+  });
+
+  it('mounts no GitHub route with SWARM_GITHUB_ENABLED off', async () => {
+    const mounted = await mountedRoutes(SWARM_ON);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(21);
+    expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
+  });
+
+  it('mounts the trigger routes only with SWARM_GITHUB_TRIGGERS_ENABLED', async () => {
+    const github = { ...SWARM_ON, SWARM_GITHUB_ENABLED: 'true' };
+    const triggers = (mounted: Set<string>) => [...mounted].filter((op) => op.includes('/swarm/triggers'));
+    expect(triggers(await mountedRoutes(github))).toEqual([]);
+    const on = await mountedRoutes({
+      ...github,
+      SWARM_GITHUB_TRIGGERS_ENABLED: 'true',
+      SWARM_GITHUB_WEBHOOK_SECRET: 'w'.repeat(32),
+    });
+    expect(triggers(on).sort()).toEqual(triggers(new Set(documentedOperations())).sort());
+    expect(triggers(on)).toHaveLength(5);
+  });
+
+  it('mounts no live output route with SWARM_LIVE_OUTPUT_ENABLED off', async () => {
+    const mounted = await mountedRoutes({ ...SWARM_ON, SWARM_LIVE_OUTPUT_ENABLED: 'false' });
+    expect([...mounted].filter((op) => op.endsWith('/output'))).toEqual([]);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(20);
+  });
+
+  it('mounts the preview route only with SWARM_PREVIEW_DOMAIN', async () => {
+    const preview = (mounted: Set<string>) =>
+      [...mounted].filter((op) => op.includes(' /swarm/') && op.endsWith('/preview'));
+    expect(preview(await mountedRoutes(SWARM_ON))).toEqual([]);
+    expect(preview(await mountedRoutes({ ...SWARM_ON, SWARM_PREVIEW_DOMAIN: 'previews.example' }))).toHaveLength(1);
   });
 
   it('lists every refusal of the subscription surfaces in the ErrorCode enum', () => {
@@ -342,6 +390,10 @@ describe('OpenAPI contract', () => {
       API_VAULT_SYNC_ENABLED: 'true',
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
+      ...SWARM_ON,
+      SWARM_PREVIEW_DOMAIN: 'previews.example',
+      SWARM_GITHUB_ENABLED: 'true',
+      ...TRIGGERS_ON,
     });
     const enterprise = documentedOperations().filter((op) => op.includes(' /ema/'));
     expect(enterprise.length).toBeGreaterThan(10);
@@ -415,6 +467,22 @@ describe('OpenAPI contract', () => {
           if (method !== 'get') expect(op['x-rate-limit-buckets'], `${method} ${path}`).toEqual(['api_mutation']);
           continue;
         }
+        // An agent's Swarm calls take one Swarm scope; what the owner decides takes swarm:manage on a
+        // token that runs nothing. Stopping is never rate limited.
+        if (tags.includes('swarm') || tags.includes('swarm-owner')) {
+          const decides = tags.includes('swarm-owner');
+          // Limit changes and repository lookup take the account page token, which the console never holds.
+          const account = (path === '/swarm/limits' && method === 'put') || path === '/swarm/limits/resolve';
+          expect(op['x-required-scopes'], `${method} ${path}`).toEqual([
+            account ? 'mcp:manage' : decides ? 'swarm:manage' : expect.stringMatching(/^swarm:(read|run)$/),
+          ]);
+          expect(op['x-forbidden-scopes'], `${method} ${path}`).toEqual(
+            account ? ['swarm:run', 'swarm:manage', 'mcp:invoke'] : decides ? ['swarm:run', 'mcp:invoke'] : undefined,
+          );
+          if (/\/(stop|revoke)$/.test(path)) expect(op['x-rate-limit-buckets']).toBeUndefined();
+          if (path === '/swarm/limits/resolve') expect(op['x-rate-limit-buckets']).toEqual(['swarm_repository_lookup']);
+          continue;
+        }
         // The diagnostics routes have their own read-only gate and change nothing; exporting and
         // sharing them is a management change that needs both scopes.
         // The tenant and operator views each have their own scope, never observability:read.
@@ -453,6 +521,44 @@ describe('OpenAPI contract', () => {
         }
       }
     }
+  });
+
+  it('promises Retry-After on a Swarm 429 only for the rate limit', () => {
+    type Refusal = { $ref?: string; headers?: Record<string, { description: string }>; 'x-error-codes'?: string[] };
+    const paths = buildOpenApiDocument().paths as Record<
+      string,
+      Record<string, { responses: Record<string, Refusal> }>
+    >;
+    const mixed: string[] = [];
+    for (const [path, item] of Object.entries(paths).filter(([path]) => path.startsWith('/swarm/'))) {
+      for (const [method, { responses }] of Object.entries(item)) {
+        const refusal = responses['429'];
+        // The shared response is the rate limit alone.
+        if (!refusal || refusal.$ref) continue;
+        // Reading output has no rate limit of the gateway: only the runtime refuses, without Retry-After.
+        if (path.endsWith('/output')) {
+          expect(refusal['x-error-codes']).toEqual(['limit_reached']);
+          continue;
+        }
+        expect(refusal['x-error-codes'], path).toContain('rate_limited');
+        expect(refusal.headers?.['Retry-After']?.description, path).toMatch(/only with `rate_limited`/);
+        mixed.push(`${method} ${path}`);
+      }
+    }
+    expect(mixed.sort()).toEqual([
+      'post /swarm/limits/lower',
+      'post /swarm/quotes',
+      'post /swarm/runs',
+      'post /swarm/runs/{runId}/commands',
+      'post /swarm/runs/{runId}/preview',
+      'post /swarm/triggers',
+      'put /swarm/limits',
+    ]);
+  });
+
+  it('says that lowering a limit takes at least one', () => {
+    const schemas = buildOpenApiDocument().components.schemas as Record<string, { minProperties?: number }>;
+    expect(schemas.SwarmLowerLimitsRequest?.minProperties).toBe(1);
   });
 
   it('lists every error code of docs/auth-contract.md in the ErrorCode enum', () => {
@@ -506,6 +612,12 @@ describe('OpenAPI contract', () => {
       'FunctionDecisionRequest',
       'FunctionRestoreRequest',
       'FunctionRollbackRequest',
+      'SwarmQuoteRequest',
+      'SwarmStartRequest',
+      'SwarmDecisionRequest',
+      'SwarmEmptyRequest',
+      'SwarmLowerLimitsRequest',
+      'SwarmGitHubSignInRequest',
     ]) {
       expect(schemas[name]?.additionalProperties, name).toBe(false);
     }

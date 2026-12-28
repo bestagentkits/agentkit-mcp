@@ -960,6 +960,54 @@ describe('API Vault sync review', () => {
     expect(answer.json.preview.evidence.truncated).toContain('post_things.body');
   }, 30_000);
 
+  it('reads a source in a scheduled run only from a host its service client may use', async () => {
+    const s = await setup();
+    await s.addSource();
+    const host = (hosts: string[], seen = Date.now() + 30 * 24 * 60 * 60_000) =>
+      s.h.db
+        .prepare(
+          `INSERT OR REPLACE INTO service_tenants (subject, first_seen_at, last_seen_at, agent_hosts)
+           SELECT owner, 0, ?, ? FROM api_sync_sources`,
+        )
+        .bind(seen, JSON.stringify(hosts))
+        .run();
+    const reached: string[] = [];
+    const load = contextLoader({
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        reached.push(new URL(request.url).hostname);
+        return (await s.intercept(request)) ?? new Response('no', { status: 404 });
+      },
+      resolver: s.resolver,
+    });
+    const services: ModuleServices = {
+      config: parseConfig(
+        {
+          MCP_RESOURCE_URL: 'https://gw.test/mcp',
+          OAUTH_ISSUER: 'https://as.test',
+          MODULES: 'gateway',
+          DATA_ENCRYPTION_KEYS: KEYRING,
+          ...ON,
+        },
+        { version: '0.0.0-test' },
+      ),
+      db: s.h.db,
+      audit: sqlAuditSink(s.h.db),
+      authenticate: async () => new Response(null, { status: 401 }),
+    };
+    const run = (at: number) =>
+      runScheduledSync(load, services, createRunBudget(WORKERS_PAID_RUN_BUDGET), Date.now() + at, true);
+    // A client that stopped calling is not checked for at all.
+    await host([new URL(DOC_URL).hostname], 1);
+    expect(await run(1000)).toMatchObject({ checked: 0 });
+    await host(['elsewhere.test']);
+    expect(await run(1000)).toMatchObject({ checked: 1, errors: 1 });
+    expect(reached).toEqual([]);
+    await host([new URL(DOC_URL).hostname]);
+    expect(await run(30 * 24 * 60 * 60_000)).toMatchObject({ checked: 1, errors: 0 });
+    expect(reached).toEqual([new URL(DOC_URL).hostname]);
+  });
+
   it('lets owners take turns in a scheduled run', async () => {
     const { h } = await setup();
     const store = createSyncStore(h.db);
@@ -975,8 +1023,15 @@ describe('API Vault sync review', () => {
     // One owner's many sources are all due first; another owner's single source is due last.
     for (let i = 0; i < 5; i++) await insert(`a${i}`, 'owner-a', 100 + i);
     await insert('b0', 'owner-b', 200);
-    const due = await store.dueSources(1000, 2);
-    expect(due.map((source) => source.id)).toEqual(['a0', 'b0']);
-    expect((await store.dueSources(1000, 10)).map((source) => source.id)).toEqual(['a0', 'b0', 'a1', 'a2', 'a3', 'a4']);
+    const due = await store.dueSources(1000, 2, 0);
+    expect(due.map(({ source }) => source.id)).toEqual(['a0', 'b0']);
+    expect((await store.dueSources(1000, 10, 0)).map(({ source }) => source.id)).toEqual([
+      'a0',
+      'b0',
+      'a1',
+      'a2',
+      'a3',
+      'a4',
+    ]);
   });
 });

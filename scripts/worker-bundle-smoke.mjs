@@ -3,15 +3,18 @@
 // build) fails here instead of at upload. Usage: node scripts/worker-bundle-smoke.mjs <bundle-dir>
 // where <bundle-dir> holds the `wrangler deploy --dry-run --env staging --outdir` output.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 
 const bundleDir = process.argv[2];
 if (!bundleDir) {
   console.error('Usage: node scripts/worker-bundle-smoke.mjs <bundle-dir>');
   process.exit(2);
 }
-const entry = resolve(bundleDir, 'index.js');
+// The bundle is named after the Worker's `main` module.
+const workerDir = resolve(import.meta.dirname, '..', 'apps', 'worker');
+const main = /"main"\s*:\s*"([^"]+)"/.exec(readFileSync(join(workerDir, 'wrangler.jsonc'), 'utf8'))?.[1];
+const entry = resolve(bundleDir, `${basename(main ?? 'index', '.ts')}.js`);
 if (!existsSync(entry)) {
   console.error(`No bundled Worker at ${entry}; run wrangler deploy --dry-run --outdir first`);
   process.exit(2);
@@ -19,7 +22,6 @@ if (!existsSync(entry)) {
 
 const port = Number(process.env.WORKER_SMOKE_PORT ?? 8799);
 const timeoutMs = Number(process.env.WORKER_SMOKE_TIMEOUT_MS ?? 90_000);
-const workerDir = resolve(import.meta.dirname, '..', 'apps', 'worker');
 const child = spawn(
   'pnpm',
   [
@@ -81,7 +83,7 @@ stop();
 if (!ok) {
   // wrangler's own output names the startup error (for example a disallowed global-scope call).
   console.error(output.split('\n').slice(-40).join('\n'));
-  console.error(`The bundled Worker did not answer /healthz within ${timeoutMs} ms (${join(bundleDir, 'index.js')})`);
+  console.error(`The bundled Worker did not answer /healthz within ${timeoutMs} ms (${entry})`);
   process.exit(1);
 }
 console.log('The bundled Worker started in workerd and its fetch handler answered');

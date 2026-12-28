@@ -1,0 +1,5 @@
+{
+  "extends": "../../../../tsconfig.base.json",
+  "compilerOptions": { "types": ["node"], "allowJs": true },
+  "include": ["arm.test.ts", "scripted-model.ts", "../../vitest.benchmark.config.ts"]
+}

@@ -221,6 +221,17 @@ export function resolveRuntime(
       ? { module, enabled: true, status: module.description }
       : { module, enabled: false, status: `unavailable: ${availability.reason}` };
   });
+  services.endStoppedWork = async (owner) => {
+    for (const { module, enabled } of modules) {
+      if (!enabled || !module.endStoppedWork) continue;
+      try {
+        await module.endStoppedWork(services, owner);
+      } catch (error) {
+        // The stop is stored; the module's own schedule ends what is left.
+        logFailure(`gateway.${module.id}`, 'stop_deferred', error);
+      }
+    }
+  };
   const capabilities = describeCapabilities({
     config,
     modules,
@@ -287,9 +298,10 @@ export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
  * Enforced scopes kept out of protected resource metadata. MCP clients request every advertised
  * scope when the challenge names none, so these are for a dedicated client that asks for them by
  * name: `api-vault:device` belongs to the `ak` device runner alone, and a client token holding it
- * could no longer approve device enrollments (`separation_of_duties`).
+ * could no longer approve device enrollments (`separation_of_duties`). `swarm:manage` belongs to the
+ * console alone, for the same reason: no agent's token should carry the right to approve spending.
  */
-const UNADVERTISED_SCOPES: ReadonlySet<string> = new Set([SCOPES.apiVaultDevice]);
+const UNADVERTISED_SCOPES: ReadonlySet<string> = new Set([SCOPES.apiVaultDevice, SCOPES.swarmManage]);
 
 /** Scopes advertised in protected resource metadata: the base ones plus every running module's, minus `UNADVERTISED_SCOPES`. */
 function advertisedScopesOf(modules: readonly ModuleState[], config: GatewayConfig): string[] {
@@ -345,14 +357,15 @@ function waitUntilOf(c: Context): ((work: Promise<unknown>) => void) | undefined
 
 /**
  * The registered path of the route that answered (for example `/api/v1/connections/:id`), never the
- * raw path. Middleware is skipped the way Hono's own route inspection tells it apart (a handler that
- * takes `next`, looking through the wrapper a mounted sub-app adds), so a route registered with
- * `app.all` or `app.on` keeps its label.
+ * raw path. Hono runs the matched handlers in registration order and a terminal one cannot call
+ * `next`, so the first terminal match is the one that answers; a catch-all registered after its
+ * routes matches too but is never reached. When middleware refuses first, that same match names the
+ * route the request was headed for. Middleware is skipped the way Hono's own route inspection tells
+ * it apart (a handler that takes `next`, looking through the wrapper a mounted sub-app adds), so a
+ * route registered with `app.all` or `app.on` keeps its label.
  */
 function routeTemplate(c: Context): string {
-  const route = matchedRoutes(c)
-    .filter((match) => !isMiddleware(match.handler))
-    .at(-1);
+  const route = matchedRoutes(c).find((match) => !isMiddleware(match.handler));
   return route?.path ?? 'unmatched';
 }
 
@@ -687,10 +700,17 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   app.get('/', async (c) => {
     c.header('Vary', 'Accept');
     if (prefersHtml(c.req.header('accept'))) {
+      // The URL is the only language preference. Ambiguous or unknown choices keep English.
+      const requested = c.req.queries('lang');
+      const lang = requested?.length === 1 && requested[0] === 'vi' ? 'vi' : 'en';
       return c.html(
-        renderLandingPage({ mcp: config.resourceUrl, issuer: config.issuer, consoleEnabled: config.consoleEnabled }),
+        renderLandingPage(
+          { mcp: config.resourceUrl, issuer: config.issuer, consoleEnabled: config.consoleEnabled },
+          lang,
+        ),
         200,
         {
+          'Content-Language': lang,
           'Content-Security-Policy': await landingContentSecurityPolicy(),
           'Cache-Control': 'private, max-age=300, no-transform',
           'X-Content-Type-Options': 'nosniff',

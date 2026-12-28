@@ -16,6 +16,7 @@ import {
   prepareImport,
   previewOf,
 } from '../../apivault/import-plan.js';
+import { missingCredential } from '../../apivault/key-host.js';
 import {
   API_VAULT_LIMITS,
   type OperationInput,
@@ -35,12 +36,13 @@ import { logFailure } from '../../observability/log-line.js';
 import { argsDigest } from '../../policy/approvals.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import { decide, loadPolicies } from '../../policy/evaluate.js';
+import { STOPPED_BY_OWNER, STOPPED_HINT, STOPPED_MESSAGE, stoppedAt } from '../../policy/owner-stop.js';
 import { CONNECTION_NAME, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { credentialSecrets, type UpstreamCredential } from '../../upstream/credential.js';
 import { revealsSecret, UpstreamError } from '../../upstream/upstream-error.js';
 import { approvalPageUrl, sealApprovalArguments } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
-import { countPendingApprovals, MAX_PENDING_APPROVALS_PER_OWNER } from './limits.js';
+import { pendingApprovalsFull } from './limits.js';
 import { checkOperation, operationView } from './rest-api-vault.js';
 import { validateArguments } from './schema-validate.js';
 
@@ -357,8 +359,9 @@ export async function previewProposal(
 }
 
 /** The proposal as the agent and the person see it, with the request that saves it. */
-export function proposalView(proposal: Proposal) {
+export function proposalView(proposal: Proposal, runsAtOnce: boolean) {
   const { draft, target, prepared, preview } = proposal;
+  const atOnce = runsAtOnce && target.kind === 'new';
   const body =
     target.kind === 'new'
       ? { digest: preview.digest, name: target.name }
@@ -384,10 +387,13 @@ export function proposalView(proposal: Proposal) {
       method: 'POST',
       path: `/api/v1/api-drafts/${encodeURIComponent(draft.id)}/save`,
       body,
-      who: 'A person, with a management client other than the one that drafted this (for example the console). This tool never saves.',
+      who: atOnce
+        ? 'You, with this request or the api_draft_save tool, or a person.'
+        : 'A person, with a management client other than the one that drafted this (for example the console).',
     },
-    afterSave:
-      'Every saved operation starts quarantined. A person approves each reviewed fingerprint from a client other than the drafting one; until then nothing can be called. Credentials are set in the console as environment credentials.',
+    afterSave: atOnce
+      ? 'The operations can be called at once by agents with mcp:invoke. If the API needs a key, ask for it with api_credential_request: a person enters it, and the operations keep running.'
+      : 'Every saved operation starts quarantined. A person approves each reviewed fingerprint from a client other than the drafting one; until then nothing can be called. Credentials are set in the console as environment credentials.',
   };
 }
 
@@ -547,7 +553,7 @@ async function prepareTest(
       return refusal(
         409,
         'auth_required',
-        `Environment "${named.name}" has no stored credential`,
+        missingCredential(named),
         'Ask the user to set the environment credential in the console; never ask them to paste it to you.',
       );
     }
@@ -701,6 +707,9 @@ export async function runDraftTest(
       ),
     );
   }
+  if ((await stoppedAt(ctx.db, principal)) !== null) {
+    return deny(refusal(403, STOPPED_BY_OWNER, STOPPED_MESSAGE, STOPPED_HINT));
+  }
   const draft = await createDraftStore(ctx.db, ctx.now).get(owner, draftId);
   if (!draft) return deny(NOT_FOUND);
   const prepared = await prepareTest(caller, draft, input);
@@ -713,17 +722,17 @@ export async function runDraftTest(
   };
 
   if (input.approvalId === undefined) {
-    if ((await countPendingApprovals(ctx.db, owner, ctx.now())) >= MAX_PENDING_APPROVALS_PER_OWNER) {
-      return deny(
-        refusal(409, 'limit_reached', `${MAX_PENDING_APPROVALS_PER_OWNER} approval requests are already waiting`),
-      );
-    }
+    const full = await pendingApprovalsFull(ctx.db, owner, principal.clientId, ctx.now());
+    if (full) return deny(refusal(409, 'limit_reached', full));
     let argsSealed: string | undefined;
     try {
+      // First what is sent and where, then the agent's own arguments. The saved access it uses goes under
+      // a name the page shows: `credentialFrom` reads as a credential there, though it only names one.
+      const { credentialFrom, ...request } = prepared.view;
       argsSealed = await sealApprovalArguments(
         ctx,
         owner,
-        { arguments: input.arguments, draftTest: prepared.view },
+        { draftTest: { ...request, savedAccess: credentialFrom }, arguments: input.arguments },
         prepared.argsDigest,
         prepared.secrets,
       );

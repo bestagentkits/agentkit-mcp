@@ -1,0 +1,7 @@
+The late fee is written down in three places
+
+From January a late book costs 30 cents a day instead of 25, with a cap of 12 dollars, and we are going to lend board games for 50 cents a day. I changed the policy. The desk charges the new fee when a book is returned, but the member page and the overdue notices still show the old one, and a late game is shown at the price of a book.
+
+There seem to be three copies of the same calculation. Please make it one rule that takes its numbers from the policy, used by the return, the member page and the notices, so that the next change is a change in one place.
+
+Nothing else should change. With today's policy every amount has to stay exactly what it is now, and the texts too. Before you call one of the three a mistake: we agreed with the council that a notice names the amount for bringing the item back tomorrow.

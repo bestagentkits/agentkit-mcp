@@ -1,0 +1,18 @@
+The book says "missed" for parcels that people have in their hands
+
+There is no signal in half of the valley. The phones of the drivers keep their scans and send them when they can. So scans arrive hours late, in the wrong order, and sometimes twice, because a phone repeats a scan until it hears from us.
+
+On Tuesday nobody was home for P31 at 10:05, and at 14:20 the driver handed it over. The scan of 14:20 reached us first and the one of 10:05 in the evening. Now the book says "missed", and on Wednesday the plan sent a van out again for a parcel that had been delivered.
+
+P40 went back to the sender after three visits without success. In truth there were two. One of the scans had arrived twice.
+
+What I expect:
+
+- A parcel that was handed over stays delivered, whatever else is scanned or arrives, before or after. It is never planned again. If there are several scans of the handover, the earliest one counts, for the time and for the signature.
+- For a parcel that was missed, "status" shows the time and the reason of the latest visit. Latest means the time in the scan, not when it reached us.
+- The same scan once more (same parcel, same type, same time) changes nothing. It is not an error either, or the phone would go on repeating it for ever.
+- A parcel goes back to the sender after three different visits without success. If a scan turns up later that says it was handed over, it was handed over.
+
+The wrong cases are in the journal already. They have to come right by themselves, and no line of the journal may be changed or taken out.
+
+What "visits" and "reason" show for a parcel that has been delivered is not important.

@@ -1,12 +1,30 @@
 import type { OwnerScope } from '../../store/owner-scope.js';
 import type { SqlDatabase } from '../../store/sql.js';
 
+/** Longest a call may take within the request that made it, or just after its response. */
+export const REQUEST_CALL_TIMEOUT_MS = 30_000;
+/**
+ * Longest a call in the background may take (ADR 0064): inside the 15 minutes a Durable Object's alarm
+ * may run, with room for the checks before it and the records after it.
+ */
+export const BACKGROUND_CALL_TIMEOUT_MS = 12 * 60_000;
+/** Most calls one owner may have in the background at once; one more runs within its request. */
+export const MAX_BACKGROUND_CALLS = 20;
+/** Longest a Code Mode run or function call takes in the background, within one attempt (ADR 0067). */
+export const MAX_BACKGROUND_CODE_MS = 10 * 60_000;
+/** Longest a function call takes within its request. */
+export const MAX_REQUEST_FUNCTION_MS = 120_000;
+/** A call sent longer ago than this was lost with its runtime: longer than any call may take. */
+export const CALL_LOST_AFTER_MS = 15 * 60_000;
+
 /** Most upstream connections one owner may hold. */
 export const MAX_CONNECTIONS_PER_OWNER = 50;
 /** Most policy rules one owner may hold. */
 export const MAX_POLICIES_PER_OWNER = 200;
 /** Most live (pending, unexpired) approval requests one owner may have waiting. */
 export const MAX_PENDING_APPROVALS_PER_OWNER = 100;
+/** Most of them one client may have waiting, so one agent in a loop leaves room for the others. */
+export const MAX_PENDING_APPROVALS_PER_CLIENT = 50;
 
 /** Connections the owners in `scope` hold (one tenant, or every tenant of one service owner). */
 export async function countConnections(db: SqlDatabase, scope: OwnerScope): Promise<number> {
@@ -17,23 +35,48 @@ export async function countConnections(db: SqlDatabase, scope: OwnerScope): Prom
   return row?.n ?? 0;
 }
 
-/** The owner's approval requests still waiting for a decision. */
-export async function countPendingApprovals(db: SqlDatabase, owner: string, now: number): Promise<number> {
+/** Why the client may not leave another approval request waiting, or null when it may. */
+export async function pendingApprovalsFull(
+  db: SqlDatabase,
+  owner: string,
+  clientId: string,
+  now: number,
+): Promise<string | null> {
   const row = await db
-    .prepare("SELECT COUNT(*) AS n FROM approvals WHERE owner = ? AND status = 'pending' AND expires_at > ?")
-    .bind(owner, now)
-    .first<{ n: number }>();
-  return row?.n ?? 0;
+    .prepare(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(requester_client_id = ?), 0) AS own FROM approvals
+       WHERE owner = ? AND status = 'pending' AND expires_at > ?`,
+    )
+    .bind(clientId, owner, now)
+    .first<{ n: number; own: number }>();
+  if ((row?.own ?? 0) >= MAX_PENDING_APPROVALS_PER_CLIENT) {
+    return `${MAX_PENDING_APPROVALS_PER_CLIENT} approval requests of this client are already waiting for a decision`;
+  }
+  if ((row?.n ?? 0) >= MAX_PENDING_APPROVALS_PER_OWNER) {
+    return `${MAX_PENDING_APPROVALS_PER_OWNER} approval requests are already waiting for a decision`;
+  }
+  return null;
 }
 
 export const MINUTE_MS = 60_000;
 export const HOUR_MS = 60 * MINUTE_MS;
 export const DAY_MS = 24 * HOUR_MS;
 
-/** Largest number of `mcp_call_tool` calls one owner may start per minute. */
-export const TOOL_CALLS_PER_MINUTE = 60;
-/** Daily call budget: most `mcp_call_tool` calls one owner may start per UTC day. */
-export const TOOL_CALLS_PER_DAY = 5_000;
+/**
+ * Largest number of tool calls one owner may start in {@link TOOL_CALL_WINDOW_MS}. The window is
+ * short, so a burst over it waits seconds, inside its own request ({@link CALL_WAIT_MS}).
+ */
+export const TOOL_CALLS_PER_WINDOW = 30;
+export const TOOL_CALL_WINDOW_MS = 10_000;
+/** Daily call budget: most tool calls one owner may start per UTC day (one every 4 s, all day). */
+export const TOOL_CALLS_PER_DAY = 20_000;
+/**
+ * Longest a call waits for room in the short window before it is refused. With an upstream's own 30 s
+ * deadline it stays under the 60 s many MCP clients wait for an answer.
+ */
+export const CALL_WAIT_MS = 25_000;
+/** Most calls of one owner waiting in one runtime instance; more are refused at once. */
+export const MAX_WAITING_CALLS = 100;
 /**
  * Largest number of federated completions (`completion/complete` proxied to an upstream) one owner
  * may start per minute. Hosts send one per keystroke, so it is generous and separate from tool calls.
@@ -43,6 +86,9 @@ export const COMPLETIONS_PER_MINUTE = 300;
 export const COMPLETIONS_PER_DAY = 20_000;
 /** Largest number of management API changes (any method but GET/HEAD) one owner may make per minute. */
 export const API_MUTATIONS_PER_MINUTE = 30;
+/** The account page may verify a project of twenty repositories twice, before showing and saving it. */
+export const SWARM_REPOSITORY_LOOKUPS_PER_MINUTE = 60;
+export const SWARM_REPOSITORY_LOOKUPS_PER_DAY = 1_000;
 /** Upstream OAuth authorizations one owner may start per hour; each start may contact a third party. */
 export const OAUTH_STARTS_PER_HOUR = 30;
 /**
@@ -131,3 +177,33 @@ export const REFUSAL_AUDIT_WINDOW_MS = MINUTE_MS;
  */
 export const PURGE_AUDIT_ROUNDS = 15;
 export const PURGE_COUNTER_ROUNDS = 5;
+
+/**
+ * Worst-case D1 queries (a batch counted as one, as Workers counts them) of one batch item, measured
+ * on the REST path and pinned in `gateway-api-vault-batch.test.ts`: a read costs 14, an item a
+ * person must approve 15 (the hold), and an item sent with its `approvalId` up to 19 (the approved
+ * write rechecks the approval and the operation before it sends).
+ */
+export const BATCH_ITEM_QUERIES = 15;
+
+/**
+ * The allowance of one tool call: the MCP handshake (initialize and its notification), the SDK's
+ * standalone stream GET and the `tools/call` request, each following at most 2 redirects. With a
+ * DNS-over-HTTPS A and AAAA lookup per hop that is at most 4 x 3 x 3 = 36 outbound fetches. Renewing
+ * an expiring OAuth grant first adds one token request (redirects refused, 3 fetches), and revoking
+ * a grant renewed while its connection was deleted one more (3 fetches): 42 at worst, inside the 50
+ * external subrequests Workers Free allows one invocation. Every request counts, so a client that
+ * sends one more (for example a version probe before the handshake) has its `tools/call` refused
+ * and the call fails closed with `budget_exceeded`; it is never sent past the allowance. A 2026-era
+ * upstream needs fewer: `server/discover` and the call, or a re-list and repeated call when the tool
+ * needs `Mcp-Param-*` headers.
+ *
+ * A stored era that no longer answers costs one refused handshake or discovery. When the upstream
+ * answered it directly, without a redirect, the allowance grows by that one request
+ * (`eraTracking`), so the stale era never refuses a call that would otherwise fit: the refused
+ * request adds 3 fetches (45 at worst), and a session opened in the legacy era after a refusal sends
+ * no standalone stream GET. The era that worked is stored at once, so only the first call after the
+ * upstream changed pays the extra request.
+ */
+export const CALL_MAX_REQUESTS = 4;
+export const CALL_MAX_REDIRECTS = 2;

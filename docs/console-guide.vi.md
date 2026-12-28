@@ -61,6 +61,23 @@ Checklist hoàn tất khi connection được quản trị đã test/refresh th�
 trong catalog. Pin và exposure mode chỉ là bước tinh chỉnh. Cài đặt AI host không nằm trong
 checklist; dùng giao diện cấu hình MCP của host đó.
 
+## Xem agent đã làm gì
+
+Mục **What your agents did** ở đầu trang **Overview** cho biết chuyện gì đã xảy ra khi bạn vắng mặt. Đầu
+tiên là những việc **cần bạn** (**Needs you**), ví dụ một lệnh gọi chờ duyệt hay một máy chủ cần đăng nhập
+lại, mỗi việc có link tới đúng trang xử lý. Bên dưới là mỗi lần chạy một dòng, mới nhất ở trên. Mở một dòng
+để xem đã thay đổi gì, lỗi gì và đã chạy workflow nào. Bạn có thể chọn 24 giờ hoặc 7 ngày gần nhất.
+
+Một lần chạy là công việc của một ứng dụng, không có khoảng nghỉ nào dài hơn 30 phút. **May have changed
+something** nghĩa là máy chủ không cho biết công cụ đó làm gì. Khi không ai biết một lệnh gọi đã được thực
+hiện hay chưa, hãy kiểm tra tại dịch vụ đó trước khi yêu cầu agent làm lại. Trang này không bao giờ hiện nội
+dung đã gửi hay nhận.
+
+Bạn cũng có thể hỏi agent ngay trong chat xem các agent đã làm gì. Muốn được báo khi một workflow đã lưu
+hoặc một lần chạy Swarm kết thúc hay đang chờ bạn, hãy đăng ký webhook cho `run.finished` và `run.stuck`.
+Khi vài issue của một lần chạy Swarm chờ bạn trong lúc các issue khác vẫn làm tiếp, cả trang này lẫn webhook
+đều nêu số của những issue đang chờ.
+
 ## Tìm và thêm MCP server
 
 ### Tìm trong registry
@@ -113,6 +130,9 @@ Mở **My Servers** rồi chọn server. Đây là control plane của owner:
 - Bảng **Tools** hiện enabled state, risk, revision và approval. Tool đổi fingerprint hoặc đổi
   metadata view phải được review và approve fingerprint hiện tại trước khi agent discover/call.
   Console chỉ giữ definition hiện tại; hãy so sánh với tài liệu upstream hoặc schema mong đợi.
+- Ở chế độ **Automatic**, thay đổi tương thích không làm tool dừng. Bảng hiện **newer version
+  available**, agent vẫn dùng phiên bản bạn đã approve, và nút **Use the newer version** ở trang của
+  tool chuyển sang bản mới khi bạn muốn.
 - Resources và prompts được review riêng. **MCP Apps** federation là capability riêng của instance
   và connection; bật nó có thể đổi fingerprint và yêu cầu review lại.
 
@@ -130,6 +150,13 @@ Console chỉ preview policy khớp với owner. Đây không phải quyết đ�
 scope của token, trạng thái connection/tool và approval vẫn được kiểm tra trên từng MCP request.
 Console không thêm/xoá policy, không trust annotation upstream, không sửa tool allow list và không
 cấp `mcp:invoke` cho browser session.
+
+**Stop all agents** nằm trên thanh đầu của mọi trang (trên điện thoại là **Stop**). Sau một lần xác
+nhận, mọi lệnh gọi mới của agent bị từ chối, các tác vụ nền và Swarm run kết thúc. Lệnh đã gửi tới
+server vẫn có thể chạy xong ở đó. Cài đặt quyền của bạn giữ nguyên. Trong lúc dừng, trang nào cũng có
+thông báo kèm nút **Let agents work again**; việc đã dừng không tự chạy tiếp, hãy yêu cầu agent làm lại.
+Bạn cũng có thể nhắn agent dừng tất cả trong chat, nhưng chỉ bạn mới cho agent làm việc lại được, trên
+console.
 
 **Access & Approvals** liệt kê approval đang chờ và lịch sử, gồm target, impact, expiry, definition
 đã bind và arguments đã redact. Console link tới trusted approval page; quyết định luôn thực hiện
@@ -160,6 +187,87 @@ Nội dung paid hoặc kit reserved cần entitlement mà library hiện chưa c
 không khả dụng, skill đã cài và verify vẫn dùng được; search/update mới có thể lỗi. Sau khi đổi
 library, refresh skill list hoặc reconnect MCP client. MCP host vẫn cần grant `skills:read` riêng
 để đọc skill.
+
+## Theo dõi Swarm
+
+Mục **Swarm** chỉ có trong menu khi operator bật AgentKit Swarm. Chi phí hiện là mô phỏng, AgentKit
+không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn vẫn dùng hạn mức hoặc số dư của bạn ở đó.
+
+1. Giao việc trong ứng dụng AI của bạn, ví dụ "Dùng Swarm so sánh ba nhà cung cấp thanh toán". Run bắt
+   đầu ngay và hiện ở đây; agent cho bạn biết giới hạn chi phí của run và cách dừng.
+2. **Spending** cho thấy hôm nay các run đã dùng bao nhiêu, còn lại bao nhiêu, các giới hạn của bạn và giờ
+   bắt đầu ngày mới theo đồng hồ của bạn. Nếu bạn không đặt giới hạn thì run không bị giới hạn. Đặt hoặc
+   hạ giới hạn cho mỗi run hay mỗi ngày có hiệu lực ngay với các run bắt đầu sau đó; trang sẽ đề nghị dừng
+   run còn đang chạy. Muốn tăng hoặc bỏ giới hạn, bấm nút để mở trang tài khoản. Giới hạn tính chi phí của
+   mô hình AI và, với việc lập trình, thời gian chạy môi trường làm việc của agent. Nền tảng chịu phần thời
+   gian mất do lỗi của nền tảng, nhưng phần đó vẫn tính vào giới hạn.
+   Khi bạn yêu cầu agent giới hạn số token của model hoặc số lần gọi công cụ, yêu cầu phê duyệt và run cũng
+   hiện giới hạn đó cùng lượng đã dùng. Các agent trong run dùng chung. Khi dùng hết, công việc kết thúc và
+   phần đã lưu được giữ lại; muốn làm tiếp, hãy yêu cầu một run mới với giới hạn cao hơn.
+3. Agent chỉ hỏi bạn trước khi run sẽ vượt giới hạn bạn đặt, hoặc khi hạn mức trong ngày còn lại ít. Yêu cầu
+   hiện ở **Waiting for your approval** kèm repository, issue, giới hạn chi phí, giới hạn thời gian và mức
+   riêng tư. Chọn **Approve** hoặc **Decline**, rồi bảo agent tiếp tục. Bạn chỉ duyệt đúng những điều khoản
+   đang hiển thị, và việc duyệt không đổi giới hạn nào. Phê duyệt hết hiệu lực khi bạn hạ giới hạn.
+4. Mở run để xem hoạt động của từng agent, timeline và kết quả. **Metered** là chi phí theo mức sử dụng
+   đã ghi nhận. **Simulated charge** là số tiền mô phỏng, tối đa bằng hạn mức dù chi phí đo được cao hơn.
+   Kết quả cũ có thể chỉ có số ước tính **Estimated charge**. Phần giữ chỗ và phần chưa xác nhận làm giảm
+   ngân sách còn lại trong lúc chờ đối soát. AgentKit không thu tiền.
+   **What it needs from you** nằm trên cùng. Trả lời yêu cầu hoặc tăng hạn mức để chạy tiếp. Khi run có
+   nhiều việc, **Tasks** đếm số việc theo trạng thái và cho biết mỗi việc đang làm hay đang chờ gì, draft
+   pull request và chi phí của nó. Việc đang chờ hoặc bị chặn có link tới việc liên quan, và timeline có thể
+   chỉ hiện một việc.
+   Khi các việc phụ thuộc nhau, **Messages** ở mỗi việc cho thấy việc đó và các việc khác đã nhắn gì cho nhau;
+   với run nghiên cứu, **Sources** liệt kê những nơi run đã xong từng tra cứu. Cả hai do agent viết, nên hãy tự
+   kiểm tra điều quan trọng.
+   Nếu bạn giao nhiều issue, **Plan** cho thấy thứ tự làm và phần dành cho bước xem lại cuối cùng. **Stop
+   issue** dừng hẳn một issue, các issue khác vẫn chạy; draft đã mở vẫn mở.
+   **Move up** và **Move to the end** đổi thứ tự những việc chưa bắt đầu. Không việc nào vượt lên trước việc
+   mà nó cần kết quả; đổi thứ tự không khởi động gì và không đổi giới hạn. Kết quả nói rõ bước tiếp theo
+   cho từng issue. Muốn làm tiếp phần còn lại, bảo agent "Làm tiếp những gì còn dang dở trong run này"; việc
+   đã xong không bị tính tiền lần nữa.
+   Khi preview đã được thiết lập, agent viết code còn có thể cho bạn xem ứng dụng nó đang làm. Trang run khi
+   đó có **Open preview**, mở ứng dụng ở tab mới trên một địa chỉ riêng, và **Close preview**; danh sách đánh
+   dấu run là **Preview open**. Ứng dụng do agent tạo, chưa được kiểm duyệt, và có thể gửi ra ngoài những gì
+   nó hiển thị: đừng nhập mật khẩu vào đó. Nó tự đóng khi agent làm xong hoặc đang chờ. Chỉ bạn mở được.
+5. **Pause**, **Resume** và tăng giới hạn của run có hiệu lực ngay. **Stop this run**, **Stop this app** và
+   **Stop everything** hỏi lại một lần vì run đã dừng không thể chạy tiếp. Dừng một ứng dụng sẽ dừng các run
+   của nó và không cho nó bắt đầu run mới, kể cả khi nó vẫn còn đăng nhập, cho đến khi bạn chọn **Allow
+   again** ở **Stopped apps**. Ứng dụng đó cũng không còn xem được kết quả các run cũ của nó; bạn thì vẫn xem
+   được. Dừng tất cả còn thu hồi các phê duyệt chưa agent nào dùng, và không run nào bắt đầu được cho đến
+   khi bạn chọn **Allow new runs again**. Đăng xuất ứng dụng ở nơi khác không dừng các run của nó.
+
+Nếu trang có mục **GitHub**, agent còn có thể sửa code cho bạn. Chọn **Connect GitHub** một lần rồi đồng ý
+trên GitHub; bạn quay lại đúng trang này. Agent chỉ làm được trên những repository bạn có quyền push. Khi
+kết nối, bạn cho phép agent mở draft pull request ở đó mà không hỏi lại: mỗi issue bạn nêu có một draft, nên một
+yêu cầu có thể mở tới mười. Ai đọc được
+repository đều thấy draft, mang tiêu đề của issue (không có issue thì là phần đầu của mục tiêu), kèm tóm tắt, các bước
+kiểm tra, điểm còn mở và chi phí. Bạn có thể đổi tên trên GitHub trước khi merge. Link nằm trong
+phần kết quả của run; nếu không có, phần đó nói rõ lý do và thay đổi vẫn nằm trong **Files**. Không
+có gì được merge thay bạn. Khi agent báo chưa kết nối GitHub, hãy mở đường link agent gửi. **Disconnect
+GitHub** ngừng quyền này ngay: các run đang sửa code sẽ dừng, còn draft đã mở vẫn nằm trên GitHub. Kết nối
+tài khoản khác cũng vậy. Khi trang nói rằng agent có thể đẩy thêm commit lên draft có check bị lỗi, quyền đó
+bật sẵn, kể cả với kết nối đã tạo từ trước.
+
+Trang tự cập nhật khi đang mở. **Reconnecting** nghĩa là trang đang hiển thị trạng thái cuối cùng đã
+biết và sẽ tiếp tục từ chỗ dừng. Danh sách bắt đầu bằng các run mới nhất; **Show older runs** hiện thêm.
+
+### File của một run
+
+Khi run kết thúc, **Files** liệt kê những gì agent tạo ra và những gì được đính kèm, cùng thời điểm bạn
+còn mở được. **Open** hiện văn bản và thay đổi code ngay trên trang; **Download** lưu bất kỳ file nào.
+Loại file khác và file trên 1 MB chỉ tải về được. File bị giữ lại, chưa lưu được hoặc đã xoá đều được ghi
+rõ, kèm lý do nếu có. File do agent tạo ra: hãy kiểm tra trước khi chạy hoặc chia sẻ.
+
+File bạn hoặc agent đính kèm vào một run không riêng tư giữ thời hạn của lần tải lên, thường là một ngày và
+tối đa bảy ngày, nên có thể hết hạn sớm hơn phần còn lại. Trang hiện thời hạn đó ngay cạnh file.
+
+Run riêng tư chỉ giữ file, kể cả file đính kèm, trong thời gian ngắn sau khi kết thúc, thường là một
+giờ. Hãy tải những gì bạn cần trước thời điểm hiển thị.
+
+**Delete saved content** xoá ngay mục tiêu, kết quả, nhật ký hoạt động và file. Trang hỏi lại một lần, nói rõ
+cái gì mất và cái gì còn (chi phí và phê duyệt của bạn), và không thể hoàn tác. Sau đó trang cho biết
+riêng nội dung đã mất ở đây và ở nơi agent chạy hay chưa. Bản sao chưa được xác nhận đã xoá sẽ
+hiện đúng như vậy, kèm thời điểm nó tự hết hạn.
 
 ## Khi tính năng không khả dụng
 

@@ -121,13 +121,27 @@ The contract evidence is recorded in the [Phase 0 evidence report](../phase-0-ev
     refresh (a new credential, a recorded failure, any status other than `connected`): its catalog
     may no longer be current, so the refresh reads the upstream.
 
+## Swarm runs
+
+The owner chose negotiated Tasks for `swarm_start` in [#249](https://github.com/bestagentkits/agentkit-mcp/issues/249).
+With Tasks enabled, the 2026 client must declare the extension on this call and hold both
+`swarm:run` and `swarm:read`. The gateway returns the run's own job as a task. Its initial
+`statusMessage` includes the run ID and the immediate start message so the person can see
+the cost and how to stop work before the first poll. A retry with the same key reuses that job.
+
+Approval requests still return immediately because there is no job to poll. Clients without
+negotiation or read access, and runs without a visible job, receive the ordinary receipt.
+`tasks/get` reads stored progress. A Swarm status read or the scheduled pass moves the job
+forward. `tasks/cancel` also checks the run scope. REST clients keep the same receipt.
+
 ## Not supported
 
 - **The 2025-11-25 experimental tasks** (`tasks/list`, `tasks/result`, the `task` request
   parameter, the `tasks` capability): the SDK keeps them only as deprecated vocabulary, the 2026
   extension is not wire-compatible with them, and SEP-2663 removed them.
 - **Federated upstream tasks**: the SDK client refuses `resultType: "task"`, so the gateway cannot
-  hold an upstream task handle cleanly. Upstream calls stay synchronous.
+  hold an upstream task handle cleanly. A long upstream call runs as a job of the gateway instead
+  ([ADR 0064](0064-long-calls-go-on-in-the-background.md)).
 - **`notifications/tasks`** over `subscriptions/listen`: the gateway keeps no listener state; clients
   poll.
 - **Input requests** (`input_required` with `inputRequests`): no job kind asks for input until the

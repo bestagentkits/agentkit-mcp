@@ -2,6 +2,7 @@ import type { CallToolResult, McpServer, ServerContext } from '@modelcontextprot
 import * as z from 'zod/v4';
 import { hasScope, type Scope } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
+import { toolEffect } from '../../policy/risk.js';
 import type { ScopeChallenge, ScopeChallengeContext } from '../module.js';
 import type { ApiRequest } from './api-client.js';
 import {
@@ -304,7 +305,7 @@ export function registerFirstPartyTools(
         }
         const ctx = load();
         const scopes = [...spec.scopes, ...(spec.optionalScopes ?? []).filter((scope) => hasScope(principal, scope))];
-        const detail: AuditDetail = {};
+        const detail: AuditDetail = { effect: toolEffect(spec.annotations) };
         const attached: Record<string, unknown> = {};
         const call: ToolCall = {
           name: spec.name,

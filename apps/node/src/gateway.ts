@@ -2,11 +2,12 @@ import { closeSync, constants, existsSync, fchmodSync, mkdirSync, openSync, read
 import { dirname } from 'node:path';
 import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
-  BUILTIN_SKILL_FILES,
+  builtinSkillFiles,
   collectorPolicyOf,
   createGatewayApp,
   createGatewayModule,
   createStaticSkillProvider,
+  createSwarmModule,
   DEFAULT_MODULES,
   type GatewayConfig,
   type GatewayMaintenanceResult,
@@ -16,6 +17,7 @@ import {
   PURGE_COUNTER_ROUNDS,
   parseConfig,
   sqlAuditSink,
+  swarmRuntimeOverHttps,
   UNBOUNDED_RUN_BUDGET,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
@@ -88,7 +90,7 @@ export async function createNodeGateway(
   // SkillX registry requests get the same connect-time address check as upstreams, always without
   // the private-network opt-in: the registry is a public service. A long-lived process keeps
   // background refreshes alive on its own, so no onRefresh is needed.
-  const builtin = await createStaticSkillProvider(BUILTIN_SKILL_FILES);
+  const builtin = await createStaticSkillProvider(builtinSkillFiles(config));
   // The console bundle ships inside the build; without it the console pages answer 503.
   const consoleAssets = config.consoleEnabled ? await loadConsoleAssets() : undefined;
   if (config.consoleEnabled && !consoleAssets) {
@@ -100,7 +102,8 @@ export async function createNodeGateway(
   // address the same policy allows, closing the gap between the DNS check and the connection.
   const egress = createPinnedFetch(
     { allowPrivateNetworks: config.upstreamAllowPrivateNetworks },
-    lookupOption(options),
+    // A long tool call may be silent for minutes; the gateway's own deadline ends every request.
+    { ...lookupOption(options), patient: true },
   );
   // MCP Events webhooks, artifact pulls, rerank model providers and subscription providers get their own pinned connections
   // that always refuse private addresses: their destinations are public only, so the upstream
@@ -122,8 +125,15 @@ export async function createNodeGateway(
     subscriptionProviderFetch: publicEgress.fetch,
     clientAddress: clientAddressOf,
     background: options.trackWork ?? (() => undefined),
+    // The process outlives its requests, so long tool calls simply go on in it (ADR 0064).
+    callBackground: 'in-process',
   });
-  const modules = DEFAULT_MODULES.map((module) => (module.id === gatewayModule.id ? gatewayModule : module));
+  const swarmModule = createSwarmModule({
+    runtime: config.swarmEnabled ? swarmRuntimeOverHttps(config, publicEgress.fetch) : undefined,
+  });
+  const modules = DEFAULT_MODULES.map(
+    (module) => [gatewayModule, swarmModule].find(({ id }) => id === module.id) ?? module,
+  );
   if (databasePath !== ':memory:') prepareDatabaseFile(databasePath);
   const db = openNodeSqlite(databasePath);
   const close = () => {
@@ -162,13 +172,16 @@ export async function createNodeGateway(
             purgeExpired: () => gatewayModule.purgeExpired(db, config),
             // Node has no per-invocation limit, so the purge keeps its full size and the run budget
             // is unbounded: SCHEDULED_REFRESH_LIMIT alone bounds the refresh.
-            runScheduled: () =>
-              gatewayModule.runScheduled(services, {
+            runScheduled: async () => {
+              const swarm = await swarmModule.runScheduled(services, { runBudget: UNBOUNDED_RUN_BUDGET });
+              const result = await gatewayModule.runScheduled(services, {
                 runBudget: UNBOUNDED_RUN_BUDGET,
                 purgeAuditRounds: PURGE_AUDIT_ROUNDS,
                 purgeCounterRounds: PURGE_COUNTER_ROUNDS,
                 eventDeliveryLimit: NODE_EVENT_DELIVERIES_PER_RUN,
-              }),
+              });
+              return swarm?.failed ? { ...result, failed: [...result.failed, 'swarm'] } : result;
+            },
           }
         : {}),
       close,

@@ -194,7 +194,8 @@ describe('Code Mode sandbox: limits', () => {
   });
 
   it('stops a memory bomb', async () => {
-    const error = await failure('const a = []; for (;;) a.push("x".repeat(1024));', {
+    // Arrays, not repeated strings: those hardly use memory, so the deadline could come first.
+    const error = await failure('const a = []; for (;;) a.push([1, 2, 3]);', {
       limits: { memoryBytes: 4 * 1024 * 1024, cpuTicks: 100_000 },
     });
     expect(error.code).toBe('memory_limit');

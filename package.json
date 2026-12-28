@@ -18,6 +18,8 @@
     "openapi": "node scripts/openapi.mjs",
     "build": "pnpm -r build",
     "deploy:staging": "node scripts/deploy.mjs --env staging",
+    "deploy:swarm:staging": "node scripts/deploy-swarm.mjs --env staging",
+    "check:swarm:staging": "node scripts/deploy-swarm.mjs --env staging --check",
     "deploy:production": "node scripts/deploy.mjs --env production",
     "smoke:staging": "node scripts/smoke.mjs https://staging.mcp.agentkit.best/mcp",
     "smoke:production": "node scripts/smoke.mjs https://mcp.agentkit.best/mcp",

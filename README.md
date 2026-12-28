@@ -2,6 +2,8 @@
 
 **English** | [Tiếng Việt](README.vi.md)
 
+**There are millions of MCP servers, but this one is yours.** One MCP for all.
+
 An open-source, self-hostable **capability gateway for AI agents**. It serves Skills over MCP and
 lets each user put their own upstream MCP servers behind one policy-aware endpoint, with AgentKit
 OAuth sign-in. Apache-2.0.
@@ -22,8 +24,12 @@ OAuth sign-in. Apache-2.0.
 - **MCP over MCP gateway.** Each user connects their own upstream MCP servers. Agents work through a
   small set of meta-tools (search, inspect, call) instead of loading every upstream tool, and every
   call runs the owner's policies, approvals and exposure profile.
+- **Autonomous by default.** Agents run tools without stopping for approval. An owner turns on review
+  for the account, one connection or one tool; an operator can set `PERMISSION_PRESET=review`.
 - **Safe by default.** Upstream credentials are sealed with AES-256-GCM and never shown again.
   Upstream traffic goes through an SSRF-safe fetch. Caller tokens are never forwarded upstream.
+- **Long work goes on.** A tool call, a workflow or code that takes minutes continues in the background when
+  the agent disconnects, and its result waits 24 hours.
 - **Discovery and routing.** One search ranks the tools, skills, resources and prompts a caller may
   use, and a deterministic Decision Layer recommends the best few for a task. It needs no model key.
 - **AgentKit OAuth.** RFC 9728 metadata, local JWT verification, scope challenges hosts understand,
@@ -54,12 +60,16 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | Subscription quota sharing                                          | `SUBSCRIPTIONS_ENABLED`       |   on    |    off     |
 | SkillX packages beside built-in skills                              | `SKILLX_PACKAGES`             |   off   |    off     |
 | Semantic rerank with the owner's own model key                      | `DECISION_RERANK_ENABLED`     |   off   |    off     |
+| AgentKit Swarm (simulated spend; [operate it](docs/swarm.md))       | `SWARM_ENABLED`               |   on    |    off     |
 | Upstream MCP Apps federation                                        | `MCP_APPS_FEDERATION_ENABLED` |   off   |    off     |
 | Account and Contributor modules                                     | `MODULES=account,contributor` |   off   |    off     |
 | Enterprise-Managed Authorization (not yet verified with a real IdP) | `EMA_ENABLED`                 |   off   |    off     |
 
-**In development, not released:** API over MCP workflows, connection monitoring and a response cache
-([PR #177](https://github.com/bestagentkits/agentkit-mcp/pull/177)). The roadmap lives in the
+Swarm on staging is for testing and only the operator can start runs. Runs with a real model have completed
+there, including ten issues that each got a draft pull request. For coding runs, see how to
+[verify a patch against its base commit](docs/swarm-verification.md).
+
+The roadmap lives in the
 [v1.0 epic (#1)](https://github.com/bestagentkits/agentkit-mcp/issues/1) and
 [MCP over MCP (#2)](https://github.com/bestagentkits/agentkit-mcp/issues/2).
 
@@ -75,7 +85,9 @@ claude mcp add --transport http agentkit https://mcp.agentkit.best/mcp
 
 Sign in with AgentKit when your host asks, then call `server_info` to see the protocol versions,
 enabled modules, capability registry and your granted scopes. Opening the gateway root (`/`) in a
-browser shows a landing page; other clients get a JSON service description.
+browser shows shortcuts to Skills over MCP, MCPs over MCP, APIs over MCP and Agents over MCP.
+The last one describes the [AgentKit Swarm staging preview](docs/swarm.md). Other clients get a
+JSON service description.
 
 ### Run it locally
 

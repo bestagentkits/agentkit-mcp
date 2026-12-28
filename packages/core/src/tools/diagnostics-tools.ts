@@ -60,7 +60,7 @@ export function registerDiagnosticsTools(
     {
       title: 'Server info',
       description:
-        'Describe this gateway: version, enabled modules, capabilities and the scopes granted to you.\n\n' +
+        'Show this gateway: version, modules, capabilities and your scopes.\n\n' +
         'Also its environment, supported protocol versions and OAuth authorization server; capabilities is ' +
         'its full capability registry. Call this first.',
       inputSchema: z.object({}).strict(),

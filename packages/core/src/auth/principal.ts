@@ -30,6 +30,21 @@ export interface ServiceOwner {
   id: string;
 }
 
+/**
+ * What the owner of a service client lets it do with connected servers, signed in its token by the
+ * authorization server (ADR 0052). Only the owner changes it, on the account page, so nothing the
+ * client does here widens it.
+ */
+export interface AgentAccess {
+  /** `automatic` runs calls the risk default would hold; `review`, or none, refuses them. */
+  mode?: 'automatic' | 'review';
+  /** The only upstream hosts it may call, lower case and exact; absent for any. */
+  hosts?: readonly string[];
+}
+
+/** The most hosts one token may name; one naming more is refused. */
+export const MAX_AGENT_HOSTS = 20;
+
 export interface Principal {
   /**
    * Stable tenant key: the AgentKit user id, or for a service principal its client ID. Every stored
@@ -55,6 +70,10 @@ export interface Principal {
    * service clients under one shared budget (see {@link budgetOwner}).
    */
   serviceOwner?: ServiceOwner;
+  /** Only on `service`, when its token carries one: the name its owner gave it. A label, never a right. */
+  serviceName?: string;
+  /** Only on `service`, when its owner chose: the owner's setting for connected servers. */
+  agentAccess?: AgentAccess;
   /** Only on `enterprise`: the organization, link and grant behind the token. */
   enterprise?: EnterpriseGrantRef;
 }
@@ -62,6 +81,21 @@ export interface Principal {
 /** An enterprise grant as audited: `org:<orgId>/link:<linkId>/grant:<grantId>`. */
 export function enterpriseLabel(ref: EnterpriseGrantRef): string {
   return `org:${ref.orgId}/link:${ref.linkId}/grant:${ref.grantId}`;
+}
+
+/** Whether the owner of this service client chose to let its calls run without asking. */
+export const ownerAllowsAutomatic = (principal: Principal): boolean =>
+  principal.kind === 'service' && principal.agentAccess?.mode === 'automatic';
+
+/** Whether the principal may call `url`: any server, unless its owner named the only hosts. */
+export function mayCallHost(principal: Principal, url: string | URL): boolean {
+  const hosts = principal.kind === 'service' ? principal.agentAccess?.hosts : undefined;
+  if (hosts === undefined) return true;
+  try {
+    return hosts.includes(new URL(url).hostname.replace(/\.$/, ''));
+  } catch {
+    return false;
+  }
 }
 
 /** A service owner as stored and audited: `user:<id>` or `team:<id>`. */
@@ -117,8 +151,9 @@ export const ENTERPRISE_PRINCIPAL_SCOPES: readonly string[] = [SCOPES.skillsRead
  * audit trail across every client, `observability:tenant` an organization's activity across its
  * members and `observability:operator` the instance's aggregates, `subscriptions:manage` decides who
  * may see the person's subscription quota and `subscriptions:report` writes the figures of the
- * person's own device and `api-vault:device` lets the person's own device run their REST calls, so a delegated actor (an agent acting for the person) gets none of them; a
- * service or enterprise principal never does either, by the lists above.
+ * person's own device, `api-vault:device` lets the person's own device run their REST calls and
+ * `swarm:manage` decides what a Swarm run may spend, so a delegated actor (an agent acting for the
+ * person) gets none of them; a service or enterprise principal never does either, by the lists above.
  */
 export const PERSON_ONLY_SCOPES: readonly string[] = [
   SCOPES.observabilityRead,
@@ -127,6 +162,7 @@ export const PERSON_ONLY_SCOPES: readonly string[] = [
   SCOPES.subscriptionsManage,
   SCOPES.subscriptionsReport,
   SCOPES.apiVaultDevice,
+  SCOPES.swarmManage,
 ];
 
 /**

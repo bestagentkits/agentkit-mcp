@@ -152,6 +152,7 @@ import {
   DECISION_QUERIES_PER_DAY,
   DECISION_QUERIES_PER_MINUTE,
   MAX_CONNECTIONS_PER_OWNER,
+  MAX_PENDING_APPROVALS_PER_CLIENT,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
   OBSERVABILITY_QUERIES_PER_DAY,
@@ -200,7 +201,12 @@ import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
 import { NewJobBody } from '../modules/gateway/rest-jobs.js';
 import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
-import { PermissionModeBody, PermissionOverrideBody } from '../modules/gateway/rest-permissions.js';
+import {
+  NoFields,
+  PermissionModeBody,
+  PermissionOverrideBody,
+  PermissionTightenBody,
+} from '../modules/gateway/rest-permissions.js';
 import { NewProfileBody, PROFILE_WRITE_FAILURES, ProfilePatch } from '../modules/gateway/rest-profiles.js';
 import {
   CACHE_RULE_FAILURES,
@@ -272,6 +278,7 @@ import {
   WorkflowSkillExport,
   WorkflowView,
 } from '../modules/gateway/rest-workflows.js';
+import { SetupItem, SetupServerView, SetupView } from '../modules/gateway/run-setup.js';
 import {
   SchedulingPolicyBody,
   SchedulingPolicyView,
@@ -340,6 +347,7 @@ import {
   RESOLVED_INCIDENT_RETENTION_DAYS,
 } from '../observability/attention-views.js';
 import { AUDIT_OUTCOMES, DIAGNOSTIC_SEVERITIES, DiagnosticRecordSchema } from '../observability/envelope.js';
+import { DEFAULT_RUNS, MAX_RUNS, RUN_GAP_MINUTES, RunSummary } from '../observability/run-views.js';
 import { OperatorHealth, OperatorOverview, TenantOverview } from '../observability/scoped-views.js';
 import {
   DEFAULT_SHARE_PAGE_SIZE,
@@ -434,6 +442,13 @@ import {
   MAX_PENDING_INTENTS_PER_CLIENT,
 } from '../subscriptions/subscription-intents.js';
 import * as S from './schemas.js';
+import {
+  SWARM_OPERATIONS,
+  SWARM_QUERY_PARAMETERS,
+  SWARM_REQUEST_SCHEMAS,
+  SWARM_RESPONSE_SCHEMAS,
+  SWARM_TAGS,
+} from './swarm-operations.js';
 
 /**
  * The OpenAPI 3.1 contract of `/api/v1`, generated from the zod schemas the routes validate with
@@ -447,11 +462,11 @@ type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
  * intent; `subscriptions`: a bearer token for the subscription routes (`scopes` names the scopes it
  * must hold, `forbidden` those it must not); the subscription access service checks the principal
  * kind and grants per call. A `manage` operation under `/observability` sits behind the observability
- * flag too.
+ * flag too. `swarm`: a bearer token for the Swarm routes, where the service decides what it may do.
  */
-type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions' | 'device';
+type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions' | 'device' | 'swarm';
 
-interface Operation {
+export interface Operation {
   method: Method;
   /** OpenAPI path relative to `/api/v1`, with `{param}` placeholders. */
   path: string;
@@ -473,7 +488,7 @@ interface Operation {
   buckets?: readonly string[];
   /** Scopes the token must hold, when more than the access gate's one. */
   scopes?: readonly string[];
-  /** `subscriptions` access: scopes the token must not hold (the trusted decision surface). */
+  /** `subscriptions` and `swarm` access: scopes the token must not hold (the trusted decision surface). */
   forbidden?: readonly string[];
   /** Takes `?fields=` (a top-level field selection of the answered item or items). */
   fields?: boolean;
@@ -488,6 +503,7 @@ const ref = (name: string) => ({ $ref: `${COMPONENT_PREFIX}${name}` });
 
 /** Request bodies: the route validators themselves, with documentation-only refinements. */
 const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
+  ...SWARM_REQUEST_SCHEMAS,
   CredentialInput: S.CredentialInput,
   NewConnectionRequest: NewConnectionBody.safeExtend({ credential: S.CredentialInput.optional() }),
   ConnectionPatchRequest: ConnectionPatch.safeExtend({ credential: S.CredentialInput.optional() }),
@@ -507,6 +523,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   CollectionModeRequest: CollectionModeBody,
   PermissionModeRequest: PermissionModeBody,
   PermissionOverrideRequest: PermissionOverrideBody,
+  PermissionTightenRequest: PermissionTightenBody,
+  EmptyRequest: NoFields,
   NewEventSubscriptionRequest: NewSubscriptionBody,
   PairDeviceRequest: PairDeviceBody,
   DevicePairingDecisionRequest: DevicePairingDecisionBody,
@@ -607,6 +625,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
+  ...SWARM_RESPONSE_SCHEMAS,
   ErrorCode: S.ErrorCode,
   ErrorEnvelope: S.ErrorEnvelope,
   DryRunResult: DryRunResult,
@@ -662,8 +681,14 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   PolicyList: S.PolicyList,
   PolicyEnvelope: S.PolicyEnvelope,
   PermissionsView: S.PermissionsView,
+  SetupItem,
+  SetupServerView,
+  SetupView,
   PermissionModeEnvelope: S.PermissionModeEnvelope,
   PermissionOverrideEnvelope: S.PermissionOverrideEnvelope,
+  PermissionTightenEnvelope: S.PermissionTightenEnvelope,
+  StopEnvelope: S.StopEnvelope,
+  ResumeEnvelope: S.ResumeEnvelope,
   ProfileView: S.ProfileView,
   ProfileList: S.ProfileList,
   ProfileEnvelope: S.ProfileEnvelope,
@@ -718,6 +743,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   ObservabilityConnectionHealth: ConnectionHealthItem,
   TelemetryStatus,
   ObservabilityOverview,
+  RunSummary,
   TenantOverview,
   OperatorOverview,
   OperatorHealth,
@@ -996,7 +1022,7 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'connections',
     summary:
       "Enable or disable a connection, trust its upstream's tool annotations, opt it into MCP Apps view federation, or replace its credential (which re-tests it)",
-    description: `Without a credential the response is \`{connection}\`; with one, or with a changed \`appsFederation\` while \`MCP_APPS_FEDERATION_ENABLED\` is on and the connection is enabled, it adds the test and refresh outcome (\`catalog\` or \`error\`). Only a person may turn \`appsFederation\` on. ${DURABLE_AUDIT} A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request. A REST connection's credential replacement is refused with \`version_stale\` when its active environment, or the secret that environment sends, changed while the replacement decided which approvals to forget; repeat the request.`,
+    description: `Without a credential the response is \`{connection}\`; with one, or with a changed \`appsFederation\` while \`MCP_APPS_FEDERATION_ENABLED\` is on and the connection is enabled, it adds the test and refresh outcome (\`catalog\` or \`error\`). Only a person may turn \`appsFederation\` on. ${DURABLE_AUDIT} A replaced credential revokes the old OAuth grant first, best effort, which a failed transaction does not restore; repeat the request. A REST connection's credential is entered for the host of its active environment and goes to no other; \`warnings\` names the environments at other hosts that sent the replaced one. Its replacement is refused with \`version_stale\` when \`baseUrl\` names another host than that one, or when its active environment, or the secret that environment sends, changed while the replacement decided which approvals to forget; repeat the request.`,
     dryRun: true,
     access: 'manage',
     body: 'ConnectionPatchRequest',
@@ -1061,7 +1087,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'refreshConnection',
     tag: 'connections',
     summary:
-      "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined",
+      "Re-read the upstream's tool catalog and the first page of its resources, resource templates and prompts; changed items are quarantined, except a tool changed compatibly in an account in Automatic mode, which keeps running as approved (`kept`)",
     access: 'manage',
     ok: { 200: 'RefreshResult' },
     errors: { 404: ['not_found'], 502: [...UPSTREAM_502, 'internal_error'], 503: ['renewal_busy'] },
@@ -1196,7 +1222,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'updateConnectionTool',
     tag: 'tools',
     summary: 'Enable or disable a tool, approve the fingerprint you reviewed, or quarantine it',
-    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` and \`quarantine\` cannot be combined. A REST operation cannot be approved through the client that last changed what it sends (the operation, its environments or its credential): \`separation_of_duties\`. ${DURABLE_AUDIT}`,
+    description: `\`quarantine: true\` replaces the tool's approval with a hold (\`hold: tool\`): agents can neither discover nor call it, through every refresh (also while the upstream stops listing it or lists it app-only), until a person approves its reviewed current fingerprint again (a service principal may quarantine but never approve). \`approve\` also takes the fingerprint of the tool's \`pendingUpdate\`: the tool then runs on that newer definition. \`approve\` and \`quarantine\` cannot be combined. A REST operation cannot be approved through a client that changed what it sends (the operation, its active environment, or the credential or device route it uses) since it was last approved: \`separation_of_duties\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'ToolPatchRequest',
     ok: { 200: 'ToolEnvelope' },
@@ -1260,7 +1286,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'listApprovals',
     tag: 'approvals',
     summary: "List the caller's approval requests",
-    description: `At most ${MAX_PENDING_APPROVALS_PER_OWNER} approvals wait for a decision per owner.`,
+    description: `At most ${MAX_PENDING_APPROVALS_PER_OWNER} approvals wait for a decision per owner, ${MAX_PENDING_APPROVALS_PER_CLIENT} per client.`,
     access: 'manage',
     query: ['status', 'limit', 'offset'],
     ok: { 200: 'ApprovalList' },
@@ -1284,7 +1310,9 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'approvals',
     summary: 'Approve or deny one exact tool call, from a client other than the one that asked',
     access: 'manage',
-    description: DURABLE_AUDIT,
+    description:
+      'Approving a call whose `runsWhenApproved` is true also sends it, once, after the policy, tool definition, destination and credential are checked again. The answer waits a few seconds for it: `continuation` says how it ended, or `running`. ' +
+      DURABLE_AUDIT,
     body: 'ApprovalDecisionRequest',
     ok: { 200: 'ApprovalEnvelope' },
     errors: merge(fromFailures(DECISION_FAILURES), AUDIT_503),
@@ -1329,12 +1357,25 @@ const OPERATIONS: readonly Operation[] = [
   },
   {
     method: 'get',
+    path: '/setup',
+    operationId: 'getSetup',
+    tag: 'connections',
+    summary: 'Read what named servers still need before a run: sign-ins, keys, a device, tool approvals',
+    description:
+      "What the console's setup page (`/console/setup/{server}/{server}`, the `setupUrl` agents hand to the owner) shows. A server that is not connected is listed with `server_missing`. Reads stored state only: it contacts no server, renews no sign-in and never answers a secret. MCP twin: `mcp_diagnose` without `server`, which also checks the tools or the saved workflow a run will use, and which a workflow run does by itself before its first step.",
+    access: 'manage',
+    query: ['setupServers'],
+    ok: { 200: 'SetupView' },
+    errors: { 400: ['invalid_request'] },
+  },
+  {
+    method: 'get',
     path: '/permissions',
     operationId: 'getPermissions',
     tag: 'policies',
     summary: "Read the caller's permission mode and its connection and tool overrides",
     description:
-      'The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode.',
+      'The mode is the account-wide (user-level `*`) `invoke` rule of the policy lattice or, for an account that never chose one, the preset of the instance (`PERMISSION_PRESET`, Automatic unless the operator changed it), which never covers a service principal: its mode is what its owner set on the account page, stated in its token; neither the preset nor `allow_all` covers a member calling a shared collection; overrides are connection and tool `invoke` rules. Any deny wins at any level, then any ask (approve), then any auto (allow), then Automatic mode, then the risk default. Tool state gates (disabled, quarantined, drifted or stale tools), scopes, exposure profiles and discover rules apply in every mode.',
     access: 'manage',
     ok: { 200: 'PermissionsView' },
   },
@@ -1343,8 +1384,8 @@ const OPERATIONS: readonly Operation[] = [
     path: '/permissions',
     operationId: 'setPermissionMode',
     tag: 'policies',
-    summary: 'Set the permission mode: default (risk defaults) or allow_all (skip approval prompts)',
-    description: `Replaces the user-level \`invoke\` \`allow\` and \`approve\` rules with one \`allow\` rule (\`allow_all\`) or none (\`default\`). An account-wide \`deny\` written through \`POST /policies\` is kept and still wins (the mode then reads \`custom\`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on \`allow_all\`; a service principal or delegated actor gets 403 \`principal_not_allowed\`. Audited as \`gateway.permission_mode.set\`. ${DURABLE_AUDIT}`,
+    summary: 'Choose the permission mode: allow_all (Automatic) or default (Review risky actions)',
+    description: `Replaces the user-level \`invoke\` \`allow\` and \`approve\` rules with one \`allow\` rule (\`allow_all\`) or none (\`default\`), and stores that the owner chose, so no preset applies afterwards. An account-wide \`deny\` written through \`POST /policies\` is kept and still wins (the mode then reads \`custom\`), and so are connection and tool overrides. The audit record names the rules removed. Only a person signed in directly may turn on \`allow_all\`, and a delegated actor may not remove an account-wide \`approve\` rule with \`default\`; both get 403 \`principal_not_allowed\`, and so does a service client, whose owner sets its mode on the account page. Audited as \`gateway.permission_mode.set\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'PermissionModeRequest',
     ok: { 200: 'PermissionModeEnvelope' },
@@ -1356,7 +1397,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'setPermissionOverride',
     tag: 'policies',
     summary: 'Set a connection or tool override: inherit, auto, ask or deny',
-    description: `Replaces every \`invoke\` rule at exactly that connection (no \`tool\`) or tool with one rule of the mode (\`auto\` allow, \`ask\` approve, \`deny\`), or none (\`inherit\`). Only a person signed in directly may set \`auto\`; a service principal or delegated actor may set ask, deny or inherit. The audit record names the rules removed. Audited as \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
+    description: `Replaces every \`invoke\` rule at exactly that connection (no \`tool\`) or tool with one rule of the mode (\`auto\` allow, \`ask\` approve, \`deny\`), or none (\`inherit\`). Only a person signed in directly may set \`auto\`; a delegated actor may not put anything weaker in place of an ask or deny override (403 \`principal_not_allowed\`). The audit record names the rules removed. Audited as \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'PermissionOverrideRequest',
     ok: { 200: 'PermissionOverrideEnvelope' },
@@ -1366,6 +1407,47 @@ const OPERATIONS: readonly Operation[] = [
       409: ['limit_reached'],
       503: ['audit_unavailable'],
     },
+  },
+  {
+    method: 'post',
+    path: '/permissions/tighten',
+    operationId: 'tightenPermissions',
+    tag: 'policies',
+    summary: 'Ask more or deny: choose Review risky actions, or set an ask or deny override',
+    description: `With \`{"mode":"default"}\` it chooses Review risky actions; with \`connectionId\` (and \`tool\`) it sets \`ask\` or \`deny\` there. It never loosens, whoever calls it: a stricter rule at that target stays and the answer says \`changed: false\`. A service client cannot choose the mode here, since its owner sets it on the account page (403 \`principal_not_allowed\`); its overrides stay open. The web console replays only this permission change (ADR 0051). Audited as \`gateway.permission_mode.set\` or \`gateway.permission_override.set\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'PermissionTightenRequest',
+    ok: { 200: 'PermissionTightenEnvelope' },
+    errors: {
+      400: ['invalid_target'],
+      403: ['principal_not_allowed'],
+      409: ['limit_reached'],
+      503: ['audit_unavailable'],
+    },
+  },
+  {
+    method: 'post',
+    path: '/permissions/stop',
+    operationId: 'stopAgents',
+    tag: 'policies',
+    summary: 'Stop every agent: refuse every new call, and end background tasks and Swarm runs',
+    description: `From this moment every tool call, resource read, prompt, code or function run, workflow start and Swarm start of the caller's agents answers \`stopped_by_owner\`, the service clients the caller owns included; clients owned by a team are not. A call already sent to a server may still finish there. Background tasks and Swarm runs are told to stop and do not continue later. No rule changes. Repeating it is safe. Any client acting for the person may stop; MCP twin: \`permission_mode\` with \`stop\`. Audited as \`gateway.agents.stop\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'EmptyRequest',
+    ok: { 200: 'StopEnvelope' },
+    errors: { 403: ['principal_not_allowed'], 503: ['audit_unavailable'] },
+  },
+  {
+    method: 'post',
+    path: '/permissions/resume',
+    operationId: 'resumeAgents',
+    tag: 'policies',
+    summary: 'Let agents work again under the rules they had before the stop',
+    description: `Lifts \`POST /permissions/stop\` only; what was stopped stays stopped. Only a person signed in directly may call it (403 \`principal_not_allowed\`). Audited as \`gateway.agents.resume\`. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'EmptyRequest',
+    ok: { 200: 'ResumeEnvelope' },
+    errors: { 403: ['principal_not_allowed'], 503: ['audit_unavailable'] },
   },
   {
     method: 'get',
@@ -2143,7 +2225,7 @@ const USAGE_WINDOW = `\`since\` and \`until\` are RFC 3339 date-times (any offse
 const USAGE_FIGURES =
   "Computed on read from the caller's own operational records only (never instance-wide counts or other owners); every figure carries its unit, provenance, freshness and coverage, a figure the gateway does not record is null (never 0). Cost is an estimate from the operator infrastructure rate card (`USAGE_RATE_CARD`) when one is configured, never a bill, else unknown; provider token cost is always unknown.";
 
-/** The read-only diagnostics API (`observability:read`); every answer is the token subject's own. */
+/** The read-only diagnostics API (`observability:read`); every answer is the token subject's own, except the runs of their service clients. */
 const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
   {
     method: 'get',
@@ -2155,6 +2237,17 @@ const OBSERVABILITY_OPERATIONS: readonly Operation[] = [
     access: 'observability',
     query: ['since', 'until'],
     ok: { 200: 'ObservabilityOverview' },
+  },
+  {
+    method: 'get',
+    path: '/observability/runs',
+    operationId: 'getRunSummary',
+    tag: 'observability',
+    summary: "Summarize what the caller's agents did, run by run, and what still needs the person",
+    description: `${OBSERVABILITY_WINDOW} ${OBSERVABILITY_RATE} ${OBSERVABILITY_ONLY} A run is the work of one app with no pause longer than ${RUN_GAP_MINUTES} minutes, computed on read from the audit log; Swarm runs are listed as far as the token may see them, and the runs of the person's own service clients only for the person on the console. MCP twin: \`observability_get_run_summary\`.`,
+    access: 'observability',
+    query: ['since', 'until', 'runLimit'],
+    ok: { 200: 'RunSummary' },
   },
   {
     method: 'get',
@@ -2861,12 +2954,12 @@ const SUBSCRIPTION_OPERATIONS: readonly Operation[] = [
     operationId: 'refreshSubscriptions',
     tag: 'subscriptions',
     summary: 'Ask the sources of granted accounts for a newer observation',
-    description: `Each account needs a \`refresh\` grant (a \`read\` grant does not stand in). Answers at once with a status per account and never returns figures; read them with \`GET /subscriptions/usage\`. 503 \`refresh_unavailable\` when this instance has no refresh service. ${SUBSCRIPTION_PARTIAL} ${SUBSCRIPTION_GATE} ${SUBSCRIPTIONS_ONLY} MCP twin: \`subscription_refresh\`.`,
+    description: `Each account needs a \`refresh\` grant (a \`read\` grant does not stand in). Answers at once with a status per account and never returns figures; read them with \`GET /subscriptions/usage\`. 503 \`refresh_unavailable\` when this instance has no refresh service, 403 \`stopped_by_owner\` while the owner's stop of every agent holds. ${SUBSCRIPTION_PARTIAL} ${SUBSCRIPTION_GATE} ${SUBSCRIPTIONS_ONLY} MCP twin: \`subscription_refresh\`.`,
     access: 'subscriptions',
     scopes: [SCOPES.subscriptionsRefresh],
     body: 'SubscriptionRefreshRequest',
     ok: { 200: 'SubscriptionRefreshResult' },
-    errors: { 503: ['refresh_unavailable'] },
+    errors: { 403: ['stopped_by_owner'], 503: ['refresh_unavailable'] },
   },
   {
     method: 'get',
@@ -3610,7 +3703,7 @@ const WORKFLOW_OPERATIONS: readonly Operation[] = [
 
 const FUNCTIONS_ONLY =
   'Mounted only when the instance sets `GATEWAY_FUNCTIONS_ENABLED=true`; otherwise answered with 404. Calls run over MCP (`mcp_call_function`, `mcp:invoke`), never here.';
-const FUNCTION_SAVE_RULES = `A definition is JavaScript or TypeScript source declaring \`async function main(input, tools)\` (at most ${FUNCTION_LIMITS.maxSourceBytes} bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most ${FUNCTION_LIMITS.maxSchemaBytes} bytes; \`invalid_schema\` names the first unsupported keyword's path), and the tools it may call (at most ${FUNCTION_LIMITS.maxDeclaredTools}). A credential-shaped value anywhere is refused with \`credential_in_definition\`. Every save is a new proposed version that runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with \`breaking_change\` (the breaks named by JSON path) unless \`breaking: true\` starts a new major; majors only grow. At most ${FUNCTION_LIMITS.maxFunctionsPerOwner} functions per owner and ${FUNCTION_LIMITS.maxVersionsPerFunction} versions per function.`;
+const FUNCTION_SAVE_RULES = `A definition is JavaScript or TypeScript source declaring \`async function main(input, tools)\` (at most ${FUNCTION_LIMITS.maxSourceBytes} bytes), an input and an output JSON Schema in the function schema subset (each an object schema of at most ${FUNCTION_LIMITS.maxSchemaBytes} bytes; \`invalid_schema\` names the first unsupported keyword's path), and the tools it may call (at most ${FUNCTION_LIMITS.maxDeclaredTools}). A credential-shaped value anywhere is refused with \`credential_in_definition\`. Every save is a new version. In Automatic mode, where Code Mode is on too, it is callable at once (\`approval: automatic\`, \`review: null\`); otherwise it is proposed and runs only once a person approves it from another client. A version whose input accepts less or whose output returns more than the latest approved one is refused with \`breaking_change\` (the breaks named by JSON path) unless \`breaking: true\` starts a new major; majors only grow. At most ${FUNCTION_LIMITS.maxFunctionsPerOwner} functions per owner and ${FUNCTION_LIMITS.maxVersionsPerFunction} versions per function.`;
 const FUNCTION_SAVE_ERRORS = merge(
   { 400: ['invalid_name', 'invalid_function', 'invalid_schema', 'credential_in_definition'] },
   { 409: ['name_taken', 'limit_reached', 'conflict', 'breaking_change'] },
@@ -3635,7 +3728,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     path: '/functions',
     operationId: 'createFunction',
     tag: 'functions',
-    summary: 'Save a function: its name and a first version, proposed for review',
+    summary: 'Save a function: its name and a first version',
     description: `${FUNCTIONS_ONLY} ${FUNCTION_SAVE_RULES} ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'FunctionRequest',
@@ -3699,7 +3792,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     path: '/functions/{id}/versions',
     operationId: 'saveFunctionVersion',
     tag: 'functions',
-    summary: 'Save a new version, proposed for review; `expectedLatest` refuses a stale edit',
+    summary: 'Save a new version; `expectedLatest` refuses a stale edit',
     description: `${FUNCTIONS_ONLY} ${FUNCTION_SAVE_RULES} ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'FunctionVersionRequest',
@@ -3760,7 +3853,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     path: '/functions/{id}/versions/{version}/restore',
     operationId: 'restoreFunctionVersion',
     tag: 'functions',
-    summary: "Save an earlier version's definition again as a new proposed version",
+    summary: "Save an earlier version's definition again as a new version",
     description: `${FUNCTIONS_ONLY} The restored definition is checked like any save, against the latest approved version. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'FunctionRestoreRequest',
@@ -3803,7 +3896,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
     access: 'manage',
     body: 'FunctionRollbackRequest',
     ok: { 200: 'FunctionRollbackResult' },
-    errors: merge({ 404: ['not_found'], 409: ['not_approved'] }, AUDIT_503),
+    errors: merge({ 404: ['not_found'], 409: ['not_approved', 'conflict'] }, AUDIT_503),
     dryRun: true,
     dryRunResult: 'FunctionRollbackResult',
   },
@@ -3812,7 +3905,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
 const API_VAULT_ONLY =
   'Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: "rest"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here.';
 const API_VAULT_REBUILD =
-  "The catalog is then rebuilt from the stored definitions: a new operation always starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as the operations' last editor, and that client can never approve them (`separation_of_duties`): a person approves from another client, such as the console.";
+  "The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as an editor of what it changed. An approval covers every change since the last one, so no client that made one of them can give it (`separation_of_duties`): a person approves from another client, such as the console.";
 const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and \`{{name}}\` always an environment variable; no \`%\`, dot or empty segments), scalar path, query and header parameters, fixed \`headers\` and \`query\` values (which may reference environment variables as \`{{name}}\`), an optional JSON body (never on GET or HEAD), an optional \`pagination\` spec (\`cursor\`, \`page\`, \`offset\` or \`link\` style; only \`read\` operations are ever paged) and a declared risk (\`read\` only on GET or HEAD, \`write\`, \`destructive\`, default \`unknown\`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
 
 const IMPORT_RULES = `Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own \`agentkit.api-collection/v1\` export; \`format: "auto"\` detects them. Bounds: ${IMPORT_LIMITS.maxDocumentBytes} bytes, ${IMPORT_LIMITS.maxDepth} levels, ${IMPORT_LIMITS.maxNodes} values, ${IMPORT_LIMITS.maxCollectionItems} entries per array or object, ${IMPORT_LIMITS.maxRefDepth} \`$ref\` hops and ${IMPORT_LIMITS.maxRefExpansion} values inlined from references; only local \`#/\` references are resolved, any other is refused (\`unsupported_ref\`) and nothing is ever fetched. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in \`omissions\`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing.`;
@@ -4051,8 +4144,8 @@ const API_VAULT_DRAFT_OPERATIONS: readonly Operation[] = [
     path: '/api-drafts/{id}/save',
     operationId: 'saveApiDraft',
     tag: 'api-vault',
-    summary: 'Save a proposed draft through the import apply path; only from a client other than the drafting one',
-    description: `${API_VAULT_ONLY} Refused with \`separation_of_duties\` from the client that drafted it: an agent never registers what it read. The save is the import apply, bound to the proposal digest (\`import_stale\` otherwise); the saved operations are recorded as edited by the drafting client, so they start quarantined and that client can never approve them. A saved draft is deleted. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    summary: 'Save a proposed draft through the import apply path; in Automatic mode a new collection runs at once',
+    description: `${API_VAULT_ONLY} In an account in Automatic mode a draft saved as a new collection (\`name\`) is approved as it is saved, whichever client of a person saves it (a service client or an organization's client never), unless its source held text that reads like an instruction; it holds no credential (ADR 0056). Otherwise it is refused with \`separation_of_duties\` from the client that drafted it, and every saved operation waits for a person. The save is the import apply, bound to the proposal digest (\`import_stale\` otherwise); the saved operations are recorded as edited by the drafting client, so that client can never approve them. A saved draft is deleted. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
     access: 'manage',
     body: 'DraftSaveRequest',
     ok: { 200: 'CollectionImportResult', 201: 'CollectionImportResult' },
@@ -4394,7 +4487,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     operationId: 'addRestEnvironment',
     tag: 'api-vault',
     summary: 'Add an environment: a base URL, non-secret variables and where the credential is sent',
-    description: `${API_VAULT_ONLY} The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most ${API_VAULT_LIMITS.maxEnvironmentsPerConnection} environments per connection; each sends the connection's sealed credential, or with \`credential\` its own (\`secretRef\` names which). \`invoke\` binds a call policy to it (\`inherit\`, \`approve\` or \`deny\`). Calls name a non-active environment with \`environment\`; their approvals bind that environment. With \`active: true\` it replaces the active environment. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
+    description: `${API_VAULT_ONLY} The base URL must be a public HTTPS destination, checked now (DNS included) and again on every call. At most ${API_VAULT_LIMITS.maxEnvironmentsPerConnection} environments per connection; each sends the connection's sealed credential, or with \`credential\` its own (\`secretRef\` names which). A credential goes only to the host it was entered for, so at another host than the connection's credential was entered for the environment shows \`needsCredential\` and sends nothing until it gets one of its own. \`invoke\` binds a call policy to it (\`inherit\`, \`approve\` or \`deny\`). Calls name a non-active environment with \`environment\`; their approvals bind that environment. With \`active: true\` it replaces the active environment. ${DURABLE_AUDIT} ${API_VAULT_REBUILD}`,
     dryRun: true,
     access: 'manage',
     body: 'EnvironmentRequest',
@@ -4426,7 +4519,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     operationId: 'updateRestEnvironment',
     tag: 'api-vault',
     summary: 'Change an environment, or make it the active one',
-    description: `${API_VAULT_ONLY} A changed base URL is checked like a new one. A change of the base URL, variables or credential query parameter of any environment voids every approval of the connection still usable; writing the same values again changes nothing. ${DURABLE_AUDIT} Activating another environment, or changing the active one, retargets every operation and forgets their approvals in the same batch: ${API_VAULT_REBUILD} The write is refused with \`version_stale\` when the environment was activated or deactivated meanwhile; read it again and retry.`,
+    description: `${API_VAULT_ONLY} A changed base URL is checked like a new one. A credential goes only to the host it was entered for: after a move to another host the environment shows \`needsCredential\`, and its calls (and the workspace members') answer \`auth_required\` until one is entered for it; moving back needs no new one. A change of the base URL, variables or credential query parameter of any environment voids every approval of the connection still usable; writing the same values again changes nothing. ${DURABLE_AUDIT} Activating another environment, or changing the active one, retargets every operation and forgets their approvals in the same batch: ${API_VAULT_REBUILD} The write is refused with \`version_stale\` when the environment was activated or deactivated meanwhile; read it again and retry.`,
     dryRun: true,
     access: 'manage',
     body: 'EnvironmentPatchRequest',
@@ -4458,7 +4551,7 @@ const API_VAULT_OPERATIONS: readonly Operation[] = [
     operationId: 'setRestEnvironmentCredential',
     tag: 'api-vault',
     summary: "Set or replace an environment's own credential",
-    description: `${API_VAULT_ONLY} A \`bearer\`, \`basic\` or \`api_key\` credential, sealed under the owner, connection and environment and never returned; the environment's \`secretRef\` then names its own slot (\`environment:<id>\`), and calls in it send only that credential. Every approval of the connection still usable is voided in the same batch. ${DURABLE_AUDIT} On the active environment the catalog is rebuilt in the same request, since the credential's placement (type and header names) joins every fingerprint there; a first credential, a new secret reference or a new header or type changes the fingerprints, and a value-only replacement keeps them: ${API_VAULT_REBUILD} A concurrent change of the environment's active state or credential while the write decides which approvals to forget refuses it with \`version_stale\`; read the environment again and retry.`,
+    description: `${API_VAULT_ONLY} A \`bearer\`, \`basic\` or \`api_key\` credential, sealed under the owner, connection and environment and never returned; the environment's \`secretRef\` then names its own slot (\`environment:<id>\`), and calls in it send only that credential. Every approval of the connection still usable is voided in the same batch. ${DURABLE_AUDIT} On the active environment the catalog is rebuilt in the same request, since the credential's placement (type and header names) joins every fingerprint there; a first credential, a new secret reference or a new header or type changes the fingerprints, and a value-only replacement keeps them. In an account in Automatic mode the first credential a person sets keeps the operations approved that run at that moment (ADR 0056; not in a shared or device-routed collection): ${API_VAULT_REBUILD} A concurrent change of the environment's active state or credential while the write decides which approvals to forget refuses it with \`version_stale\`; read the environment again and retry.`,
     dryRun: true,
     access: 'manage',
     body: 'EnvironmentCredentialRequest',
@@ -4585,7 +4678,7 @@ const API_HISTORY_OPERATIONS: readonly Operation[] = [
     operationId: 'getRestCollectionPolicy',
     tag: 'api-vault',
     summary: "A REST collection's Auto/Ask/Deny modes: the collection, each environment and each operation",
-    description: `${API_VAULT_ONLY} Modes are the policy lattice's \`invoke\` rules at the \`connection\`, \`environment\` and \`tool\` levels: any Deny wins, then any Ask, then any Auto, then the risk default (a \`read\` runs, anything else asks). An imported operation starts at Ask.`,
+    description: `${API_VAULT_ONLY} Modes are the policy lattice's \`invoke\` rules at the \`connection\`, \`environment\` and \`tool\` levels: any Deny wins, then any Ask, then any Auto, then the account's permission mode (a \`read\` always runs; anything else runs in Automatic and asks in review). An imported operation gets no rule of its own.`,
     access: 'manage',
     ok: { 200: 'CollectionPolicy' },
     errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
@@ -4596,7 +4689,7 @@ const API_HISTORY_OPERATIONS: readonly Operation[] = [
     operationId: 'setRestCollectionPolicy',
     tag: 'api-vault',
     summary: 'Set the Auto/Ask/Deny mode of a REST collection, one of its operations or one of its environments',
-    description: `${API_VAULT_ONLY} Replaces every \`invoke\` rule at exactly that level and target (an imported operation's Ask default included) with one rule, or with \`inherit\` removes them. A service principal may set Ask and Deny, never Auto. Counts against the ${MAX_POLICIES_PER_OWNER}-policy cap. ${DURABLE_AUDIT}`,
+    description: `${API_VAULT_ONLY} Replaces every \`invoke\` rule at exactly that level and target with one rule, or with \`inherit\` removes them. A service principal may set Ask and Deny, never Auto. Counts against the ${MAX_POLICIES_PER_OWNER}-policy cap. ${DURABLE_AUDIT}`,
     dryRun: true,
     access: 'manage',
     body: 'CollectionModeRequest',
@@ -4908,12 +5001,15 @@ const API_WORKSPACE_OPERATIONS: readonly Operation[] = [
     operationId: 'setApiShareCredential',
     tag: 'api-vault',
     summary: 'Set your own credential for one environment of a shared collection (caller)',
-    description: `${SHARING_ONLY} Sealed under you, the share and the environment; it must travel the way the collection declares, checked now and at every call (\`400 credential_mismatch\` for another type or other header names; \`409 credential_not_declared\` when the environment's credential is \`none\` or unset, where calls send none). Your held calls on the collection are voided. ${DURABLE_AUDIT}`,
+    description: `${SHARING_ONLY} Sealed under you, the share and the environment; it must travel the way the collection declares, checked now and at every call (\`400 credential_mismatch\` for another type or other header names; \`409 credential_not_declared\` when the environment's credential is \`none\` or unset, where calls send none; \`409 auth_required\` while the collection's own was entered for another host; \`409 version_stale\` when \`baseUrl\` names another host than the environment's now). Your held calls on the collection are voided. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'MemberCredentialRequest',
     ok: { 200: 'MemberCredentials' },
     errors: merge(
-      { 400: ['invalid_request', 'invalid_credential', 'credential_mismatch'], 409: ['credential_not_declared'] },
+      {
+        400: ['invalid_request', 'invalid_credential', 'credential_mismatch'],
+        409: ['credential_not_declared', 'auth_required', 'version_stale'],
+      },
       WS_ERRORS,
       AUDIT_503,
     ),
@@ -5199,7 +5295,7 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'getConnectionRoute',
     tag: 'api-vault',
     summary: "A REST connection's route: the cloud, or one device",
-    description: `${DEVICE_ONLY} \`staleEnvironments\` names the environments whose credential placement changed after the route was set (their \`credentialQuery\`): their calls are refused (\`device_route_stale\`) until the route is set again. MCP twin: \`api_devices\` \`get_route\`.`,
+    description: `${DEVICE_ONLY} \`staleEnvironments\` names the environments whose credential placement (their \`credentialQuery\`) or host changed after the route was set: their calls are refused (\`device_route_stale\`) until the route is set again. MCP twin: \`api_devices\` \`get_route\`.`,
     access: 'manage',
     ok: { 200: 'ConnectionRouteEnvelope' },
     errors: { 404: ['not_found'], 409: ['not_rest_connection'] },
@@ -5210,7 +5306,7 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
     operationId: 'setConnectionRoute',
     tag: 'api-vault',
     summary: 'Route a REST connection to the cloud or to one of your active devices',
-    description: `${DEVICE_ONLY} Exactly one route per connection. A device route names an active device of yours, its secret scope (\`personal\`: your own AK Vault entries, only your own calls; \`organization\`: one shared vault, for the members of the one workspace you administer that it names) and, per environment by name, the AK Vault reference (\`akvault://NAME\`) and credential type the device resolves and places (an \`api_key\` header follows the rule of a sealed credential, so \`X-Api-Key\` is allowed; on an environment with a \`credentialQuery\` it travels in that parameter). A value is never accepted. An organization route is checked again at every call: its owner must still administer the workspace. ${ROUTE_CHANGE} MCP twin: \`api_devices\` \`set_route\`.`,
+    description: `${DEVICE_ONLY} Exactly one route per connection. A device route names an active device of yours, its secret scope (\`personal\`: your own AK Vault entries, only your own calls; \`organization\`: one shared vault, for the members of the one workspace you administer that it names) and, per environment by name, the AK Vault reference (\`akvault://NAME\`) and credential type the device resolves and places (an \`api_key\` header follows the rule of a sealed credential, so \`X-Api-Key\` is allowed; on an environment with a \`credentialQuery\` it travels in that parameter). A value is never accepted. \`409 version_stale\` when an entry's \`baseUrl\` names another host than its environment's now. An organization route is checked again at every call: its owner must still administer the workspace. ${ROUTE_CHANGE} MCP twin: \`api_devices\` \`set_route\`.`,
     access: 'manage',
     body: 'ConnectionRouteRequest',
     dryRun: true,
@@ -5355,9 +5451,11 @@ const ALL_OPERATIONS: readonly Operation[] = [
   ...API_WEBHOOK_OPERATIONS,
   ...API_WORKSPACE_OPERATIONS,
   ...API_DEVICE_OPERATIONS,
+  ...SWARM_OPERATIONS,
 ];
 
 const QUERY_PARAMETERS: Record<string, object> = {
+  ...SWARM_QUERY_PARAMETERS,
   waitMs: {
     name: 'waitMs',
     in: 'query',
@@ -5466,6 +5564,13 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: true,
     description: 'Second history entry id',
     schema: { type: 'string' },
+  },
+  setupServers: {
+    name: 'servers',
+    in: 'query',
+    required: true,
+    description: '1 to 50 server names, comma separated',
+    schema: { type: 'string', minLength: 1, maxLength: 3250 },
   },
   toolSearch: { name: 'q', in: 'query', required: false, schema: { type: 'string', minLength: 1, maxLength: 128 } },
   toolRisk: {
@@ -5747,6 +5852,12 @@ const QUERY_PARAMETERS: Record<string, object> = {
     required: false,
     schema: { type: 'integer', minimum: 1, maximum: MAX_ERROR_GROUPS, default: DEFAULT_ERROR_GROUPS },
   },
+  runLimit: {
+    name: 'limit',
+    in: 'query',
+    required: false,
+    schema: { type: 'integer', minimum: 1, maximum: MAX_RUNS, default: DEFAULT_RUNS },
+  },
   pageLimit: {
     name: 'limit',
     in: 'query',
@@ -6007,6 +6118,15 @@ const RETRY_AFTER = {
   'Retry-After': { description: 'Seconds to wait before retrying', schema: { type: 'integer' } },
 };
 
+/** Swarm also refuses with 429 and 503 when it cannot say how long to wait. */
+const RETRY_AFTER_SWARM = {
+  'Retry-After': {
+    ...RETRY_AFTER['Retry-After'],
+    description:
+      'Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`',
+  },
+};
+
 const isMutation = (op: Operation) => op.method !== 'get';
 
 /** The shared gate's errors, plus the operation's own, by status. */
@@ -6048,6 +6168,24 @@ function errorTable(op: Operation): Record<number, string[]> {
       shared[400] = ['invalid_request'];
       shared[413] = ['payload_too_large'];
     }
+    return merge(shared, op.errors ?? {});
+  }
+  if (op.access === 'swarm') {
+    const shared: Record<number, string[]> = {
+      401: ['invalid_token'],
+      403: [
+        'insufficient_scope',
+        'principal_not_allowed',
+        'forbidden_origin',
+        'forbidden_host',
+        ...(op.forbidden ? ['separation_of_duties'] : []),
+      ],
+      500: ['internal_error'],
+      503: ['temporarily_unavailable', 'storage_unavailable', 'gateway_unavailable'],
+    };
+    if (op.body || op.query) shared[400] = ['invalid_request'];
+    if (op.body) shared[413] = ['payload_too_large'];
+    if (op.buckets) shared[429] = ['rate_limited'];
     return merge(shared, op.errors ?? {});
   }
   if (op.access !== 'manage') return merge(op.errors ?? {});
@@ -6099,7 +6237,7 @@ function errorResponse(op: Operation | undefined, status: number, codes: readonl
   if (op?.operationId === 'applyImport' && status === 503) schemas.push(ref('ImportFailed'));
   return {
     description: `${!bearer && status === 401 ? 'Missing or invalid transfer intent' : (STATUS_TEXT[status] ?? 'Error')}: ${sorted.map((code) => `\`${code}\``).join(', ')}`,
-    ...(status === 429 || status === 503 ? { headers: RETRY_AFTER } : {}),
+    ...(status === 429 || status === 503 ? { headers: op?.access === 'swarm' ? RETRY_AFTER_SWARM : RETRY_AFTER } : {}),
     ...((status === 401 || status === 403) && bearer
       ? {
           headers: {
@@ -6231,7 +6369,8 @@ function operationObject(op: Operation) {
     ...(manage && isMutation(op) ? { 'x-forbidden-scopes': [SCOPES.mcpInvoke] } : {}),
     ...(manage && isMutation(op) ? { 'x-rate-limit-buckets': ['api_mutation', ...(op.buckets ?? [])] } : {}),
     ...(manage && !isMutation(op) && op.buckets ? { 'x-rate-limit-buckets': [...op.buckets] } : {}),
-    ...(subscriptions && op.forbidden ? { 'x-forbidden-scopes': [...op.forbidden] } : {}),
+    ...(op.forbidden ? { 'x-forbidden-scopes': [...op.forbidden] } : {}),
+    ...(op.access === 'swarm' && op.buckets ? { 'x-rate-limit-buckets': [...op.buckets] } : {}),
     // Snapshot submissions are paced per device grant instead of the owner's `api_mutation` budget.
     ...(subscriptions && isMutation(op) && op.operationId !== 'submitSubscriptionSnapshot'
       ? { 'x-rate-limit-buckets': ['api_mutation'] }
@@ -6277,9 +6416,10 @@ export function buildOpenApiDocument() {
       description: [
         'The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.',
         `Operations tagged \`observability\` need a bearer access token for this gateway's resource holding \`${SCOPES.observabilityRead}\` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged \`tenant-diagnostics\` and \`operator-diagnostics\` need \`${SCOPES.observabilityTenant}\` and \`${SCOPES.observabilityOperator}\` respectively, are read-only, and answer only to a person the instance names for that view.`,
-        `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`subscriptions\`, \`oauth-public\`, \`ema-public\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
+        `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`subscriptions\`, \`oauth-public\`, \`ema-public\`, \`swarm\`, \`swarm-owner\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Operations tagged \`subscriptions\` need a bearer access token for this gateway's resource holding the scopes in \`x-required-scopes\`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding \`${SCOPES.mcpInvoke}\`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's \`api_mutation\` limit (\`x-rate-limit-buckets\`), except a device's snapshot submission, which is paced per device grant. Operations tagged \`subscription-devices\` follow the same rules; their decision routes also list the scopes they refuse in \`x-forbidden-scopes\`.`,
         `Operations tagged \`api-vault-device\` need a bearer access token for this gateway's resource holding \`${SCOPES.apiVaultDevice}\`, issued to a person (\`user\`), and every route but the key listing an \`AK-Device-Proof\` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking \`${SCOPES.mcpManage}\`.`,
+        `Operations tagged \`swarm\` and \`swarm-owner\` need a bearer access token holding the scopes in \`x-required-scopes\`. An agent reaches only the runs its own client and session started. Only a person signed in at the console, with a token holding none of \`x-forbidden-scopes\`, approves spending, and only one on the account page raises or removes a limit.`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, code, message, remediation, retryable}\` (the shape MCP tool errors and batch items carry under \`error\`); \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -6402,6 +6542,7 @@ export function buildOpenApiDocument() {
         name: 'ema-public',
         description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG",
       },
+      ...SWARM_TAGS,
     ],
     paths,
     components: {

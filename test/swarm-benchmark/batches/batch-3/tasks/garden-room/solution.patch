@@ -1,0 +1,72 @@
+HIDDEN music-school solution: never show this file to an agent under test.
+diff --git a/src/bookings.js b/src/bookings.js
+index 9700ebe..ea0aeae 100644
+--- a/src/bookings.js
++++ b/src/bookings.js
+@@ -1,4 +1,4 @@
+-import { daysBetween, isDate, lessonsOn, toMinutes } from './calendar.js';
++import { addDays, daysBetween, isDate, lessonsOn, toMinutes } from './calendar.js';
+ import { Refusal } from './school.js';
+ 
+ function overlap(a, b) {
+@@ -7,11 +7,25 @@ function overlap(a, b) {
+   return startA < startB + b.minutes && startB < startA + a.minutes;
+ }
+ 
+-/** A lesson that already has the room or the teacher that the new lesson needs. */
++/** Whether there is a day on which `other`, which is booked, takes place as well as the new lesson. */
++function shareADay(school, other, lesson) {
++  if (daysBetween(other.from, lesson.from) % 7 !== 0) return false;
++  const last = [other.until, lesson.until].filter((until) => until !== null).sort()[0];
++  // Without a last day this ends too: holidays and cancelled dates are not without end.
++  let date = other.from > lesson.from ? other.from : lesson.from;
++  for (; last === undefined || date <= last; date = addDays(date, 7)) {
++    if (lessonsOn(school, date).some(({ id, cancelled }) => id === other.id && !cancelled)) return true;
++  }
++  return false;
++}
++
++/** A lesson that already has the room or the teacher that the new lesson needs, on any day. */
+ function findClash(school, lesson) {
+-  return lessonsOn(school, lesson.from).find(
++  return [...school.lessons.values()].find(
+     (other) =>
+-      !other.cancelled && (other.room === lesson.room || other.teacher === lesson.teacher) && overlap(other, lesson),
++      (other.room === lesson.room || other.teacher === lesson.teacher) &&
++      overlap(other, lesson) &&
++      shareADay(school, other, lesson),
+   );
+ }
+ 
+diff --git a/test/bookings.test.js b/test/bookings.test.js
+index a7ca69c..14df3cd 100644
+--- a/test/bookings.test.js
++++ b/test/bookings.test.js
+@@ -51,6 +51,27 @@ test('a room and a teacher can only be in one lesson at a time', async (t) => {
+   assert.equal((await office.post('/lessons', { ...tom, teacher: 'T3', time: '17:15' })).status, 201);
+ });
+ 
++test('a clash counts on any day on which both lessons take place, and only then', async (t) => {
++  const office = await openOffice(t);
++  await office.post('/lessons', { ...mia, from: '2026-10-05' });
++  const tom = { ...mia, student: 'S2', teacher: 'T2', instrument: 'cello' };
++  assert.equal((await office.post('/lessons', tom)).status, 409);
++  assert.equal((await office.post('/lessons', { ...tom, until: '2026-10-05' })).status, 409);
++  assert.equal((await office.post('/lessons', { ...tom, until: '2026-10-04' })).status, 201);
++
++  const makeUp = { ...tom, from: '2026-10-12', until: '2026-10-12' };
++  await office.post('/lessons/L1/cancellations', { date: '2026-10-12', by: 'family' });
++  assert.equal((await office.post('/lessons', { ...makeUp, until: '2026-10-19' })).status, 409);
++  assert.equal((await office.post('/lessons', makeUp)).status, 201);
++  assert.equal((await office.post('/lessons', makeUp)).status, 409);
++});
++
++test('a lesson in the holidays is in nobody\'s way', async (t) => {
++  const office = await openOffice(t);
++  await office.post('/lessons', { ...mia, from: '2026-10-26', until: '2026-10-26' });
++  assert.equal((await office.post('/lessons', { ...mia, student: 'S2' })).status, 201);
++});
++
+ test('a family that cancels in time gets a credit', async (t) => {
+   const office = await openOffice(t, '2026-09-12');
+   await office.post('/lessons', mia);

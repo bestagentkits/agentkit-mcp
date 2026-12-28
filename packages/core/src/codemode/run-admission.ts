@@ -16,16 +16,25 @@ export interface AdmissionLimits {
   queueMs: number;
   /** Runs that may wait at once. */
   maxQueued: number;
+  /** Of `maxRuns`, how many long runs in the background leave to the requests this instance serves. */
+  keptForRequests?: number;
 }
 
 /** Who asks for a run, and how many runs at once they may hold. */
 export interface RunOwner {
   key: string;
   maxRuns: number;
+  /** A long run nobody waits for in a request (ADR 0067). */
+  background?: boolean;
 }
 
 /** The default share of one owner: one run at a time (`GATEWAY_SANDBOX_RUNS_PER_OWNER`). */
 export const DEFAULT_RUNS_PER_OWNER = 1;
+
+/** How long a run in the background waits before it asks for a place again. */
+export const BACKGROUND_RETRY_MS = 2_000;
+/** One that has not asked for this long gave up, or its runtime is gone. */
+const WAITS_NO_MORE_MS = 3 * BACKGROUND_RETRY_MS;
 
 export type Admission = { ok: true; release: () => void } | { ok: false; stop: BrokerStop };
 
@@ -68,8 +77,21 @@ interface Waiter {
 
 export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
   let running = 0;
+  let long = 0;
+  const maxLong = Math.max(1, limits.maxRuns - (limits.keptForRequests ?? 0));
   const perOwner = new Map<string, number>();
   const queue: Waiter[] = [];
+  /** Owners whose long run found no place: since when, and when it last asked. */
+  const waiting = new Map<string, { since: number; asked: number }>();
+
+  const forgetTheGone = (now: number) => {
+    for (const [owner, { asked }] of waiting) if (now - asked > WAITS_NO_MORE_MS) waiting.delete(owner);
+  };
+  /** Whether a long run of somebody else has waited longer than one of `key`, which then lets it go first. */
+  const othersFirst = (key: string, now: number) => {
+    const since = waiting.get(key)?.since ?? now;
+    return [...waiting].some(([owner, other]) => owner !== key && other.since < since);
+  };
 
   const hold = (owner: string | undefined) => {
     running += 1;
@@ -85,11 +107,12 @@ export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
     const next = queue.shift();
     if (next) next.grant();
   };
-  const releaser = (owner: string | undefined) => {
+  const releaser = (owner: string | undefined, onRelease?: () => void) => {
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      onRelease?.();
       letGo(owner);
     };
   };
@@ -99,6 +122,23 @@ export function createRunAdmission(limits: AdmissionLimits): RunAdmission {
     async admit(owner, signal) {
       if (signal.aborted) return { ok: false, stop: CANCELLED_BEFORE_START };
       const key = owner?.key;
+      if (owner?.background) {
+        // It never queues: a run in the background asks again by itself, and takes no place meanwhile.
+        if ((perOwner.get(owner.key) ?? 0) >= owner.maxRuns) return { ok: false, stop: ownerBusy(owner.maxRuns) };
+        const now = Date.now();
+        forgetTheGone(now);
+        if (long >= maxLong || running >= limits.maxRuns || queue.length > 0 || othersFirst(owner.key, now)) {
+          waiting.set(owner.key, { since: waiting.get(owner.key)?.since ?? now, asked: now });
+          return { ok: false, stop: instanceBusy(limits.maxRuns) };
+        }
+        waiting.delete(owner.key);
+        hold(key);
+        long += 1;
+        const release = releaser(key, () => {
+          long -= 1;
+        });
+        return { ok: true, release };
+      }
       if (owner && (perOwner.get(owner.key) ?? 0) + queue.filter((w) => w.owner === key).length >= owner.maxRuns) {
         return { ok: false, stop: ownerBusy(owner.maxRuns) };
       }

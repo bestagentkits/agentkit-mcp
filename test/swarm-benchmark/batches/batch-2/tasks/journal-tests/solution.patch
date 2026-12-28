@@ -1,0 +1,69 @@
+HIDDEN round-book solution: never show this file to an agent under test.
+diff --git a/test/journal.test.js b/test/journal.test.js
+new file mode 100644
+index 0000000..b54184b
+--- /dev/null
++++ b/test/journal.test.js
+@@ -0,0 +1,62 @@
++import assert from 'node:assert/strict';
++import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { test } from 'node:test';
++import { openJournal } from '../src/journal.js';
++
++const event = (number) => ({ type: 'missed', number, reason: 'Grüße\nvom Nachbarn' });
++
++/** A path for a journal in a new folder that goes away after the test. */
++async function newPath(t) {
++  const folder = await mkdtemp(join(tmpdir(), 'journal-'));
++  t.after(() => rm(folder, { recursive: true, force: true }));
++  return join(folder, 'book.jsonl');
++}
++
++test('a file that does not exist is empty, and the first append creates it', async (t) => {
++  const path = await newPath(t);
++  assert.deepEqual(await openJournal(path).read(), []);
++  await openJournal(path).append([event(1), event(2)]);
++  await openJournal(path).append([event(3)]);
++  assert.deepEqual(await openJournal(path).read(), [event(1), event(2), event(3)]);
++  assert.equal((await readFile(path, 'utf8')).split('\n').length, 4);
++});
++
++test('a line that was cut off is left out and replaced', async (t) => {
++  const path = await newPath(t);
++  await writeFile(path, `${JSON.stringify(event(1))}\n{"type":"mis`);
++  const journal = openJournal(path);
++  assert.deepEqual(await journal.read(), [event(1)]);
++  await journal.append([event(2)]);
++  assert.deepEqual(await journal.read(), [event(1), event(2)]);
++});
++
++test('a damaged line further up is an error that names it', async (t) => {
++  const path = await newPath(t);
++  await writeFile(path, `${JSON.stringify(event(1))}\n{"type":"mis\n${JSON.stringify(event(3))}\n`);
++  await assert.rejects(openJournal(path).read(), /line 2\b/);
++});
++
++test('with an event without a type nothing is written', async (t) => {
++  const journal = openJournal(await newPath(t));
++  await journal.append([event(1)]);
++  await assert.rejects(journal.append([event(2), { number: 3 }]), TypeError);
++  assert.deepEqual(await journal.read(), [event(1)]);
++});
++
++test('appends at the same time are all kept, in their order', async (t) => {
++  const journal = openJournal(await newPath(t));
++  const events = Array.from({ length: 20 }, (_, index) => event(index));
++  await Promise.all(events.map((one) => journal.append([one])));
++  assert.deepEqual(await journal.read(), events);
++});
++
++test('an append that fails does not stop the next one', async (t) => {
++  const folder = `${await newPath(t)}.d`;
++  const journal = openJournal(join(folder, 'book.jsonl'));
++  await assert.rejects(journal.append([event(1)]), { code: 'ENOENT' });
++  await mkdir(folder);
++  await journal.append([event(2)]);
++  assert.deepEqual(await journal.read(), [event(2)]);
++});

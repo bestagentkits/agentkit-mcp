@@ -149,6 +149,22 @@ describe('API Vault device route: offline and disconnect never fall back to the 
     expect(jobs?.n).toBe(0);
   });
 
+  it('frees the idempotency key of a call no device was given', async () => {
+    const { h, device } = await routed();
+    const rule = { level: 'connection', target: h.connectionId, action: 'invoke', effect: 'allow' };
+    expect((await h.api('POST', '/policies', h.manager, rule)).status).toBe(201);
+    const create = () => h.call('create_item', { body: { label: 'x' } }, { idempotencyKey: 'item-1' });
+    await goOffline(h);
+    expect(errorOf(await create())).toMatchObject({ code: 'device_offline' });
+    await device.poll();
+    const again = create();
+    const polled = await device.poll(2000);
+    expect(polled.jobs).toHaveLength(1);
+    // Claimed and never confirmed: still nothing sent, so the key is free once more.
+    expect(errorOf(await again)).toMatchObject({ outcome: 'not_sent' });
+    expect((await h.db.prepare('SELECT * FROM call_keys').all()).results).toEqual([]);
+  });
+
   it('ends a grant nobody claims as not sent, and a device returning later cannot take it', async () => {
     const { h, device } = await routed();
     const result = await h.call('get_user', { id: 'x' });
@@ -171,6 +187,28 @@ describe('API Vault device route: offline and disconnect never fall back to the 
     const job = polled.jobs[0] as { jobId: string };
     const start = await device.call('POST', `/devices/${device.id}/jobs/${job.jobId}/start`, {});
     expect(start.status).toBe(409);
+    expect(h.counts).toEqual({ gatewaySends: 0, deviceSends: 0 });
+  });
+
+  it('ends a queued or claimed grant when the owner of its caller stops every agent', async () => {
+    const { h, device } = await routed();
+    const pending = h.call('get_user', { id: 'stop' });
+    const polled = await device.poll(2000);
+    expect((await h.api('POST', '/permissions/stop', h.manager, {})).status).toBe(200);
+    expect(errorOf(await pending)).toMatchObject({ code: 'stopped_by_owner', outcome: 'not_sent' });
+    const { jobId } = polled.jobs[0] as { jobId: string };
+    expect((await device.call('POST', `/devices/${device.id}/jobs/${jobId}/start`, {})).status).toBe(409);
+    expect(h.counts).toEqual({ gatewaySends: 0, deviceSends: 0 });
+  });
+
+  it('starts no grant that was queued just as the owner stopped every agent', async () => {
+    const { h, device } = await routed();
+    const pending = h.call('get_user', { id: 'race' });
+    const polled = await device.poll(2000);
+    await h.db.prepare("INSERT INTO owner_stops (owner, stopped_at) VALUES ('user-1', 1)").run();
+    const { jobId } = polled.jobs[0] as { jobId: string };
+    expect((await device.call('POST', `/devices/${device.id}/jobs/${jobId}/start`, {})).status).toBe(409);
+    expect(errorOf(await pending)).toMatchObject({ outcome: 'not_sent' });
     expect(h.counts).toEqual({ gatewaySends: 0, deviceSends: 0 });
   });
 
@@ -435,6 +473,30 @@ describe('API Vault device route: batches', () => {
 });
 
 describe('API Vault device route: Workers Free query budget', () => {
+  it('sends an approved call through the device, within the budget of the decision request', async () => {
+    const { h, device } = await routed();
+    const restoreTiming = setDeviceTimingForTests({ claimMs: 60_000, startMs: 60_000 });
+    try {
+      const held = h.payload(await h.call('create_item', { body: { label: 'one' } }));
+      expect(held).toMatchObject({ status: 'approval_required' });
+      h.queries.call = 0;
+      const decided = h.side.run('call', () =>
+        h.api('POST', `/approvals/${held.approvalId}/decision`, h.manager, { decision: 'approved' }),
+      );
+      const { result } = await withDevice(decided, device);
+      expect(result.json.approval).toMatchObject({ status: 'consumed', continuation: { status: 'success' } });
+      expect(h.counts).toEqual({ gatewaySends: 0, deviceSends: 1 });
+      // Each statement counts here, so this is above what a batch costs on D1. The wait for the device
+      // reads its job a few times more or less, so the bound is not exact.
+      expect(h.queries.call).toBeLessThan(50);
+      const again = await h.call('create_item', { body: { label: 'one' } }, { approvalId: held.approvalId });
+      expect(again.isError).toBeFalsy();
+      expect(h.counts.deviceSends).toBe(1);
+    } finally {
+      restoreTiming();
+    }
+  });
+
   it('keeps a device call and each device request well under 50 D1 queries', async () => {
     const { h, device } = await routed();
     // The waiting call reads its job once per state it sees, and the poll claims once per read, so
@@ -470,7 +532,7 @@ describe('API Vault device route: Workers Free query budget', () => {
       // The call; a poll that hands out a job (device read, lease batch of 3, claim, lease release);
       // start and result together; an idle long poll (device read, lease batch, at most 10 claims).
       expect({ callQueries, pollQueries, startAndResult }).toEqual({
-        callQueries: 21,
+        callQueries: 23,
         pollQueries: 6,
         startAndResult: 12,
       });

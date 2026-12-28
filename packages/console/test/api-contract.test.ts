@@ -27,6 +27,12 @@ describe('console API contract', () => {
     expect(CONSOLE_CHANGES.filter((change) => !covered.has(change))).toEqual([]);
   });
 
+  it('may name an issue and send its agent new directions, and nothing that starts a run', () => {
+    const fields = consoleChange('POST', '/api/v1/swarm/runs/run_1/commands')?.fields;
+    expect(fields).toEqual(['action', 'requestId', 'decision', 'capMicros', 'issue', 'before', 'text']);
+    expect(consoleChange('POST', '/api/v1/swarm/runs')).toBeUndefined();
+  });
+
   it('reads the health snapshot and Attention Inbox through the typed contract', () => {
     expect(ENDPOINT_KEYS).toContain('GET /observability/health/snapshot');
     expect(ENDPOINT_KEYS).toContain('GET /observability/incidents');

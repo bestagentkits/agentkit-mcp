@@ -1,0 +1,11 @@
+Time windows in the early morning go wrong
+
+I wanted to book a parcel for the window 9:00-11:00 and was told that it "ends before it begins". When I type 09:00-11:00 it goes through. Our customers write 9:00, and so does everybody here in the office.
+
+It is not only that message. Last week I typed 8:00-9:30 for the bakery, which was accepted. But the last place in the van went to a parcel that had time until 10:30, and the bakery was "Not planned". The bakery's window ends first, so it should have been placed first.
+
+What I expect: 9:00 and 09:00 are the same time, everywhere. A window that really ends before it begins, or that lasts no time at all, is still refused. So is anything that is not a time of the day, for example 25:00, 9:75 or 9.30. All of that with the number of the line and nothing booked, like the other mistakes in a list.
+
+The bookings for next week are in the journal already, some of them typed without the zero. They have to be planned right as well, without anybody entering them again.
+
+Whether the program shows such a time as 9:00 or as 09:00 is all the same to me. Nobody here uses 24:00, so do with it what you like.

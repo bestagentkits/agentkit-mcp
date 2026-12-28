@@ -13,6 +13,7 @@ import {
   type WorkspaceShare,
 } from '../../apivault/sharing-model.js';
 import type { Delegation } from '../../apivault/sharing-store.js';
+import { ShownBaseUrl } from './api-vault-schemas.js';
 
 /**
  * Request and response shapes of workspace sharing (ADR 0039), shared by the management routes and
@@ -64,7 +65,7 @@ export const DelegationInput = z
   .strict();
 
 /** A member's own credential for one environment of a share; validated like an environment credential. */
-export const MemberCredentialBody = z.object({ credential: z.unknown() }).strict();
+export const MemberCredentialBody = z.object({ credential: z.unknown(), baseUrl: ShownBaseUrl }).strict();
 
 export const OperationApproveBody = z.object({ fingerprint: z.string().min(1).max(80) }).strict();
 
@@ -144,6 +145,11 @@ export const WorkspaceApprovalView = z.object({
 
 export const MemberCredentialsView = z.object({
   environments: z.array(z.string()).describe('Environment ids you set your own credential for; never values'),
+  destinations: z
+    .array(z.object({ id: z.string(), name: z.string(), baseUrl: z.string() }))
+    .describe(
+      'Every environment of the collection and where it sends a credential; send the `baseUrl` you checked along with yours',
+    ),
 });
 
 export function workspaceView(workspace: Workspace, roles: readonly WorkspaceRole[]) {

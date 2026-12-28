@@ -69,7 +69,7 @@ export async function landingContentSecurityPolicy(): Promise<string> {
 const hostOf = (url: string): string => (URL.canParse(url) ? new URL(url).host : url);
 
 /** The landing page document for this instance. */
-export function renderLandingPage(urls: LandingPageUrls): string {
+export function renderLandingPage(urls: LandingPageUrls, lang: 'en' | 'vi' = 'en'): string {
   const v: PageValues = {
     mcp: escapeHtml(urls.mcp),
     mcpHost: escapeHtml(hostOf(urls.mcp)),
@@ -79,57 +79,75 @@ export function renderLandingPage(urls: LandingPageUrls): string {
     claudeCode: escapeHtml(`claude mcp add --transport http agentkit ${urls.mcp}`),
     jsonConfig: escapeHtml(JSON.stringify({ mcpServers: { agentkit: { type: 'http', url: urls.mcp } } }, null, 2)),
   };
-  const consoleLink = v.consoleEnabled ? '<a href="/console">Console</a>' : '';
+  const vi = lang === 'vi';
+  const home = vi ? '/?lang=vi' : '/';
+  const brand = `<a class="brand" href="${home}" aria-label="${vi ? 'Trang chủ AgentKit MCP' : 'AgentKit MCP home'}">${BRAND_MARK}<span class="brand-word">AgentKit</span><span class="brand-chip">MCP</span></a>`;
+  const consoleLink = v.consoleEnabled ? `<a href="/console">${vi ? 'Bảng điều khiển' : 'Console'}</a>` : '';
+  const links = `<a href="#how">${vi ? 'Cách hoạt động' : 'How it works'}</a>
+<a href="#use-cases">${vi ? 'Ứng dụng' : 'Use cases'}</a>
+<a href="#connect">${vi ? 'Bắt đầu' : 'Get started'}</a>
+<a href="#features">${vi ? 'Tính năng' : 'Features'}</a>
+<a href="#faq">${vi ? 'Hỏi đáp' : 'FAQ'}</a>
+${consoleLink}
+<a href="${REPOSITORY}">GitHub</a>`;
+  const menu = vi ? 'Danh mục' : 'Menu';
+  const closeMenu = vi ? 'Đóng danh mục' : 'Close menu';
 
   return `<!doctype html>
-<html lang="en">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AgentKit MCP: one MCP endpoint for every tool your agents use</title>
-<meta name="description" content="AgentKit MCP is an open-source MCP gateway: one OAuth-protected endpoint that federates upstream MCP servers, skills, artifacts and approvals for Claude and other MCP clients.">
+<title>${vi ? 'AgentKit MCP – Một MCP cho tất cả' : 'AgentKit MCP: one MCP for all, and this one is yours'}</title>
+<meta name="description" content="${vi ? 'Kết nối kỹ năng, máy chủ MCP và API qua một cổng MCP mã nguồn mở. Khám phá cách AgentKit Swarm làm việc trên đám mây trong bản thử nghiệm trên staging.' : 'Connect your skills, MCP servers and APIs through one open-source gateway. Explore the staging preview of background agents with AgentKit Swarm.'}">
+<link rel="alternate" hreflang="en" href="/">
+<link rel="alternate" hreflang="vi" href="/?lang=vi">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="${vi ? 'vi_VN' : 'en_US'}">
+<meta property="og:locale:alternate" content="${vi ? 'en_US' : 'vi_VN'}">
+<meta property="og:title" content="${vi ? 'Giữa hàng triệu máy chủ MCP, đây là MCP của bạn' : 'There are millions of MCP servers, but this one is yours'}">
+<meta property="og:description" content="${vi ? 'Một kết nối cho kỹ năng, máy chủ MCP và API. Xem AgentKit Swarm làm việc trên đám mây trong bản thử nghiệm trên staging.' : 'One connection for skills, MCP servers and APIs. See how cloud agents work in the AgentKit Swarm staging preview.'}">
 <meta name="color-scheme" content="dark light">
 <style>${LANDING_CSS}</style>
 </head>
 <body>
 ${BRAND_SPRITE}
-<a class="skip" href="#main">Skip to content</a>
+<a class="skip" href="#main">${vi ? 'Chuyển đến nội dung chính' : 'Skip to content'}</a>
 <header class="top"><div class="wrap top-row">
-<a class="brand" href="/" aria-label="AgentKit MCP home">${BRAND_MARK}<span class="brand-word">AgentKit</span><span class="brand-chip">MCP</span></a>
-<nav class="links" aria-label="Primary">
-<a class="opt" href="#how">How it works</a>
-<a class="opt" href="#use-cases">Use cases</a>
-<a class="opt" href="#connect">Get started</a>
-<a class="opt" href="#features">Features</a>
-<a class="opt" href="#faq">FAQ</a>
-${v.consoleEnabled ? '<a class="opt" href="/console">Console</a>' : ''}
-<a class="opt" href="${REPOSITORY}">GitHub</a>
-<details class="menu"><summary>Menu</summary><div class="menu-panel">
-<a href="#how">How it works</a><a href="#use-cases">Use cases</a><a href="#connect">Get started</a><a href="#features">Features</a><a href="#faq">FAQ</a>${v.consoleEnabled ? '<a href="/console">Console</a>' : ''}<a href="${REPOSITORY}">GitHub</a>
-</div></details>
-<a class="btn btn-primary btn-sm" href="#connect">Connect</a>
+${brand}
+<nav class="links" aria-label="${vi ? 'Điều hướng chính' : 'Primary'}">
+<div class="desktop-links">${links}</div>
+<div class="languages" role="group" aria-label="${vi ? 'Ngôn ngữ' : 'Language'}">
+<a href="/" lang="en" hreflang="en" aria-label="English"${vi ? '' : ' aria-current="page"'}>EN</a>
+<a href="/?lang=vi" lang="vi" hreflang="vi" aria-label="Tiếng Việt"${vi ? ' aria-current="page"' : ''}>VI</a>
+</div>
+<div class="menu">
+<a class="menu-toggle" id="menu" href="#menu-button" aria-label="${closeMenu}" aria-controls="menu-panel" aria-expanded="true"><span>${vi ? 'Đóng' : 'Close'}</span><svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20"><path d="m5 5 10 10M15 5 5 15"/></svg></a>
+<a class="menu-toggle" id="menu-button" href="#menu" aria-label="${menu}" aria-controls="menu-panel" aria-expanded="false"><span>${menu}</span><svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20"><path d="M3 5h14M3 10h14M3 15h14"/></svg></a>
+<div class="menu-panel" id="menu-panel">${links}</div></div>
+<a class="btn btn-primary btn-sm" href="#connect">${vi ? 'Kết nối' : 'Connect'}</a>
 </nav>
 </div></header>
 <main id="main">
-${heroSection(v)}
-${filmSection()}
-${flowSection(v)}
-${useCasesSection()}
-${connectSection(v)}
-${consoleSection(v)}
-${featuresSection()}
-${incomingSection()}
-${faqSection()}
-${ctaSection(v)}
+${heroSection(v, lang)}
+${filmSection(lang)}
+${flowSection(v, lang)}
+${useCasesSection(lang)}
+${connectSection(v, lang)}
+${consoleSection(v, lang)}
+${featuresSection(lang)}
+${incomingSection(lang)}
+${faqSection(lang)}
+${ctaSection(v, lang)}
 </main>
 <footer class="foot"><div class="wrap foot-row">
-<a class="brand" href="/" aria-label="AgentKit MCP home">${BRAND_MARK}<span class="brand-word">AgentKit</span><span class="brand-chip">MCP</span></a>
-<p class="fine">Open-source MCP gateway under Apache-2.0.</p>
-<nav aria-label="Footer">
+${brand}
+<p class="fine">${vi ? 'Một MCP cho tất cả. Cổng MCP mã nguồn mở theo giấy phép Apache-2.0.' : 'One MCP for all. Open-source gateway under Apache-2.0.'}</p>
+<nav aria-label="${vi ? 'Chân trang' : 'Footer'}">
 <a href="${REPOSITORY}">GitHub</a>
 <a href="${v.issuer}">AgentKit</a>
 ${consoleLink}
-<a href="/healthz">Status</a>
+<a href="/healthz">${vi ? 'Trạng thái' : 'Status'}</a>
 </nav>
 </div></footer>
 </body>

@@ -1,24 +1,34 @@
 /// <reference path="./quickjs-wasm.d.ts" />
 import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
-  BUILTIN_SKILL_FILES,
+  builtinSkillFiles,
   configWarnings,
   createGatewayApp,
   createGatewayModule,
   createR2ArtifactStorage,
   createStaticSkillProvider,
+  createSwarmModule,
   DEFAULT_MODULES,
+  ensureSchema,
   type GatewayConfig,
+  type GitHubConnector,
+  type GitHubStatusConnector,
+  gatewayContextLoader,
   gatewayModule,
   type ModuleServices,
   parseConfig,
   provideQuickJSWasm,
   type R2BucketLike,
+  type ServiceBinding,
   type SkillProvider,
   type SqlDatabase,
   sqlAuditSink,
+  stagingOperatorControl,
+  swarmRuntimeOverBinding,
+  type ToolAnswer,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
+import { CallObject, type CallObjects, durableBackground } from './durable-calls.js';
 import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
 
 // Code Mode's interpreter (ADR 0042), loaded only when a run needs it: Workers cannot compile
@@ -116,6 +126,13 @@ export interface Env {
   GATEWAY_OWNER_SUBJECT?: string;
   /** The `akgw_` tokens a self-hosted gateway's registration issued, served at `/.well-known/agentkit-mcp-gateway`. */
   GATEWAY_VERIFICATION_TOKENS?: string;
+  /**
+   * Durable Object binding of `BackgroundCalls`, where tool calls that take long go on after their
+   * request (ADR 0064). Without it every call ends with its request.
+   */
+  BACKGROUND_CALLS?: CallObjects;
+  /** `false` ends every tool call with its request, within 30 seconds; on when unset. */
+  GATEWAY_BACKGROUND_CALLS_ENABLED?: string;
   /** `true` turns on the MCP Events webhook gateway (needs `MODULES=gateway`); off when unset. */
   MCP_EVENTS_ENABLED?: string;
   /** `true` serves saved gateway workflows: `/api/v1/workflows`, `mcp_list_workflows` and `mcp_run_workflow` (needs `MODULES=gateway`); off when unset. */
@@ -144,6 +161,55 @@ export interface Env {
   SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED?: string;
   /** `true` serves advisory scheduling recommendations over granted subscription quota (`subscription_schedule`, needs `SUBSCRIPTIONS_ENABLED`); never enables execution; off when unset. */
   SUBSCRIPTION_SCHEDULING_ENABLED?: string;
+  /** `true` serves Swarm, durable agent runs (needs the gateway module, `CONSOLE_OAUTH_CLIENT_ID`, `SWARM_RUNTIME_KEY` and the `SWARM_RUNTIME` binding); off when unset. */
+  SWARM_ENABLED?: string;
+  /** Staging-only service binding for signed operator decisions, independent of gateway authentication. */
+  SWARM_OPERATOR_ENABLED?: string;
+  SWARM_OPERATOR_PUBLIC_JWK?: string;
+  /** Secret: the key shared with the Swarm runtime Worker, at least 32 bytes. */
+  SWARM_RUNTIME_KEY?: string;
+  /** Days Swarm keeps goal, results and files of a run, 1 to 90; 30 when unset. */
+  SWARM_FILE_RETENTION_DAYS?: string;
+  /** Days Swarm keeps the logs of a run, 1 to 90; 14 when unset. */
+  SWARM_LOG_RETENTION_DAYS?: string;
+  /** Minutes the results of a private run can be taken out before they are deleted, 5 to 1440; 60 when unset. */
+  SWARM_PRIVATE_EXPORT_MINUTES?: string;
+  /** Days Swarm keeps state and cost of a run without content, 30 to 365; 90 when unset. */
+  SWARM_RECORD_RETENTION_DAYS?: string;
+  /** Whole US dollars the Swarm runs one person starts on a UTC day may cost together; no limit when unset. */
+  SWARM_MAX_USD_PER_OWNER_DAY?: string;
+  /** Whole US dollars the Swarm runs of everyone started on a UTC day may cost together; no limit when unset. */
+  SWARM_MAX_USD_PER_DAY?: string;
+  /** The client of the page where a person raises or removes their Swarm limits; nobody can when unset. */
+  SWARM_LIMITS_CLIENT_ID?: string;
+  /** Secret, as it names a person: the owner id of the one person whose Swarm runs use their own OpenCode Go subscription (the runtime needs the same value, ADR 0029); nobody when unset. */
+  SWARM_OPENCODE_OWNER?: string;
+  /** `true`: only that person can preview and start Swarm runs. */
+  SWARM_OWNER_ONLY?: string;
+  /** How many issues or tasks one Swarm request may hold, 1 to 10; 1 when unset. */
+  SWARM_ISSUES_PER_RUN?: string;
+  /** Explicit G2 operating limits on staging only, off by default. */
+  SWARM_G2_LIMITS_ENABLED?: string;
+  /** Service binding to the Swarm runtime Worker. */
+  SWARM_RUNTIME?: ServiceBinding;
+  /** `true` lets a person connect GitHub and coding runs name a repository (needs `SWARM_ENABLED` and the `SWARM_GITHUB` binding); off when unset. */
+  SWARM_GITHUB_ENABLED?: string;
+  /** `true` lets runs fix failing checks of their own draft. Deploy the runtime and the GitHub Worker first. */
+  SWARM_CI_FIX_ENABLED?: string;
+  /** `true` lets runs be given skills. Deploy the runtime first. */
+  SWARM_SKILLS_ENABLED?: string;
+  /** `true` permits connected reads in research and offline patch-only coding runs (needs `SWARM_ENABLED`); off when unset. */
+  SWARM_TOOLS_ENABLED?: string;
+  SWARM_GITHUB_TRIGGERS_ENABLED?: string;
+  SWARM_GITHUB_WEBHOOK_SECRET?: string;
+  /** `false` stops the owner from watching the output of coding agents (within `SWARM_ENABLED`); on when unset. */
+  SWARM_LIVE_OUTPUT_ENABLED?: string;
+  /** Registrable domain of `apps/swarm-preview`; set, coding runs may show their owner a preview. Off when unset. */
+  SWARM_PREVIEW_DOMAIN?: string;
+  /** Service binding to the `GitHubConnection` entrypoint of `apps/swarm-github`. */
+  SWARM_GITHUB?: GitHubConnector;
+  /** Service binding to the `GitHubStatus` entrypoint; without it triggered work leaves no comment. */
+  SWARM_GITHUB_STATUS?: GitHubStatusConnector;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
   /** The console's public client at the authorization server; set, the console offers "Sign in with AgentKit" (needs `CONSOLE_ENABLED`). */
@@ -186,18 +252,51 @@ let liveContext: WaitUntil | undefined;
  * within the run's Workers Free budget.
  */
 const workerGatewayModule = createGatewayModule({ background: keepAliveInRequest });
-const workerModules = DEFAULT_MODULES.map((module) =>
-  module.id === workerGatewayModule.id ? workerGatewayModule : module,
-);
+/** Swarm, connected to its runtime over the service binding. Throws when it is on without one. */
+const swarmModuleFor = (env: Env, config: GatewayConfig) =>
+  createSwarmModule({
+    runtime: config.swarmEnabled ? swarmRuntimeOverBinding(config, env.SWARM_RUNTIME) : undefined,
+    github: env.SWARM_GITHUB,
+    githubStatus: env.SWARM_GITHUB_STATUS,
+    gatewayContext: gatewayContextLoader({ background: keepAliveInRequest }),
+  });
+
+const modulesFor = (env: Env, config: GatewayConfig) => {
+  const swarm = swarmModuleFor(env, config);
+  const gateway = env.BACKGROUND_CALLS
+    ? createGatewayModule({ background: keepAliveInRequest, callBackground: durableBackground(env.BACKGROUND_CALLS) })
+    : workerGatewayModule;
+  return DEFAULT_MODULES.map((module) => [gateway, swarm].find(({ id }) => id === module.id) ?? module);
+};
 
 type App = ReturnType<typeof createGatewayApp>;
 let cached: { key: string; app: Promise<App> } | undefined;
-let skillsPromise: Promise<SkillProvider> | undefined;
+/** One provider for each set of built-in skills: with the Swarm skill, and without it. */
+const skillProviders = new Map<boolean, Promise<SkillProvider>>();
 
-/** Parse the string variables; the database and bucket bindings are never part of the configuration. */
+/** Parse the string variables; bindings are never part of the configuration. */
 function configFor(env: Env): GatewayConfig {
-  const { DB: _db, ARTIFACTS: _artifacts, ...vars } = env;
+  const {
+    DB: _db,
+    ARTIFACTS: _artifacts,
+    SWARM_RUNTIME: _swarmRuntime,
+    SWARM_GITHUB: _swarmGitHub,
+    SWARM_GITHUB_STATUS: _swarmGitHubStatus,
+    BACKGROUND_CALLS: _backgroundCalls,
+    ...vars
+  } = env;
   return parseConfig(vars as unknown as Record<string, string | undefined>, { version: VERSION });
+}
+
+function builtinSkillsFor(config: GatewayConfig): Promise<SkillProvider> {
+  const known = skillProviders.get(config.swarmEnabled);
+  if (known) return known;
+  const provider = createStaticSkillProvider(builtinSkillFiles(config)).catch((error: unknown) => {
+    skillProviders.delete(config.swarmEnabled); // let the next request retry instead of failing forever
+    throw error;
+  });
+  skillProviders.set(config.swarmEnabled, provider);
+  return provider;
 }
 
 /** Build the app once per isolate and per configuration; the MCP server itself is built per request. */
@@ -247,6 +346,8 @@ function appFor(env: Env): Promise<App> {
     env.GATEWAY_OWNER_SUBJECT,
     env.GATEWAY_VERIFICATION_TOKENS,
     env.MCP_EVENTS_ENABLED,
+    Boolean(env.BACKGROUND_CALLS),
+    env.GATEWAY_BACKGROUND_CALLS_ENABLED,
     env.GATEWAY_WORKFLOWS_ENABLED,
     env.API_VAULT_ENABLED,
     env.API_VAULT_SHARING_ENABLED,
@@ -263,6 +364,32 @@ function appFor(env: Env): Promise<App> {
     env.SUBSCRIPTIONS_ENABLED,
     env.SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED,
     env.SUBSCRIPTION_SCHEDULING_ENABLED,
+    env.SWARM_ENABLED,
+    env.SWARM_RUNTIME_KEY,
+    Boolean(env.SWARM_RUNTIME),
+    env.SWARM_GITHUB_ENABLED,
+    env.SWARM_CI_FIX_ENABLED,
+    env.SWARM_SKILLS_ENABLED,
+    env.SWARM_TOOLS_ENABLED,
+    env.SWARM_GITHUB_TRIGGERS_ENABLED,
+    env.SWARM_GITHUB_WEBHOOK_SECRET,
+    Boolean(env.SWARM_GITHUB),
+    Boolean(env.SWARM_GITHUB_STATUS),
+    env.SWARM_LIVE_OUTPUT_ENABLED,
+    env.SWARM_PREVIEW_DOMAIN,
+    // Kept in memory only.
+    env.SWARM_OPENCODE_OWNER,
+    env.SWARM_OWNER_ONLY,
+    env.SWARM_FILE_RETENTION_DAYS,
+    env.SWARM_LOG_RETENTION_DAYS,
+    env.SWARM_PRIVATE_EXPORT_MINUTES,
+    env.SWARM_RECORD_RETENTION_DAYS,
+    env.SWARM_MAX_USD_PER_OWNER_DAY,
+    env.SWARM_MAX_USD_PER_DAY,
+    env.SWARM_LIMITS_CLIENT_ID,
+    env.SWARM_ISSUES_PER_RUN,
+    env.SWARM_G2_LIMITS_ENABLED,
+    env.DEPLOY_ENV,
     env.AUDIT_RETENTION_DAYS,
     env.DIAGNOSTIC_RETENTION_DAYS,
     env.LOCAL_TRACE_RETENTION_DAYS,
@@ -274,15 +401,12 @@ function appFor(env: Env): Promise<App> {
   if (cached?.key === key) return cached.app;
   const db = env.DB;
   const config = configFor(env);
+  const modules = modulesFor(env, config);
   // Once per isolate and configuration, like the app itself.
   for (const message of configWarnings(config)) console.warn(message);
-  skillsPromise ??= createStaticSkillProvider(BUILTIN_SKILL_FILES).catch((error: unknown) => {
-    skillsPromise = undefined; // let the next request retry instead of failing forever
-    throw error;
-  });
   // The console bundle is part of the Worker upload; it is only loaded when the console is on.
   const consoleAssets = config.consoleEnabled ? loadConsoleAssets() : Promise.resolve(undefined);
-  const app = Promise.all([skillsPromise, consoleAssets]).then(([builtin, assets]) =>
+  const app = Promise.all([builtinSkillsFor(config), consoleAssets]).then(([builtin, assets]) =>
     createGatewayApp({
       config,
       // SkillX refreshes outlive the request that started them; keep the isolate alive for them.
@@ -290,7 +414,7 @@ function appFor(env: Env): Promise<App> {
       db,
       // Wrapped per app build (never at module load), like every other binding.
       ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
-      modules: workerModules,
+      modules,
       // Library builds and re-checks that miss a listing's budget must settle, not be cancelled.
       skillLibraryBackground: keepAliveInRequest,
       ...(assets ? { consoleAssets: assets } : {}),
@@ -312,9 +436,73 @@ export interface ScheduledEvent {
   cron: string;
 }
 
+/** What the modules need outside a request: scheduled runs and background calls. */
+const servicesFor = (env: Env, db: SqlDatabase, config: GatewayConfig): ModuleServices => ({
+  config,
+  db,
+  audit: sqlAuditSink(db),
+  authenticate: noRequestAuth,
+  ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
+});
+
 /** Scheduled runs never authenticate a request; module routes are not mounted on this path. */
 const noRequestAuth: ModuleServices['authenticate'] = async () =>
   Response.json({ error: { code: 'unauthorized', message: 'Not available to scheduled runs' } }, { status: 401 });
+
+/**
+ * One object per background call. The attempt runs under the plain gateway module, whose calls stay
+ * where they are.
+ */
+export class BackgroundCalls extends CallObject<Env> {
+  protected async run(env: Env, jobId: string, attempt: { takeover: boolean }): Promise<{ again: boolean }> {
+    if (!env.DB) throw new Error('background calls need the DB binding');
+    return workerGatewayModule.runJob(servicesFor(env, env.DB, configFor(env)), jobId, attempt);
+  }
+}
+
+/**
+ * One call of a connected tool that a run asks for over the runtime's service binding. It is not an
+ * HTTP request: nothing here authenticates a caller, and the run row decides who the call is for.
+ */
+export async function callSwarmTool(env: Env, call: unknown, ctx?: WaitUntil): Promise<ToolAnswer> {
+  if (!env.DB) return { text: 'This gateway gives runs no connected tools', isError: true };
+  const config = configFor(env);
+  const services = servicesFor(env, env.DB, config);
+  return withRequestContext(ctx, () => swarmModuleFor(env, config).callTool(services, call));
+}
+
+/** Service-binding RPC only. No HTTP route, MCP tool, OAuth scope or runtime callback reaches it. */
+export async function applySwarmOperator(env: Env, proof: unknown, ctx?: WaitUntil) {
+  const unavailable = { ok: false, code: 'unavailable' } as const;
+  const { DB: db, SWARM_OPERATOR_PUBLIC_JWK: publicJwk } = env;
+  if (
+    !db ||
+    !publicJwk ||
+    !env.SWARM_RUNTIME ||
+    env.SWARM_OPERATOR_ENABLED !== 'true' ||
+    env.DEPLOY_ENV !== 'staging' ||
+    env.MCP_RESOURCE_URL !== 'https://staging.mcp.agentkit.best/mcp' ||
+    env.OAUTH_ISSUER !== 'https://staging.agentkit.best'
+  )
+    return unavailable;
+  try {
+    const config = configFor(env);
+    if (!config.swarmEnabled) return unavailable;
+    const swarm = swarmModuleFor(env, config);
+    const notify = swarm.endStoppedWork;
+    if (!notify) return unavailable;
+    await ensureSchema(db);
+    const services = servicesFor(env, db, config);
+    const apply = stagingOperatorControl({ db, publicJwk, endStopped: (owner) => notify(services, owner) });
+    return await withRequestContext(ctx, () => apply(proof));
+  } catch {
+    // No details cross the binding. After an ambiguous commit, retry the same request ID.
+    return unavailable;
+  }
+}
+
+/** The cron interval: with Swarm on, its scheduled pass goes first in every second run. */
+const SCHEDULED_TURN_MS = 15 * 60_000;
 
 /**
  * One cron run: purge expired audit events and rate limit counters, then (when the gateway module
@@ -322,7 +510,8 @@ const noRequestAuth: ModuleServices['authenticate'] = async () =>
  * `SCHEDULED_REFRESH_LIMIT` of them, expire, settle and purge durable jobs and resume one a
  * stopped isolate abandoned, then (with `MCP_EVENTS_ENABLED`) purge expired events data and
  * deliver due MCP Events webhooks, then (with the ARTIFACTS binding) remove expired artifacts, last
- * except in the first 15 minutes of each UTC hour. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by
+ * except in the first 15 minutes of each UTC hour. With `SWARM_ENABLED`, unfinished Swarm runs move on
+ * before all of this in one run and after it in the next. One run budget (`SCHEDULED_RUN_BUDGET`, `free` by
  * default) bounds the steps together; work that does not fit waits for the next run, listed under
  * `deferred`. Safe to overlap with a slow previous run. Throws after every step when one failed, so the invocation shows as failed in Workers Observability; errors are
  * logged by name only.
@@ -339,14 +528,18 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
     console.error('scheduled maintenance configuration error', error instanceof Error ? error.message : 'unknown');
     throw new Error('Scheduled maintenance could not parse the configuration');
   }
-  const services: ModuleServices = {
-    config,
-    db: env.DB,
-    audit: sqlAuditSink(env.DB),
-    authenticate: noRequestAuth,
-    ...(env.ARTIFACTS ? { artifactStorage: createR2ArtifactStorage(env.ARTIFACTS) } : {}),
-  };
-  const result = await gatewayModule.runScheduled(services, { now: scheduledTime });
+  const services = servicesFor(env, env.DB, config);
+  // Swarm and the gateway's steps share one invocation's budget. On a free plan either can use up most
+  // of it, so they take turns to go first and the other gets what is left.
+  const swarmModule = swarmModuleFor(env, config);
+  const swarmFirst = Math.floor(scheduledTime / SCHEDULED_TURN_MS) % 2 === 1;
+  const first = swarmFirst ? await swarmModule.runScheduled(services) : null;
+  const result = await gatewayModule.runScheduled(services, {
+    now: scheduledTime,
+    ...(first ? { runBudget: first.budgetRemaining } : {}),
+  });
+  const swarm = swarmFirst ? first : await swarmModule.runScheduled(services, { runBudget: result.budgetRemaining });
+  if (swarm?.failed) result.failed.push('swarm');
   console.log(
     JSON.stringify({
       type: 'scheduled_maintenance',
@@ -356,8 +549,9 @@ async function runMaintenance(env: Env, scheduledTime: number): Promise<void> {
       jobs: result.jobs,
       events: result.events,
       artifactsCollected: result.artifactsCollected,
+      ...(swarm ? { swarm: { reconciled: swarm.reconciled, purged: swarm.purged } } : {}),
       deferred: result.deferred,
-      budgetRemaining: result.budgetRemaining,
+      budgetRemaining: swarm && !swarmFirst ? swarm.budgetRemaining : result.budgetRemaining,
       failed: result.failed,
     }),
   );

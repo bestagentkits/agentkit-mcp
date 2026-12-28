@@ -129,16 +129,32 @@ invocationId}`: `traceId` is the W3C trace id of the call (issued when telemetry
 11. **Rights.** Four rights, kept apart:
     - _Edit_: changing a REST connection's operations, environments or credential needs
       `mcp:manage` without `mcp:invoke` (the management gate's separation of duties). Each change
-      records its editor (principal subject and OAuth client id) on every operation it affects
-      (migration `0043_api_vault_edit_attribution`): an operation edit on that operation, an
-      environment or credential change on all of the connection's operations.
+      records its editor (principal subject and OAuth client id) under the part it changed: the
+      operation, the environment, the key it holds, the connection's credential or the device
+      route (migration `0070_api_edit_log`,
+      [`edit-log.ts`](../../packages/core/src/apivault/edit-log.ts)). Writing the same values again
+      or replacing a key in place changes no fingerprint and is not recorded there. A part keeps
+      its editors when it is deleted (until the connection is), and restoring a version counts the
+      earlier ones again.
     - _Approve_: a new or changed operation is quarantined until a person approves its reviewed
-      fingerprint (`PATCH /connections/{id}/tools/{name}`). An approval through the client that
-      last edited the operation is refused (`separation_of_duties`), checked before and again in
-      the approval's own statement, so one token (an agent's management token in particular) can
-      never both define and approve a request. The owner may approve their own edits, only from a
-      different client than the one that made them (for example an edit through an agent's token
-      or the API, approved in the console). A service principal can never approve.
+      fingerprint (`PATCH /connections/{id}/tools/{name}`), which must be the one the stored
+      definitions give now. An approval covers every change of the operation, the active
+      environment and the credential or route it uses since the last approval, so it is refused
+      (`separation_of_duties`) through a client that made any of them, not only the last, checked
+      before and again in the approval's own statement: one token (an agent's management token in
+      particular) can never both define and approve a request. The owner may approve their own
+      edits, only from a different client than the one that made them (for example an edit through
+      an agent's token or the API, approved in the console). Approvals are kept per operation, and
+      an approval settles the shared credential or route only for the environment it was given in.
+      While a device adds its own secret, the stored credential is no part of the operation. A
+      manager's hold with nothing newer to review needs somebody else than the last editor to
+      lift it. The gateway's own
+      console (`CONSOLE_OAUTH_CLIENT_ID`) is a person's hands: while another client of the same
+      person has a change waiting in any part of the operation, that person may approve it there,
+      with what they changed there themselves; otherwise the two could only wait for each other.
+      The other client still cannot. Without a console client, when two clients of the owner both
+      changed what an operation is made of, a third has to approve it. A service principal can
+      never approve.
     - _Invoke_: needs `mcp:invoke` and goes only through MCP; a call held for approval is decided
       by a person on another client than the requester.
     - _Share_: sharing a collection across owners or workspaces is deferred to the fourth phase

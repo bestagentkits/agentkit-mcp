@@ -15,6 +15,7 @@ export type Route =
   | { page: 'diagnostics' }
   | { page: 'connections' }
   | { page: 'connection_new' }
+  | { page: 'setup'; servers: readonly string[] }
   | { page: 'connection'; id: string }
   | { page: 'api_vault' }
   | { page: 'api_collection'; id: string }
@@ -25,9 +26,18 @@ export type Route =
   | { page: 'subscription_account'; id: string }
   | { page: 'subscription_intent'; id: string }
   | { page: 'subscription_pairing'; id: string }
+  | { page: 'swarm' }
+  | { page: 'swarm_github' }
+  | { page: 'swarm_triggers' }
+  | { page: 'swarm_run'; id: string; files?: true }
+  | { page: 'swarm_preview'; id: string; assignmentId: string }
   | { page: 'not_found' };
 
 export const BASE = '/console';
+/** Where a person connects GitHub, and where GitHub sends them back to. */
+export const GITHUB_PATH = `${BASE}/swarm/github`;
+/** The same page after a console sign-in came between: a path, because a sign-in returns to no query. */
+export const GITHUB_INTERRUPTED_PATH = `${GITHUB_PATH}/interrupted`;
 
 /** Parse a console pathname. Unknown paths are `not_found`, never another page. */
 export function parseRoute(pathname: string): Route {
@@ -59,6 +69,10 @@ export function parseRoute(pathname: string): Route {
     if (second === 'health' && parts.length === 2) return { page: 'health' };
     if (second === 'diagnostics' && parts.length === 2) return { page: 'diagnostics' };
   }
+  // `/console/setup/{server}/{server}` is the one link `mcp_diagnose` and a refused run hand to agents.
+  if (first === 'setup' && parts.length > 1 && parts.every(Boolean)) {
+    return { page: 'setup', servers: [...new Set(parts.slice(1))] };
+  }
   if (first === 'connections') {
     if (parts.length === 1) return { page: 'connections' };
     // Connection ids are random UUIDs, so `new` never names one.
@@ -74,6 +88,19 @@ export function parseRoute(pathname: string): Route {
     if (second && parts.length === 2) return { page: 'api_collection', id: second };
   }
   if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
+  if (first === 'swarm') {
+    if (parts.length === 1) return { page: 'swarm' };
+    // The gateway hands this url to agents, and GitHub returns people to it. Run ids are never this word.
+    if (second === 'github' && parts.length === 2) return { page: 'swarm_github' };
+    if (path === GITHUB_INTERRUPTED_PATH) return { page: 'swarm_github' };
+    if (second === 'triggers' && parts.length === 2) return { page: 'swarm_triggers' };
+    if (second && parts.length === 2) return { page: 'swarm_run', id: second };
+    if (second && third === 'files' && parts.length === 3) return { page: 'swarm_run', id: second, files: true };
+    // The new tab that "Open preview" opens.
+    if (second && third === 'preview' && parts.length === 4 && parts[3]) {
+      return { page: 'swarm_preview', id: second, assignmentId: parts[3] };
+    }
+  }
   if (first === 'subscriptions') {
     if (second === 'devices' && parts.length === 2) return { page: 'devices' };
     if (parts.length === 1) return { page: 'subscriptions' };

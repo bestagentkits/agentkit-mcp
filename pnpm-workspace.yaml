@@ -2,3 +2,4 @@ packages:
   - packages/*
   - apps/*
   - test/conformance
+  - test/swarm-benchmark

@@ -34,6 +34,15 @@ import { registerApiVaultObservabilityTools } from './api-vault-observability-to
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
 import {
+  goesOn,
+  inProcessBackground,
+  mayDetach,
+  registerCallResultTool,
+  resumeAbandonedCalls,
+} from './background-calls.js';
+import { mayDetachCode } from './background-code.js';
+import { mayDetachRun } from './background-runs.js';
+import {
   gatewayJobRunner,
   gatewayTaskAccess,
   JOB_MAINTENANCE_COST,
@@ -62,6 +71,7 @@ import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
 import { type RetentionWindows, registerObservabilityTools } from './observability-tools.js';
 import { registerOperatorViewTools, registerTenantViewTools, viewServed } from './observability-view-tools.js';
+import { registerPermissionModeTool } from './permission-mode-tool.js';
 import {
   auditRateLimited,
   createRateLimiter,
@@ -94,6 +104,7 @@ import {
   schedulerPrincipal,
   validRefreshLimit,
 } from './scheduled-refresh.js';
+import { serviceScopedContext } from './service-access.js';
 import {
   purgeIdleServiceTenants,
   SERVICE_TENANT_STEP_COST,
@@ -119,12 +130,13 @@ export {
   DEFAULT_AUDIT_RETENTION_DAYS,
   DEFAULT_DIAGNOSTIC_RETENTION_DAYS,
   MAX_CONNECTIONS_PER_OWNER,
+  MAX_PENDING_APPROVALS_PER_CLIENT,
   MAX_PENDING_APPROVALS_PER_OWNER,
   MAX_POLICIES_PER_OWNER,
   PURGE_AUDIT_ROUNDS,
   PURGE_COUNTER_ROUNDS,
   TOOL_CALLS_PER_DAY,
-  TOOL_CALLS_PER_MINUTE,
+  TOOL_CALLS_PER_WINDOW,
 } from './limits.js';
 export {
   BUILTIN_DEFAULT_PROFILE,
@@ -376,6 +388,7 @@ export interface GatewayMaintenanceResult {
     | 'devices'
     | 'api_sync'
     | 'kit_leases'
+    | 'swarm'
   )[];
   /** Steps left whole for the next run because the run budget could not afford them. */
   deferred: DeferredStep[];
@@ -411,6 +424,12 @@ export interface GatewayModuleWithMaintenance extends GatewayModule {
    * `DIAGNOSTIC_RETENTION_DAYS`, under any module option), or the module options alone without it.
    */
   purgeExpired(db: SqlDatabase, config?: GatewayConfig): Promise<GatewayPurgeResult>;
+  /**
+   * Run one attempt of a job this runtime was handed (see `GatewayModuleOptions.callBackground`).
+   * `takeover` when an earlier attempt of it is known to have died with its runtime. `again` when the job
+   * stored how far it got and wants another attempt at once.
+   */
+  runJob(services: ModuleServices, jobId: string, attempt?: { takeover?: boolean }): Promise<{ again: boolean }>;
   /**
    * One scheduled maintenance run for a runtime timer (the Workers cron trigger, or a Node
    * interval): purge expired audit events and rate limit counters whenever a database is bound,
@@ -527,8 +546,9 @@ async function runGatewaySteps(
   if (!db) return;
   const { now } = runOptions;
   const events = services.config.mcpEventsEnabled;
-  // A paid (or unbounded) budget deletes more expired rows per run.
-  const paid = limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
+  // A paid plan (or an unbounded budget) deletes more expired rows per run, also when another module
+  // already used part of the plan's budget.
+  const paid = services.config.scheduledRunBudget === 'paid' || limits.queries >= WORKERS_PAID_RUN_BUDGET.queries;
   // The artifact GC runs last, so it never displaces an earlier step, except in the run of each UTC
   // hour's first quarter, where it runs first: a Workers Free run that refreshes two catalogs has no
   // room left for it, and an instance with catalogs due every run would otherwise never collect.
@@ -907,17 +927,29 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
     retentionByConfig.set(config, windows);
     return windows;
   };
-  const load = contextLoader(options);
+  const load = contextLoader(options, (context) =>
+    options.callBackground === 'in-process'
+      ? inProcessBackground(() => gatewayJobRunner(context), options.background)
+      : options.callBackground,
+  );
   const rateLimitRules = resolveRateLimitRules(options.rateLimits);
+  /** Whether this caller's long calls can go on without it, so its tools say so. */
+  const backgroundOn = (config: GatewayConfig) => config.backgroundCallsEnabled && options.callBackground !== undefined;
+  const backgroundCalls = (config: GatewayConfig, principal: Principal) => backgroundOn(config) && mayDetach(principal);
+  const codeInBackground = (config: GatewayConfig, principal: Principal | undefined) =>
+    principal !== undefined &&
+    backgroundOn(config) &&
+    mayDetachCode(config, principal, options.callBackground === 'in-process');
   /**
    * The gateway context for one caller; loading it records a service principal as seen, and narrows
-   * an enterprise principal to what its organization's policy approves.
+   * an enterprise principal to what its organization's policy approves and a service principal to the
+   * hosts its owner named.
    */
   const callerContext = (services: ModuleServices, principal: Principal | undefined) => async () => {
     const context = await load(services);
     if (!principal) return context;
     await touchServiceTenant(context.db, principal, context.now());
-    return enterpriseScopedContext(context, principal);
+    return enterpriseScopedContext(serviceScopedContext(context, principal), principal);
   };
   const module: GatewayModuleWithMaintenance = {
     id: 'gateway',
@@ -981,11 +1013,27 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           context,
           services.config.gatewayResponseCacheEnabled,
           services.config.apiVaultEnabled,
+          backgroundCalls(services.config, principal),
         );
+        if (
+          backgroundCalls(services.config, principal) ||
+          (services.config.gatewayWorkflowsEnabled && backgroundOn(services.config) && mayDetachRun(principal))
+        ) {
+          registerCallResultTool(server, principal, context);
+        }
         // Batches of governed calls (ADR 0038): each item is its own invokeTool call.
         if (services.config.apiVaultEnabled) {
           registerCallBatchTool(server, principal, context, runBudgetFor(services.config.scheduledRunBudget).queries);
         }
+      }
+      // The permission mode (ADR 0051): a person's agent reads it and tightens it; loosening stays
+      // with the person. An organization's client or a service never changes the person's settings.
+      if (
+        hasScope(principal, SCOPES.mcpDiscover) &&
+        hasScope(principal, SCOPES.mcpInvoke) &&
+        (principal.kind === 'user' || principal.kind === 'delegated')
+      ) {
+        registerPermissionModeTool(server, principal, context);
       }
       // Credential requests (ADR 0048): an agent that manages collections asks the owner for a
       // credential through a console page; the tool never takes or answers a secret. Not listed for an
@@ -1049,10 +1097,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerCodeModeTools(server, principal, context, {
           budget: runBudgetFor(services.config.scheduledRunBudget),
           maxResultBytes: services.config.upstreamMaxResultBytes,
+          background: codeInBackground(services.config, principal),
         });
       }
       // Reusable functions (ADR 0043): each tool only for a caller holding its scope, only with the flag on.
-      if (services.config.gatewayFunctionsEnabled) registerFunctionTools(server, principal, context);
+      if (services.config.gatewayFunctionsEnabled) {
+        registerFunctionTools(server, principal, context, codeInBackground(services.config, principal));
+      }
       // Artifacts run on the linked user's storage and budget and fetch arbitrary allowed URLs, which
       // an organization's role policy cannot narrow, so an enterprise principal gets no artifact tool.
       if (artifactsServed(services) && principal?.kind !== 'enterprise') {
@@ -1124,6 +1175,9 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       const retention = config ? retentionOf(config) : { auditRetentionDays, diagnosticRetentionDays };
       return purgeExpiredGatewayData(db, { now: (options.now ?? Date.now)(), ...retention });
     },
+    async runJob(services, jobId, attempt) {
+      return { again: goesOn(await gatewayJobRunner(await load(services)).execute(jobId, attempt)) };
+    },
     async runScheduled(services, maintenance = {}) {
       const { purgeAuditRounds, purgeCounterRounds, runBudget, eventDeliveryLimit, eventPurge, ...runOptions } =
         maintenance;
@@ -1189,6 +1243,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         result.deferred.push('purge');
       }
       if (services.config.enabledModules.includes(module.id) && module.available(services).ok) {
+        if (options.callBackground === 'in-process' && services.config.backgroundCallsEnabled) {
+          // First, because maintenance ends a cancelled call without knowing what an interruption means for it.
+          try {
+            await resumeAbandonedCalls(await load(services));
+          } catch (error) {
+            logFailure('gateway.scheduled', 'calls_not_resumed', error);
+            result.failed.push('jobs');
+          }
+        }
         await runGatewaySteps(
           load,
           services,

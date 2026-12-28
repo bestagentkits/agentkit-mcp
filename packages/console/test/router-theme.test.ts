@@ -16,6 +16,11 @@ describe('parseRoute', () => {
     expect(parseRoute('/console/connections/a%2Fb')).toEqual({ page: 'connection', id: 'a/b' });
     expect(parseRoute('/console/connections/new')).toEqual({ page: 'connection_new' });
     expect(parseRoute('/console/approvals')).toEqual({ page: 'approvals' });
+    expect(parseRoute('/console/swarm')).toEqual({ page: 'swarm' });
+    expect(parseRoute('/console/swarm/github')).toEqual({ page: 'swarm_github' });
+    expect(parseRoute('/console/swarm/run_1')).toEqual({ page: 'swarm_run', id: 'run_1' });
+    expect(parseRoute('/console/swarm/run_1/files')).toEqual({ page: 'swarm_run', id: 'run_1', files: true });
+    expect(parseRoute('/console/swarm/run_1/files/extra').page).toBe('not_found');
   });
 
   it('treats anything else as not found', () => {
@@ -26,6 +31,7 @@ describe('parseRoute', () => {
       '/console/connections/a/b',
       '/console/observability',
       '/console/approvals/a1',
+      '/console/swarm/run_1/events',
     ]) {
       expect(parseRoute(path)).toEqual({ page: 'not_found' });
     }

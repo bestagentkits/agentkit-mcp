@@ -1,3 +1,4 @@
+import { holdOf } from '../../catalog/catalog-model.js';
 import { toolNameHash } from '../../catalog/index.js';
 import { parseStoredView, type UpstreamToolView } from '../../catalog/upstream-view.js';
 import { type CatalogToolRow, decide, type PolicyRule, toolRisk } from '../../policy/evaluate.js';
@@ -160,6 +161,15 @@ function exposable(owner: string, profile: ExposureProfile, rules: readonly Poli
   if (decide({ subject: owner, action: 'discover', tool: tool.row }, rules).effect !== 'allow') return false;
   return decide({ subject: owner, action: 'invoke', tool: tool.row }, rules).effect !== 'deny';
 }
+
+/** Whether only its new or changed definition keeps the tool back, not a manager's hold. */
+const waitsForApproval = ({ row }: ExposedTool) =>
+  row.state === 'quarantined' && holdOf(row.approved_fingerprint) === null;
+
+const asApproved = (tool: ExposedTool): ExposedTool => ({
+  ...tool,
+  row: { ...tool.row, state: 'active', approved_fingerprint: tool.fingerprint },
+});
 
 /**
  * Whether hybrid mode may list a tool without the owner pinning it: it is a `read` the gateway can
@@ -617,13 +627,16 @@ async function unhashedAliasRows(db: SqlDatabase, owner: string, alias: string):
  * and the tool's policies (one query per candidate, normally one). The alias is ambiguous when more
  * than one exposable tool carries it, the same rule the listing applies. Any exposable tool
  * resolves, not only the ones the mode lists, so a tool a host saw listed stays callable after usage
- * reorders a hybrid listing.
+ * reorders a hybrid listing. With `waiting`, an alias no exposable tool carries also resolves the one
+ * tool that would be exposable but for its new or changed definition, for a caller that goes on to
+ * `invokeTool`, which refuses it and says so.
  */
 export async function resolveDirectCall(
   ctx: GatewayContext,
   owner: string,
   profile: ExposureProfile,
   alias: string,
+  { waiting = false }: { waiting?: boolean } = {},
 ): Promise<DirectTool | DirectCallMiss> {
   if (profile.mode === 'on_demand' || alias.length > MAX_ALIAS_LENGTH) return 'not_found';
   let rows: AliasRow[];
@@ -643,12 +656,15 @@ export async function resolveDirectCall(
       .all<AliasRow>());
   }
   const matches: DirectTool[] = [];
+  const held: DirectTool[] = [];
   for (const row of rows) {
     if (row.connection_enabled !== 1 || (await toolAlias(row.connection_name, row.name)) !== alias) continue;
     const tool = toExposedTool(row);
     const rules = await loadToolPolicies(ctx.db, owner, tool.connectionId, tool.name);
-    if (exposable(owner, profile, rules, tool)) matches.push({ alias, connectionName: row.connection_name, tool });
+    const entry = { alias, connectionName: row.connection_name, tool };
+    if (exposable(owner, profile, rules, tool)) matches.push(entry);
+    else if (waiting && waitsForApproval(tool) && exposable(owner, profile, rules, asApproved(tool))) held.push(entry);
   }
   if (matches.length > 1) return 'ambiguous';
-  return matches[0] ?? 'not_found';
+  return matches[0] ?? (held.length === 1 && held[0] ? held[0] : 'not_found');
 }

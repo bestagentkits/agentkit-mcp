@@ -5,7 +5,7 @@ import {
   TENANT_VIEW_TOOL_NAMES,
 } from '../../src/modules/gateway/observability-view-tools.js';
 import { ensureSchema, type SqlDatabase, type SqlStatement } from '../../src/store/sql.js';
-import { auditRows, countRows, createGatewayHarness, payload } from './gateway-harness.js';
+import { auditRows, countRows, createGatewayHarness, payload, stoppedClock } from './gateway-harness.js';
 
 /**
  * The tenant and operator diagnostics views beside the person's own: each is served only when the
@@ -207,6 +207,7 @@ describe('tenant and operator views: who may read them', () => {
 
   it('charges every view read, refused ones included, to the observability_query limit', async () => {
     const h = await createGatewayHarness(ALL_VIEWS, {
+      now: stoppedClock(),
       rateLimits: { observability_query: [{ windowMs: 60_000, limit: 2 }] },
     });
     const bearer = await h.token(OPERATOR, 'op-1');

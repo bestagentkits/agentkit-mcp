@@ -1,3 +1,5 @@
+import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
+import { createFakeRuntime } from '@agentkit-mcp/swarm/testing';
 import { describe, expect, it, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
 import type { ConsoleAssets } from '../../src/console/assets.js';
@@ -15,6 +17,7 @@ import {
   createConsoleSessionSealer,
   timingSafeEqual,
 } from '../../src/console/session.js';
+import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { r2Fixture } from '../artifacts/artifact-fixtures.js';
 import {
   auditRows,
@@ -22,8 +25,10 @@ import {
   createGatewayHarness,
   KEYRING,
   SUBSCRIPTIONS_ON,
+  stoppedClock,
 } from '../gateway/gateway-harness.js';
 import { createTestApp, ISSUER, RESOURCE } from '../helpers.js';
+import { SWARM_ON } from '../swarm/swarm-harness.js';
 
 const ORIGIN = 'https://gw.test';
 const COOKIE = consoleCookieName(RESOURCE);
@@ -321,7 +326,10 @@ describe('console session', () => {
   });
 
   it('charges each sign-in of a verified token, refused ones included, to the management limit', async () => {
-    const h = await harness({}, { rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 2 }] } });
+    const h = await harness(
+      {},
+      { now: stoppedClock(), rateLimits: { api_mutation: [{ windowMs: 60_000, limit: 2 }] } },
+    );
     expect((await signIn(h, await h.token(MANAGE))).res.status).toBe(201);
     expect((await signIn(h, await h.token(`${MANAGE} mcp:invoke`))).res.status).toBe(403);
     const limited = await signIn(h, await h.token(MANAGE));
@@ -490,6 +498,15 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/subscriptions/owner/clients/revoke'],
       ['POST', '/api/v1/subscriptions/devices/pairings/sd_1/decision'],
       ['DELETE', '/api/v1/subscriptions/devices/pairings/sd_1'],
+      ['POST', '/api/v1/swarm/runs/r1/commands'],
+      ['POST', '/api/v1/swarm/approvals/a1/decision'],
+      ['POST', '/api/v1/swarm/controls/stop'],
+      ['POST', '/api/v1/swarm/controls/resume'],
+      ['POST', '/api/v1/swarm/limits/lower'],
+      ['POST', '/api/v1/swarm/triggers'],
+      ['POST', '/api/v1/swarm/triggers/swt_1/pause'],
+      ['POST', '/api/v1/swarm/triggers/swt_1/resume'],
+      ['POST', '/api/v1/swarm/triggers/swt_1/revoke'],
     ];
     for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
     const refused: [string, string][] = [
@@ -500,6 +517,9 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/connections/c1/oauth/revoke'],
       ['POST', '/api/v1/approvals/a1/decision'],
       ['POST', '/api/v1/policies'],
+      ['PUT', '/api/v1/permissions'],
+      ['PUT', '/api/v1/permissions/overrides'],
+      ['POST', '/api/v1/permissions'],
       ['PATCH', '/api/v1/profiles'],
       ['DELETE', '/api/v1/profiles/p1'],
       ['POST', '/api/v1/skills/library/p/s/remove'],
@@ -519,11 +539,51 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/subscriptions/devices/grants/sd_1/snapshots'],
       ['DELETE', '/api/v1/subscriptions/owner/accounts/sa_1'],
       ['POST', '/api/v1/subscriptions/owner/accounts/sa_1/delete/extra'],
+      // Starting a run is an agent's move; the console only decides on it.
+      ['POST', '/api/v1/swarm/runs'],
+      ['POST', '/api/v1/swarm/quotes'],
+      ['POST', '/api/v1/swarm/clients/revoke'],
+      ['POST', '/api/v1/swarm/controls/stop/extra'],
+      ['POST', '/api/v1/swarm/limits'],
+      ['PUT', '/api/v1/swarm/limits'],
+      // A rule is made and then only paused, resumed or ended, never edited.
+      ['PATCH', '/api/v1/swarm/triggers/swt_1'],
+      ['DELETE', '/api/v1/swarm/triggers/swt_1'],
+      ['POST', '/api/v1/swarm/triggers/swt_1/delete'],
     ];
     for (const [method, path] of refused) expect(consoleChange(method, path), `${method} ${path}`).toBeUndefined();
     expect(consoleAllow('/api/v1/connections/c1')).toBe('PATCH, DELETE');
     expect(consoleAllow('/api/v1/connections')).toBe('POST');
     expect(consoleAllow('/api/v1/policies')).toBe('GET, HEAD');
+  });
+
+  it('forwards draft consent only when the person connects GitHub', () => {
+    const connect = consoleChange('POST', '/api/v1/swarm/github/connect')?.fields;
+    const consent = JSON.stringify({ updatesDraft: true, reviewFeedback: true });
+    expect(bodyFieldsAllowed(consent, connect)).toBe(true);
+    expect(bodyFieldsAllowed(JSON.stringify({ forcePush: true }), connect)).toBe(false);
+    for (const route of ['github/disconnect', 'github/complete', 'triggers', 'triggers/swt_1/resume']) {
+      expect(bodyFieldsAllowed(consent, consoleChange('POST', `/api/v1/swarm/${route}`)?.fields)).toBe(false);
+    }
+  });
+
+  it('replays a trigger rule with only the fields its form sends', () => {
+    const { fields } = consoleChange('POST', '/api/v1/swarm/triggers') ?? {};
+    const sent = {
+      repository: 'acme/shop',
+      triggers: ['labeled'],
+      actors: [],
+      perRunMicros: 1,
+      perDayMicros: 1,
+      perMonthMicros: 2,
+      expiresInDays: 30,
+      activate: false,
+      updatesDraft: true,
+    };
+    expect(fields).toEqual(Object.keys(sent));
+    expect(bodyFieldsAllowed(JSON.stringify(sent), fields)).toBe(true);
+    expect(bodyFieldsAllowed(JSON.stringify({ ...sent, assignee: 'somebody' }), fields)).toBe(false);
+    expect(consoleChange('POST', '/api/v1/swarm/triggers/swt_1/revoke')?.fields).toEqual([]);
   });
 
   it('sends only the body fields a change allows, so a page script cannot widen it', async () => {
@@ -544,7 +604,19 @@ describe('console API proxy', () => {
     }
     const unchanged = await h.api('GET', `/connections/${id}`, manage);
     expect(unchanged.json.connection).toMatchObject({ trustAnnotations: false, autoApproveContent: false });
-    expect(await auditRows(h, 'gateway.connection.update')).toEqual([]);
+    // The credential forms name the host they showed: the proxy passes it on, the route decides.
+    const credential = { type: 'api_key', headers: { Authorization: 'placeholder' } };
+    for (const [method, path, body] of [
+      ['PATCH', '/connections/gone', { credential, baseUrl: 'https://a.test' }],
+      ['PUT', '/connections/gone/environments/gone/credential', { credential, baseUrl: 'https://a.test' }],
+      ['POST', '/api-credential-requests/gone/fulfill', { credential, baseUrl: 'https://a.test' }],
+      ['POST', '/api-credential-requests/gone/fulfill', { vaultReference: {}, baseUrl: 'https://a.test' }],
+    ] as const) {
+      const res = await req(h, method, `/console/api/v1${path}`, { headers, body: JSON.stringify(body) });
+      expect([path, res.status]).toEqual([path, 404]);
+    }
+    const updates = await auditRows(h, 'gateway.connection.update');
+    expect(updates.filter((row) => row.target === id)).toEqual([]);
 
     const disable = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, {
       headers,
@@ -552,7 +624,8 @@ describe('console API proxy', () => {
     });
     expect(disable.status).toBe(200);
     expect(((await disable.json()) as { connection: { enabled: boolean } }).connection.enabled).toBe(false);
-    expect((await auditRows(h, 'gateway.connection.update')).map((row) => row.outcome)).toEqual(['success']);
+    const changes = (await auditRows(h, 'gateway.connection.update')).filter((row) => row.target === id);
+    expect(changes.map((row) => row.outcome)).toEqual(['success']);
 
     const widened = await req(h, 'POST', '/console/api/v1/profiles', {
       headers,
@@ -564,6 +637,26 @@ describe('console API proxy', () => {
       body: JSON.stringify({ name: 'default', mode: 'direct', isDefault: true }),
     });
     expect(pinned.status).toBe(201);
+  });
+
+  it('lets a page tighten the permission mode and never loosen it', async () => {
+    const h = await createGatewayHarness({ ...ON, PERMISSION_PRESET: '' }, {}, { consoleAssets: ASSETS });
+    const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
+    const { cookie, csrf } = await signIn(h, manage);
+    const send = (method: string, path: string, body: unknown, token = csrf) =>
+      req(h, method, `/console/api/v1${path}`, {
+        headers: { cookie, origin: ORIGIN, 'x-console-csrf': token, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const mode = async () => (await h.api('GET', '/permissions', manage)).json.mode;
+    expect((await send('POST', '/permissions/tighten', { mode: 'default' }, 'wrong')).status).toBe(403);
+    expect(await mode()).toBe('allow_all');
+    expect((await send('POST', '/permissions/tighten', { mode: 'default' })).status).toBe(200);
+    expect(await mode()).toBe('default');
+    expect((await send('PUT', '/permissions', { mode: 'allow_all' })).status).toBe(405);
+    expect((await send('PUT', '/permissions/overrides', { connectionId: 'c', mode: 'auto' })).status).toBe(405);
+    expect((await send('POST', '/permissions/tighten', { mode: 'allow_all' })).status).toBe(400);
+    expect(await mode()).toBe('default');
   });
 
   it('replays the subscription decision surface with only its body fields, a DELETE included', async () => {
@@ -590,6 +683,113 @@ describe('console API proxy', () => {
     );
     expect(missing.status).toBe(404);
     expect(((await missing.json()) as { error: string }).error).toBe('not_found');
+  });
+
+  it('offers trigger rules to the console only while the feature is on', async () => {
+    const github = {
+      ...SWARM_ON,
+      SWARM_GITHUB_ENABLED: 'true',
+      SWARM_GITHUB_WEBHOOK_SECRET: 'synthetic-webhook-secret-of-32-bytes',
+      CONSOLE_OAUTH_CLIENT_ID: CONSOLE_CLIENT_ID,
+    };
+    const { runtime } = createFakeRuntime({ sql: openNodeSyncSql(), script: () => [{ do: 'hang' }] });
+    for (const on of [true, false]) {
+      const h = await createGatewayHarness(
+        { ...ON, ...github, SWARM_GITHUB_TRIGGERS_ENABLED: String(on) },
+        {},
+        { consoleAssets: ASSETS, extraModules: [createSwarmModule({ runtime })] },
+      );
+      const { json } = await signIn(h, await h.token('mcp:manage swarm:manage', 'user-1', CONSOLE_CLIENT_ID));
+      expect((json.session as Record<string, unknown>).swarmGitHubTriggers).toBe(on ? true : undefined);
+    }
+  });
+
+  it('takes a Swarm run from the request to the stop through the console alone', async () => {
+    const { runtime } = createFakeRuntime({ sql: openNodeSyncSql(), script: () => [{ do: 'hang' }] });
+    const h = await createGatewayHarness(
+      { ...ON, ...SWARM_ON, CONSOLE_OAUTH_CLIENT_ID: CONSOLE_CLIENT_ID },
+      {},
+      { consoleAssets: ASSETS, extraModules: [createSwarmModule({ runtime })] },
+    );
+    const agent = await h.token('swarm:read swarm:run');
+    const work = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
+    const { cookie, csrf } = await signIn(
+      h,
+      await h.token('mcp:manage swarm:read swarm:manage', 'user-1', CONSOLE_CLIENT_ID),
+    );
+    // The console lists Swarm by this status: the owner scope is never advertised.
+    const { modules } = (await h.api('GET', '/capabilities', agent)).json;
+    expect(modules).toContainEqual(expect.objectContaining({ id: 'swarm', enabled: true }));
+    const headers = { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' };
+    const get = async (path: string) =>
+      (await req(h, 'GET', `/console/api/v1/swarm${path}`, { headers })).json() as Promise<Record<string, unknown>>;
+    const post = async (path: string, body: unknown = {}) => {
+      const res = await req(h, 'POST', `/console/api/v1/swarm${path}`, { headers, body: JSON.stringify(body) });
+      return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+    };
+    // So little for the day that every start asks first.
+    expect((await post('/limits/lower', { perDayMicros: 1_000_000 })).json).toMatchObject({ workingRuns: [] });
+    expect((await h.api('POST', '/swarm/runs', agent, work)).json.status).toBe('approval_required');
+    const [asked] = (await get('/approvals')).approvals as { approvalId: string }[];
+    const decision = `/approvals/${asked?.approvalId}/decision`;
+    expect((await post(decision, { decision: 'approved', capMicros: 1 })).json.error).toBe('field_not_allowed');
+    expect((await post(decision, { decision: 'approved' })).json).toMatchObject({ state: 'approved' });
+
+    const { runId } = (await h.api('POST', '/swarm/runs', agent, work)).json.run;
+    expect((await get('/runs')).runs).toHaveLength(1);
+    const later = (await get(`/runs/${runId}/events?after=1`)).events as { seq: number }[];
+    expect(later.every(({ seq }) => seq > 1)).toBe(true);
+    expect((await post(`/runs/${runId}/commands`, { action: 'pause' })).json).toMatchObject({ pausedByOwner: true });
+    expect((await post(`/runs/${runId}/commands`, { action: 'steer', text: 'x', owner: 'y' })).json.error).toBe(
+      'field_not_allowed',
+    );
+    expect((await post('/limits/lower', { perDayMicros: 500_000 })).json).toMatchObject({
+      perDayMicros: 500_000,
+      workingRuns: [{ runId }],
+    });
+    expect((await post('/limits/lower', { perDayMicros: 6_000_000 })).json.error).toBe('limit_not_lowered');
+    expect((await post('/limits/lower', { perDayMicros: 400_000, owner: 'x' })).json.error).toBe('field_not_allowed');
+    // The limit of a month and that of one app pass too.
+    expect((await post('/limits/lower', { perMonthMicros: 9_000_000 })).json).toMatchObject({
+      perMonthMicros: 9_000_000,
+    });
+    expect((await post('/limits/lower', { perMonthMicros: 8_000_000, clientId: 'some-app' })).json).toMatchObject({
+      apps: [{ clientId: 'some-app', perMonthMicros: 8_000_000 }],
+    });
+    const project = { projectRepositoryIds: [7001, 7002], perDayMicros: 9_000_000 };
+    expect((await post('/limits/lower', project)).json).toMatchObject({ projects: [project] });
+    expect((await post('/limits/lower', { ...project, repositoryId: 7001 })).status).toBe(400);
+    expect((await h.api('POST', '/swarm/limits/lower', agent, project)).status).toBe(403);
+    const repoLimit = { repositoryId: 7001, perDayMicros: 8_000_000 };
+    expect((await post('/limits/lower', repoLimit)).json).toMatchObject({ repositories: [repoLimit] });
+    expect((await post('/limits/lower', { ...repoLimit, clientId: 'some-app' })).status).toBe(400);
+    expect((await post('/limits/lower', { ...repoLimit, repositoryId: 0 })).status).toBe(400);
+    expect((await h.api('POST', '/swarm/limits/lower', agent, repoLimit)).status).toBe(403);
+    // Raising has no way through the console, whatever its page sends.
+    const raise = await req(h, 'PUT', '/console/api/v1/swarm/limits', {
+      headers,
+      body: JSON.stringify({ perRunMicros: null, perDayMicros: null, version: 4 }),
+    });
+    expect(raise.status).toBe(405);
+    expect(await get('/limits')).toMatchObject({ perRunMicros: null, perDayMicros: 500_000 });
+    const [{ clientId }] = (await get('/runs')).runs as [{ clientId: string }];
+    expect((await post(`/clients/${encodeURIComponent(clientId)}/revoke`)).json).toEqual({ runs: 1 });
+    expect((await h.api('POST', '/swarm/runs', agent, { ...work, idempotencyKey: 'key-2' })).json.error).toBe(
+      'app_stopped',
+    );
+    expect((await get('/controls')).stoppedApps).toMatchObject([{ clientId }]);
+    expect((await post(`/clients/${encodeURIComponent(clientId)}/allow`)).json).toMatchObject({ stoppedApps: [] });
+    expect((await post('/controls/stop')).status).toBe(200);
+    expect((await post('/controls/resume')).json).toEqual({ stoppedAt: null, stoppedApps: [] });
+  });
+
+  it('has no Swarm behind the console while the module is off', async () => {
+    const h = await harness();
+    const token = await h.token(MANAGE);
+    const { cookie } = await signIn(h, token);
+    expect((await req(h, 'GET', '/console/api/v1/swarm/runs', { headers: { cookie } })).status).toBe(404);
+    const capabilities = (await h.api('GET', '/capabilities', token)).json;
+    expect(capabilities.modules).not.toContainEqual(expect.objectContaining({ id: 'swarm', enabled: true }));
   });
 
   it('lets the route refuse a body that is not a JSON object', () => {
@@ -678,7 +878,7 @@ describe('console API proxy', () => {
     let now = Math.floor(Date.now() / 1000);
     const h = await harness({ consoleNow: () => now });
     // The session cap is pinned by the test clock, the token's own expiry by the real one.
-    const token = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '1s' });
+    const token = await h.issuer.sign({ scope: MANAGE, sub: 'user-1' }, { expiresIn: '10s' });
     now -= 60;
     const { cookie, res } = await signIn(h, token);
     expect(res.status).toBe(201);

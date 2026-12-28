@@ -1,8 +1,19 @@
-import type { PermissionsView } from '@agentkit-mcp/core/console-api';
-import { DataTable, KeyValues, Panel, Resource, Status, useNow } from '../components.js';
+import type { PermissionsView, PermissionTightenEnvelope } from '@agentkit-mcp/core/console-api';
+import { useState } from 'preact/hooks';
+import {
+  ChangeOutcome,
+  DataTable,
+  type InputEvent,
+  KeyValues,
+  Panel,
+  Resource,
+  Status,
+  useNow,
+} from '../components.js';
 import type { Tone } from '../format.js';
+import { safeExternalUrl } from '../links.js';
 import { href, segment } from '../router.js';
-import { useConsole, useResource } from '../state.js';
+import { useChange, useConsole, useResource } from '../state.js';
 
 type Override = PermissionsView['overrides'][number];
 
@@ -11,46 +22,112 @@ export function permissionModeLabel(mode: PermissionsView['mode']): { text: stri
   switch (mode) {
     case 'allow_all':
       return {
-        text: 'Allow all',
-        tone: 'warn',
+        text: 'Automatic',
+        tone: 'ok',
         detail:
           'Every tool of your connections runs without an approval prompt, unless an override below asks or denies. Disabled, quarantined and changed tools stay blocked, and every call is still audited.',
       };
     case 'default':
       return {
-        text: 'Ask before risky calls',
+        text: 'Review risky actions',
         tone: 'ok',
-        detail: 'Read-only tools run directly; every other tool waits for a person to approve the exact call.',
+        detail:
+          'Read-only tools run directly; every other call waits for a person to approve it, unless an override or a REST environment below is set to auto.',
       };
     default:
       return {
         text: 'Custom',
         tone: 'unknown',
-        detail: 'Account-wide rules other than allow-all apply. See the policies below each connection.',
+        detail: 'Account-wide rules of your own apply. See the policies below each connection.',
       };
   }
 }
 
 const OVERRIDE_TONES: Record<Override['mode'], Tone> = { auto: 'warn', ask: 'ok', deny: 'error', inherit: 'unknown' };
 
+/** What the console itself may change: only what makes calls ask more or be refused. */
+type Tightening = { mode: 'default' } | { connectionId: string; tool?: string; mode: 'ask' | 'deny' };
+
+/** The label of the button that chooses review, or null when the owner already chose it or rules of their own. */
+export function reviewAction({
+  mode,
+  source,
+  upcoming,
+}: Pick<PermissionsView, 'mode' | 'source' | 'upcoming'>): string | null {
+  if (mode === 'allow_all') return 'Review risky actions instead';
+  return upcoming !== null || (mode === 'default' && source === 'preset') ? 'Keep reviewing risky actions' : null;
+}
+
+/** The stricter modes an override can be changed to here. */
+export function stricterModes(mode: Override['mode']): ('ask' | 'deny')[] {
+  if (mode === 'deny') return [];
+  return mode === 'ask' ? ['deny'] : ['ask', 'deny'];
+}
+
+const TIGHTEN_LABELS = { ask: 'Always ask', deny: 'Block' } as const;
+
 /**
- * The owner's permission mode with its connection and tool overrides, read only. Turning allow-all
- * on waives approvals, so like an approval decision it is never made from the console: the console
- * proxy does not replay `PUT /permissions`, and a script in the page cannot lift a control.
+ * The owner's permission mode with its connection and tool overrides. Here a person can only make
+ * calls ask more or block them, through the one route the console proxy replays for it, which never
+ * loosens. Whatever lets calls run without asking is chosen on the account page, so a script in this
+ * page cannot lift a control.
  */
-export function PermissionModePanel({ connectionName }: { connectionName: (id: string) => string }) {
+export function PermissionModePanel({ connections }: { connections: ReadonlyMap<string, string> }) {
   const { client } = useConsole();
   const now = useNow();
   const permissions = useResource(() => client.get('GET /permissions', {}), []);
+  const change = useChange<PermissionTightenEnvelope>();
+  const [picked, setPicked] = useState('');
+  const connectionName = (id: string) => connections.get(id) ?? id;
+  const target = connections.has(picked) ? picked : '';
+  const tighten = async (label: string, body: Tightening) => {
+    const result = await change.run(label, () => client.post('POST /permissions/tighten', {}, body));
+    if (result?.ok) permissions.reload();
+  };
+  const busy = change.busy !== null;
   return (
     <Panel title="Permission mode" id="permission-mode">
+      {change.last && (
+        <ChangeOutcome
+          label={change.last.label}
+          result={change.last.result}
+          success={(data) =>
+            data.changed
+              ? 'Saved. It applies from the next call.'
+              : 'Nothing to change: that, or a stricter rule, is already in place.'
+          }
+        />
+      )}
       <Resource state={permissions} now={now} label="your permission mode">
         {(data) => {
           const label = permissionModeLabel(data.mode);
+          const review = reviewAction(data);
+          const settings = safeExternalUrl(data.settingsUrl);
           return (
             <>
               <KeyValues items={[['Mode', <Status tone={label.tone}>{label.text}</Status>]]} />
               <p class="meta">{label.detail}</p>
+              {data.source === 'preset' && <p class="meta">You have not chosen a mode; this is the preset.</p>}
+              {data.upcoming && (
+                <p>
+                  {data.upcoming.at === null
+                    ? 'This account will switch to Automatic. Your next held call announces it a day ahead. '
+                    : `This account switches to Automatic on ${new Date(data.upcoming.at).toLocaleString()}. `}
+                  Choose a mode to decide now.
+                </p>
+              )}
+              <div class="filters">
+                {review && (
+                  <button type="button" disabled={busy} onClick={() => tighten(review, { mode: 'default' })}>
+                    {review}
+                  </button>
+                )}
+                {settings && (
+                  <a class="button" href={settings} target="_blank" rel="noopener noreferrer">
+                    {data.mode === 'default' ? 'Switch to Automatic on your account page' : 'Open your account page'}
+                  </a>
+                )}
+              </div>
               <DataTable
                 caption="Overrides: the most restrictive rule wins (deny, then ask, then auto)"
                 rows={data.overrides}
@@ -75,13 +152,97 @@ export function PermissionModePanel({ connectionName }: { connectionName: (id: s
                     header: 'Override',
                     render: (item) => <Status tone={OVERRIDE_TONES[item.mode]}>{item.mode}</Status>,
                   },
+                  {
+                    header: 'Actions',
+                    render: (item) => {
+                      const name = `${item.tool ?? 'every tool'} on ${connectionName(item.connectionId)}`;
+                      return (
+                        <span class="actions">
+                          {stricterModes(item.mode).map((mode) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              disabled={busy}
+                              aria-label={`${TIGHTEN_LABELS[mode]}: ${name}`}
+                              onClick={() =>
+                                tighten(`${TIGHTEN_LABELS[mode]}: ${name}`, {
+                                  connectionId: item.connectionId,
+                                  ...(item.tool === null ? {} : { tool: item.tool }),
+                                  mode,
+                                })
+                              }
+                            >
+                              {TIGHTEN_LABELS[mode]}
+                            </button>
+                          ))}
+                        </span>
+                      );
+                    },
+                  },
                 ]}
               />
+              {data.autoEnvironments.length > 0 && (
+                <p>
+                  Calls in {data.autoEnvironments.length === 1 ? 'an environment' : 'environments'} set to auto run
+                  without asking:{' '}
+                  {[...new Set(data.autoEnvironments.map((item) => item.connectionId))].map((id, index) => (
+                    <span key={id}>
+                      {index > 0 ? ', ' : ''}
+                      <a href={href(`/connections/${segment(id)}`)}>{connectionName(id)}</a>
+                    </span>
+                  ))}
+                  .
+                </p>
+              )}
+              {connections.size > 0 && (
+                <div class="filters">
+                  <label class="field">
+                    Every tool of
+                    <select value={target} onChange={(event: InputEvent) => setPicked(event.currentTarget.value)}>
+                      <option value="">Choose a connection</option>
+                      {[...connections].map(([id, name]) => (
+                        <option key={id} value={id}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {(['ask', 'deny'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      disabled={busy || target === ''}
+                      aria-label={
+                        target === '' ? undefined : `${TIGHTEN_LABELS[mode]}: every tool on ${connectionName(target)}`
+                      }
+                      onClick={() =>
+                        tighten(`${TIGHTEN_LABELS[mode]}: every tool on ${connectionName(target)}`, {
+                          connectionId: target,
+                          mode,
+                        })
+                      }
+                    >
+                      {TIGHTEN_LABELS[mode]}
+                    </button>
+                  ))}
+                </div>
+              )}
               <p class="meta">
-                Change the mode with <code>PUT /api/v1/permissions</code> (<code>default</code> or{' '}
-                <code>allow_all</code>) and overrides with <code>PUT /api/v1/permissions/overrides</code> (
-                <code>inherit</code>, <code>auto</code>, <code>ask</code> or <code>deny</code>), using a management
-                token that cannot invoke tools. Only a person signed in directly can turn on allow-all.
+                {settings ? (
+                  <>
+                    Letting calls run without asking, or removing an override, is confirmed on{' '}
+                    <a href={settings} target="_blank" rel="noopener noreferrer">
+                      your account page
+                    </a>
+                    , signed in directly.
+                  </>
+                ) : (
+                  <>
+                    Letting calls run without asking, or removing an override, takes a person signed in directly, with{' '}
+                    <code>PUT /api/v1/permissions</code> or <code>PUT /api/v1/permissions/overrides</code>.
+                  </>
+                )}{' '}
+                In a chat, ask your agent to “ask me before anything risky”.
               </p>
             </>
           );

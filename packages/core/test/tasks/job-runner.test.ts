@@ -1,14 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
 import {
   createJobRunner,
+  JOB_HEARTBEAT_MS,
   JOB_LEASE_MS,
   JOB_START_GRACE_MS,
   JobDeferred,
   type JobKind,
+  type JobProgress,
+  watchAttempt,
 } from '../../src/tasks/job-runner.js';
-import { claimJob, createJob, type Job } from '../../src/tasks/job-store.js';
+import { claimJob, createJob, type Job, requestCancel } from '../../src/tasks/job-store.js';
 
 const PRINCIPAL = { owner: 'alice', clientId: 'app', grantId: null };
 const T0 = 1_800_000_000_000;
@@ -344,5 +347,126 @@ describe('job runner', () => {
     const h = await setup([kind({ run: async () => ({}) })], 'unknown');
     const settled = await h.runner.execute((await h.create()).id);
     expect(settled?.error?.data).toEqual({ reason: 'internal' });
+  });
+});
+
+describe('a long attempt', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A long job that runs until `finish`, reports through `report`, and a clock moved with the timers. */
+  async function long(overrides: Partial<JobKind> = {}) {
+    let finish: () => void = () => undefined;
+    let report: (progress: JobProgress) => void = () => undefined;
+    let begun: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => (begun = resolve));
+    const h = await setup([
+      kind({
+        long: true,
+        idempotent: false,
+        maxAttempts: 1,
+        timeoutMs: 20 * 60_000,
+        run: (_job, signal, context) => {
+          report = context.report;
+          begun();
+          return Promise.race([
+            new Promise<Record<string, unknown>>((resolve) => (finish = () => resolve({ done: true }))),
+            untilAborted(signal),
+          ]);
+        },
+        ...overrides,
+      }),
+    ]);
+    const job = await h.create();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const attempt = h.runner.execute(job.id);
+    await started;
+    const pass = async (ms: number) => {
+      for (let left = ms; left > 0; left -= JOB_HEARTBEAT_MS) {
+        h.clock.now += JOB_HEARTBEAT_MS;
+        await vi.advanceTimersByTimeAsync(JOB_HEARTBEAT_MS);
+      }
+    };
+    const read = () =>
+      h.db
+        .prepare('SELECT * FROM jobs WHERE id = ?')
+        .bind(job.id)
+        .first<{ status: string; status_message: string; lease_until: number }>();
+    return { ...h, job, attempt, pass, read, finish: () => finish(), report: (p: JobProgress) => report(p) };
+  }
+
+  it('keeps its lease for as long as it runs, so nobody takes it over', async () => {
+    const h = await long();
+    await h.pass(10 * 60_000);
+    expect((await h.read())?.lease_until).toBeGreaterThan(h.clock.now);
+    expect(await h.runner.execute(h.job.id)).toBeUndefined();
+    h.finish();
+    expect(await h.attempt).toMatchObject({ status: 'completed', result: { done: true }, attempts: 1 });
+  });
+
+  it('stores the numbers of its progress, never the message', async () => {
+    const h = await long();
+    h.report({ progress: 3, total: 10, message: 'private words' });
+    await h.pass(JOB_HEARTBEAT_MS);
+    expect((await h.read())?.status_message).toBe('Running, 3 of 10');
+    h.finish();
+    await h.attempt;
+  });
+
+  it('hears of a cancellation another runtime recorded', async () => {
+    const h = await long();
+    await requestCancel(h.db, h.job.id, h.clock.now);
+    await h.pass(JOB_HEARTBEAT_MS);
+    expect(await h.attempt).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('stops without a word when another runtime took the job over', async () => {
+    const h = await long();
+    await h.db.prepare("UPDATE jobs SET lease_id = 'other' WHERE id = ?").bind(h.job.id).run();
+    await h.pass(JOB_HEARTBEAT_MS);
+    expect(await h.attempt).toBeUndefined();
+    expect((await h.read())?.status).toBe('working');
+  });
+
+  it('is told of as interrupted, once, when a write lost its runtime', async () => {
+    const interrupted = vi.fn(async () => undefined);
+    const run = vi.fn(async () => ({}));
+    const h = await setup([kind({ long: true, idempotent: false, maxAttempts: 1, interrupted, run })]);
+    const job = await h.create();
+    await claimJob(h.db, job.id, { id: 'dead-runtime', until: h.clock.now + JOB_LEASE_MS }, h.clock.now);
+    // Its lease still runs, so only whoever knows that the runtime died may go on at once.
+    expect(await h.runner.execute(job.id)).toBeUndefined();
+    const settled = await h.runner.execute(job.id, { takeover: true });
+    expect(settled?.error?.data).toEqual({ reason: 'outcome_unknown' });
+    expect(interrupted).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('is left alone by a scheduled run', async () => {
+    const run = vi.fn(async () => ({}));
+    const h = await setup([kind({ long: true, run })]);
+    await h.abandon(await h.create());
+    expect(await h.runner.recover(5, { bounded: true })).toEqual({ recovered: 0, deferred: 0 });
+    expect(await h.runner.recover(5)).toEqual({ recovered: 1, deferred: 0 });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells a watcher of progress, at most every two seconds, and of the end at once', async () => {
+    const h = await long();
+    const first = watchAttempt(h.job.id, { waitMs: 20_000, seen: 0 });
+    h.report({ progress: 1 });
+    expect(await first).toEqual({ ended: false, progress: { progress: 1 }, seen: 1 });
+    const second = watchAttempt(h.job.id, { waitMs: 20_000, seen: 1 });
+    h.report({ progress: 2 });
+    h.report({ progress: 3 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await second).toEqual({ ended: false, progress: { progress: 3 }, seen: 3 });
+    const last = watchAttempt(h.job.id, { waitMs: 20_000, seen: 3 });
+    h.finish();
+    expect(await last).toEqual({ ended: true, seen: 3 });
+    // Whoever comes a moment later hears it too.
+    expect(await watchAttempt(h.job.id, { waitMs: 20_000, seen: 3 })).toMatchObject({ ended: true });
+    await h.attempt;
   });
 });

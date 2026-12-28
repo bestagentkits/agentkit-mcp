@@ -1,0 +1,7 @@
+Nothing tests our opening days
+
+src/schedule.js decides when loans are due and until when a hold can be picked up. There is no test for it. Last year somebody "simplified" it, and for two weeks everything was due on Sundays. We noticed because members did.
+
+Please write tests for it in test/schedule.test.js. They should fail whenever someone breaks what the comments in that file promise, for all four functions: closed weekdays, holidays, several closed days in a row, a day that is already open, the count of open days, and the case where a library never opens. Use small policies of your own instead of our real holidays, because those change every year.
+
+The code is right as it is, so please leave src alone. The tests should run with npm test like the others and not depend on today's date.
