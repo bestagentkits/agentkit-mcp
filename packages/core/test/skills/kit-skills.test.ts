@@ -4,10 +4,16 @@ import type { TokenExchanger } from '../../src/auth/token-exchange.js';
 import { bearerTokenOf, type Principal, principalOf } from '../../src/auth/verifier.js';
 import { KIT_LEASE_SWEEP_COST } from '../../src/modules/gateway/index.js';
 import { listKitSyncs } from '../../src/skills/kit-skill-store.js';
-import { createKitSkills, KIT_SYNC_TTL_MS, sweepKitLeaseRevocations } from '../../src/skills/kit-skills.js';
+import {
+  createKitSkills,
+  KIT_FETCHES_PER_SYNC,
+  KIT_SYNC_TTL_MS,
+  sweepKitLeaseRevocations,
+} from '../../src/skills/kit-skills.js';
 import { libraryDocument } from '../../src/skills/library-document.js';
 import { canonicalJson, type JsonObject, signingPayload } from '../../src/skillx/canonical-json.js';
 import { KitLeaseClient, leaseApiResource } from '../../src/skillx/kit-lease.js';
+import { sha256Hex, treeDigest } from '../../src/skillx/skill-tree.js';
 import { createTrustSet, type VerifiedRelease, verifyReleaseManifest } from '../../src/skillx/verify.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
@@ -111,6 +117,57 @@ interface Options {
   /** Status the lease endpoint answers instead of a lease. */
   leaseStatus?: () => number | undefined;
   revoked?: string[];
+  /** Synthetic single-file skills bound to the newest kit release instead of the default one. */
+  manySkills?: SyntheticSkill[];
+}
+
+interface SyntheticSkill {
+  identity: string;
+  releaseDigest: string;
+  document: string;
+  binding: string;
+  skillMd: Uint8Array;
+  /** Binding state SkillX answers; default `published`. */
+  state?: string;
+}
+
+/** `count` distinct, validly signed one-file kit skills bound to NEW_DIGEST. */
+async function syntheticSkills(count: number): Promise<SyntheticSkill[]> {
+  const base = JSON.parse(manifestDoc) as JsonObject;
+  const { signature: _s, keyId: _k, ...unsigned } = base;
+  const out: SyntheticSkill[] = [];
+  for (let i = 0; i < count; i++) {
+    const slug = `synthetic-skill-${String(i).padStart(2, '0')}`;
+    const skillMd = new TextEncoder().encode(
+      `---\nname: ${slug}\ndescription: Synthetic skill ${i}.\n---\n# ${slug}\n`,
+    );
+    const fileList = [{ mode: '100644', path: 'SKILL.md', sha256: await sha256Hex(skillMd), size: skillMd.length }];
+    const releaseDigest = await treeDigest(fileList);
+    const document = await signer.sign({
+      ...unsigned,
+      identity: `@agentkit/${slug}`,
+      files: fileList,
+      declaredScripts: [],
+      fileCount: 1,
+      treeSize: skillMd.length,
+      releaseDigest,
+      sourceProvenance: { ...(base.sourceProvenance as JsonObject), path: `kits/${KIT}/skills/${slug}` },
+    });
+    const verified = await verifyReleaseManifest(new TextEncoder().encode(document), trust());
+    const binding = await signer.sign({
+      schemaVersion: 'skillx.kit-binding/v1',
+      identity: verified.identity,
+      version: verified.version,
+      releaseDigest: verified.releaseDigest,
+      manifestDigest: verified.manifestDigest,
+      kit: KIT,
+      kitReleaseDigests: [NEW_DIGEST],
+      issuedAt: verified.createdAt,
+      signatureAlgorithm: 'ed25519',
+    });
+    out.push({ identity: verified.identity, releaseDigest, document, binding, skillMd });
+  }
+  return out;
 }
 
 async function setup(options: Options = {}) {
@@ -181,6 +238,23 @@ async function setup(options: Options = {}) {
       const missing = options.bindingsStatus?.();
       if (missing) return Response.json({ code: 'not_found' }, { status: missing });
       const digest = decodeURIComponent(bindingsPath[2] ?? '');
+      if (options.manySkills) {
+        const bound = digest === NEW_DIGEST ? options.manySkills : [];
+        return Response.json(
+          {
+            kit: KIT,
+            kitReleaseDigest: digest,
+            bindings: bound.map((s) => ({
+              identity: s.identity,
+              version: '1.2.0',
+              releaseDigest: s.releaseDigest,
+              state: s.state ?? 'published',
+              binding: s.binding,
+            })),
+          },
+          { headers: priv },
+        );
+      }
       const binding = bindings.get(digest);
       const m = JSON.parse(manifestDoc);
       return Response.json(
@@ -201,6 +275,11 @@ async function setup(options: Options = {}) {
         },
         { headers: priv },
       );
+    }
+    const synthetic = options.manySkills?.find((s) => url.pathname.startsWith(`/api/v1/releases/${s.releaseDigest}/`));
+    if (synthetic && url.pathname.endsWith('/manifest')) return new Response(synthetic.document, { headers: priv });
+    if (synthetic && url.pathname.endsWith('/files/SKILL.md')) {
+      return new Response(synthetic.skillMd as Uint8Array<ArrayBuffer>, { headers: priv });
     }
     if (url.pathname.endsWith('/manifest')) return new Response(manifestDoc, { headers: priv });
     const file = /\/files\/(.+)$/.exec(url.pathname);
@@ -264,6 +343,45 @@ describe('kit skills', () => {
     expect(await kits.provider.read(URI, person('user-2'))).toBeUndefined();
     expect(await kits.provider.list(person('svc', 'service'))).toEqual([]);
     expect(count('/leases/kits')).toBe(2);
+  });
+
+  it('saves new skills on every sync when a kit has more new skills than one sync can read', async () => {
+    const total = 30;
+    const skills = await syntheticSkills(total);
+    const { kits, calls, clock } = await setup({
+      kits: () => [{ id: KIT, releases: [{ channel: 'beta', version: '1.2.0-beta.1', digests: [NEW_DIGEST] }] }],
+      manySkills: skills,
+    });
+    const reads = () =>
+      calls.filter((c) => c.url.startsWith(SKILLX) && (c.url.includes('/manifest?') || c.url.includes('/files/')))
+        .length;
+    const saved: number[] = [];
+    for (let round = 0; round < 4 && saved.at(-1) !== total; round++) {
+      const before = reads();
+      await kits.sync(person());
+      expect(reads() - before).toBeLessThanOrEqual(KIT_FETCHES_PER_SYNC);
+      const [kit] = await kits.status('user-1');
+      saved.push(kit?.skills.length ?? 0);
+      clock.at += 1_000;
+    }
+    // Every sync makes progress, and the kit is complete after a few syncs.
+    expect(saved[0]).toBeGreaterThan(0);
+    for (let i = 1; i < saved.length; i++) expect(saved[i]).toBeGreaterThan(saved[i - 1] ?? 0);
+    expect(saved.at(-1)).toBe(total);
+    expect((await kits.provider.list(person())).length).toBe(total);
+  });
+
+  it('spends no reads on yanked bindings, so published skills listed after them still sync', async () => {
+    const skills = (await syntheticSkills(30)).map((s, i) => (i < 24 ? { ...s, state: 'yanked' } : s));
+    const { kits, calls } = await setup({
+      kits: () => [{ id: KIT, releases: [{ channel: 'beta', version: '1.2.0-beta.1', digests: [NEW_DIGEST] }] }],
+      manySkills: skills,
+    });
+    await kits.sync(person());
+    const [kit] = await kits.status('user-1');
+    expect(kit?.skills.map((s) => s.identity).sort()).toEqual(skills.slice(24).map((s) => s.identity));
+    // Only the published releases were read: one manifest and one SKILL.md each.
+    expect(calls.filter((c) => c.url.includes('/manifest?') || c.url.includes('/files/'))).toHaveLength(12);
   });
 
   it('reads files under a lease, checked against the signed manifest, and never stores bytes', async () => {
