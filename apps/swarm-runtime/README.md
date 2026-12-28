@@ -190,6 +190,24 @@ remain subject to their own policies.
 To withdraw an approval, stop new private requests in the gateway, cancel affected runs and check
 deletion evidence before rolling back the runtime. The shipped runtime accepts no private requests.
 
+## Progress in the run timeline
+
+While a Pi operation is pending, the agent watches the current generation with a one-entry window.
+It reads the current state again after a restart and reconnects once if the watch closes unexpectedly.
+Pi can fold updates together. A gap says nothing about whether the agent is idle. The existing wait and
+heartbeat still decide when the operation ends, including when a watch is unavailable. Cancellation
+detaches the observer.
+
+- An `activity` event with `data.phase` of `model` and `data.status` of `generating` marks an observed
+  generation. For `tool`, the runtime reports the installed tool name and `started`, `completed` or
+  `failed`. These events omit arguments, outputs, model text, provider diagnostics and call IDs.
+- At most 256 of these events are stored per attempt. A replay uses the same Pi task number internally,
+  so it adds no second start or result. Observations never renew a lease or charge the run.
+- When an attempt waits, finishes or is lost, its state or loss event includes `openMicros` if the
+  ledger has calls, `actualMicros` if any settled and token counts when measured. These are cumulative
+  snapshots. Never add them together. The run ledger can settle an open cost later. A wait includes
+  `wait` and, for a reply, the other assignment's `dependencyId`.
+
 ## Live output
 
 The operation `output` shows what the commands of an assignment print, also while one runs. It takes the run, the
@@ -333,9 +351,15 @@ times; if it stays so, the run fails.
   way.
 - **A container that disappears:** the runtime starts another one from the last save and tells the agent what is
   gone. Besides the agent's own checkpoints, the runtime saves changed work after a tool call, before the next
-  model request, when the last save is more than 5 minutes old. So a loss costs at most about 5 minutes of
-  changes and the command that was running. The agent waits at most 30 seconds for such a save. One that fails
-  or takes longer does not disturb the work; the next one is tried 5 minutes later.
+  model request, when the last save is more than 5 minutes old. The agent waits at most 30 seconds
+  for this automatic save. If it fails, the next try is 5 minutes later. Changes since the last
+  successful save can be lost.
+- **A patch that may contain a credential:** the runtime checks the entire patch before saving it
+  and when loading a previous checkpoint. It also checks earlier patches before sharing them with
+  another assignment, the gateway or GitHub, even on a retry. The gateway records a refused file
+  without fetching it again. If a save fails the previous checkpoint stays.
+  Remove the credential and save again. A change to an existing credential can leave it in the
+  removed lines too. See [sandbox recovery and limits](../swarm-sandbox/README.md).
   Automatic saves use at most half of the 200 MB that a run can store, so that its results still fit.
 - **Stop one assignment:** what it saved is kept and nothing starts it again. Work that needs its result is
   blocked. A draft pull request that is already open stays open; close it on GitHub if you do not want it.

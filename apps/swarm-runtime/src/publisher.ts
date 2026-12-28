@@ -8,6 +8,7 @@ import {
   type SwarmCoordinator,
   type SwarmError,
 } from '@agentkit-mcp/swarm';
+import { canKeepPatch } from '@agentkit-mcp/swarm/credentials';
 import {
   type CheckResult,
   createGitHubDelivery,
@@ -271,6 +272,8 @@ export class Publisher {
     }
     const patch = await this.content.get(delivery.patch.id, delivery.patch.sha256);
     if (!patch) return this.none(delivery, isFirst, 'The saved change is missing or damaged.');
+    // Recovery can resume a delivery queued before patches were checked on write.
+    if (!canKeepPatch(patch)) return this.none(delivery, isFirst, 'The saved change may contain credentials.');
     // Asked in the turn in which the delivery starts, because the steps above take a while.
     const allowed = this.coordinator.authorize(ref, CAPABILITY);
     if (!allowed.ok) {
@@ -514,6 +517,7 @@ export class Publisher {
     if (!service) return giveUp('This Swarm runtime is no longer connected to GitHub, so the fix was not pushed.');
     const content = await this.content.get(push.patch.id, push.patch.sha256);
     if (!content) return giveUp('The saved fix is missing or damaged, so it was not pushed.');
+    if (!canKeepPatch(content)) return giveUp('The saved fix may contain credentials, so it was not pushed.');
     const key = `${assignmentId}:ci-push:${ci.rounds}`;
     const grant = this.coordinator.beginEffect(ref, {
       key,

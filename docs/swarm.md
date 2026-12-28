@@ -94,6 +94,15 @@ triggered runs. Keep starts disabled until the gateway enforces both limits agai
 
 ## Review after reconnecting
 
+Ask `swarm_status` for a single run or `swarm_result` for the finished work. Hosts with MCP Apps can
+show a read-only view. Open the details to compare metered usage with the simulated charge, which
+stops at the run limit. Reserved and unconfirmed amounts are separate. Older results without a charge
+show an estimate based on metered usage. AgentKit charges nothing.
+
+Both tools return the same JSON as text and structured data. When the gateway has a trusted Console
+origin, a successful read of one run includes `runUrl`. Open it and sign in as the owner to review that
+run. The link carries no token or approval. A recent-runs list or failed read omits it.
+
 The Console run inbox uses the signed-in owner's stored runs. Check decisions and blocked work first,
 then open the final results. The updates filter hides a result only after this tab has displayed the
 current revision. A changed cost or another device brings it back. This tab keeps no run details in

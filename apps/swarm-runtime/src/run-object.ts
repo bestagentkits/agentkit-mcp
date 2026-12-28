@@ -24,6 +24,7 @@ import {
   WEB_PRICE_VERSION,
   WORKSPACE_PRICE_VERSION,
 } from '@agentkit-mcp/swarm';
+import { canKeepPatch } from '@agentkit-mcp/swarm/credentials';
 import type { PreviewAddress } from '@agentkit-mcp/swarm-preview/runtime';
 import type { SwarmAgent } from './agent-object.js';
 import { ContentStore, describeArtifact, sha256, TooLarge } from './artifacts.js';
@@ -197,7 +198,12 @@ export class SwarmRun extends DurableObject<Env> {
     const known = read.run.assignments.flatMap((a) => [...a.artifacts, a.checkpoint?.patch]);
     const ref = known.find((artifact) => artifact?.id === artifactId);
     const content = ref ? await this.content.get(ref.id, ref.sha256) : null;
-    return content ? { ok: true, content } : gone;
+    if (!content) return gone;
+    // The gateway records this permanent refusal without retrying or receiving any of the patch.
+    if (ref?.kind === 'patch' && !canKeepPatch(content)) {
+      return refuse('checkpoint_invalid', 'The saved change may contain credentials');
+    }
+    return { ok: true, content };
   }
 
   /** Asks the sandbox directly, so that neither the agent nor its container notices. */
@@ -379,6 +385,9 @@ export class SwarmRun extends DurableObject<Env> {
   activity(...args: Parameters<SwarmCoordinator['activity']>) {
     return this.coordinator.activity(...args);
   }
+  observe(...args: Parameters<SwarmCoordinator['observe']>) {
+    return this.coordinator.observe(...args);
+  }
   beginCall(...args: Parameters<SwarmCoordinator['beginCall']>) {
     const granted = this.coordinator.beginCall(...args);
     const [{ attemptId }, { kind }] = args;
@@ -447,6 +456,10 @@ export class SwarmRun extends DurableObject<Env> {
     ref: AttemptRef,
     artifact: { kind: ArtifactRef['kind']; mediaType: string; content: Uint8Array; isAutomatic?: boolean },
   ): Promise<Result<{ artifact: ArtifactRef }>> {
+    // A refusal cannot replace the last good checkpoint or register any paths from this diff.
+    if (artifact.kind === 'patch' && !canKeepPatch(artifact.content)) {
+      return refuse('invalid_request', 'The patch could not be cleared of possible credentials. Check your changes');
+    }
     const stored = await describeArtifact(ref.attemptId, artifact);
     const paths = artifact.kind === 'patch' ? patchFiles(artifact.content) : [];
     try {
@@ -467,7 +480,10 @@ export class SwarmRun extends DurableObject<Env> {
     const writer = this.coordinator.heartbeat(ref);
     if (!writer.ok) return writer;
     const content = await this.content.get(artifact.id, artifact.sha256);
-    return content ? { ok: true, content } : refuse('checkpoint_invalid', 'The saved work is not in this run');
+    if (!content || (artifact.kind === 'patch' && !canKeepPatch(content))) {
+      return refuse('checkpoint_invalid', 'The saved work is missing or unsafe to restore');
+    }
+    return { ok: true, content };
   }
 
   /** A file the owner attached, for an attempt that may work now. */
@@ -483,7 +499,10 @@ export class SwarmRun extends DurableObject<Env> {
     const allowed = this.coordinator.authorizeResult(ref, artifactId);
     if (!allowed.ok) return allowed;
     const content = await this.content.get(allowed.file.id, allowed.file.sha256);
-    return content ? { ok: true, content } : refuse('invalid_request', 'This file is no longer available');
+    if (!content || (allowed.file.kind === 'patch' && !canKeepPatch(content))) {
+      return refuse('invalid_request', 'This file is no longer available');
+    }
+    return { ok: true, content };
   }
 }
 

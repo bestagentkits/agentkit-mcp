@@ -97,6 +97,26 @@ describe('Files a Swarm run hands over', () => {
     expect(await h.everything()).not.toContain(secret);
   });
 
+  it.each(['refusal', 'legacy bytes'])('settles an unsafe patch after one runtime read (%s)', async (mode) => {
+    const token = ['npm', 's'.repeat(36)].join('_');
+    const h = await createFilesHarness([{ ...PATCH, content: text(`+${token}\n`) }]);
+    const reads = vi.spyOn(h.files, 'readFile');
+    if (mode === 'refusal') {
+      reads.mockResolvedValue({
+        ok: false,
+        error: swarmError('checkpoint_invalid', 'The patch may contain credentials'),
+      });
+    }
+    const runId = await h.started();
+    for (let visit = 0; visit < 2; visit++) {
+      const { files } = await collected(h, runId);
+      expect(files[0]).toMatchObject({ state: 'refused', reason: 'holds_secret', artifactId: null });
+    }
+    expect(reads).toHaveBeenCalledOnce();
+    expect(h.objects.size).toBe(0);
+    expect((await h.everything()).includes(token)).toBe(false);
+  });
+
   it('stores no more files of a run than its limit and says which were left out', async () => {
     const many = Array.from(
       { length: SWARM_LIMITS.filesPerRun + 2 },

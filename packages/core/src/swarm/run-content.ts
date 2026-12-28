@@ -10,6 +10,7 @@ import {
   type SwarmRuntime,
   swarmError,
 } from '@agentkit-mcp/swarm';
+import { canKeepPatch } from '@agentkit-mcp/swarm/credentials';
 import type { ArtifactService } from '../artifacts/artifact-service.js';
 import {
   findArtifactsForPrincipal,
@@ -346,14 +347,23 @@ export function createRunContent(deps: RunContentDeps) {
     const read = await runtime.files.readFile({ as: 'owner', owner: run.owner }, run.id, row.runtime_id);
     if (!read.ok) {
       if (read.error.retryable) throw new Error(`The runtime did not hand over a file: ${read.error.code}`);
+      // readFile uses checkpoint_invalid for a patch refused by the runtime's credential check.
+      if (row.kind === 'patch' && read.error.code === 'checkpoint_invalid') {
+        return note({ state: 'refused', reason: 'holds_secret' });
+      }
       return note({ state: 'lost', reason: read.error.code });
     }
     const { content } = read;
     if (content.byteLength !== row.bytes || (await sha256Of(content)) !== row.sha256) {
       throw new Error('A file differs from what the runtime announced');
     }
-    const finding = scan(content);
-    if (finding) return note({ state: 'refused', reason: finding });
+    // An older runtime may still send the bytes. Apply the same patch check during a rolling update.
+    if (row.kind === 'patch') {
+      if (!canKeepPatch(content)) return note({ state: 'refused', reason: 'holds_secret' });
+    } else {
+      const finding = scan(content);
+      if (finding) return note({ state: 'refused', reason: finding });
+    }
     const kept = await artifacts.keepRunFile({
       id: row.artifact_id,
       principal: run.withheld

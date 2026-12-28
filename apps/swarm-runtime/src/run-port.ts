@@ -8,6 +8,7 @@ type AgentSide =
   | 'heartbeat'
   | 'authorize'
   | 'activity'
+  | 'observe'
   | 'beginCall'
   | 'countToolCall'
   | 'settleCall'
@@ -55,7 +56,7 @@ export function runPort(env: Env, runId: string): RunPort {
         return await stub[name]?.(...args);
       } catch (error) {
         const delay = RETRY_DELAYS_MS[tries];
-        if (name === 'beginCall' || delay === undefined) throw error;
+        if (name === 'beginCall' || name === 'observe' || delay === undefined) throw error;
         await scheduler.wait(delay);
       }
     }

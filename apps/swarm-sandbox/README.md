@@ -193,8 +193,16 @@ deleted, binary and mode-changed files, and symbolic links. `open` restores in t
 The `origin` in the answer says what happened. Only `attached` and `parked` prove that no work is
 missing: `parked` means that the container was stopped after saving and that this is all of its work.
 
-A checkpoint of another base commit, or with a missing or damaged patch, is refused instead of guessed.
-Processes never survive: after a restore, start them again, also a preview server.
+On stop, the sandbox saves the change together with its byte count and SHA-256 digest, even when it
+is empty. It removes any leftover chunks. On restart it checks each chunk, the length and the digest
+before starting a new container. A damaged save can fall back to a verified checkpoint patch for the
+same base commit. This reports `patch`, so the runtime can warn about later edits. Without that
+checkpoint recovery stops with `checkpoint_invalid`. Older saves without a digest still need every
+chunk and can only return `patch` or `fresh`. Processes and preview servers must be restarted.
+
+To roll back, stop new coding starts and drain active runs before reverting the sandbox and runtime
+together. The older build can read the chunks but skips these checks. Keep coding off until the
+checks are back. No storage migration is needed.
 
 A container can die at any moment, also in the middle of a call. When it leaves a call unanswered for 15
 seconds (5 minutes while it starts, 1 minute while it ends), the workspace object ends itself and the call
@@ -226,7 +234,10 @@ refused, so submodules and Git LFS are not supported.
   takes their user id as its effective id only, behind a real id that nothing else has.
 - An allowed address can still carry data out: a registry request can hold text in its URL. Grant
   `sandbox.packages` only when needed.
-- Patches are not searched for secrets. Do that before storing them.
+- Before returning or saving a patch, and again before applying it, the sandbox checks the whole diff
+  for credentials recognized by the gateway or Swarm. A failed check leaves the last good save intact.
+  A native snapshot also needs a clean diff. These checks cannot see through binary encodings, identify
+  arbitrary passwords or inspect ignored files. Keep snapshots disabled wherever safe capture is uncertain.
 - [Output to watch](#watch-the-output) is searched, but only for well-known shapes. Whoever holds the binding can read
   it with the key of the workspace.
 

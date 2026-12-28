@@ -5,6 +5,7 @@ import {
   LINE_END,
   type MessageDraft,
   type PeerMessage,
+  type PiObservation,
   type Result,
   type Sandbox,
   type SendResult,
@@ -25,12 +26,14 @@ export interface ToolHost {
   stopped(): boolean;
   /** Count a tool call before it runs. `stopped` when the run has none left or the attempt has to end. */
   count(callId: string): Promise<Result<object> | 'stopped'>;
-  /** Ask the run for permission and note the use. False when the attempt has to end. */
-  allow(tool: string, capability: Capability): Promise<Result<object> | 'stopped'>;
+  /** Only the installed tool name, Pi task number and outcome may enter the timeline. */
+  observe(observation: PiObservation, signal?: AbortSignal): Promise<void>;
+  /** Ask the run for permission. False when the attempt has to end. */
+  allow(capability: Capability): Promise<Result<object> | 'stopped'>;
   /** The bytes of a file the owner attached, under the same conditions as `allow`. */
-  readInput(tool: string, name: string): Promise<Result<{ content: Uint8Array }> | 'stopped'>;
+  readInput(name: string): Promise<Result<{ content: Uint8Array }> | 'stopped'>;
   /** The bytes of a file from the result of other work, under the same conditions. */
-  readResult(tool: string, file: string): Promise<Result<{ content: Uint8Array }> | 'stopped'>;
+  readResult(file: string): Promise<Result<{ content: Uint8Array }> | 'stopped'>;
   /**
    * Send linked work a message, once per call. The answer is the id of the message. With `waits` the
    * attempt then parks until its question is answered or can no longer be.
@@ -157,7 +160,7 @@ export function installTools(
 ): void {
   const tool = <Opened>(
     spec: {
-      name: string;
+      name: Extract<PiObservation, { tool: string }>['tool'];
       description: string;
       parameters: Schema;
       capability?: Capability;
@@ -174,7 +177,11 @@ export function installTools(
       description: spec.description,
       parameters: spec.parameters,
       replay: spec.repeatable ? 'safe' : 'unsafe',
-      async execute(args: Record<string, unknown>, api: { callId: string }, context: { abortSignal?: AbortSignal }) {
+      async execute(
+        args: Record<string, unknown>,
+        api: { callId: string; taskId: number },
+        context: { abortSignal?: AbortSignal },
+      ) {
         const limitMs = spec.timeoutMs?.(args) ?? IO_TIMEOUT_MS;
         const call = async (): Promise<Reply> => {
           type Ready = { refusal: Reply } | { refusal?: undefined; opened: Opened };
@@ -188,10 +195,11 @@ export function installTools(
               if (signal.aborted) return { refusal: STOPPED };
             }
             if (spec.capability) {
-              const allowed = await host.allow(spec.name, spec.capability);
+              const allowed = await host.allow(spec.capability);
               if (allowed === 'stopped') return { refusal: STOPPED };
               if (!allowed.ok) return { refusal: refused(allowed.error) };
             }
+            await host.observe({ taskId: api.taskId, tool: spec.name, status: 'started' }, signal);
             // An abandoned call goes on in the background, but must not start anything.
             if (signal.aborted) return { refusal: STOPPED };
             const opened = (await open?.(args, signal)) as Opened;
@@ -202,7 +210,7 @@ export function installTools(
             ) {
               const prepared = await host.prepareTests?.(opened as Sandbox, signal);
               if (prepared && spec.capability && !signal.aborted && !host.stopped()) {
-                const grant = await host.allow(spec.name, spec.capability);
+                const grant = await host.allow(spec.capability);
                 if (grant === 'stopped') return { refusal: STOPPED };
                 if (!grant.ok) return { refusal: refused(grant.error) };
               }
@@ -218,7 +226,8 @@ export function installTools(
           const unknown = spec.repeatable ? '' : ` ${MAY_HAVE_RUN}`;
           return reply ?? { text: `The tool was stopped before it answered.${unknown}`, isError: true };
         };
-        const { text, isError, end, messages } = await call();
+        const reply = await call();
+        const { text, isError, end, messages } = reply;
         // What failed is for the model to read before it ends the work.
         if (!isError && !end) host.completed(api.callId);
         if (open && !end) host.used();
@@ -236,6 +245,12 @@ export function installTools(
         const told = [shown, stuck?.text, same?.text].filter(Boolean).join('\n');
         // An agent that ends here has no use for it, and it must not keep one at work.
         const news = isStopped || ends ? null : host.news(told);
+        if (reply !== STOPPED && !context.abortSignal?.aborted) {
+          await host.observe(
+            { taskId: api.taskId, tool: spec.name, status: isError ? 'failed' : 'completed' },
+            context.abortSignal,
+          );
+        }
         return {
           output: [{ type: 'text' as const, text: news ? `${told}\n\n${news}` : told }],
           ...(isError ? { isError } : {}),
@@ -521,7 +536,7 @@ export function installTools(
       repeatable: true,
     },
     async ({ name, offset }) => {
-      const read = await host.readInput('read_input', String(name));
+      const read = await host.readInput(String(name));
       return read === 'stopped' ? STOPPED : partOf(read, Number(offset));
     },
   );
@@ -538,7 +553,7 @@ export function installTools(
       const skill = String(name);
       if (!skills.includes(skill))
         return { text: `This run has no skill of that name. It has: ${skills.join(', ')}`, isError: true };
-      const read = await host.readInput('skill_read', skill);
+      const read = await host.readInput(skill);
       return read === 'stopped' ? STOPPED : skillPart(read, String(path ?? 'SKILL.md'), Number(offset ?? 0));
     },
   );
@@ -551,7 +566,7 @@ export function installTools(
       repeatable: true,
     },
     async ({ file, offset }) => {
-      const read = await host.readResult('read_result', String(file));
+      const read = await host.readResult(String(file));
       return read === 'stopped' ? STOPPED : partOf(read, Number(offset));
     },
   );

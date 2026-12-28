@@ -12,6 +12,7 @@ import {
   type SandboxCommandResult,
   type StoredOutput,
 } from '@agentkit-mcp/swarm';
+import { canKeepPatch } from '@agentkit-mcp/swarm/credentials';
 import { PACKAGE_HOSTS, REPOSITORY_HOST, type RepositoryCredentials } from './egress.js';
 import { deleteSnapshot } from './native-snapshots.js';
 import { closedPreview, PREVIEW_LIMITS, PreviewServer } from './preview.js';
@@ -92,6 +93,7 @@ const END_REPORT_MS = 1_000;
 const EARLY_CANCEL_MS = 60_000;
 /** One stored value holds at most 2 MB. */
 const CHUNK_BYTES = 1024 * 1024;
+const MAX_CHUNKS = MAX_CONTENT_BYTES / CHUNK_BYTES;
 
 const RETRY_MS = 60_000;
 const SAVE_ATTEMPTS = 5;
@@ -119,7 +121,15 @@ interface Ledger {
    * The change saved when the container was stopped. `untouched` until a workspace is ready again: so
    * long nothing can have changed since.
    */
-  parked: { at: number; chunks: number; untouched?: true } | null;
+  parked: {
+    at: number;
+    chunks: number;
+    untouched?: true;
+    /** Only old saves lack all three fields. They cannot attest to a complete restore. */
+    version?: 1;
+    bytes?: number;
+    sha256?: string;
+  } | null;
   // One deadline for a chain. A child snapshot cannot extend the lifetime of its parent.
   snapshots: { id: string; imageDigest: string; expiresAt?: number }[];
 }
@@ -287,12 +297,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       ledger.imageDigest = this.imageDigest(image);
       await this.ctx.storage.put('ledger', ledger);
       const origin = await this.restore(ledger, image, checkpoint, request.patch);
-      const { parked } = ledger;
-      await this.ctx.storage.put('ledger', {
-        ...ledger,
-        ready: true,
-        parked: parked && { at: parked.at, chunks: parked.chunks },
-      } satisfies Ledger);
+      if (ledger.parked) delete ledger.parked.untouched;
+      await this.ctx.storage.put('ledger', { ...ledger, ready: true } satisfies Ledger);
       return {
         origin,
         imageDigest: ledger.imageDigest,
@@ -462,7 +468,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       try {
         // Not repeated: a restore compares a snapshot with its patch anyway, so an inexact one is never used.
         const { id } = await this.preview.atRest(
-          () => {
+          async () => {
+            // The workspace may have changed since the runtime checked the patch.
+            await this.capture(ledger);
             // The name lets an operator find a snapshot whose id was lost in a crash before it is recorded.
             taken = this.container().snapshotContainer({ name: `swarm-${this.ctx.id.toString()}` });
             return within(SETUP_MS, taken);
@@ -935,25 +943,37 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     const { parked, target } = ledger;
     const earlier = this.meter?.startedAt ?? null;
     // Work parked after the checkpoint was taken already contains it.
-    const useParked = parked !== null && (parked.untouched || parked.at > (checkpoint?.createdAt ?? 0));
-    const untouched = parked?.untouched === true;
+    const useParked = parked !== null && (parked.untouched || !checkpoint || parked.at > checkpoint.createdAt);
     const expected = checkpoint?.patch ?? null;
     if (!useParked && checkpoint && this.canUseSnapshot(ledger, checkpoint)) {
       try {
         await this.boot({ containerSnapshot: { id: checkpoint.snapshotId ?? '' } });
-        const actual = await sha256(await this.capture(ledger));
-        if (actual === (expected?.sha256 ?? (await sha256(new Uint8Array())))) return 'snapshot' as const;
+        const actual = await this.capture(ledger);
+        if (actual.byteLength === (expected?.bytes ?? 0) && (!expected || (await sha256(actual)) === expected.sha256)) {
+          return 'snapshot' as const;
+        }
         console.warn('the snapshot does not match its patch; using the patch');
       } catch {
         console.warn('the snapshot could not be restored; using the patch');
       }
       await this.discard(earlier);
     }
+    const local = useParked ? await this.parkedPatch(parked) : null;
+    const untouched = local !== null && parked?.untouched === true && parked.sha256 !== undefined;
     let patch: Uint8Array = new Uint8Array();
-    if (useParked) patch = await this.parkedPatch(parked.chunks);
-    else if (expected) {
-      if (!saved || (await sha256(saved)) !== expected.sha256) {
-        throw new SandboxError('checkpoint_invalid', 'The saved patch is missing or damaged');
+    if (local) patch = local;
+    else if (useParked || expected) {
+      // A damaged local copy may fall back to an independently verified checkpoint, never an empty tree.
+      if (
+        !expected ||
+        !saved ||
+        (useParked && !saved.byteLength) ||
+        saved.byteLength > MAX_CONTENT_BYTES ||
+        saved.byteLength !== expected.bytes ||
+        (await sha256(saved)) !== expected.sha256 ||
+        !canKeepPatch(saved)
+      ) {
+        throw new SandboxError('checkpoint_invalid', 'The saved patch is missing, damaged or unsafe to restore');
       }
       patch = saved;
     }
@@ -1058,19 +1078,44 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     if (ledger?.ready) {
       const patch = await this.capture(ledger);
       const chunks = Math.ceil(patch.byteLength / CHUNK_BYTES);
+      const parked = {
+        at: Date.now(),
+        chunks,
+        untouched: true,
+        version: 1,
+        bytes: patch.byteLength,
+        sha256: await sha256(patch),
+      } as const;
       const entries: Record<string, unknown> = {
-        ledger: { ...ledger, ready: false, parked: { at: Date.now(), chunks, untouched: true } } satisfies Ledger,
+        ledger: { ...ledger, ready: false, parked } satisfies Ledger,
       };
       for (let i = 0; i < chunks; i++) entries[`patch:${i}`] = patch.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
-      await this.ctx.storage.put(entries);
+      // Earlier versions could have left chunks beyond the recorded end. Write and delete in
+      // the same turn so Durable Object storage commits them atomically with the manifest.
+      const stale = Array.from({ length: MAX_CHUNKS - chunks }, (_, i) => `patch:${chunks + i}`);
+      await Promise.all([this.ctx.storage.put(entries), stale.length && this.ctx.storage.delete(stale)]);
     }
     await this.end(container, 'stopped');
   }
 
-  private async parkedPatch(chunks: number): Promise<Uint8Array> {
+  private async parkedPatch(parked: NonNullable<Ledger['parked']>): Promise<Uint8Array | null> {
+    const { chunks, bytes, sha256: digest } = parked;
+    if (!Number.isSafeInteger(parked.at) || parked.at < 0) return null;
+    if (!Number.isSafeInteger(chunks) || chunks < 0 || chunks > MAX_CHUNKS) return null;
     const keys = Array.from({ length: chunks }, (_, i) => `patch:${i}`);
-    const parts = await this.ctx.storage.get<Uint8Array>(keys);
-    return concat(keys.map((key) => parts.get(key) ?? new Uint8Array()));
+    const parts = chunks ? await this.ctx.storage.get<Uint8Array>(keys) : new Map<string, Uint8Array>();
+    const ordered: Uint8Array[] = [];
+    for (const key of keys) {
+      const part = parts.get(key);
+      if (!(part instanceof Uint8Array) || !part.byteLength || part.byteLength > CHUNK_BYTES) return null;
+      if (ordered.length < chunks - 1 && part.byteLength !== CHUNK_BYTES) return null;
+      ordered.push(part);
+    }
+    const patch = concat(ordered);
+    const legacy = parked.version === undefined && bytes === undefined && digest === undefined;
+    if (!legacy && (parked.version !== 1 || patch.byteLength !== bytes || (await sha256(patch)) !== digest))
+      return null;
+    return canKeepPatch(patch) ? patch : null;
   }
 
   private async cleanUp(): Promise<void> {
@@ -1127,8 +1172,15 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     await this.cleanUp();
   }
 
-  private capture(ledger: Ledger): Promise<Uint8Array> {
-    return this.script(CAPTURE, [baseOf(ledger)], 'The change could not be read');
+  private async capture(ledger: Ledger): Promise<Uint8Array> {
+    const patch = await this.script(CAPTURE, [baseOf(ledger)], 'The change could not be read');
+    if (!canKeepPatch(patch)) {
+      throw new SandboxError(
+        'invalid_request',
+        'The patch could not be cleared of possible credentials. Check your changes',
+      );
+    }
+    return patch;
   }
 
   private async script(program: string, args: string[], problem: string, stdin?: Uint8Array): Promise<Uint8Array> {

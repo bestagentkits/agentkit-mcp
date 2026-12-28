@@ -404,15 +404,17 @@ describe('a command that prints without end', () => {
     expect(output).toMatch(new RegExp(`${line}end\n$`));
   });
 
-  test('does not show the rest of a word whose beginning was left out', () => {
-    const value = `ghp_${body}`;
-    for (let at = 0; at < value.length; at++) {
+  // Each cut processes a fresh large stream. Give each case its own test and report only the offset.
+  const value = `ghp_${body}`;
+  test.each(Array.from({ length: value.length }, (_, at) => at))(
+    'does not show the rest of a word whose beginning was left out at offset %i',
+    (at) => {
       const end = `${value}\n`.slice(at).padEnd(64 * 1024, ' .');
       const output = finished(encode('fill\n'.repeat(300_000)), `${value.slice(0, at)}${end}`);
       expect(output).toContain('left out');
       expectNothingOf(body, output, `cut at ${at}`);
-    }
-  });
+    },
+  );
 
   test.each([
     ['nearly a JWT', 'eyJ-'],

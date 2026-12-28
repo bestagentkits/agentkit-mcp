@@ -177,6 +177,55 @@ describe('reading a run', () => {
     ]);
   });
 
+  it('deduplicates Pi replays, rejects private data and never renews a lease to report activity', async () => {
+    const sql = openNodeSyncSql();
+    const t = setup([HANG], sql);
+    await t.start();
+    const ref = t.ref();
+    const watch = { taskId: 1, status: 'generating' } as const;
+    const tool = { taskId: 1, tool: 'shell', status: 'started' } as const;
+    const rejected = [
+      { ...watch, message: 'private' },
+      { ...tool, tool: 'private' },
+      { ...tool, args: 'private' },
+      { ...tool, taskId: 'private' },
+      { ...tool, status: 'private' },
+    ];
+    const before = await t.run();
+    t.clock.now += LIMITS.attemptLeaseMs - 1;
+    for (const value of rejected) expect(t.runtime.observe(ref, value as never)).toBe(false);
+    expect(t.runtime.observe({ ...ref, fence: ref.fence + 1 }, watch)).toBe(false);
+    expect(t.runtime.observe(ref, watch)).toBe(true);
+    t.runtime.observe(ref, tool);
+    const recovered = setup([HANG], sql);
+    recovered.runtime.observe(ref, watch);
+    recovered.runtime.observe(ref, tool);
+    recovered.runtime.observe(ref, { ...tool, status: 'completed' });
+    recovered.runtime.observe(ref, { ...tool, status: 'failed' });
+    recovered.runtime.observe(ref, tool);
+    t.clock.now++;
+    expect(t.runtime.observe(ref, { ...watch, taskId: 2 })).toBe(false);
+    const activity = (await t.events(before.lastSeq)).map(({ data }) => data);
+    expect(activity).toEqual([
+      { phase: 'model', status: 'generating' },
+      { phase: 'tool', tool: 'shell', status: 'started' },
+      { phase: 'tool', tool: 'shell', status: 'completed' },
+    ]);
+    expect((await t.run()).spend).toEqual(before.spend);
+  });
+
+  it('bounds Pi events per attempt and still accepts cancellation and a final outcome', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const ref = t.ref();
+    const before = (await t.run()).lastSeq;
+    for (let taskId = 0; taskId < 260; taskId++) t.runtime.observe(ref, { taskId, status: 'generating' });
+    expect((await t.run()).lastSeq - before).toBe(256);
+    await t.command({ kind: 'cancel' });
+    expect(t.runtime.observe(ref, { taskId: 300, status: 'generating' })).toBe(false);
+    expect((await t.run()).state).toBe('cancelled');
+  });
+
   it('lets a reader reconnect from its last event without a gap or a repeat', async () => {
     const t = setup([{ do: 'say', text: 'one' }, HANG, { do: 'say', text: 'two' }, DONE]);
     await t.start();
@@ -250,6 +299,38 @@ describe('controls', () => {
     expect(await t.run()).toMatchObject({ state: 'cancelled', reason: { code: 'access_revoked' } });
     expect(code(t.runtime.heartbeat(t.ref()))).toBe('stale_writer');
   });
+
+  it.each(['revoke', 'cancel', 'stop_assignment', 'pause'] as const)(
+    'reports only the latest attempt and its usage when %s forces termination',
+    async (kind) => {
+      const t = setup([HANG]);
+      t.executor.cooperative = false;
+      await t.start({ assignments: [exampleAssignment('a'), exampleAssignment('queued', ['a'])] });
+      // A previous attempt of this assignment paid for different work.
+      t.runtime.beginCall(t.ref(), { callId: 'old', kind: 'model', worstMicros: 100 });
+      t.runtime.settleCall(t.ref(), 'old', { status: 'settled', actualMicros: 35 });
+      await t.pass(LIMITS.attemptLeaseMs);
+      const ref = t.ref(1);
+      t.runtime.beginCall(ref, { callId: 'known', kind: 'model', worstMicros: 100 });
+      t.runtime.settleCall(ref, 'known', { status: 'settled', actualMicros: 55 });
+      t.runtime.beginCall(ref, { callId: 'pending', kind: 'model', worstMicros: 80 });
+      await t.command(kind === 'stop_assignment' ? { kind, assignmentId: 'a' } : { kind });
+      if (kind !== 'revoke') await t.pass(LIMITS.stopGraceMs);
+      const state = kind === 'pause' ? 'paused' : 'cancelled';
+      const events = (await t.events()).filter(
+        (event) => event.type === 'assignment.state' && event.data.state === state,
+      );
+      expect(events.filter((event) => event.assignmentId === 'a')).toMatchObject([
+        { attemptId: ref.attemptId, data: { actualMicros: 55, openMicros: 80 } },
+      ]);
+      if (kind === 'cancel' || kind === 'revoke') {
+        const queued = events.find((event) => event.assignmentId === 'queued');
+        expect(queued?.attemptId).toBeNull();
+        expect(queued?.data).not.toHaveProperty('actualMicros');
+      }
+      expect((await t.run()).spend).toMatchObject({ actualMicros: 90, unknownMicros: 80 });
+    },
+  );
 
   it('pauses and continues the same attempt', async () => {
     const t = setup([HANG, DONE]);
@@ -686,6 +767,60 @@ describe('budget', () => {
     expect(code(t.runtime.settleCall(ref, 'c', settled))).toBe('ok');
     expect(code(t.runtime.settleCall(ref, 'c', { status: 'settled', actualMicros: 71 }))).toBe('state_conflict');
     expect((await t.run()).spend).toMatchObject({ actualMicros: 70, heldMicros: 0 });
+  });
+
+  it('projects cumulative usage for one attempt without repeating a charge or exposing provider text', async () => {
+    const t = setup([HANG]);
+    await t.start({
+      assignments: [exampleAssignment('a'), exampleAssignment('b')],
+      limits: { ...LIMITS, maxConcurrent: 2 },
+    });
+    const ref = t.ref();
+    const usage = { inputUnits: 30, cachedInputUnits: 5, outputUnits: 0, resolvedModel: 'private' };
+    for (const i of [0, 1]) {
+      const id = String(i);
+      t.runtime.beginCall(t.ref(i), call(id, 100));
+      for (let repeat = 0; repeat < 2; repeat++)
+        t.runtime.settleCall(t.ref(i), id, { status: 'settled', actualMicros: 70, usage });
+    }
+    t.runtime.park(ref, { for: 'timer', until: START + 100 });
+    expect(t.runtime.observe(ref, { taskId: 42, status: 'generating' })).toBe(false);
+    const waiting = (await t.events()).find((event) => event.data.wait === 'timer');
+    expect(waiting?.attemptId).toBe(ref.attemptId);
+    expect(waiting?.data).toEqual({
+      state: 'sleeping',
+      reason: null,
+      wait: 'timer',
+      actualMicros: 70,
+      openMicros: 0,
+      inputUnits: 30,
+      cachedInputUnits: 5,
+      outputUnits: 0,
+    });
+    expect((await t.run()).spend.actualMicros).toBe(140);
+  });
+
+  it('reports a pending amount without inventing a settled cost, and preserves a measured zero', async () => {
+    const t = setup([HANG]);
+    await t.start();
+    const ref = t.ref();
+    t.runtime.beginCall(ref, call('pending', 100));
+    t.runtime.park(ref, { for: 'timer', until: START + 100 });
+    expect((await t.events()).find(({ data }) => data.wait === 'timer')?.data).toEqual({
+      state: 'sleeping',
+      reason: null,
+      wait: 'timer',
+      openMicros: 100,
+    });
+    await t.pass(100);
+    t.runtime.settleCall(ref, 'pending', { status: 'settled', actualMicros: 0 });
+    t.runtime.finish(ref, { status: 'succeeded', summary: 'Done' });
+    expect((await t.events()).find(({ data }) => data.state === 'succeeded')?.data).toEqual({
+      state: 'succeeded',
+      reason: null,
+      actualMicros: 0,
+      openMicros: 0,
+    });
   });
 
   it('keeps an unknown cost reserved until it is reconciled, even by a replaced agent', async () => {
@@ -1494,6 +1629,7 @@ describe('deleting a run', () => {
     const ref = t.ref();
     await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
     t.runtime.countToolCall(ref, 'x');
+    expect(t.runtime.observe(ref, { taskId: 1, status: 'generating' })).toBe(true);
     expect(code(t.runtime.sendMessage(ref, { id: 'm', kind: 'question', to: 'next', text: 'Tabs?' }))).toBe('ok');
     t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1, worstTokens: 1 });
     t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });
@@ -2416,6 +2552,9 @@ describe('questions between linked assignments', () => {
       const recipient = t.ref(1);
       expect(code(t.runtime.sendMessage(asker, question))).toBe('ok');
       expect(code(t.runtime.park(asker, { for: 'reply', questionId: question.id }))).toBe('ok');
+      const waiting = (await t.events()).find((event) => event.data.wait === 'reply');
+      expect(waiting?.attemptId).toBe(asker.attemptId);
+      expect(waiting?.data).toEqual({ state: 'sleeping', reason: null, wait: 'reply', dependencyId: 'pi-4' });
       expect(t.runtime.heartbeat(recipient, 0)).toMatchObject({ messages: [{ from: 'pi-17', text: question.text }] });
       await t.pass(MINUTE - 1);
       expect(view(await t.run(), 'pi-17').state).toBe('sleeping');

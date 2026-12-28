@@ -3,9 +3,10 @@ import * as z from 'zod/v4';
 import type { AuditSink } from '../../audit/audit.js';
 import { SCOPES, type Scope } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
+import { isLoopback } from '../../config.js';
 import type { SwarmResult } from '../../swarm/failure.js';
 import { SWARM_LIMITS } from '../../swarm/limits.js';
-import { inputsFor } from '../../swarm/terms.js';
+import { inputsFor, RunId } from '../../swarm/terms.js';
 import type { Job } from '../../tasks/job-store.js';
 import { clientDeclaresTasks, createTaskResult } from '../../tasks/mcp-tasks.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
@@ -39,6 +40,26 @@ function answer<T extends object>(result: SwarmResult<T>, more: Record<string, u
     ...(problems ? { problems } : {}),
     ...(correctedCall ? { correctedCall } : {}),
   });
+}
+
+/** Only the configured gateway can route an owner to the signed-in Console. Never trust request headers. */
+export function swarmRunUrl(resourceUrl: string | undefined, runId: string): string | undefined {
+  if (!resourceUrl || !RunId.safeParse(runId).success) return;
+  let url: URL;
+  try {
+    url = new URL(resourceUrl);
+  } catch {
+    return;
+  }
+  if (url.username || url.password || url.search || url.hash) return;
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url.hostname))) return;
+  const link = `${url.origin}/console/swarm/${encodeURIComponent(runId)}`;
+  return link.length <= 2048 ? link : undefined;
+}
+
+function runAnswer<T extends { runId: string }>(result: SwarmResult<T>, resourceUrl?: string): CallToolResult {
+  const runUrl = result.ok && swarmRunUrl(resourceUrl, result.value.runId);
+  return answer(result, runUrl ? { runUrl } : {});
 }
 
 /** What `swarm_start` already lists about each field, or the tool's own description says. */
@@ -129,6 +150,7 @@ export function registerSwarmTools(
   deps: {
     load(): Promise<SwarmContext>;
     audit: AuditSink;
+    resourceUrl: string | undefined;
     reads: boolean;
     task(id: string): Promise<Job | undefined>;
     runs: boolean;
@@ -177,7 +199,7 @@ export function registerSwarmTools(
         guarded(async () => {
           const { service } = await load();
           return runId
-            ? answer(await service.status(principal, runId))
+            ? runAnswer(await service.status(principal, runId), deps.resourceUrl)
             : answer(await service.list(principal, { limit: SWARM_LIMITS.listPageDefault, offset: 0 }));
         }),
     );
@@ -202,7 +224,8 @@ export function registerSwarmTools(
         outputSchema: z.looseObject({ state: z.string() }),
         annotations: READS,
       },
-      ({ runId }) => guarded(async () => answer(await (await load()).service.result(principal, runId))),
+      ({ runId }) =>
+        guarded(async () => runAnswer(await (await load()).service.result(principal, runId), deps.resourceUrl)),
     );
   }
 
