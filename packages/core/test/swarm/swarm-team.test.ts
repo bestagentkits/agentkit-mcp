@@ -1196,6 +1196,31 @@ describe('what came of several issues', () => {
     expect(outcome.continueCall).toMatchObject({ repository: { issues: [{ issue: 12 }] } });
   });
 
+  it('offers fresh preview guidance instead of continuing a patch made with coding reads', () => {
+    const assignments = [12, 13].map((issue) => ({
+      id: String(issue),
+      title: 'Work',
+      instructions: 'Fix',
+      dependsOn: [],
+      target: { repository: 'owner/repo', baseBranch: 'main', issue },
+    }));
+    const request = { goal: 'Fix', profile: 'coding', assignments, tools: [{ alias: 'read' }] };
+    const snapshot = {
+      assignments: [
+        { id: '12', state: 'succeeded', attempts: 1, effects: [] },
+        { id: '13', state: 'failed', attempts: 1, effects: [] },
+      ],
+    };
+    // Only the outcome fields are relevant to this partial team.
+    const run = { id: 'run', state: 'partial', request, snapshot };
+    const outcome = outcomeOf(run as unknown as Parameters<typeof outcomeOf>[0], []);
+    expect(outcome.continueCall).toBeNull();
+    expect(outcome.tasks.map((t) => t.next)).toEqual([
+      'Read its result.',
+      expect.stringContaining('preview the work again'),
+    ]);
+  });
+
   it('offers nothing when the person stopped every issue on its own', async () => {
     const h = await harness([{ do: 'hang' }]);
     const run = await h.run(issues('all', [12, 13]));

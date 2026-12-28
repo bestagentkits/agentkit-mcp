@@ -514,6 +514,7 @@ export function outcomeOf(
   const { request, snapshot } = run;
   const views = new Map((snapshot?.assignments ?? []).map((view) => [view.id, view]));
   const pieces = piecesOfRun(request);
+  const patchOnly = request.profile === 'coding' && !!request.tools;
   const open: typeof pieces = [];
   const tasks = pieces.map((piece): OutcomeTask => {
     const view = views.get(piece.id);
@@ -535,7 +536,10 @@ export function outcomeOf(
       ),
       actualMicros: view?.actualMicros ?? 0,
       unknownMicros: view?.unknownMicros ?? 0,
-      next: nextOf(state, drafts, continues, allows),
+      next:
+        patchOnly && continues
+          ? 'Review any saved patch privately. To start fresh, preview the work again for new read grants.'
+          : nextOf(state, drafts, continues, allows),
     };
   });
   const review = views.get(request.closing?.assignmentId ?? '');
@@ -563,6 +567,6 @@ export function outcomeOf(
       const names = assignmentIds.map((id) => label.get(id) ?? id);
       return `${names.slice(0, -1).join(', ')} and ${names.at(-1)} ${names.length === 2 ? 'both' : 'all'} change ${path}`;
     }),
-    continueCall: continueCall(run.id, request, open),
+    continueCall: patchOnly ? null : continueCall(run.id, request, open),
   };
 }
