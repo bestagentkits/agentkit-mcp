@@ -324,7 +324,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // Exercise the real console proxy and gateway. Only the upstream models response is scripted.
     await tabTo('Manage API keys for DeepSeek');
     await page.keyboard.press('Enter');
-    const providers = page.locator('#swarm-providers');
+    const providers = page.getByRole('region', { name: 'Model providers' });
     const key = providers.getByLabel('DeepSeek API key', { exact: true });
     await key.fill('smoke-fixture');
     check((await key.getAttribute('type')) === 'password', 'the provider field masks the key');
