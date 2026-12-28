@@ -443,7 +443,37 @@ describe.skipIf(process.platform !== 'linux')('a workspace', () => {
     expect(await code(start(bound), { installationId: 502 })).toBe('state_conflict');
     expect(await code(start(bound), { installationId: null })).toBe('state_conflict');
     // Work in a running workspace can still be saved once the binding is gone.
-    expect(await code(start(), { installationId: 501 })).toBe('attached');
+    expect(await code(start(), { installationId: 501, attachOnly: true })).toBe('attached');
+    expect(await code(start(), { installationId: 501 })).toBe('sandbox_unavailable');
+    expect(await code(start(bound), { installationId: 501 })).toBe('sandbox_unavailable');
+  });
+
+  test.each([false, true])('rechecks installation access before recovery, native snapshot %s', async (native) => {
+    const mayRestore = vi.fn(async () => true);
+    const token = vi.fn(async () => 'unused');
+    const env = { ...(native && SNAPSHOTS_ON), REPOSITORY_CREDENTIALS: { mayRestore, token } };
+    const sandbox = start(env);
+    const installationId = 501;
+    expect(await sandbox.open(request({ installationId }))).toMatchObject({ origin: 'fresh' });
+    await sandbox.writeFile('kept.txt', bytes('preserved\n'));
+    const patch = await change(sandbox);
+    const snapshotId = native ? ((await sandbox.snapshot()) as { snapshotId: string }).snapshotId : null;
+    if (native) expect(snapshotId).toBeTruthy();
+    const resume = request({ installationId, ...saved(patch, { snapshotId }) });
+    mayRestore.mockResolvedValueOnce(false);
+    expect(await sandbox.open(resume)).toMatchObject({ error: { code: 'access_revoked' } });
+    container.lose();
+    const restarting = start(env);
+    mayRestore.mockRejectedValueOnce(new Error('upstream detail')).mockResolvedValueOnce(false);
+    const unavailable = await restarting.open(resume);
+    expect(unavailable).toMatchObject({ error: { code: 'sandbox_unavailable', retryable: true } });
+    expect(JSON.stringify(unavailable)).not.toContain('upstream detail');
+    expect(await restarting.open(resume)).toMatchObject({ error: { code: 'access_revoked' } });
+    expect(container.started).toHaveLength(1);
+    expect(mayRestore).toHaveBeenCalledWith({ installationId, repositoryId: 1 }, 'example/fixture');
+    expect(await restarting.open(resume)).toMatchObject({ origin: native ? 'snapshot' : 'patch' });
+    expect(await content(restarting, 'kept.txt')).toBe('preserved\n');
+    expect(token).not.toHaveBeenCalled();
   });
 
   test('restores a lost container from the base and the patch', async () => {

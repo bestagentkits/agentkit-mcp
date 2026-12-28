@@ -185,6 +185,23 @@ export class GitHub {
     return this.token(installationId, repositoryId, 'clone');
   }
 
+  /** A cached token alone says nothing about the current grant. Check both the installation and its selection. */
+  async mayRestore({ installationId, repositoryId }: CloneTarget, repository: string): Promise<boolean> {
+    try {
+      const current = await this.access(installationId, repositoryId, 'clone');
+      return current.name.toLowerCase() === repository.toLowerCase();
+    } catch (error) {
+      if (
+        error instanceof Failure &&
+        ['installation_revoked', 'installation_suspended', 'repository_not_selected', 'permission_missing'].includes(
+          error.reason,
+        )
+      )
+        return false;
+      throw error;
+    }
+  }
+
   /** The installation that covers a repository. An App has at most one per account. */
   async installationOf(repository: string): Promise<number> {
     const path = repository.split('/').map(encodeURIComponent).join('/');

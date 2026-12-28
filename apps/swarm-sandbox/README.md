@@ -170,6 +170,13 @@ the approved installation id and the repository id and returns a read-only token
 A workspace with an installation id is refused without this binding, and its repository is never read without a
 token. A workspace without one never asks for a token.
 
+Before reopening an installed workspace or restoring a checkpoint, the sandbox calls
+`mayRestore` on that same binding. The broker checks the current installation, permissions,
+selected repository ID and name with GitHub even if an earlier read token remains valid. An
+offline snapshot still needs this check. Missing support or an outage blocks recovery and
+preserves the checkpoint for retry. A stopping agent can still attach to a running workspace
+to save its work. Deploy the GitHub Worker before the sandbox and roll back in reverse order.
+
 ## How work survives
 
 The authority is the base commit plus a patch from the artifact store. The patch holds edited, new,

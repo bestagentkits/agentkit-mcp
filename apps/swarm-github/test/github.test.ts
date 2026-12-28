@@ -21,6 +21,20 @@ describe('the clone token', () => {
     expect(github.issuedTokens).toHaveLength(1);
   });
 
+  it.each([{ installed: false }, { suspended: true }, { selected: false }, { permissions: {} }])(
+    'checks current access before restoring with a cached token, including %j',
+    async (changed) => {
+      const { github } = start();
+      const client = new GitHub({ appId: APP_ID, privateKey: PKCS1 }, github.send);
+      await client.cloneToken(target);
+      expect(await client.mayRestore(target, 'Acme/Shop')).toBe(true);
+      expect(await client.mayRestore(target, 'acme/moved')).toBe(false);
+      Object.assign(github, changed);
+      expect(await client.mayRestore(target, 'acme/shop')).toBe(false);
+      expect(github.issuedTokens.map(({ permissions }) => permissions)).toEqual([{ contents: 'read' }]);
+    },
+  );
+
   it('is replaced before it ends', async () => {
     const { github } = start();
     const client = new GitHub({ appId: APP_ID, privateKey: PKCS1 }, github.send);

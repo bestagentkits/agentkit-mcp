@@ -65,6 +65,10 @@ export class GitHubDelivery extends WorkerEntrypoint<GitHubEnv> implements GitHu
 
 /** The `REPOSITORY_CREDENTIALS` binding of the sandbox Worker. It can only hand out read tokens. */
 export class RepositoryCredentials extends WorkerEntrypoint<GitHubEnv> {
+  async mayRestore(target: CloneTarget, repository: string): Promise<boolean> {
+    return github(this.env).mayRestore(checked(CloneTargetSchema, target), repository);
+  }
+
   async token(target: CloneTarget): Promise<string> {
     return github(this.env).cloneToken(checked(CloneTargetSchema, target));
   }
