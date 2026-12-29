@@ -1303,3 +1303,15 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
 ## Databases over MCP
 
 A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports foreground calls, explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.
+
+## SSH over MCP
+
+Enable `MODULES=gateway,ssh` and follow the [local setup](ssh-self-hosting.md).
+`ssh_list_targets` and `ssh_get_target` return the intersection of client scopes, the owner's
+grant and the runner manifest. `ssh_run_action` accepts a catalog action and typed parameters.
+`ssh_list_files` and `ssh_read_file` provide bounded inspection. `ssh_download_file` and
+`ssh_upload_file` use a private authenticated transfer API. `ssh_get_job` and `ssh_cancel_job`
+support recovery across chat sessions. See [ADR 0079](adr/0079-ssh-over-mcp.md) for deadlines,
+approval, evidence and supported adapter behavior. The console provides pairing, grants,
+decisions, receipts and revocation. The `ssh-operations` and `ssh-files` Skills ship with the
+same module for both native and compatibility clients.

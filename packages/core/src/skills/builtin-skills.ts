@@ -1,5 +1,5 @@
-import { SSH_SKILL_FILES } from './ssh-skill-files.js';
 import { DATABASE_SKILL_FILES } from './database-skills.js';
+import { SSH_SKILL_FILES } from './ssh-skill-files.js';
 import { SWARM_SKILL_FILES } from './swarm-skill-files.js';
 
 /**

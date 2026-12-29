@@ -1,4 +1,5 @@
 ---
+
 name: ssh-files
 description: List, read, download or upload files on a registered AgentKit SSH target when ssh_list_files or the transfer tools are available. Use for scoped SFTP operations and artifact handoff.
 ---

@@ -68,10 +68,10 @@ env -i PATH="$PATH" \
 
 Use the literal loopback URLs. OAuth metadata is at `http://127.0.0.1:4545/.well-known/oauth-authorization-server`. Both public clients use Authorization Code with PKCE S256, no client secret and resource `http://127.0.0.1:8787/mcp`. The issuer does not support dynamic client registration.
 
-| Client | Redirect URI | Permitted scopes |
-| --- | --- | --- |
-| `ssh-console` | `http://127.0.0.1:8787/console/callback` | `mcp:manage observability:read ssh:manage ssh:approve` |
-| `ssh-agent` | `http://127.0.0.1:4546/callback` | `skills:read ssh:discover ssh:run ssh:files:read ssh:files:write ssh:files:export` |
+| Client        | Redirect URI                             | Permitted scopes                                                                   |
+| ------------- | ---------------------------------------- | ---------------------------------------------------------------------------------- |
+| `ssh-console` | `http://127.0.0.1:8787/console/callback` | `mcp:manage observability:read ssh:manage ssh:approve`                             |
+| `ssh-agent`   | `http://127.0.0.1:4546/callback`         | `skills:read ssh:discover ssh:run ssh:files:read ssh:files:write ssh:files:export` |
 
 The MCP host must support a fixed client ID and this exact redirect. Request only the permissions needed. Each agent access token carries a `client_id` and `grant_id`. Follow jobs with the same authorization. New sign-ins may issue different grants. Access tokens last up to ten minutes without refresh. Restarting the issuer rotates its keys and clears in-memory sessions. Restart the gateway too and sign in again. Sign-out alone does not invalidate a previously issued JWT before expiry.
 
@@ -89,6 +89,8 @@ For a custom issuer, the console asks for the SSH scopes only when the module is
 Revoke app access or the whole runner from the console. Already dispatched work may finish. If a host key changes, independently verify the new key, revoke the suspended runner and re-pair with a new identity before granting access again.
 
 ## Back up and recover
+
+To rehearse recovery with disposable data, run `SSH_TEST_RESTORE=1 bash apps/ssh-local/test-offline.sh` after building the Docker fixture above. The exercise backs up and restores SQLite, checks artifact bytes and database integrity, rotates the local issuer and confirms the restored keyring can open a pending plan. It revokes the previous runner before pairing a new identity, verifies the pending job stayed undispatched and reads the uploaded file under a new read-only grant. The previous export remains inaccessible. All test data stays inside the disposable fixture.
 
 1. Quiesce clients and stop the runner. Reconcile outstanding jobs without retrying uncertain changes. Stop the gateway and issuer. Keep any previous runner state isolated during recovery.
 2. Use SQLite's backup API or `sqlite3 "$state/local.sqlite" ".backup '$state/snapshot.sqlite'"`. Back up this snapshot and `files/` as one consistent set. Keep the keyring in a separate protected backup. Encrypt backups and restrict access. Loss of the keyring makes encrypted data unrecoverable.

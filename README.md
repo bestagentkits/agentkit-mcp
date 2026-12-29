@@ -17,6 +17,10 @@ OAuth sign-in. Apache-2.0.
 
 ## Key features
 
+- **SSH over MCP (opt-in preview).** Pair a private runner, grant an agent specific services and
+  directories, approve changes in the console and inspect what was verified. See the
+  [self-hosted guide](docs/ssh-self-hosting.md) and [security contract](docs/adr/0079-ssh-over-mcp.md).
+
 - **Remote MCP endpoint.** Stateless Streamable HTTP on the official TypeScript SDK v2. One handler
   serves both 2026-07-28 and 2025-era clients.
 - **Skills over MCP.** Native `skills/list`, `skills/get` and digest-verified `resources/read`, plus

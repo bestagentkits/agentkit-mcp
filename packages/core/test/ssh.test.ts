@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { inputs } from '../src/modules/ssh/jobs.js';
 import { expire } from '../src/modules/ssh/maintenance.js';
@@ -20,7 +21,7 @@ describe('SSH module', () => {
     const off = builtinSkillFiles({ swarmEnabled: false });
     const on = builtinSkillFiles({ swarmEnabled: false, enabledModules: ['gateway', 'ssh'] });
     for (const [path, source] of Object.entries(SSH_SKILL_FILES)) {
-      expect(readFileSync(new URL(`../src/skills/${path}`, import.meta.url), 'utf8')).toBe(source);
+      expect(readFileSync(fileURLToPath(new URL(`../src/skills/${path}`, import.meta.url)), 'utf8')).toBe(source);
       expect(off[path]).toBeUndefined();
       expect(on[path]).toBe(source);
     }

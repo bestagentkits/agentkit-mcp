@@ -24,6 +24,22 @@ export async function storeFile(ctx: Ctx, p: Principal, grant: string, data: Uin
     objectKey = await sha256Hex(makeId());
   const expiresAt = Date.now() + 3600000;
   const direction = jobId ? 'download' : 'upload';
+  if (jobId) {
+    // A retry after an interrupted object write or a rolled-back receipt may only
+    // finish the same reserved download. Never allocate a second object or extend its lifetime.
+    const existing = await ctx.db
+      .prepare(`SELECT f.* FROM ssh_files f JOIN ssh_jobs j ON f.job_id=j.id
+      JOIN ssh_grants g ON g.id=f.grant_id JOIN ssh_runners r ON r.id=g.runner
+      WHERE f.job_id=? AND f.grant_id=? AND f.oauth=? AND f.direction='download' AND f.sha=? AND f.expires>?
+      AND j.finished IS NULL AND j.deadline>? AND g.revoked=0 AND g.expires>? AND r.status='active'
+      AND NOT EXISTS(SELECT 1 FROM owner_stops WHERE owner=g.owner)`)
+      .bind(jobId, grant, p.grantId ?? '', sha256, Date.now(), Date.now(), Date.now())
+      .first<Stored>();
+    if (existing) {
+      await ctx.storage.put(existing.object_key, data, sha256);
+      return { artifactId: existing.id, sha256, expiresAt: existing.expires, size: data.length };
+    }
+  }
   // Reserve before writing, so even an interrupted upload has a cleanup record.
   await ctx.commit(
     p,

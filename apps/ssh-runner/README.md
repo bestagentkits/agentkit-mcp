@@ -40,7 +40,7 @@ No AgentKit CLI, cloud vault, inbound runner port or model API key is needed.
 the runner checks each SFTP jail root, listing when requested, and the hard-link extension for
 creation. It runs only configured read-only diagnostics and status queries, and checks the
 helper's OS. A distinct `service.can_restart` request checks the service exists, helper policy
-allows restart, and OS permission is available. It never starts or stops a service. The runner
+allows restart and the service manager supports start and stop. It never starts or stops a service. The runner
 sends no probe results, file names or private connection data to the gateway. A failed check
 identifies only the local target and capability IDs and a safe error code. Fix the configuration
 or remove unsupported capabilities. Pairing fails before registration if a check fails.
@@ -81,8 +81,9 @@ software and service health may change between pairing and use.
 
 Map each public ID to a local service name. Omit the Linux `.service` suffix. Linux service
 operations require `/usr/bin/systemctl`, a functioning systemd instance and OS authorization for
-that service. Restart also requires `/usr/bin/pkcheck` with noninteractive polkit authorization
-for `org.freedesktop.systemd1.manage-units` limited to the exact service unit and restart verb.
+that service. Linux preflight checks `CanStart` and `CanStop`. Only the restart itself can
+confirm the effective OS permission. Grant noninteractive polkit authorization for
+`org.freedesktop.systemd1.manage-units` limited to the exact service unit and restart verb.
 Windows uses the Service Control Manager and requires query, start and stop rights on the named
 service for restart. The permission probe only opens a handle to check access. Cross-build the Windows helper with `GOOS=windows GOARCH=amd64 go build -o ssh-runner.exe .`.
 Only enable restart in both policies when the local service is safe to restart. A running status
