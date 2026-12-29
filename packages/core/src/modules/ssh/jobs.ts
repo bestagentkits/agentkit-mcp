@@ -280,8 +280,8 @@ export async function invoke(ctx: Ctx, p: Principal, tool: Tool, raw: unknown, t
       },
       db
         .prepare(
-          `INSERT INTO ssh_jobs(id,issuer,owner,client,oauth,grant_id,runner,target,tool,effect,idem,request_hash,digest,plan,status,created,deadline,trace)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM ssh_grants g JOIN ssh_runners r ON g.runner=r.id WHERE g.id=? AND g.revoked=0 AND g.expires>? AND r.status='active')
+          `INSERT INTO ssh_jobs(id,issuer,owner,client,oauth,grant_id,runner,target,tool,action_id,effect,idem,request_hash,digest,plan,status,created,deadline,trace)
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM ssh_grants g JOIN ssh_runners r ON g.runner=r.id WHERE g.id=? AND g.revoked=0 AND g.expires>? AND r.status='active')
  AND NOT EXISTS(SELECT 1 FROM owner_stops WHERE owner=?) AND (SELECT COUNT(*) FROM ssh_jobs WHERE owner=? AND status IN ` +
             running +
             `)<32 ON CONFLICT DO NOTHING`,
@@ -296,6 +296,7 @@ export async function invoke(ctx: Ctx, p: Principal, tool: Tool, raw: unknown, t
           g.runner,
           targetId,
           tool,
+          tool === 'ssh_run_action' ? action.parse(args.actionId) : null,
           effect,
           idem,
           requestHash,

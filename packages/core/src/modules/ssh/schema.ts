@@ -18,7 +18,7 @@ export const sshMigration: Migration = {
     'CREATE UNIQUE INDEX IF NOT EXISTS ssh_active_target ON ssh_grants(issuer,owner,client,target) WHERE revoked=0',
     `CREATE TABLE IF NOT EXISTS ssh_jobs (
  id TEXT PRIMARY KEY, issuer TEXT NOT NULL, owner TEXT NOT NULL, client TEXT NOT NULL, oauth TEXT NOT NULL,
- grant_id TEXT NOT NULL, runner TEXT NOT NULL, target TEXT NOT NULL, tool TEXT NOT NULL, effect TEXT NOT NULL,
+ grant_id TEXT NOT NULL, runner TEXT NOT NULL, target TEXT NOT NULL, tool TEXT NOT NULL, action_id TEXT, effect TEXT NOT NULL,
  idem TEXT NOT NULL, request_hash TEXT NOT NULL, digest TEXT NOT NULL, observation TEXT, plan TEXT, status TEXT NOT NULL, created INTEGER NOT NULL,
  deadline INTEGER NOT NULL, trace TEXT NOT NULL, decision TEXT, decided INTEGER, sent INTEGER,
  finished INTEGER, answer TEXT, code TEXT, UNIQUE(issuer,owner,client,oauth,idem))`,

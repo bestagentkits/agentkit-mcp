@@ -29,6 +29,8 @@ const report = claim.extend({
       'file_integrity_failed',
       'helper_failed',
       'host_key_changed',
+      'os_mismatch',
+      'restart_not_authorized',
       'invalid_range',
       'invalid_request',
       'path_denied',

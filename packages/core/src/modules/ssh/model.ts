@@ -66,6 +66,7 @@ export interface Job {
   runner: string;
   target: string;
   tool: string;
+  action_id: string | null;
   effect: string;
   request_hash: string;
   digest: string;
@@ -182,6 +183,8 @@ export function receipt(j: Job) {
     grantId: j.grant_id,
     clientId: j.client,
     tool: j.tool,
+    ...(j.action_id ? { actionId: j.action_id } : {}),
+    decision: j.decision ? (j.status === 'denied' ? 'denied' : 'approved') : null,
     effect: j.effect,
     status: j.status,
     createdAt: j.created,
