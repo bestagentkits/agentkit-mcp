@@ -96,16 +96,8 @@
   margin: var(--ak-space-3) 0;
 }
 
-/* Place and progress each need the full width of a phone. */
+/* Each value needs the full width of a phone. */
 @media (max-width: 30rem) {
-  .swarm-inbox .swarm-card-head {
-    flex-wrap: wrap;
-  }
-
-  .swarm-inbox .swarm-card-head a {
-    flex-basis: 100%;
-  }
-
   .swarm-files .kv {
     grid-template-columns: 1fr;
   }

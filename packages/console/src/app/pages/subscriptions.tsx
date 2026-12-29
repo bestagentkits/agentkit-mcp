@@ -90,102 +90,107 @@ export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSe
   return (
     <>
       <div class="panel-head">
-        <h1>{devicesOnly ? 'Devices' : 'Subscriptions'}</h1>
+        <h1>{devicesOnly ? 'Devices' : 'Accounts'}</h1>
         {allowed ? <RefreshButton busy={usage.loading} onClick={reloadAll} /> : null}
       </div>
-      <p class="meta">
-        Your connected subscriptions and their quota, the devices that report them and the clients you shared them with.
-        Figures are the last readings your devices sent; the console never asks a provider directly. Each section loads
-        on its own, so one that fails leaves the others readable.
-      </p>
-      <DeciderNotice scopes={session.scopes} />
-      {allowed ? (
-        <>
-          <Panel title="Waiting for your decision" id="decisions">
-            <Resource state={intents} now={now} label="access requests">
-              {(data) => <IntentTable intents={data.intents} now={now} />}
-            </Resource>
-            <Resource state={pairings} now={now} label="device pairings">
-              {(data) => <PairingTable pairings={data.items} now={now} />}
-            </Resource>
-          </Panel>
-          <AlertsPanel now={now} reloadKey={alertsKey} />
-          {!devicesOnly && (
-            <Panel title="Accounts" id="accounts">
-              <Resource state={usage} now={now} label="accounts">
+      <div class="settings-column flat titled-by-page">
+        <p class="meta">
+          Your connected subscriptions and their quota, the devices that report them and the clients you shared them
+          with. Figures are the last readings your devices sent; the console never asks a provider directly. Each
+          section loads on its own, so one that fails leaves the others readable.
+        </p>
+        <DeciderNotice scopes={session.scopes} />
+        {allowed ? (
+          <>
+            <Panel title="Waiting for your decision" id="decisions">
+              <Resource state={intents} now={now} label="access requests">
+                {(data) => <IntentTable intents={data.intents} now={now} />}
+              </Resource>
+              <Resource state={pairings} now={now} label="device pairings">
+                {(data) => <PairingTable pairings={data.items} now={now} />}
+              </Resource>
+            </Panel>
+            <AlertsPanel now={now} reloadKey={alertsKey} />
+            {!devicesOnly && (
+              <Panel title="Accounts" id="accounts">
+                <Resource state={usage} now={now} label="accounts">
+                  {(data) => (
+                    <>
+                      <AccountTable accounts={data.accounts} now={now} />
+                      <p class="meta">
+                        A window reads stale after {data.maxAgeSeconds} seconds without a new reading. Unknown is never
+                        zero or unlimited.
+                      </p>
+                      <Pager
+                        offset={offset}
+                        nextOffset={data.nextOffset}
+                        pageSize={ACCOUNTS_PAGE}
+                        link={(next) => href('/subscriptions', { offset: next ? String(next) : undefined })}
+                      />
+                    </>
+                  )}
+                </Resource>
+              </Panel>
+            )}
+            <Panel title="Devices" id="devices">
+              <Resource state={bindings} now={now} label="devices">
+                {(data) => (
+                  <DeviceTable
+                    bindings={data.bindings}
+                    accounts={usage.last?.data.accounts ?? []}
+                    now={now}
+                    onChanged={() => {
+                      bindings.reload();
+                      usage.reload();
+                    }}
+                  />
+                )}
+              </Resource>
+              <Resource state={paired} now={now} label="paired devices">
                 {(data) => (
                   <>
-                    <AccountTable accounts={data.accounts} now={now} />
-                    <p class="meta">
-                      A window reads stale after {data.maxAgeSeconds} seconds without a new reading. Unknown is never
-                      zero or unlimited.
-                    </p>
-                    <Pager
-                      offset={offset}
-                      nextOffset={data.nextOffset}
-                      pageSize={ACCOUNTS_PAGE}
-                      link={(next) => href('/subscriptions', { offset: next ? String(next) : undefined })}
-                    />
+                    <ActivePairingTable pairings={data.items} now={now} onChanged={paired.reload} />
+                    {pairedOffset > 0 || data.nextOffset !== null ? (
+                      <nav class="actions" aria-label="Paired device pages">
+                        {pairedOffset > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setPairedOffset(Math.max(0, pairedOffset - PAIRED_PAGE))}
+                          >
+                            Previous devices
+                          </button>
+                        ) : null}
+                        {data.nextOffset !== null ? (
+                          <button type="button" onClick={() => setPairedOffset(data.nextOffset ?? 0)}>
+                            More devices
+                          </button>
+                        ) : null}
+                      </nav>
+                    ) : null}
                   </>
                 )}
               </Resource>
             </Panel>
-          )}
-          <Panel title="Devices" id="devices">
-            <Resource state={bindings} now={now} label="devices">
-              {(data) => (
-                <DeviceTable
-                  bindings={data.bindings}
-                  accounts={usage.last?.data.accounts ?? []}
-                  now={now}
-                  onChanged={() => {
-                    bindings.reload();
-                    usage.reload();
-                  }}
-                />
-              )}
-            </Resource>
-            <Resource state={paired} now={now} label="paired devices">
-              {(data) => (
-                <>
-                  <ActivePairingTable pairings={data.items} now={now} onChanged={paired.reload} />
-                  {pairedOffset > 0 || data.nextOffset !== null ? (
-                    <nav class="actions" aria-label="Paired device pages">
-                      {pairedOffset > 0 ? (
-                        <button type="button" onClick={() => setPairedOffset(Math.max(0, pairedOffset - PAIRED_PAGE))}>
-                          Previous devices
-                        </button>
-                      ) : null}
-                      {data.nextOffset !== null ? (
-                        <button type="button" onClick={() => setPairedOffset(data.nextOffset ?? 0)}>
-                          More devices
-                        </button>
-                      ) : null}
-                    </nav>
-                  ) : null}
-                </>
-              )}
-            </Resource>
-          </Panel>
-          {!devicesOnly && (
-            <>
-              <Panel title="Clients with access" id="grants">
-                <Resource state={grants} now={now} label="grants">
-                  {(data) => (
-                    <GrantTable
-                      grants={data.grants}
-                      accounts={usage.last?.data.accounts ?? []}
-                      now={now}
-                      onChanged={grants.reload}
-                    />
-                  )}
-                </Resource>
-              </Panel>
-              <HistorySettingsPanel onChanged={() => setAlertsKey((key) => key + 1)} />{' '}
-            </>
-          )}
-        </>
-      ) : null}
+            {!devicesOnly && (
+              <>
+                <Panel title="Clients with access" id="grants">
+                  <Resource state={grants} now={now} label="grants">
+                    {(data) => (
+                      <GrantTable
+                        grants={data.grants}
+                        accounts={usage.last?.data.accounts ?? []}
+                        now={now}
+                        onChanged={grants.reload}
+                      />
+                    )}
+                  </Resource>
+                </Panel>
+                <HistorySettingsPanel onChanged={() => setAlertsKey((key) => key + 1)} />{' '}
+              </>
+            )}
+          </>
+        ) : null}
+      </div>
     </>
   );
 }

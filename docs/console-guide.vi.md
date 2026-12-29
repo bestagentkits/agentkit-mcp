@@ -30,7 +30,12 @@ scope đầy đủ nằm trong
 1. Mở `/console` trên origin của gateway.
 2. Chọn **Sign in with AgentKit** nếu operator đã cấu hình public client; nếu không, dán user
    access token của bạn.
-3. Kiểm tra subject và scope hiển thị ở thanh trên. Đăng xuất từ cùng menu.
+3. Sau khi đăng nhập, mở menu tài khoản ở chân thanh bên (trên điện thoại là **More**) để xem bạn đang
+   đăng nhập bằng tài khoản nào, đổi giao diện hoặc đăng xuất.
+
+Thanh bên gồm **Home**, **Needs you**, **Sessions** (khi bật Swarm), **Skills**, **Servers**,
+**API Vault**, **Activity** và **Settings**; các mục con của mỗi khu vực là tab ở đầu trang, và
+**Ctrl/⌘ K** để tìm nhanh. Trên điện thoại, mục chính nằm ở thanh dưới, **More** mở phần còn lại.
 
 Gateway niêm phong access token (và refresh token nếu đăng nhập SSO) trong HttpOnly cookie. CSRF
 value chỉ nằm trong bộ nhớ của trang; bearer token không nằm trong browser storage. Phiên SSO có
@@ -40,14 +45,14 @@ thể, nhưng access token đã bị sao chép vẫn có hiệu lực đến lú
 
 ## Onboarding lần đầu
 
-Trong **Overview**, mở **Connect your AI client**, chọn ứng dụng và sao chép cấu hình.
+Trong **Home**, mở **Connect your AI client**, chọn ứng dụng và sao chép cấu hình.
 Đăng nhập ứng dụng bằng cùng tài khoản. Chọn **Browse Skills** để cài bản phát hành công khai
 đã xác minh và **Connect MCP Server** để thêm máy chủ từ xa. Làm mới ứng dụng rồi yêu cầu liệt
 kê skill và máy chủ. Gateway không thể xác nhận một ứng dụng cụ thể đã đăng nhập thành công.
-Bộ lọc danh mục và sắp xếp áp dụng cho kết quả tìm kiếm SkillX hiện tại. Trong **My Skills**,
+Bộ lọc danh mục và sắp xếp áp dụng cho kết quả tìm kiếm SkillX hiện tại. Trong **Skills**,
 bạn chỉ có thể thay đổi các bản cài cá nhân. Danh sách dùng chung chỉ cho phép xem.
 
-Trang **Overview** có checklist **Server setup**. Đây là trạng thái đọc từ gateway, không phải lời
+Trang **Home** có checklist **Server setup**. Đây là trạng thái đọc từ gateway, không phải lời
 hứa: request lỗi hiện là unknown. Thứ tự thông thường:
 
 1. **Sign in** bằng `mcp:manage`.
@@ -63,7 +68,7 @@ checklist; dùng giao diện cấu hình MCP của host đó.
 
 ## Xem agent đã làm gì
 
-Mục **What your agents did** ở đầu trang **Overview** cho biết chuyện gì đã xảy ra khi bạn vắng mặt. Đầu
+Mục **What your agents did** ở đầu trang **Home** cho biết chuyện gì đã xảy ra khi bạn vắng mặt. Đầu
 tiên là những việc **cần bạn** (**Needs you**), ví dụ một lệnh gọi chờ duyệt hay một máy chủ cần đăng nhập
 lại, mỗi việc có link tới đúng trang xử lý. Bên dưới là mỗi lần chạy một dòng, mới nhất ở trên. Mở một dòng
 để xem đã thay đổi gì, lỗi gì và đã chạy workflow nào. Bạn có thể chọn 24 giờ hoặc 7 ngày gần nhất.
@@ -98,7 +103,7 @@ development).
 
 ### Thêm một server
 
-Từ **My Servers → Add a connection**, nhập tên lowercase duy nhất và endpoint. Có thể không dùng
+Từ **Servers → Add a connection**, nhập tên lowercase duy nhất và endpoint. Có thể không dùng
 credential hoặc thêm một header API key/token. Với OAuth, thêm server không có header rồi mở
 OAuth panel ở trang connection. Nếu cần nhiều header, import cấu hình client.
 
@@ -116,7 +121,7 @@ gián đoạn, xem lại danh sách connection trước khi retry.
 
 ## Quản lý server và catalog
 
-Mở **My Servers** rồi chọn server. Đây là control plane của owner:
+Mở **Servers** rồi chọn server. Đây là control plane của owner:
 
 - **Test** kiểm tra connection; **Refresh catalog** đọc lại tools, resources và prompts.
   **Enable/Disable** có thể đảo ngược. OAuth có thể start, hoàn tất bằng one-time code hoặc renew
@@ -136,7 +141,7 @@ Mở **My Servers** rồi chọn server. Đây là control plane của owner:
 - Resources và prompts được review riêng. **MCP Apps** federation là capability riêng của instance
   và connection; bật nó có thể đổi fingerprint và yêu cầu review lại.
 
-Dùng **Tool Explorer** để xem toàn bộ server và preview schema/example. Example chỉ là hình dạng
+Dùng **Servers → All tools** để xem toàn bộ server và preview schema/example. Example chỉ là hình dạng
 tham khảo; nó không gọi tool và có thể thiếu field optional hoặc nested.
 
 ## Kiểm soát quyền truy cập của agent
@@ -151,23 +156,23 @@ scope của token, trạng thái connection/tool và approval vẫn được ki�
 Console không thêm/xoá policy, không trust annotation upstream, không sửa tool allow list và không
 cấp `mcp:invoke` cho browser session.
 
-**Stop all agents** nằm trên thanh đầu của mọi trang (trên điện thoại là **Stop**). Sau một lần xác
+**Stop all agents** là nút **Stop all** ở chân thanh bên (trên điện thoại là nút dừng ở đầu trang). Sau một lần xác
 nhận, mọi lệnh gọi mới của agent bị từ chối, các tác vụ nền và Swarm run kết thúc. Lệnh đã gửi tới
 server vẫn có thể chạy xong ở đó. Cài đặt quyền của bạn giữ nguyên. Trong lúc dừng, trang nào cũng có
 thông báo kèm nút **Let agents work again**; việc đã dừng không tự chạy tiếp, hãy yêu cầu agent làm lại.
 Bạn cũng có thể nhắn agent dừng tất cả trong chat, nhưng chỉ bạn mới cho agent làm việc lại được, trên
 console.
 
-**Access & Approvals** liệt kê approval đang chờ và lịch sử, gồm target, impact, expiry, definition
+**Needs you** liệt kê approval đang chờ và lịch sử, gồm target, impact, expiry, definition
 đã bind và arguments đã redact. Console link tới trusted approval page; quyết định luôn thực hiện
 ở đó. Muốn rút quyền, disable hoặc quarantine connection/tool, hoặc revoke client grant tại
 authorization provider.
 
-Trong **Tool Explorer**, dùng **Refine this page** để lọc trang hiện tại theo quy tắc phê duyệt, phạm vi của profile, công cụ đã ghim hoặc giao diện MCP App. Bạn có thể sao chép tên và đối số mẫu. Bản xem trước không cấp quyền gọi công cụ.
+Trong **Servers → All tools**, dùng **Refine this page** để lọc trang hiện tại theo quy tắc phê duyệt, phạm vi của profile, công cụ đã ghim hoặc giao diện MCP App. Bạn có thể sao chép tên và đối số mẫu. Bản xem trước không cấp quyền gọi công cụ.
 
-## Skill Store và My Skills
+## Skill Store và Skills
 
-Hai trang **Skill Store** và **My Skills** cần `SKILL_LIBRARY_ENABLED=true`, database và phiên có
+Hai trang **Skill Store** và **Skills** cần `SKILL_LIBRARY_ENABLED=true`, database và phiên có
 `mcp:manage` nhưng không có `mcp:invoke` để thay đổi. Phiên có `mcp:invoke` chỉ đọc được. Store tìm metadata public của SkillX. Tìm bằng keyword
 hoặc xem chính xác `@publisher/skill` và version. Màn hình browse mặc định và tìm kiếm `plan` có
 link starter beta tới `@bestagentkits/plan` `0.1.0`. Link chỉ mang tính gợi ý: mở release, verify

@@ -1,0 +1,150 @@
+import type { PermissionsView, ProfileView, ToolDetail } from '@agentkit-mcp/core/console-api';
+import type { InputEvent } from '../components.js';
+import { policiesFor, ruleOutcome, toolRef } from '../exposure.js';
+import type { OwnerPolicies } from './exposure.js';
+import { holdReason, pinState, toolNeedsReview } from './tool-state.js';
+import { ToolState } from './tool-view.js';
+
+const GROUPS = [
+  ['read', 'Read'],
+  ['write', 'Change'],
+  ['destructive', 'Delete'],
+  ['unknown', 'Not classified'],
+] as const;
+
+type Rule = 'allow' | 'approval_required' | 'deny';
+const RULE_LABELS: Record<Rule, string> = { allow: 'Runs', approval_required: 'Asks first', deny: 'Blocked' };
+const STRICTER: Record<Rule, readonly Rule[]> = {
+  allow: ['approval_required', 'deny'],
+  approval_required: ['deny'],
+  deny: [],
+};
+
+export const ruleOf = (policies: OwnerPolicies, tool: Pick<ToolDetail, 'connectionId' | 'name' | 'risk'>): Rule =>
+  ruleOutcome(policiesFor(policies.items, tool.connectionId, tool.name), 'invoke', tool.risk, policies.automatic)
+    .effect;
+
+/** What the owner's own rules do with the listed tools, in one sentence. */
+export function rulesSentence(tools: readonly ToolDetail[], policies: OwnerPolicies | undefined): string {
+  if (!policies?.complete || tools.length === 0) return '';
+  const count = (rule: Rule) => tools.filter((tool) => ruleOf(policies, tool) === rule).length;
+  const [runs, asks, blocked] = [count('allow'), count('approval_required'), count('deny')];
+  return [
+    runs ? `${runs} run without asking` : null,
+    asks ? `${asks} ask you first` : null,
+    blocked ? `${blocked} blocked` : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
+export interface ToolListProps {
+  rows: readonly ToolDetail[];
+  policies: OwnerPolicies | undefined;
+  profile: ProfileView | undefined;
+  overrides: PermissionsView['overrides'] | undefined;
+  link: (name: string) => string;
+  busy: boolean;
+  onEnable: (tool: ToolDetail, enabled: boolean) => void;
+  onPin: (tool: ToolDetail, pin: boolean) => void;
+  onTighten: (tool: ToolDetail, mode: 'ask' | 'deny') => void;
+}
+
+/** The tools of one server, grouped by what they can do, each with its own control. */
+export function ToolList({ rows, ...props }: ToolListProps) {
+  return (
+    <>
+      {GROUPS.map(([risk, label]) => {
+        const group = rows.filter((row) => (risk === 'unknown' ? !isKnown(row.risk) : row.risk === risk));
+        if (group.length === 0) return null;
+        return (
+          <section key={risk} class="tool-group" aria-labelledby={`tools-${risk}`}>
+            <h2 id={`tools-${risk}`}>
+              {label} <span class="count">{group.length}</span>
+            </h2>
+            <ul class="tool-rows">
+              {group.map((tool) => (
+                <ToolRow key={tool.name} tool={tool} {...props} />
+              ))}
+            </ul>
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+const isKnown = (risk: string) => risk === 'read' || risk === 'write' || risk === 'destructive';
+
+function ToolRow({
+  tool,
+  policies,
+  profile,
+  overrides,
+  link,
+  busy,
+  onEnable,
+  onPin,
+  onTighten,
+}: Omit<ToolListProps, 'rows'> & { tool: ToolDetail }) {
+  const pin = pinState(profile, toolRef(tool.connectionId, tool.name));
+  const review = toolNeedsReview(tool);
+  const rule = policies?.complete ? ruleOf(policies, tool) : undefined;
+  const override = overrides?.find((item) => item.connectionId === tool.connectionId && item.tool === tool.name);
+  return (
+    <li>
+      <a class="tool-name" href={link(tool.name)}>
+        {tool.title ?? tool.name}
+      </a>
+      <span class="tool-about">
+        {tool.description ? <span class="tool-description">{tool.description}</span> : null}
+        {review ? <span class="meta">{holdReason(tool)}</span> : null}
+        {tool.pendingUpdate ? <span class="meta">newer version available</span> : null}
+      </span>
+      <span class="tool-controls">
+        {!tool.enabled || tool.state !== 'active' ? <ToolState tool={tool} /> : null}
+        {review ? (
+          <a href={link(tool.name)} aria-label={`Review ${tool.name}`}>
+            Review
+          </a>
+        ) : null}
+        {rule && tool.enabled && tool.state === 'active' ? (
+          <select
+            class={`rule rule-${rule}`}
+            aria-label={`Rule for ${tool.name}`}
+            title={override ? `Your override: ${override.mode}` : 'From your permission mode and policies'}
+            value={rule}
+            disabled={busy || STRICTER[rule].length === 0}
+            onChange={(event: InputEvent) => onTighten(tool, event.currentTarget.value === 'deny' ? 'deny' : 'ask')}
+          >
+            {[rule, ...STRICTER[rule]].map((value) => (
+              <option key={value} value={value}>
+                {RULE_LABELS[value]}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        <button
+          type="button"
+          class="ghost"
+          onClick={() => onEnable(tool, !tool.enabled)}
+          disabled={busy}
+          aria-label={`${tool.enabled ? 'Disable' : 'Enable'} ${tool.name}`}
+        >
+          {tool.enabled ? 'Disable' : 'Enable'}
+        </button>
+        <button
+          type="button"
+          class="ghost"
+          onClick={() => onPin(tool, !pin.pinned)}
+          disabled={busy || pin.blocked !== null}
+          title={pin.blocked ?? undefined}
+          aria-label={`${pin.pinned ? 'Unpin' : 'Pin'} ${tool.name}`}
+          aria-pressed={pin.pinned}
+        >
+          {pin.pinned ? 'Unpin' : 'Pin'}
+        </button>
+      </span>
+    </li>
+  );
+}

@@ -158,7 +158,8 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
 
   return (
     <AuthFrame>
-      <h1>Sign in to the console</h1>
+      <h1>Sign in to your console</h1>
+      <p class="tagline">See what your agents did, and decide what they may do next.</p>
       {callbackError !== null ? (
         <div class="notice notice-error" role="alert">
           {signInErrorMessage(callbackError) ?? 'The sign-in did not complete. Try again.'}
@@ -166,22 +167,19 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
       ) : null}
       {sso ? (
         <>
-          <p>
-            Sign in with your AgentKit account. The console asks only for <ScopeList scopes={scopes} />, never{' '}
-            <code>mcp:invoke</code>.
-          </p>
-          <p class="meta">
-            The gateway keeps your tokens sealed in an HttpOnly cookie and renews the access token as it expires, for at
-            most eight hours. Signing out revokes the renewal at AgentKit.
-          </p>
           {/* A full navigation: the gateway redirects to AgentKit, so the in-app router must not take it. */}
           <a class="button-primary button-block" href={loginHref()} data-native="true">
             Sign in with AgentKit
           </a>
           <details class="sign-in-fallback">
-            <summary>Sign in with an access token instead</summary>
+            <summary>Use an access token</summary>
             {tokenForm}
           </details>
+          <p class="meta">
+            The console asks only for <ScopeList scopes={scopes} />, never <code>mcp:invoke</code>. The gateway keeps
+            your tokens sealed in an HttpOnly cookie and renews the access token as it expires, for at most eight hours.
+            Signing out revokes the renewal at AgentKit.
+          </p>
         </>
       ) : (
         tokenForm
@@ -195,6 +193,7 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
           </div>
         )
       ) : null}
+      <p class="sign-in-host">{window.location.host}</p>
     </AuthFrame>
   );
 }

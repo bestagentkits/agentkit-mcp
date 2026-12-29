@@ -226,13 +226,23 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       });
       await paste.fill(token);
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-      await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
+      await page.getByRole('heading', { name: 'Home', level: 1 }).waitFor();
     };
 
+    /** Show one part of the session page. */
+    const part = (name) => page.getByRole('tab', { name }).click();
+    /** What the part that is shown holds. */
+    const pane = () => page.getByRole('tabpanel');
+    const review = () =>
+      page
+        .getByRole('button', { name: /^Review:/ })
+        .first()
+        .click();
+    const openSettings = (path) => page.goto(`${origin}/console/swarm${path}`);
+
     await signIn();
-    await page.getByRole('button', { name: 'Menu' }).click();
-    await page.getByRole('navigation', { name: 'Console' }).getByRole('link', { name: 'Swarm' }).click();
-    await page.getByText('No runs yet.').waitFor();
+    await page.getByRole('navigation', { name: 'Quick links' }).getByRole('link', { name: 'Sessions' }).click();
+    await page.getByText('No runs yet').waitFor();
     check(
       await page.getByText('Runs start from chat', { exact: false }).isVisible(),
       'an empty Swarm says how to start',
@@ -251,7 +261,15 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       return route.fulfill({ status: 302, headers: { location } });
     });
     await page.goto(unconnected.message.match(/http\S+/)?.[0] ?? '');
-    check(await focused('GitHub'), 'the link of the agent opens at the place that connects GitHub');
+    check(
+      await page
+        .waitForFunction(() => document.activeElement?.classList.contains('swarm-github'), null, { timeout: 3_000 })
+        .then(
+          () => true,
+          () => false,
+        ),
+      'the link of the agent opens at the place that connects GitHub',
+    );
     const install = page.getByRole('link', { name: 'Install GitHub App', exact: true });
     await install.waitFor();
     check(
@@ -327,11 +345,11 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
     check((await unfinished.count()) === 0, 'an interrupted connection is mentioned once');
     await page.goto(`${origin}/console/swarm`);
-    await page.getByText('No runs yet.').waitFor();
+    await page.getByText('No runs yet').waitFor();
 
-    await page.getByRole('link', { name: 'Cloudflare', exact: true }).click();
+    await openSettings('/cloudflare');
+    await page.getByRole('heading', { name: 'Cloudflare', level: 1 }).waitFor();
     await page.getByLabel('Cloudflare Account ID').waitFor();
-    await page.getByText('Run sessions on my infrastructure').click();
     check(
       (await page.getByLabel('Cloudflare API Token').getAttribute('type')) === 'password' &&
         (await page.getByLabel('Runtime signing key').getAttribute('type')) === 'password' &&
@@ -360,6 +378,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await key.press('Enter');
     const replace = providers.getByLabel('Replace DeepSeek API key');
+    await providers.getByLabel('Replace or remove DeepSeek key').click();
     await replace.waitFor();
     check((await replace.inputValue()) === '', 'the console forgets the submitted key');
     await providers.getByRole('button', { name: 'Test saved DeepSeek key' }).click();
@@ -371,6 +390,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     const go = providers.getByLabel('OpenCode Go API key', { exact: true });
     await go.fill('smoke-go-fixture');
     await go.press('Enter');
+    await providers.getByLabel('Replace or remove OpenCode Go key').click();
     await providers.getByLabel('Replace OpenCode Go API key').waitFor();
     await providers.getByRole('button', { name: 'Remove OpenCode Go key…' }).click();
     await providers.getByRole('button', { name: 'Remove OpenCode Go key', exact: true }).click();
@@ -391,7 +411,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await providers.getByRole('button', { name: 'Disconnect ChatGPT', exact: true }).click();
     await providers.getByRole('button', { name: 'Sign in with ChatGPT' }).waitFor();
     check(
-      await providers.getByText('Gateway default', { exact: true }).isVisible(),
+      (await providers.locator('[data-selected="true"]').textContent())?.includes('Gateway default'),
       'removing the selected key restores the gateway default',
     );
 
@@ -448,14 +468,15 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await page.reload();
     await spending.getByText('$0.50', { exact: true }).waitFor();
-    await page.getByRole('link', { name: 'Sessions', exact: true }).click();
-    await page.getByText('No runs yet.').waitFor();
+    await page.goto(`${origin}/console/swarm`);
+    await page.getByText('No runs yet').waitFor();
 
     // An agent asks for more than the limit; the person sees exactly what a yes allows and gives it by keyboard.
     const coding = { ...CODING, files: [await attach('notes.txt', 'text/plain', 'The check is in session.ts.\n')] };
     const requested = (await api('/runs', coding)).approval.terms;
     await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByRole('heading', { name: CODING.goal }).waitFor();
+    await review();
     const terms = await page.locator('.swarm-card').first().textContent();
     check(
       ['acme/shop', '#42', '$1.00', 'hour', 'Standard'].every((text) => terms?.includes(text)),
@@ -504,6 +525,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     const refused = { ...RESEARCH, idempotencyKey: 'declined', goal: 'Read the whole internet' };
     await api('/runs', refused);
     await page.getByRole('button', { name: 'Refresh' }).click();
+    await review();
     await page.getByRole('button', { name: 'Decline' }).click();
     await page.getByText('Declined. This request starts nothing.', { exact: false }).waitFor();
     check((await api('/runs', refused)).error === 'approval_denied', 'a declined request starts nothing');
@@ -515,12 +537,13 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.reload();
     await page.getByRole('heading', { name: RESEARCH.goal }).waitFor();
     await page.getByRole('heading', { name: 'Needs you' }).waitFor();
-    const groups = await page.locator('main .panel h2').allTextContents();
+    const groups = await page.locator('main .swarm-group-head h2').allTextContents();
     check(
       groups.join() === 'Waiting for your approval,Needs you',
       `runs that need the person come first (${groups.join(', ')})`,
     );
     await shoot('swarm-list');
+    await review();
     await page.getByRole('button', { name: 'Approve' }).click();
     await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
 
@@ -532,12 +555,14 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       ['of 500,000', 'of 200'].every((text) => amounts?.includes(text)),
       'the run shows how much of the token and tool call limits is used',
     );
+    await part('Agents');
     for (const output of await page.getByText('Output', { exact: true }).all()) await output.click();
     check(
       (await page.evaluate(() => window.__injected === undefined && !document.querySelector('main img, main b'))) &&
         (await page.locator('.swarm-output').first().textContent())?.includes('<b>not markup</b>'),
       'what an agent wrote is shown as text, never as markup',
     );
+    await part(/^Changes/);
     const diff = page.locator('.swarm-diff').first();
     check(
       await diff.evaluate(
@@ -552,6 +577,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     page.on('request', (request) => {
       if (new URL(request.url()).pathname.endsWith('/output')) reads += 1;
     });
+    await part('Timeline');
     await page.waitForTimeout(1_500);
     check(reads === 0, 'no output is read before the section is opened');
     await pressed('Live output of');
@@ -595,11 +621,12 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
 
     // A preview: announced on the run and in the list, opened in a new tab, closed by the person.
     const runUrl = page.url();
-    await page.getByText('May open a private preview for you.', { exact: false }).waitFor();
+    await part(/^Preview/);
+    await pane().getByText('May open a private preview for you.', { exact: false }).waitFor();
     gateway.stdin.write('preview\n');
-    await page.getByText('The preview is ready').first().waitFor({ timeout: 15_000 });
+    await pane().getByText('The preview is ready').first().waitFor({ timeout: 15_000 });
     check(
-      await page.getByText('Do not enter passwords.', { exact: false }).isVisible(),
+      await pane().getByText('Do not enter passwords.', { exact: false }).isVisible(),
       'an open preview comes with its warning',
     );
     await shoot('swarm-run-preview');
@@ -623,7 +650,10 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     check(await tab.evaluate(() => window.opener === null), 'the preview tab cannot reach the console');
     await tab.close();
-    await page.locator('#sidenav a', { hasText: 'Swarm' }).evaluate((link) => link.click());
+    await page
+      .locator('#sidenav a', { hasText: 'Sessions' })
+      .first()
+      .evaluate((link) => link.click());
     await page.getByText('Preview open', { exact: true }).waitFor({ timeout: 15_000 });
     await shoot('swarm-list-preview');
     await page.goto(`${runUrl}/preview/unknown`);
@@ -635,9 +665,10 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await shoot('swarm-preview-closed');
     await page.goto(runUrl);
+    await part(/^Preview/);
     await page.getByRole('link', { name: 'Open preview' }).waitFor();
     await pressed('Close preview');
-    await page.getByText('Close any preview tabs you have open.', { exact: false }).first().waitFor();
+    await pane().getByText('Close any preview tabs you have open.', { exact: false }).first().waitFor();
     await page.getByRole('link', { name: 'Open preview' }).waitFor({ state: 'detached', timeout: 15_000 });
     check(true, 'a closed preview offers no way in');
     await pressed('Approve');
@@ -669,6 +700,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     gateway.stdin.write('continue\n');
     await page.unroute(events);
     await page.getByRole('button', { name: 'Try now' }).click();
+    await part('Chat');
     await page.getByRole('link', { name: 'Open the draft pull request' }).waitFor({ timeout: 15_000 });
     const rows = await page.locator('.swarm-event').evaluateAll((all) => all.map((row) => Number(row.dataset.seq)));
     const { events: log } = await api(`/runs/${runId}/events?limit=100`);
@@ -686,6 +718,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     // The files of the run: each can be downloaded, and what is text opens in place, by keyboard.
     const files = page.getByRole('region', { name: 'Files' });
+    await part('Files');
     await files.getByText('main-patch-1.patch').waitFor({ timeout: 45_000 });
     check(
       (await files.textContent())?.includes('then they are deleted') && (await files.locator('li').count()) === 4,
@@ -695,10 +728,15 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // normal signed-in requests to the local gateway, replacing only the expired events response.
     await page.route(events, (route) => route.fulfill({ status: 410, json: { error: 'expired' } }));
     await page.reload();
+    await part('Timeline');
     await page.getByText('The activity log has expired.', { exact: false }).waitFor();
+    await part('Chat');
+    await link.waitFor();
+    const linked = await link.isVisible();
+    await part('Files');
     await files.getByText('main-patch-1.patch').waitFor();
     check(
-      (await link.isVisible()) && !(await page.locator('.swarm-event').count()),
+      linked && !(await page.locator('.swarm-event').count()),
       'an expired log leaves authorized results and files readable',
     );
     const summaryOf = `**/console/api/v1/swarm/runs/${runId}`;
@@ -709,6 +747,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.unroute(summaryOf);
     await page.unroute(events);
     await page.reload();
+    await part('Files');
     await files.getByText('main-patch-1.patch').waitFor();
     // The attached file ends with its upload, a day from now, and not with the run a month later.
     const times = (scope) =>
@@ -762,6 +801,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // The cost can settle after the end; the budget follows it.
     const resultOf = '**/console/api/v1/swarm/runs/*/result';
     const ended = await api(`/runs/${runId}/result`);
+    await part('Chat');
     const reportReady = page.waitForEvent('download');
     await pressed('Download report (JSON)');
     const exported = await reportReady;
@@ -795,6 +835,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await shoot('swarm-files-link');
     await page.goto(runUrl);
+    await part('Files');
     await files.getByText('main-patch-1.patch').waitFor();
     const sample = await api(`/runs/${runId}`);
     const settled = {
@@ -849,6 +890,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('button', { name: 'Resume' }).click();
     await page.getByRole('button', { name: 'Pause' }).waitFor();
     // New directions go through the console to the gateway, by keyboard alone.
+    await part('Chat');
     await page.getByRole('textbox', { name: 'Message the agent' }).focus();
     await page.keyboard.type('Leave out providers without a free plan.');
     await pressed('Send');
@@ -870,8 +912,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     check(await focused('Stop this run'), 'Escape closes the confirmation and returns the focus');
     // A limit set while a run works leaves that run alone and offers to end it.
     await smokeSwarmGraph({ page, origin, check, shoot });
-    await page.goto(`${origin}/console/swarm`);
-    await page.getByRole('link', { name: 'Spending', exact: true }).click();
+    await openSettings('?view=spending');
     await spending.getByLabel('Limit for each day, in dollars').fill('15');
     await pressed('Set to $15.00 a day');
     await spending.getByText('is still working under the terms it started with', { exact: false }).waitFor();
@@ -904,7 +945,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await app.getByText('$25.00', { exact: true }).waitFor();
     check((await api('/limits')).apps[0]?.perMonthMicros === 25_000_000, 'the person lowers the limit of one app');
     await shoot('swarm-spending');
-    await page.reload();
+    await page.goto(`${origin}/console/swarm`);
     await pressed('Stop everything');
     await page.getByRole('button', { name: 'Stop everything', exact: true }).click();
     await page.getByText('Swarm is stopped: no new run can start.', { exact: true }).waitFor();
@@ -943,6 +984,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     check((await api(`/runs/${runId}`)).goal === 'Deleted', 'a stopped app no longer reads its earlier runs');
     await page.goto(`${origin}/console/swarm`);
     await page.getByRole('heading', { name: 'Stopped apps' }).waitFor();
+    await page.getByRole('link', { name: CODING.goal }).waitFor();
     check(await page.getByRole('link', { name: CODING.goal }).isVisible(), 'the person still sees those runs');
     await shoot('swarm-app-stopped');
     await pressed('Allow again');
@@ -958,6 +1000,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     const third = direct.run.runId;
     await page.goto(`${origin}/console/swarm/${third}`);
+    await part('Files');
     await files.getByText('sales.csv', { exact: true }).waitFor({ timeout: 45_000 });
     check(
       (await files.getByText('This run is private.', { exact: false }).isVisible()) &&
@@ -970,6 +1013,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await files.getByText('May,100', { exact: false }).waitFor();
     await shoot('swarm-files-private');
     const agents = page.getByRole('region', { name: 'Agents' });
+    await part('Agents');
     await agents.getByText('Sources', { exact: true }).click();
     await agents.getByRole('link', { name: '<b>Sales report</b>' }).waitFor();
     check(
@@ -993,26 +1037,31 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       await route.fulfill({ response: answer, json: { ...(await answer.json()), files: [] } });
     });
     await page.reload();
+    await part('Files');
     await files.getByText('still being saved', { exact: false }).waitFor();
-    const unlisted = page.getByRole('region', { name: 'Agents' });
-    await unlisted.getByText('Sources', { exact: true }).click();
-    await unlisted.getByText('The files of this run are still being saved.').waitFor();
-    check(true, 'sources that are still being saved are not called absent');
     check(
       !(await files.getByText('left no files').isVisible()),
       'files that are still being saved are not called absent',
     );
+    const unlisted = page.getByRole('region', { name: 'Agents' });
+    await part('Agents');
+    await unlisted.getByText('Sources', { exact: true }).click();
+    await unlisted.getByText('The files of this run are still being saved.').waitFor();
+    check(true, 'sources that are still being saved are not called absent');
     await shoot('swarm-files-saving', ['light']);
     await page.unroute(runOf);
     await page.reload();
+    await part('Files');
     await files.getByText('This run left no files.').waitFor();
     await page.unroute(resultOf);
     await page.route(resultOf, (route) =>
       route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"temporarily_unavailable"}' }),
     );
     await page.reload();
+    await part('Files');
     await files.getByText('The files could not be listed.').waitFor();
     const agentsUnread = page.getByRole('region', { name: 'Agents' });
+    await part('Agents');
     await agentsUnread.getByText('Sources', { exact: true }).click();
     await agentsUnread.getByRole('button', { name: 'Try again' }).waitFor();
     check(
@@ -1021,6 +1070,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await shoot('swarm-files-unread', ['light']);
     await page.unroute(resultOf);
+    await part('Files');
     await files.getByRole('button', { name: 'Try again' }).click();
     await files.getByText('sales.csv', { exact: true }).waitFor();
     const fileOf = '**/console/api/v1/swarm/runs/*/files/*';
@@ -1054,9 +1104,12 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.unroute(runOf);
     await files.getByText('The saved content of this run was deleted.').waitFor({ timeout: 45_000 });
     await files.getByText('That service reports that nothing is left.').waitFor();
+    await part('Timeline');
+    const logGone = await page.getByText('The activity log of this run was deleted.').isVisible();
+    await part('Files');
     check(
       (await page.getByRole('heading', { name: 'Run with deleted content', level: 1 }).isVisible()) &&
-        (await page.getByText('The activity log of this run was deleted.').isVisible()) &&
+        logGone &&
         !(await page.getByText('Reconnecting…').isVisible()),
       'a deleted run says what is gone and what it cost',
     );
@@ -1078,6 +1131,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       },
     });
     await page.reload();
+    await part('Files');
     await files.getByText('Not all deleted yet').waitFor();
     check(
       await files.getByText('deleted here, but not everywhere yet').isVisible(),
@@ -1111,6 +1165,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
 
     // Deleting a run that is not private leaves the attached file, and the page says so.
     await page.goto(`${origin}/console/swarm/${runId}`);
+    await part('Files');
     await files.getByText('notes.txt', { exact: true }).waitFor();
     await pressed('Delete saved content');
     check(await focused('Keep it'), 'deleting such a run asks once too');
@@ -1125,6 +1180,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     );
     await shoot('swarm-files-deleted-attached');
     await page.reload();
+    await part('Files');
     await files.getByText('Files you attached, if any', { exact: true }).waitFor();
 
     // A run of several linked tasks: what each one does, waits for and cost, and what needs the person.
@@ -1133,6 +1189,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     const tasks = page.getByRole('region', { name: 'Tasks' });
     const cardOf = (issue) => tasks.locator('.swarm-tasks > li', { hasText: new RegExp(`^#${issue} `) });
     const counts = () => tasks.locator('.swarm-counts > li').allTextContents();
+    await part(/^Tasks/);
     await cardOf(16).getByText('Working', { exact: true }).waitFor({ timeout: 20_000 });
     const countsNow = (await counts()).join();
     check(
@@ -1188,6 +1245,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     check(reached && top >= bar && top < 844, 'a link to another task moves the focus there, below the top bar');
     await tabTo('#14 Remove the unused discount codes');
     const timeline = page.getByRole('region', { name: 'Timeline' });
+    await part('Timeline');
     await timeline.getByLabel('Show').selectOption({ label: '#13 Import the old price list' });
     check(
       (await timeline.locator('.swarm-event').count()) === 3 &&
@@ -1214,6 +1272,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       await route.fulfill({ response: answer, json: { ...body, assignments, weather: 'fine' } });
     });
     await page.goto(`${origin}/console/swarm/${team}`);
+    await part(/^Tasks/);
     await cardOf(12).getByText('Unknown', { exact: true }).waitFor();
     check(
       (await tasks.locator('.swarm-tasks > li').count()) === 9 && !/Cost:|Metered /.test(await tasks.textContent()),
@@ -1232,6 +1291,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
         await route.fulfill({ response: answer, json: { ...(await answer.json()), ...facts } });
       });
       await page.reload();
+      await part(/^Tasks/);
       await cardOf(16).waitFor();
       const shown = (await counts()).join();
       check(
@@ -1242,6 +1302,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       await page.unroute(teamOf);
     }
     await page.reload();
+    await part(/^Tasks/);
 
     // Once nothing else works, the question and the money both wait for the person, on this page.
     await cardOf(16).getByText('Working', { exact: true }).waitFor();
@@ -1257,6 +1318,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await pressed('Approve');
     await cardOf(14).getByText('Done', { exact: true }).waitFor({ timeout: 20_000 });
     await pressed('Raise the limit to $1.00');
+    await part('Chat');
     await page.getByRole('heading', { name: 'Result' }).waitFor({ timeout: 30_000 });
     const [metered, ...costs] = await page.evaluate(() => [
       [...document.querySelectorAll('.swarm-amount-name')].find((name) => name.textContent === 'Metered')
@@ -1281,6 +1343,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await api('/runs', HANDED_OVER);
     await page.goto(`${origin}/console/swarm`);
     await page.getByRole('heading', { name: HANDED_OVER.goal }).waitFor();
+    await review();
     const offered = await page.locator('.swarm-card', { hasText: HANDED_OVER.goal }).first().textContent();
     const planned = [
       '#30 "The cart forgets its items"',
@@ -1299,10 +1362,14 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
     const several = (await api('/runs', HANDED_OVER)).run.runId;
     await page.goto(`${origin}/console/swarm/${several}`);
+    await part(/^Tasks/);
     await cardOf(30).getByText('Done', { exact: true }).waitFor({ timeout: 20_000 });
     await cardOf(31).getByText('Working', { exact: true }).waitFor({ timeout: 20_000 });
+    await part('Chat');
+    const plan = await page.getByRole('region', { name: 'Plan' }).textContent();
+    await part(/^Tasks/);
     check(
-      (await page.getByRole('region', { name: 'Plan' }).textContent()).includes(planned[1]) &&
+      plan.includes(planned[1]) &&
         (await page.getByText('of the limit is kept for the closing review', { exact: false }).isVisible()),
       'the run shows its plan and what is kept for the closing review',
     );
@@ -1327,6 +1394,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Enter');
     const outcome = page.getByRole('region', { name: 'Result' });
+    await part('Chat');
     await outcome.getByText('1 of 3 issues finished.', { exact: false }).waitFor({ timeout: 30_000 });
     const came = await outcome.textContent();
     check(
@@ -1339,10 +1407,12 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await api('/runs', IN_ORDER);
     await page.goto(`${origin}/console/swarm`);
     await page.getByRole('heading', { name: IN_ORDER.goal }).waitFor();
+    await review();
     await pressed('Approve');
     await page.getByText('Approved. Tell your agent', { exact: false }).waitFor();
     const ordered = (await api('/runs', IN_ORDER)).run.runId;
     await page.goto(`${origin}/console/swarm/${ordered}`);
+    await part(/^Tasks/);
     await cardOf(40).getByText('Working', { exact: true }).waitFor({ timeout: 20_000 });
     const offers = async () =>
       (await tasks.getByRole('button', { name: /^Move/ }).evaluateAll((all) => all.map((one) => one.ariaLabel))).join();
@@ -1419,7 +1489,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.unroute(events);
     await context.clearCookies();
     await page.reload();
-    await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
+    await page.getByRole('heading', { name: 'Sign in to your console' }).waitFor();
     check(true, 'a lost permission and a lost session both ask to sign in again');
 
     const violations = await page.evaluate(() => window.__violations);

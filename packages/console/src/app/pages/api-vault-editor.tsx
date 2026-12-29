@@ -430,15 +430,21 @@ export function VaultEditor({
             </ul>
           </section>
         ) : (
-          <p class="meta">
+          <p class="meta vault-hint">
             {draft.kind === 'import' && !review
               ? 'Review operations and environments before saving.'
               : 'Validation does not call an endpoint or save changes.'}
           </p>
         )}
-        <div class="filters">
+        <div class="vault-foot">
+          <button type="button" disabled={busy} onClick={close}>
+            Cancel
+          </button>
           {preview ? (
             <>
+              <button type="button" disabled={busy} onClick={() => setPreview(null)}>
+                Back to edit
+              </button>
               <button type="button" class="primary" disabled={busy} onClick={confirm}>
                 {busy
                   ? 'Saving…'
@@ -446,15 +452,9 @@ export function VaultEditor({
                     ? 'Confirm deletion'
                     : 'Confirm and save'}
               </button>
-              <button type="button" disabled={busy} onClick={() => setPreview(null)}>
-                Back to edit
-              </button>
             </>
           ) : (
             <>
-              <button class="primary" type="submit" disabled={busy}>
-                {busy ? 'Checking…' : draft.kind === 'import' && !review ? 'Review import' : 'Test and preview'}
-              </button>
               {review ? (
                 <button
                   type="button"
@@ -468,11 +468,11 @@ export function VaultEditor({
                   Back to source
                 </button>
               ) : null}
+              <button class="primary" type="submit" disabled={busy}>
+                {busy ? 'Checking…' : draft.kind === 'import' && !review ? 'Review import' : 'Test and preview'}
+              </button>
             </>
           )}
-          <button type="button" disabled={busy} onClick={close}>
-            Cancel
-          </button>
         </div>
       </form>
     </dialog>

@@ -63,10 +63,12 @@ export function SubscriptionAccountPage({ id }: { id: string }) {
   if (deleted) {
     return (
       <>
-        <h1>Account deleted</h1>
+        <div class="panel-head">
+          <h1>Account deleted</h1>
+        </div>
         <div class="notice" role="status">
           The account, its stored figures and every grant on it are gone; its devices are unlinked. The sign-in on your
-          devices is untouched. <a href={href('/subscriptions')}>Back to subscriptions</a>
+          devices is untouched. <a href={href('/subscriptions')}>Back to accounts</a>
         </div>
       </>
     );
@@ -74,9 +76,6 @@ export function SubscriptionAccountPage({ id }: { id: string }) {
 
   return (
     <>
-      <p class="meta">
-        <a href={href('/subscriptions')}>Subscriptions</a> /
-      </p>
       <DeciderNotice scopes={session.scopes} />
       {allowed ? (
         <Resource state={account} now={now} label="the account">
@@ -85,72 +84,77 @@ export function SubscriptionAccountPage({ id }: { id: string }) {
             return (
               <>
                 <div class="panel-head">
+                  <p class="crumbs">
+                    <a href={href('/subscriptions')}>Accounts</a> /
+                  </p>
                   <h1>{accountTitle(usage.account)}</h1>
                   <RefreshButton busy={account.loading} onClick={account.reload} />
                 </div>
-                <KeyValues
-                  items={[
-                    ['Provider', usage.account.provider],
-                    ['Plan', usage.account.plan],
-                    ['Alias', usage.account.alias],
-                    [
-                      'Identity',
-                      usage.account.identity === 'provider' ? 'matched by provider identity' : 'linked by hand',
-                    ],
-                    ['Groups', groupsOf(usage).join(', ') || 'none reported'],
-                    ['Last reading', <Time key="last" value={newestObservation(usage)} now={now} />],
-                  ]}
-                />
-                <div class="actions">
-                  <button
-                    type="button"
-                    onClick={refresh}
-                    disabled={actions.busy !== null}
-                    aria-busy={actions.busy === 'Ask for a new reading'}
-                  >
-                    {actions.busy === 'Ask for a new reading' ? 'Asking…' : 'Ask devices for a new reading'}
-                  </button>
-                  <ConfirmDestructive
-                    label="Delete account"
-                    busy={actions.busy !== null}
-                    consequences={
-                      <ul>
-                        <li>
-                          {data.bindings.length} linked {data.bindings.length === 1 ? 'device is' : 'devices are'}{' '}
-                          unlinked; a late reading from them is refused.
-                        </li>
-                        <li>Every stored figure of the account is deleted, with its history, alerts and cost.</li>
-                        <li>
-                          {data.grants.length} {data.grants.length === 1 ? 'grant is' : 'grants are'} revoked, and
-                          requests naming the account are denied.
-                        </li>
-                        <li>The provider sign-in on your devices is not touched. This cannot be undone.</li>
-                      </ul>
-                    }
-                    onConfirm={remove}
+                <div class="settings-column flat">
+                  <KeyValues
+                    items={[
+                      ['Provider', usage.account.provider],
+                      ['Plan', usage.account.plan],
+                      ['Alias', usage.account.alias],
+                      [
+                        'Identity',
+                        usage.account.identity === 'provider' ? 'matched by provider identity' : 'linked by hand',
+                      ],
+                      ['Groups', groupsOf(usage).join(', ') || 'none reported'],
+                      ['Last reading', <Time key="last" value={newestObservation(usage)} now={now} />],
+                    ]}
                   />
+                  <div class="actions">
+                    <button
+                      type="button"
+                      onClick={refresh}
+                      disabled={actions.busy !== null}
+                      aria-busy={actions.busy === 'Ask for a new reading'}
+                    >
+                      {actions.busy === 'Ask for a new reading' ? 'Asking…' : 'Ask devices for a new reading'}
+                    </button>
+                    <ConfirmDestructive
+                      label="Delete account"
+                      busy={actions.busy !== null}
+                      consequences={
+                        <ul>
+                          <li>
+                            {data.bindings.length} linked {data.bindings.length === 1 ? 'device is' : 'devices are'}{' '}
+                            unlinked; a late reading from them is refused.
+                          </li>
+                          <li>Every stored figure of the account is deleted, with its history, alerts and cost.</li>
+                          <li>
+                            {data.grants.length} {data.grants.length === 1 ? 'grant is' : 'grants are'} revoked, and
+                            requests naming the account are denied.
+                          </li>
+                          <li>The provider sign-in on your devices is not touched. This cannot be undone.</li>
+                        </ul>
+                      }
+                      onConfirm={remove}
+                    />
+                  </div>
+                  {actions.last ? (
+                    <ChangeOutcome
+                      label={actions.last.label}
+                      result={actions.last.result}
+                      success={(value) => refreshMessage(value as OwnerRefreshResult)}
+                    />
+                  ) : null}
+                  <Panel title="Quota" id="quota">
+                    <QuotaTables usage={usage} now={now} />
+                  </Panel>
+                  {usage.account.provider === GATEWAY_SOURCE_PROVIDER ? (
+                    <GatewaySourcePanel accountId={usage.account.id} now={now} onChanged={account.reload} />
+                  ) : null}
+                  <AccountHistoryPanel accountId={id} now={now} />
+                  <Panel title="Devices" id="devices">
+                    <BindingTable bindings={data.bindings} now={now} onChanged={account.reload} />
+                  </Panel>
+                  <Panel title="Clients with access" id="grants">
+                    <GrantTable grants={data.grants} accounts={[usage]} now={now} onChanged={account.reload} />
+                  </Panel>
+                  {data.truncated ? <p class="meta">Only the first 100 devices and grants are shown.</p> : null}
                 </div>
-                {actions.last ? (
-                  <ChangeOutcome
-                    label={actions.last.label}
-                    result={actions.last.result}
-                    success={(value) => refreshMessage(value as OwnerRefreshResult)}
-                  />
-                ) : null}
-                <Panel title="Quota" id="quota">
-                  <QuotaTables usage={usage} now={now} />
-                </Panel>
-                {usage.account.provider === GATEWAY_SOURCE_PROVIDER ? (
-                  <GatewaySourcePanel accountId={usage.account.id} now={now} onChanged={account.reload} />
-                ) : null}
-                <AccountHistoryPanel accountId={id} now={now} />
-                <Panel title="Devices" id="devices">
-                  <BindingTable bindings={data.bindings} now={now} onChanged={account.reload} />
-                </Panel>
-                <Panel title="Clients with access" id="grants">
-                  <GrantTable grants={data.grants} accounts={[usage]} now={now} onChanged={account.reload} />
-                </Panel>
-                {data.truncated ? <p class="meta">Only the first 100 devices and grants are shown.</p> : null}
               </>
             );
           }}

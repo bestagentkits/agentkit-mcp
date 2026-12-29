@@ -59,7 +59,14 @@ export function workflowText({ name, status, count, failedStep, errorCode }: Age
  * The Overview's answer to "what happened while I was away" (ADR 0062): first what waits for the
  * person, then one line per run that opens to what it changed and what went wrong.
  */
-export function RunSummaryPanel({ generation }: { generation: number }) {
+export function RunSummaryPanel({
+  generation,
+  listed = [],
+}: {
+  generation: number;
+  /** Kinds of need the page already lists above, so they are not said twice. */
+  listed?: readonly string[];
+}) {
   const { client, session } = useConsole();
   const now = useNow();
   const read = holds(session.scopes, READ);
@@ -92,58 +99,61 @@ export function RunSummaryPanel({ generation }: { generation: number }) {
         <Locked scope={READ} what="The summary of your agents' work" />
       ) : (
         <Resource state={summary} now={now} label="what your agents did">
-          {({ needsYou, runs, partialReasons, retentionDays }) => (
-            <>
-              {needsYou.length > 0 ? (
-                <div class="notice notice-warn">
-                  <strong>Needs you</strong>
-                  <ul>
-                    {needsYou.map((need) => (
-                      <li key={need.kind}>
-                        <a href={need.url === null ? href('') : new URL(need.url).pathname}>{need.message}</a>
-                        {need.names.length > 0 ? <span class="meta"> {need.names.join(', ')}</span> : null}
+          {({ needsYou: everyNeed, runs, partialReasons, retentionDays }) => {
+            const needsYou = everyNeed.filter((need) => !listed.includes(need.kind));
+            return (
+              <>
+                {needsYou.length > 0 ? (
+                  <div class="notice notice-warn">
+                    <strong>Needs you</strong>
+                    <ul>
+                      {needsYou.map((need) => (
+                        <li key={need.kind}>
+                          <a href={need.url === null ? href('') : new URL(need.url).pathname}>{need.message}</a>
+                          {need.names.length > 0 ? <span class="meta"> {need.names.join(', ')}</span> : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {runs.length === 0 ? (
+                  <p class="empty-state">
+                    No agent worked in the last {days === 1 ? '24 hours' : `${days} days`}.
+                    {everyNeed.length === 0 ? ' Nothing waits for you.' : ''}
+                  </p>
+                ) : (
+                  <ul class="run-list">
+                    {runs.slice(0, all ? undefined : FIRST).map((run, n) => (
+                      <li key={`${run.kind} ${run.startedAt} ${run.kind === 'agent' ? `${run.app} ${n}` : run.url}`}>
+                        <RunItem run={run} now={now} />
                       </li>
                     ))}
                   </ul>
-                </div>
-              ) : null}
-              {runs.length === 0 ? (
-                <p class="empty-state">
-                  No agent worked in the last {days === 1 ? '24 hours' : `${days} days`}.
-                  {needsYou.length === 0 ? ' Nothing waits for you.' : ''}
-                </p>
-              ) : (
-                <ul class="run-list">
-                  {runs.slice(0, all ? undefined : FIRST).map((run, n) => (
-                    <li key={`${run.kind} ${run.startedAt} ${run.kind === 'agent' ? `${run.app} ${n}` : run.url}`}>
-                      <RunItem run={run} now={now} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {runs.length > FIRST ? (
-                <button type="button" onClick={() => setAll(!all)} aria-expanded={all}>
-                  {all ? 'Show fewer' : `Show ${runs.length - FIRST} more`}
-                </button>
-              ) : null}
-              {partialReasons.includes('retention') ? (
-                <p class="meta">
-                  Older activity is gone: this gateway keeps records for {retentionDays} day
-                  {retentionDays === 1 ? '' : 's'}.
-                </p>
-              ) : null}
-              {partialReasons.includes('group_limit') ? (
-                <p class="meta">
-                  {runs.length > 0
-                    ? `Only the latest ${runs.length} runs are listed.`
-                    : 'You have more service clients than this page reads, so some of their work may be missing.'}
-                </p>
-              ) : null}
-              {partialReasons.includes('record_limit') ? (
-                <p class="meta">Too much happened to read all of it: the oldest activity is left out.</p>
-              ) : null}
-            </>
-          )}
+                )}
+                {runs.length > FIRST ? (
+                  <button type="button" onClick={() => setAll(!all)} aria-expanded={all}>
+                    {all ? 'Show fewer' : `Show ${runs.length - FIRST} more`}
+                  </button>
+                ) : null}
+                {partialReasons.includes('retention') ? (
+                  <p class="meta">
+                    Older activity is gone: this gateway keeps records for {retentionDays} day
+                    {retentionDays === 1 ? '' : 's'}.
+                  </p>
+                ) : null}
+                {partialReasons.includes('group_limit') ? (
+                  <p class="meta">
+                    {runs.length > 0
+                      ? `Only the latest ${runs.length} runs are listed.`
+                      : 'You have more service clients than this page reads, so some of their work may be missing.'}
+                  </p>
+                ) : null}
+                {partialReasons.includes('record_limit') ? (
+                  <p class="meta">Too much happened to read all of it: the oldest activity is left out.</p>
+                ) : null}
+              </>
+            );
+          }}
         </Resource>
       )}
     </Panel>

@@ -1,6 +1,6 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import type { SessionView } from './api.js';
-import { budgetMoney, groupRuns, isContentGone, neededFrom, spendLabel } from './swarm.js';
+import { budgetMoney, groupRuns, isContentGone, neededFrom, simulatedCharge } from './swarm.js';
 
 // The owner-scoped run list is the durable record, even on a new device. A tab remembers only
 // which final revisions it actually displayed. No goals, outputs or browser storage.
@@ -77,8 +77,9 @@ export function runInbox(session: SessionView, runs: SwarmRunView[], now: number
   return { needsYou, blocked, active, finished, history };
 }
 
+/** What the run is charged against its limit, short enough for one row. All prices are test prices. */
 export function inboxBudget(spend: SwarmRunView['spend']) {
-  const left = spend.remainingMicros === null ? '' : ` · ${budgetMoney(spend.remainingMicros)} left`;
+  const limit = spend.capMicros === null ? ', no limit' : ` of ${budgetMoney(spend.capMicros)}`;
   const unknown = spend.unknownMicros > 0 ? ` · up to ${budgetMoney(spend.unknownMicros)} unsettled` : '';
-  return `Simulation only · ${spendLabel(spend)}${left}${unknown}`;
+  return `${budgetMoney(simulatedCharge(spend))}${limit}${unknown}`;
 }

@@ -135,6 +135,8 @@ export interface ConsoleChange {
    * field is refused before it reaches the API. Unset: the route's own schema is the whole limit.
    */
   fields?: readonly string[];
+  /** Fields among {@link fields} that the console may only turn off: any value but `false` is refused. */
+  offOnly?: readonly string[];
   /**
    * Replayed only for an artifact of this origin: the proxy first reads the artifact named by the
    * path's first capture group through the API, with the same token, and refuses any other origin.
@@ -186,7 +188,13 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // renewal steps.
   { method: 'POST', path: /^\/api\/v1\/connections$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/import\/(?:preview|apply)$/ },
-  { method: 'PATCH', path: /^\/api\/v1\/connections\/[^/]+$/, fields: ['enabled', 'credential', 'baseUrl'] },
+  {
+    method: 'PATCH',
+    path: /^\/api\/v1\/connections\/[^/]+$/,
+    fields: ['enabled', 'credential', 'baseUrl', 'appsFederation'],
+    // Turning MCP Apps views on vouches for the server, so only turning them off goes through here.
+    offOnly: ['appsFederation'],
+  },
   { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/(?:test|refresh|quarantine)$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/oauth\/(?:start|complete|renew)$/ },
@@ -396,7 +404,11 @@ export function consoleAllow(path: string): string {
  * Whether a change body names only `fields`. A body that is not a JSON object is let through to the
  * route, whose own schema refuses it, so the console adds no second parser of what is valid.
  */
-export function bodyFieldsAllowed(text: string, fields: readonly string[] | undefined): boolean {
+export function bodyFieldsAllowed(
+  text: string,
+  fields: readonly string[] | undefined,
+  offOnly: readonly string[] = [],
+): boolean {
   if (!fields) return true;
   let body: unknown;
   try {
@@ -405,7 +417,9 @@ export function bodyFieldsAllowed(text: string, fields: readonly string[] | unde
     return true;
   }
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return true;
-  return Object.keys(body).every((key) => fields.includes(key));
+  return Object.entries(body).every(
+    ([key, value]) => fields.includes(key) && (!offOnly.includes(key) || value === false),
+  );
 }
 
 const SessionBody = z.object({ token: z.string().min(1) }).strict();
@@ -1201,7 +1215,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       const maxBytes = change.importDocument ? IMPORT_LIMITS.maxRequestBytes : MAX_BODY_BYTES;
       const text = await readCappedText(c.req.raw, maxBytes);
       if (text === null) return fail(c, 413, 'payload_too_large', `Request body exceeds ${maxBytes} bytes`);
-      if (!bodyFieldsAllowed(text, change.fields)) {
+      if (!bodyFieldsAllowed(text, change.fields, change.offOnly)) {
         return fail(
           c,
           403,

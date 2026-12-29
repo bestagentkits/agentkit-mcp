@@ -115,7 +115,7 @@ export function SkillRelease({
             {change.busy ? 'Verifying…' : `${action} v${version}`}
           </button>
         )}
-        <a href={href(LIBRARY)}>My Skills</a>
+        <a href={href(LIBRARY)}>Skills</a>
       </div>
       <details>
         <summary>Preview SKILL.md · first 32 KiB</summary>

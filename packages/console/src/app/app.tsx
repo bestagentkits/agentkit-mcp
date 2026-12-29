@@ -194,35 +194,35 @@ export function navListed(item: NavItem, modules: Capabilities['modules'] | unde
 }
 
 export const TITLES: Record<Route['page'], string> = {
-  tools: 'Tool Explorer',
+  tools: 'All tools',
   discover: 'Discover',
   store: 'Skill Store',
   library: 'Skills',
   overview: 'Home',
-  audit: 'Audit Explorer',
+  audit: 'Audit',
   traces: 'Traces',
   trace: 'Trace',
   telemetry: 'Telemetry',
   health: 'Health',
   diagnostics: 'Export and share',
   connections: 'Servers',
-  connection: 'Connection',
+  connection: 'Server',
   connection_new: 'Add a connection',
   setup: 'Finish setup',
-  swarm_cloudflare: 'Swarm · Cloudflare',
+  swarm_cloudflare: 'Cloudflare',
   api_vault: 'API Vault',
   api_collection: 'REST collection',
   api_credential_request: 'Credential request',
   approvals: 'Needs you',
   devices: 'Devices',
-  subscriptions: 'Subscriptions',
+  subscriptions: 'Accounts',
   subscription_account: 'Subscription account',
   subscription_intent: 'Subscription access request',
   subscription_pairing: 'Device pairing',
   swarm: 'Sessions',
   swarm_run: 'Session',
   swarm_preview: 'Preview',
-  swarm_github: 'Swarm',
+  swarm_github: 'GitHub App',
   swarm_triggers: 'Work from GitHub',
   permission: 'Permission mode',
   not_found: 'Not found',
@@ -338,7 +338,9 @@ function Frame() {
 
   // On each navigation: name the page, close the mobile menu and move focus to the content.
   useEffect(() => {
-    document.title = `${TITLES[route.page]} · AgentKit MCP console`;
+    const view = route.page === 'swarm' ? query.get('view') : null;
+    const named = NAV.flatMap((section) => section.items).find((item) => item.view !== undefined && item.view === view);
+    document.title = `${named?.label ?? TITLES[route.page]} · AgentKit MCP console`;
     if (firstRender.current) {
       // Nothing to close yet, and a menu opened this early must stay open.
       firstRender.current = false;

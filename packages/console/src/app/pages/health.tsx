@@ -132,99 +132,101 @@ export function HealthPage() {
           }}
         />
       </div>
-      <Panel title="Health snapshot" id="snapshot">
-        <Resource state={snapshot} now={now} label="health snapshot">
-          {(data) => {
-            const view = readSnapshot(data);
-            if (!view) return <p class="meta">The snapshot answer could not be read; its state is unknown.</p>;
-            return (
+      <div class="flat">
+        <Panel title="Health snapshot" id="snapshot">
+          <Resource state={snapshot} now={now} label="health snapshot">
+            {(data) => {
+              const view = readSnapshot(data);
+              if (!view) return <p class="meta">The snapshot answer could not be read; its state is unknown.</p>;
+              return (
+                <>
+                  <KeyValues
+                    items={[
+                      ['Checked', <Time value={view.checkedAt} now={now} />],
+                      [
+                        'Liveness',
+                        <Status tone={signalTone(view.liveness?.status ?? 'unknown')}>
+                          {view.liveness?.status ?? 'unknown'}
+                        </Status>,
+                      ],
+                      [
+                        'Readiness',
+                        <Status tone={signalTone(view.readiness?.status ?? 'unknown')}>
+                          {view.readiness?.status ?? 'unknown'}
+                        </Status>,
+                      ],
+                      [
+                        'Your functions',
+                        <Status tone={signalTone(view.functionalStatus)}>{view.functionalStatus}</Status>,
+                      ],
+                    ]}
+                  />
+                  <SignalTable caption="Your gateway functions" rows={view.functional} now={now} />
+                  <SignalTable caption="This gateway instance (not specific to you)" rows={view.instance} now={now} />
+                </>
+              );
+            }}
+          </Resource>
+        </Panel>
+        <Panel title="Attention inbox" id="inbox">
+          {actions.allowed ? null : (
+            <p class="meta">Acknowledging and resolving incidents needs a session with mcp:manage.</p>
+          )}
+          <IncidentActionOutcome change={actions.change} />
+          <Resource state={incidents} now={now} label="incidents">
+            {(data) => (
+              <IncidentList
+                data={data}
+                now={now}
+                busy={actions.change.busy !== null}
+                {...(actions.allowed ? { onAction: actions.run } : {})}
+              />
+            )}
+          </Resource>
+        </Panel>
+        <AttentionRules />
+        <Panel title="Recording and connections" id="recording">
+          <Resource state={health} now={now} label="health">
+            {(data) => (
               <>
                 <KeyValues
                   items={[
-                    ['Checked', <Time value={view.checkedAt} now={now} />],
-                    [
-                      'Liveness',
-                      <Status tone={signalTone(view.liveness?.status ?? 'unknown')}>
-                        {view.liveness?.status ?? 'unknown'}
-                      </Status>,
-                    ],
-                    [
-                      'Readiness',
-                      <Status tone={signalTone(view.readiness?.status ?? 'unknown')}>
-                        {view.readiness?.status ?? 'unknown'}
-                      </Status>,
-                    ],
-                    [
-                      'Your functions',
-                      <Status tone={signalTone(view.functionalStatus)}>{view.functionalStatus}</Status>,
-                    ],
+                    ['Checked', <Time value={data.checkedAt} now={now} />],
+                    ['Server', <Status tone="ok">{data.server.status}</Status>],
+                    ['Dropped security records', String(data.recording.droppedSecurityRecords)],
+                    ['Dropped diagnostic records', String(data.recording.droppedDiagnosticRecords)],
+                    ['Counting since', <Time value={data.recording.since} now={now} />],
+                    ['Audit retention', `${data.recording.auditRetentionDays} days`],
                   ]}
                 />
-                <SignalTable caption="Your gateway functions" rows={view.functional} now={now} />
-                <SignalTable caption="This gateway instance (not specific to you)" rows={view.instance} now={now} />
+                <p class="meta">Recording counts belong to the process that answered, not to the whole deployment.</p>
+                <DataTable
+                  caption="Connection health"
+                  rows={data.connections.items}
+                  rowKey={(item) => item.id}
+                  empty="No connections yet."
+                  columns={[
+                    {
+                      header: 'Connection',
+                      render: (item) => <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>,
+                    },
+                    {
+                      header: 'Status',
+                      render: (item) => (
+                        <Status tone={item.healthy ? 'ok' : connectionTone(item.status, item.enabled)}>
+                          {item.enabled ? (item.healthy ? 'healthy' : item.status) : 'disabled'}
+                        </Status>
+                      ),
+                    },
+                    { header: 'Refresh failures', numeric: true, render: (item) => String(item.refreshFailures) },
+                    { header: 'Last refreshed', render: (item) => <Time value={item.lastRefreshedAt} now={now} /> },
+                  ]}
+                />
               </>
-            );
-          }}
-        </Resource>
-      </Panel>
-      <Panel title="Attention inbox" id="inbox">
-        {actions.allowed ? null : (
-          <p class="meta">Acknowledging and resolving incidents needs a session with mcp:manage.</p>
-        )}
-        <IncidentActionOutcome change={actions.change} />
-        <Resource state={incidents} now={now} label="incidents">
-          {(data) => (
-            <IncidentList
-              data={data}
-              now={now}
-              busy={actions.change.busy !== null}
-              {...(actions.allowed ? { onAction: actions.run } : {})}
-            />
-          )}
-        </Resource>
-      </Panel>
-      <AttentionRules />
-      <Panel title="Recording and connections" id="recording">
-        <Resource state={health} now={now} label="health">
-          {(data) => (
-            <>
-              <KeyValues
-                items={[
-                  ['Checked', <Time value={data.checkedAt} now={now} />],
-                  ['Server', <Status tone="ok">{data.server.status}</Status>],
-                  ['Dropped security records', String(data.recording.droppedSecurityRecords)],
-                  ['Dropped diagnostic records', String(data.recording.droppedDiagnosticRecords)],
-                  ['Counting since', <Time value={data.recording.since} now={now} />],
-                  ['Audit retention', `${data.recording.auditRetentionDays} days`],
-                ]}
-              />
-              <p class="meta">Recording counts belong to the process that answered, not to the whole deployment.</p>
-              <DataTable
-                caption="Connection health"
-                rows={data.connections.items}
-                rowKey={(item) => item.id}
-                empty="No connections yet."
-                columns={[
-                  {
-                    header: 'Connection',
-                    render: (item) => <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>,
-                  },
-                  {
-                    header: 'Status',
-                    render: (item) => (
-                      <Status tone={item.healthy ? 'ok' : connectionTone(item.status, item.enabled)}>
-                        {item.enabled ? (item.healthy ? 'healthy' : item.status) : 'disabled'}
-                      </Status>
-                    ),
-                  },
-                  { header: 'Refresh failures', numeric: true, render: (item) => String(item.refreshFailures) },
-                  { header: 'Last refreshed', render: (item) => <Time value={item.lastRefreshedAt} now={now} /> },
-                ]}
-              />
-            </>
-          )}
-        </Resource>
-      </Panel>
+            )}
+          </Resource>
+        </Panel>
+      </div>
     </>
   );
 }

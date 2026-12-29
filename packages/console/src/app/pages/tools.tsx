@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
-import { type InputEvent, Locked, Panel, RefreshButton, Resource, Status, useNow } from '../components.js';
+import { DataTable, type InputEvent, Locked, Panel, RefreshButton, Resource, Status, useNow } from '../components.js';
 import { policiesFor, ruleOutcome, toolInScope, toolRef } from '../exposure.js';
 import { holds } from '../format.js';
 import { href, navigate } from '../router.js';
@@ -67,14 +67,14 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
   if (!manage)
     return (
       <>
-        <h1>Tool explorer</h1>
+        <h1>Servers</h1>
         <Locked scope="mcp:manage" what="The tool explorer" />
       </>
     );
   return (
     <>
       <div class="panel-head">
-        <h1>Tool explorer</h1>
+        <h1>Servers</h1>
         <RefreshButton
           busy={list.loading}
           onClick={() => {
@@ -175,7 +175,7 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
         </label>
         <p class="meta">
           Owner rules and profile only. Client grants and gateway policy still apply. Find resources and prompts in{' '}
-          <a href={href('/connections')}>My Servers</a>.
+          <a href={href('/connections')}>each server</a>.
         </p>
       </div>
       <Resource state={list} now={now} label="tools">
@@ -230,32 +230,56 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
                     refresh their catalogs.
                   </p>
                 )}
-                <div class="market-grid">
-                  {visible.map((item) => {
-                    const ref = toolRef(item.connectionId, item.name);
-                    return (
-                      <article class="market-card" key={ref}>
-                        <div class="market-meta">
-                          {item.connection} · {item.risk} risk
-                        </div>
-                        <h3>
-                          <a href={link(offset, ref)}>{item.name}</a>
-                        </h3>
-                        <p>{(item.description || item.title || 'No description.').slice(0, 160)}</p>
-                        <div class="actions">
-                          <Status
-                            tone={item.state === 'active' && item.connectionEnabled && item.enabled ? 'ok' : 'warn'}
-                          >
-                            {!item.connectionEnabled ? 'server disabled' : !item.enabled ? 'tool disabled' : item.state}
-                          </Status>
-                          <a href={link(offset, ref)} aria-label={`Inspect ${item.name} on ${item.connection}`}>
-                            Inspect schema
-                          </a>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                {!!visible.length && (
+                  <div class="server-table tool-table">
+                    <DataTable
+                      caption={`Tools from ${offset + 1}`}
+                      rows={visible}
+                      rowKey={(item) => toolRef(item.connectionId, item.name)}
+                      empty="No tools."
+                      columns={[
+                        {
+                          header: 'Tool',
+                          render: (item) => (
+                            <span class="server-cell">
+                              <a href={link(offset, toolRef(item.connectionId, item.name))}>{item.name}</a>
+                              <span class="meta">
+                                {(item.description || item.title || 'No description.').slice(0, 160)}
+                              </span>
+                            </span>
+                          ),
+                        },
+                        { header: 'Server', render: (item) => item.connection },
+                        { header: 'Risk', render: (item) => item.risk },
+                        {
+                          header: 'Status',
+                          render: (item) => (
+                            <Status
+                              tone={item.state === 'active' && item.connectionEnabled && item.enabled ? 'ok' : 'warn'}
+                            >
+                              {!item.connectionEnabled
+                                ? 'server disabled'
+                                : !item.enabled
+                                  ? 'tool disabled'
+                                  : item.state}
+                            </Status>
+                          ),
+                        },
+                        {
+                          header: 'Action',
+                          render: (item) => (
+                            <a
+                              href={link(offset, toolRef(item.connectionId, item.name))}
+                              aria-label={`Inspect ${item.name} on ${item.connection}`}
+                            >
+                              Inspect schema
+                            </a>
+                          ),
+                        },
+                      ]}
+                    />
+                  </div>
+                )}
                 <nav class="filters" aria-label="Tool pages">
                   {offset > 0 && <a href={link(Math.max(0, offset - LIMIT))}>Previous page</a>}
                   {nextOffset !== null && <a href={link(nextOffset)}>Next page</a>}

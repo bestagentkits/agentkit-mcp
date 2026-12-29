@@ -702,6 +702,7 @@ describe('console API proxy', () => {
       { enabled: true, trustAnnotations: true },
       { autoApproveContent: true },
       { appsFederation: true },
+      { appsFederation: 'false' },
     ]) {
       const res = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, { headers, body: JSON.stringify(body) });
       expect(res.status, JSON.stringify(body)).toBe(403);
@@ -722,6 +723,12 @@ describe('console API proxy', () => {
     }
     const updates = await auditRows(h, 'gateway.connection.update');
     expect(updates.filter((row) => row.target === id)).toEqual([]);
+    // Turning MCP Apps views off only narrows what the server may do, so the console can.
+    const off = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, {
+      headers,
+      body: JSON.stringify({ appsFederation: false }),
+    });
+    expect(off.status).toBe(200);
 
     const disable = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, {
       headers,
@@ -730,7 +737,7 @@ describe('console API proxy', () => {
     expect(disable.status).toBe(200);
     expect(((await disable.json()) as { connection: { enabled: boolean } }).connection.enabled).toBe(false);
     const changes = (await auditRows(h, 'gateway.connection.update')).filter((row) => row.target === id);
-    expect(changes.map((row) => row.outcome)).toEqual(['success']);
+    expect(changes.map((row) => row.outcome)).toEqual(['success', 'success']);
 
     const widened = await req(h, 'POST', '/console/api/v1/profiles', {
       headers,

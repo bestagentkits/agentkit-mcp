@@ -1,5 +1,6 @@
 import { useRef } from 'preact/hooks';
-import { ChangeOutcome, Panel, Resource } from '../components.js';
+import { ChangeOutcome, Resource } from '../components.js';
+import { Icon } from '../icons.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
 
@@ -29,39 +30,70 @@ export function CloudflarePanel({ now }: { now: number }) {
     }
   }
   return (
-    <Panel title="Cloudflare infrastructure">
-      <p>
-        Connect an existing Swarm deployment. Cloudflare runs agents in Durable Objects and provides a Container for
-        each sandbox.
+    <section class="swarm-block" aria-label="Cloudflare infrastructure">
+      <p class="swarm-lead">
+        Run agents on your own Cloudflare account instead of the gateway’s. Connect an existing Swarm deployment:
+        Cloudflare runs agents in Durable Objects and provides a Container for each sandbox.
       </p>
       <Resource state={{ ...state, last: undefined }} now={now} label="Cloudflare configuration">
         {(data) => (
           <>
-            {data.connected ? (
-              <div class="swarm-card">
-                <strong>Account ending in {data.accountSuffix}</strong>
-                <p>Durable Objects · {data.runtime}</p>
-                <p>Container · {data.sandbox}</p>
-                <p class="meta">Last verified {data.checkedAt && <Ago value={data.checkedAt} now={now} />}</p>
-                <div class="actions">
-                  <button type="button" disabled={busy} onClick={() => update('test')}>
-                    Test connection
-                  </button>
-                  <ConfirmButton
-                    label="Disconnect Cloudflare"
-                    keepLabel="Stay connected"
-                    busy={busy}
-                    consequences="New sessions use the gateway. Finish sessions and delete retained content first, or wait for expiry. This does not remove resources in Cloudflare."
-                    onConfirm={() => void update('remove')}
-                  />
+            <div class="swarm-runtime">
+              <div class="swarm-runtime-head">
+                <div>
+                  <strong>
+                    {data.active ? 'New sessions use your Cloudflare runtime' : 'New sessions use the gateway runtime'}
+                  </strong>
+                  {data.connected ? (
+                    <p class="meta">
+                      Account ending in {data.accountSuffix}, last verified{' '}
+                      {data.checkedAt && <Ago value={data.checkedAt} now={now} />}
+                    </p>
+                  ) : null}
                 </div>
+                {data.connected ? (
+                  <div class="actions">
+                    <button type="button" disabled={busy} onClick={() => update('test')}>
+                      Test connection
+                    </button>
+                    <ConfirmButton
+                      label="Disconnect Cloudflare"
+                      keepLabel="Stay connected"
+                      busy={busy}
+                      consequences="New sessions use the gateway. Finish sessions and delete retained content first, or wait for expiry. This does not remove resources in Cloudflare."
+                      onConfirm={() => void update('remove')}
+                    />
+                  </div>
+                ) : null}
               </div>
-            ) : null}
-            <p>
-              <strong>New sessions</strong> · {data.active ? 'Your Cloudflare runtime' : 'Gateway runtime'}
-            </p>
+              {data.connected ? (
+                <ul class="swarm-resources">
+                  <li>
+                    <Icon name="server" />
+                    <div class="swarm-resource">
+                      <span>Durable Objects</span>
+                      <code>{data.runtime}</code>
+                    </div>
+                  </li>
+                  <li>
+                    <Icon name="overview" />
+                    <div class="swarm-resource">
+                      <span>Container</span>
+                      <code>{data.sandbox}</code>
+                    </div>
+                  </li>
+                </ul>
+              ) : null}
+            </div>
+            <div class="swarm-block-head">
+              <h2>{data.connected ? 'Use another deployment' : 'Connect a deployment'}</h2>
+              <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">
+                Create a token
+              </a>
+            </div>
             <form
               ref={form}
+              class="swarm-connect"
               onSubmit={(event) => {
                 event.preventDefault();
                 if (busy) return;
@@ -76,7 +108,7 @@ export function CloudflarePanel({ now }: { now: number }) {
                 });
               }}
             >
-              <div class="grid">
+              <div class="swarm-pair">
                 <label class="field">
                   Cloudflare Account ID
                   <input
@@ -97,32 +129,26 @@ export function CloudflarePanel({ now }: { now: number }) {
                 Use a token with read access to Workers and Containers in this account. Secrets are encrypted and never
                 shown again.
               </p>
-              <details class="swarm-more">
-                <summary>Run sessions on my infrastructure</summary>
-                <p>
-                  Use a dedicated Swarm runtime on workers.dev with its own model and sandbox. Connecting sends new
-                  tasks, files and directions to that deployment. Gateway model keys stay here. Repository work needs
-                  GitHub delivery configured for the same GitHub App.
-                </p>
-                <label class="field">
-                  Runtime signing key
-                  <input type="password" name="runtimeKey" minLength={32} maxLength={512} autoComplete="off" />
-                </label>
-                <p class="meta">Use that runtime’s SWARM_RUNTIME_KEY. Leave blank for resource checks only.</p>
-              </details>
+              <label class="field">
+                Runtime signing key
+                <input type="password" name="runtimeKey" minLength={32} maxLength={512} autoComplete="off" />
+              </label>
+              <p class="meta">
+                To run sessions there, use that runtime’s SWARM_RUNTIME_KEY: a dedicated Swarm runtime on workers.dev
+                with its own model and sandbox. New tasks, files and directions then go to that deployment; gateway
+                model keys stay here, and repository work needs GitHub delivery for the same GitHub App. Leave it blank
+                to check the account only.
+              </p>
               <div class="actions">
                 <button type="submit" disabled={busy} class="primary">
                   {data.connected ? 'Verify and replace' : 'Verify and connect'}
                 </button>
-                <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">
-                  Create a token
-                </a>
               </div>
             </form>
           </>
         )}
       </Resource>
       {change.last && <ChangeOutcome label={change.last.label} result={change.last.result} success={(text) => text} />}
-    </Panel>
+    </section>
   );
 }

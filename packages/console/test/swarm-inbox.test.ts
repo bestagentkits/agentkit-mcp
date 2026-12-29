@@ -82,13 +82,11 @@ describe('returning to Swarm', () => {
     expect(runInbox(session, [done], 1000).finished).toHaveLength(1);
   });
 
-  it('distinguishes simulated spend, reservations and unsettled usage, never promising a balance without a cap', () => {
-    expect(inboxBudget(spend)).toBe(
-      'Simulation only · $0.30 metered · $0.30 charge of $1.00 · $0.20 reserved · $0.45 left · up to $0.05 unsettled',
-    );
-    expect(inboxBudget({ ...spend, capMicros: null, remainingMicros: null })).not.toContain('left');
-    expect(inboxBudget({ ...spend, chargedMicros: 0, unknownMicros: 1 })).toContain(
-      '$0.00 charge of $1.00 · $0.20 reserved · $0.45 left · up to $0.000001 unsettled',
+  it('shows what a run is charged against its limit, and what is still unsettled', () => {
+    expect(inboxBudget(spend)).toBe('$0.30 of $1.00 · up to $0.05 unsettled');
+    expect(inboxBudget({ ...spend, capMicros: null, unknownMicros: 0 })).toBe('$0.30, no limit');
+    expect(inboxBudget({ ...spend, chargedMicros: 0, unknownMicros: 1 })).toBe(
+      '$0.00 of $1.00 · up to $0.000001 unsettled',
     );
   });
 });

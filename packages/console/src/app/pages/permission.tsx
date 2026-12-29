@@ -10,7 +10,9 @@ export function PermissionPage() {
       <div class="panel-head">
         <h1>Permission mode</h1>
       </div>
-      <PermissionModePanel connections={names} />
+      <div class="settings-column flat titled-by-page">
+        <PermissionModePanel connections={names} />
+      </div>
     </>
   );
 }

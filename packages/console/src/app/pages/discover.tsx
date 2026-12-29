@@ -33,17 +33,14 @@ export function DiscoverPage({ query }: { query: URLSearchParams }) {
   if (!manage)
     return (
       <>
-        <h1>Discover servers</h1>
+        <h1>Servers</h1>
         <Locked scope="mcp:manage" what="Server discovery" />
       </>
     );
   return (
     <>
       <div class="panel-head">
-        <h1>Discover servers</h1>
-        <a class="button" href={href('/connections')}>
-          My Servers
-        </a>
+        <h1>Servers</h1>
         <a class="button" href={href('/connections/new')}>
           Add custom server
         </a>
@@ -127,16 +124,21 @@ export function DiscoverPage({ query }: { query: URLSearchParams }) {
                   ? `${results.length} listings on this page`
                   : 'No matching listings on this page. Change filters or try another search.'}
               </p>
-              <div class="market-grid">
+              <ul class="rows registry">
                 {results.map((item) => (
-                  <article class="market-card" key={item.name}>
-                    <h2>{item.title}</h2>
-                    <p class="meta">
-                      {item.name} · {item.version}
-                    </p>
-                    <Transports server={item} />
-                    <ConnectedLinks server={item} connections={connections} />
-                    <p>{item.description}</p>
+                  <li key={item.name}>
+                    <span class="row-icon" aria-hidden="true">
+                      {item.title.charAt(0).toUpperCase()}
+                    </span>
+                    <div class="row-main">
+                      <h2 class="row-title">{item.title}</h2>
+                      <p class="row-sub">
+                        {item.name} · {item.version}
+                      </p>
+                      <p class="row-sub">{item.description}</p>
+                      <Transports server={item} />
+                      <ConnectedLinks server={item} connections={connections} />
+                    </div>
                     <a
                       class="button"
                       href={href('/discover', { ...here, server: item.name })}
@@ -144,10 +146,10 @@ export function DiscoverPage({ query }: { query: URLSearchParams }) {
                     >
                       View details
                     </a>
-                  </article>
+                  </li>
                 ))}
-              </div>
-              <nav class="filters" aria-label="Registry pages">
+              </ul>
+              <nav class="pager" aria-label="Registry pages">
                 {cursor && (
                   <a class="button" href={href('/discover', { search, transport: filter })}>
                     First page

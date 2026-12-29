@@ -13,7 +13,9 @@ import {
   vaultReferenceBody,
 } from '../credential-requests.js';
 import { holds } from '../format.js';
+import { Icon } from '../icons.js';
 import { href, segment } from '../router.js';
+import '../../styles/api-vault.css';
 import { useChange, useConsole, useResource } from '../state.js';
 
 const MANAGE = 'mcp:manage';
@@ -34,10 +36,13 @@ export function CredentialRequestPage({ id }: { id: string }) {
   ]);
   return (
     <>
-      <p class="meta">
-        <a href={href('/api-vault')}>API Vault</a> /
-      </p>
-      <h1>Credential request</h1>
+      <div class="panel-head">
+        <nav class="vault-crumbs" aria-label="Breadcrumb">
+          <a href={href('/api-vault')}>API Vault</a>
+          <span aria-hidden="true">›</span>
+        </nav>
+        <h1>Credential request</h1>
+      </div>
       {manage ? (
         <Resource state={request} now={now} label="the credential request">
           {(data) => {
@@ -99,17 +104,21 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
     if (result?.ok) onAnswered();
   };
   return (
-    <>
-      <KeyValues items={details} />
+    <div class="vault-column vault-request">
+      <span class={`row-icon ${pending ? 'warn' : ''}`} aria-hidden="true">
+        <Icon name="key" />
+      </span>
+      <h2 class="vault-title">A credential for {row.collection.name}</h2>
       {row.reason ? (
         <section aria-labelledby="reason-title">
           <h2 id="reason-title">The agent's note</h2>
-          <blockquote class="meta">{row.reason}</blockquote>
+          <blockquote>{row.reason}</blockquote>
           <p class="meta">
             Written by the agent, not by this gateway: check it matches what you asked the agent to do.
           </p>
         </section>
       ) : null}
+      <KeyValues items={details} />
       {pending ? (
         <>
           <div class="notice" role="note">
@@ -162,7 +171,7 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
       {change.last ? (
         <ChangeOutcome label={change.last.label} result={change.last.result} success={() => 'Saved.'} />
       ) : null}
-    </>
+    </div>
   );
 }
 

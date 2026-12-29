@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ChangeOutcome, Panel, Resource } from '../components.js';
+import { ChangeOutcome, Resource } from '../components.js';
 import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { GitHubAppSetup } from './swarm-github-setup.js';
@@ -28,18 +28,16 @@ export function GitHubPanel({ enabled, ...props }: GitHubProps & { enabled: bool
 
 // The disabled deployment has no GitHub routes. Do not send even a status request or replay a callback.
 function DisabledGitHub({ back }: Pick<GitHubProps, 'back'>) {
-  const place = useRef<HTMLDivElement>(null);
+  const place = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!back) return;
     window.history.replaceState(null, '', GITHUB_PATH);
     place.current?.focus();
   }, []);
   return (
-    <div ref={place} tabIndex={-1} class="swarm-github">
-      <Panel title="GitHub App" id="swarm-github-app">
-        <GitHubAppSetup enabled={false} />
-      </Panel>
-    </div>
+    <section ref={place} tabIndex={-1} class="swarm-block swarm-github" aria-label="GitHub App">
+      <GitHubAppSetup enabled={false} />
+    </section>
   );
 }
 
@@ -50,7 +48,7 @@ function GitHubConnection({ back, now }: GitHubProps) {
   const [returned] = useState(back);
   const [interrupted] = useState(() => window.location.pathname === GITHUB_INTERRUPTED_PATH);
   const [leaving, setLeaving] = useState(false);
-  const place = useRef<HTMLDivElement>(null);
+  const place = useRef<HTMLElement>(null);
   const busy = change.busy !== null || leaving;
 
   const finish = (code: string, state: string) =>
@@ -105,27 +103,33 @@ function GitHubConnection({ back, now }: GitHubProps) {
   };
 
   return (
-    <div ref={place} tabIndex={-1} class="swarm-github">
-      <Panel title="GitHub App" id="swarm-github-app">
-        {change.last ? (
-          <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
-        ) : interrupted ? (
-          <p role="status">
-            Connecting GitHub was not finished, because you had to sign in here first. Please try again.
-          </p>
-        ) : returned?.has('error') ? (
-          <p role="status">GitHub was not connected. You can try again whenever you like.</p>
-        ) : null}
-        {github.result?.ok && github.result.data.available && github.result.data.installUrl ? (
-          <a class="button" href={github.result.data.installUrl} target="_blank" rel="noopener noreferrer">
-            Install GitHub App
-          </a>
-        ) : null}
-        <Resource state={github} now={now} label="your GitHub connection">
-          {({ available, account, fixesChecks, reviewFeedback }) => {
-            if (account) {
-              return (
-                <>
+    <section ref={place} tabIndex={-1} class="swarm-block swarm-github" aria-label="GitHub App">
+      <p class="swarm-lead">
+        Agents fix code in repositories you can push to. One draft pull request for each issue, never merged.
+      </p>
+      {change.last ? (
+        <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
+      ) : interrupted ? (
+        <p role="status">
+          Connecting GitHub was not finished, because you had to sign in here first. Please try again.
+        </p>
+      ) : returned?.has('error') ? (
+        <p role="status">GitHub was not connected. You can try again whenever you like.</p>
+      ) : null}
+      {github.result?.ok && github.result.data.available && github.result.data.installUrl ? (
+        <a class="button" href={github.result.data.installUrl} target="_blank" rel="noopener noreferrer">
+          Install GitHub App
+        </a>
+      ) : null}
+      <Resource state={github} now={now} label="your GitHub connection">
+        {({ available, account, fixesChecks, reviewFeedback }) => {
+          if (account) {
+            return (
+              <div class="swarm-account">
+                <span class="swarm-avatar" aria-hidden="true">
+                  {account.login.charAt(0).toUpperCase()}
+                </span>
+                <div class="swarm-account-text">
                   <p>
                     Connected as <strong>{account.login}</strong>, <Ago value={account.connectedAt} now={now} />. Your
                     agents can only work on repositories this account can push to, and open draft pull requests there
@@ -155,31 +159,31 @@ function GitHubConnection({ back, now }: GitHubProps) {
                       onConfirm={disconnect}
                     />
                   </div>
-                </>
-              );
-            }
-            if (!available) return <p>This gateway is not set up for GitHub yet. Research runs work without it.</p>;
-            return (
-              <>
-                <p>
-                  Connect GitHub once, and your agents can fix code for you. They can only work on repositories you can
-                  push to.
-                </p>
-                <p>
-                  By connecting, you allow them to open draft pull requests in those repositories without asking you
-                  again: one for each issue you name, so one request may open up to ten. Everyone who can read a
-                  repository sees its drafts.{fixesChecks ? ` ${FIXES}` : ''}
-                  {reviewFeedback ? ` ${REVIEWS}` : ''} Nothing is merged, and you can disconnect at any time.
-                </p>
-                <button type="button" class="primary" disabled={busy} onClick={connect}>
-                  Connect GitHub
-                </button>
-              </>
+                </div>
+              </div>
             );
-          }}
-        </Resource>
-        <GitHubAppSetup enabled />
-      </Panel>
-    </div>
+          }
+          if (!available) return <p>This gateway is not set up for GitHub yet. Research runs work without it.</p>;
+          return (
+            <>
+              <p>
+                Connect GitHub once, and your agents can fix code for you. They can only work on repositories you can
+                push to.
+              </p>
+              <p>
+                By connecting, you allow them to open draft pull requests in those repositories without asking you
+                again: one for each issue you name, so one request may open up to ten. Everyone who can read a
+                repository sees its drafts.{fixesChecks ? ` ${FIXES}` : ''}
+                {reviewFeedback ? ` ${REVIEWS}` : ''} Nothing is merged, and you can disconnect at any time.
+              </p>
+              <button type="button" class="primary" disabled={busy} onClick={connect}>
+                Connect GitHub
+              </button>
+            </>
+          );
+        }}
+      </Resource>
+      <GitHubAppSetup enabled />
+    </section>
   );
 }

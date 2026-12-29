@@ -29,7 +29,7 @@ function ExpiredLink({ what }: { what: string }) {
     <div class="notice notice-warn" role="status">
       <strong>This {what} link is not valid.</strong> It has expired, was already removed, or belongs to another
       account. Ask the client or device to start again, then open its new link.{' '}
-      <a href={href('/subscriptions')}>Go to subscriptions</a>
+      <a href={href('/subscriptions')}>Go to accounts</a>
     </div>
   );
 }
@@ -58,17 +58,21 @@ export function SubscriptionIntentPage({ id }: { id: string }) {
   );
   return (
     <>
-      <p class="meta">
-        <a href={href('/subscriptions')}>Subscriptions</a> /
-      </p>
-      <h1>Subscription access request</h1>
-      <DeciderNotice scopes={session.scopes} />
-      {allowed && isMissing(review) ? <LoadFailure state={review} what="request" /> : null}
-      {allowed && !isMissing(review) ? (
-        <Resource state={review} now={now} label="the request">
-          {(data) => <IntentDecision review={data} now={now} onDecided={review.reload} />}
-        </Resource>
-      ) : null}
+      <div class="panel-head">
+        <p class="crumbs">
+          <a href={href('/subscriptions')}>Accounts</a> /
+        </p>
+        <h1>Subscription access request</h1>
+      </div>
+      <div class="settings-column flat">
+        <DeciderNotice scopes={session.scopes} />
+        {allowed && isMissing(review) ? <LoadFailure state={review} what="request" /> : null}
+        {allowed && !isMissing(review) ? (
+          <Resource state={review} now={now} label="the request">
+            {(data) => <IntentDecision review={data} now={now} onDecided={review.reload} />}
+          </Resource>
+        ) : null}
+      </div>
     </>
   );
 }
@@ -343,17 +347,21 @@ export function SubscriptionPairingPage({ id }: { id: string }) {
   ]);
   return (
     <>
-      <p class="meta">
-        <a href={href('/subscriptions')}>Subscriptions</a> /
-      </p>
-      <h1>Device pairing</h1>
-      <DeciderNotice scopes={session.scopes} />
-      {allowed && isMissing(pairing) ? <LoadFailure state={pairing} what="pairing" /> : null}
-      {allowed && !isMissing(pairing) ? (
-        <Resource state={pairing} now={now} label="the pairing">
-          {(data) => <PairingDecision grant={data} now={now} onChanged={pairing.reload} />}
-        </Resource>
-      ) : null}
+      <div class="panel-head">
+        <p class="crumbs">
+          <a href={href('/subscriptions')}>Accounts</a> /
+        </p>
+        <h1>Device pairing</h1>
+      </div>
+      <div class="settings-column flat">
+        <DeciderNotice scopes={session.scopes} />
+        {allowed && isMissing(pairing) ? <LoadFailure state={pairing} what="pairing" /> : null}
+        {allowed && !isMissing(pairing) ? (
+          <Resource state={pairing} now={now} label="the pairing">
+            {(data) => <PairingDecision grant={data} now={now} onChanged={pairing.reload} />}
+          </Resource>
+        ) : null}
+      </div>
     </>
   );
 }

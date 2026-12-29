@@ -97,25 +97,31 @@ export function DiagnosticsPage({ query }: { query: URLSearchParams }) {
   if (!allowed) {
     return (
       <>
-        <h1>Export and share</h1>
+        <div class="panel-head">
+          <h1>Export and share</h1>
+        </div>
         <Locked scope={`${MANAGE} and ${READ}`} what="Exporting and sharing diagnostics" />
-        {holds(session.scopes, READ) ? <ReceivedShares shareId={shareId} /> : null}
+        <div class="flat">{holds(session.scopes, READ) ? <ReceivedShares shareId={shareId} /> : null}</div>
       </>
     );
   }
 
   return (
     <>
-      <h1>Export and share</h1>
+      <div class="panel-head">
+        <h1>Export and share</h1>
+      </div>
       <p class="meta">
         An export or share holds your own audit records or stored request summaries exactly as the explorers show them:
         never tool arguments, results, prompts or credentials. Each one is recorded in your audit trail and counts
         against your query limit in proportion to its window.
       </p>
-      <FilterForm filters={filters} />
-      <ExportPanel filters={filters} />
-      <SharePanel filters={filters} />
-      <ReceivedShares shareId={shareId} />
+      <div class="flat">
+        <FilterForm filters={filters} />
+        <ExportPanel filters={filters} />
+        <SharePanel filters={filters} />
+        <ReceivedShares shareId={shareId} />
+      </div>
     </>
   );
 }
@@ -210,7 +216,7 @@ function FilterForm({ filters }: { filters: DiagnosticsFilters }) {
       <p class="meta">
         The window is fixed when you export or share. A traces export applies the window and connection only.{' '}
         <a href={href('/observability/audit', { hours: String(filters.hours), connectionId: filters.connectionId })}>
-          Review these records in the Audit Explorer
+          Review these records in Audit
         </a>
         .
       </p>

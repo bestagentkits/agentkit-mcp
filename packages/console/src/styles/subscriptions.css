@@ -86,3 +86,23 @@ button.danger:hover:not(:disabled) {
   vertical-align: middle;
   color: var(--ak-color-accent);
 }
+
+/* Settings pages: one centered column of flat sections. */
+.settings-column {
+  width: 100%;
+  max-width: 56rem;
+  margin: 0 auto;
+}
+
+/* Where the page title already names a section, its own heading is for assistive technology only. */
+.titled-by-page #records-title,
+.titled-by-page #permission-mode-title,
+.titled-by-page #accounts-title,
+.titled-by-page #devices-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

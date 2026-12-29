@@ -85,7 +85,13 @@ export function SetupPage({ servers }: { servers: readonly string[] }) {
   }
   return (
     <>
-      <h1>Finish setup</h1>
+      <div class="panel-head">
+        <p class="crumbs">
+          <a href={href('/connections')}>Servers</a>
+          <span aria-hidden="true">›</span>
+        </p>
+        <h1>Finish setup</h1>
+      </div>
       <p class="meta">
         An agent asked for this link before a run, so it does not have to stop in the middle. What you enter goes to
         this gateway, never to the agent.
