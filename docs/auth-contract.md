@@ -1776,9 +1776,11 @@ not installed: the library still refuses `@agentkit/*` installs with 403 `entitl
 <issuer>/api/agentkit/leases/kits`, which lists, per owned kit, the newest release versions per
   channel and the digests a lease would be issued for (agentkit.best decides ownership and the
   update window exactly as it does for a lease). Kits not listed lose their skills.
-- **Sync**: for each owned kit, releases on `KIT_SKILLS_CHANNELS` are tried in preference order, newest
-  first, at most three; the first whose SkillX bindings list a `published` release is leased and
-  its bound manifests and kit bindings verified. Per person, the gateway stores the verified
+- **Sync**: for each owned kit, the gateway tries up to three releases on `KIT_SKILLS_CHANNELS`,
+  newest first within each channel. When both channels have eligible releases, it tries up to two
+  from the preferred channel, then uses the remaining attempts on the other channel. It uses the
+  first release with a `published` SkillX binding and verifies the bound manifests and kit bindings.
+  Per person, the gateway stores the verified
   manifest and the derived skill entry of each bound release, and the lease ID with its owner and
   kit; never file bytes. A sync builds at most 24 new skills per run and waits at most 3 s inside a
   listing; the rest continues in the background and on the next listing.
