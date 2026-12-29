@@ -713,6 +713,8 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     path: '/swarm/cloudflare',
     operationId: 'changeSwarmCloudflare',
     summary: 'Verify, connect or remove a Swarm Durable Objects and Containers deployment',
+    description:
+      'On save, omit runtime for a single deployment. If a choice is needed, 400 invalid_request returns details.runtimes. Repeat save with the selected Worker name. Verification failures report details.applied=false.',
     body: 'SwarmCloudflareRequest',
     ok: { 200: 'SwarmCloudflare' },
     buckets: ['api_mutation'],

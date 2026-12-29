@@ -341,6 +341,7 @@ export interface Failure {
   status: number | null;
   code: string;
   message: string;
+  details?: { runtimes?: string[]; applied?: false };
   retryAfter?: number;
   receivedAt: number;
 }
@@ -431,6 +432,23 @@ export function classifyFailure(
   return { ...base, kind: 'error' };
 }
 
+/** Keep only the Cloudflare form's recovery fields, never arbitrary provider data. */
+function cloudflareFailure(failure: Failure, body: unknown): Failure {
+  const details = (body as { details?: { runtimes?: unknown; applied?: unknown } } | null)?.details;
+  if (failure.status === 502 && failure.code === 'provider_unavailable' && details?.applied === false)
+    return { ...failure, details: { applied: false } };
+  const runtimes = details?.runtimes;
+  if (
+    failure.status === 400 &&
+    failure.code === 'invalid_request' &&
+    Array.isArray(runtimes) &&
+    runtimes.length > 0 &&
+    runtimes.every((name) => typeof name === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(name))
+  )
+    return { ...failure, details: { runtimes } };
+  return failure;
+}
+
 /** Gateway 5xx codes that mean the change was refused before anything was applied. */
 const NOTHING_APPLIED = new Set(['audit_unavailable', 'gateway_unavailable']);
 
@@ -442,6 +460,7 @@ const NOTHING_APPLIED = new Set(['audit_unavailable', 'gateway_unavailable']);
  */
 export function outcomeUnknown(failure: Failure): boolean {
   if (failure.kind === 'offline') return true;
+  if (failure.details?.applied === false) return false;
   return failure.status !== null && failure.status >= 500 && !NOTHING_APPLIED.has(failure.code);
 }
 
@@ -558,7 +577,8 @@ export function createClient(options: ClientOptions = {}) {
       }
     }
     if (response.ok) return { ok: true, data: (bytes ?? body) as T, status: response.status, receivedAt };
-    return classifyFailure(response.status, body, receivedAt, response.headers.get('retry-after'));
+    const failure = classifyFailure(response.status, body, receivedAt, response.headers.get('retry-after'));
+    return method === 'POST' && url === `${API_BASE}/swarm/cloudflare` ? cloudflareFailure(failure, body) : failure;
   }
 
   const changeHeaders = (): Record<string, string> => {

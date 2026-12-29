@@ -80,6 +80,45 @@ describe('outcomeUnknown', () => {
 });
 
 describe('createClient', () => {
+  it('returns only valid Cloudflare Worker choices and waits for a second, explicit submission', async () => {
+    const runtimes = ['team-preview', 'team-live'];
+    const details: Record<string, unknown> = { runtimes, other: 'ignored' };
+    const { fetch, calls } = recorder(() => json(400, { error: 'invalid_request', message: 'Choose one', details }));
+    const client = createClient({ fetch });
+    const save = () => client.post('POST /swarm/cloudflare', {}, { action: 'save' });
+    const answer = await save();
+    expect(!answer.ok && answer.details).toEqual({ runtimes });
+    expect(calls).toHaveLength(1);
+    // The selected Worker can disappear while the owner is choosing.
+    details.runtimes = ['team-live'];
+    expect(await save()).toMatchObject({ details: { runtimes: ['team-live'] } });
+    for (const invalid of [[], ['bad.example', 'ok'], [null, 'ok'], 'string']) {
+      details.runtimes = invalid;
+      expect(await save()).not.toHaveProperty('details');
+    }
+  });
+
+  it('treats only an explicit Cloudflare refusal before a change as a known 502 outcome', async () => {
+    const { fetch } = recorder(() => json(status, { error, message: 'Verification failed', details: { applied } }));
+    const client = createClient({ fetch });
+    let status = 502;
+    let error = 'provider_unavailable';
+    let applied: unknown = false;
+    const unknown = async (key: 'POST /swarm/cloudflare' | 'POST /swarm/providers' = 'POST /swarm/cloudflare') => {
+      const result = await client.post(key, {}, { action: 'test' });
+      return !result.ok && outcomeUnknown(result);
+    };
+    expect(await unknown()).toBe(false);
+    expect(await unknown('POST /swarm/providers')).toBe(true);
+    for (applied of [true, 'false', undefined]) expect(await unknown()).toBe(true);
+    applied = false;
+    status = 503;
+    expect(await unknown()).toBe(true);
+    status = 502;
+    error = 'internal_error';
+    expect(await unknown()).toBe(true);
+  });
+
   it('reads documented routes through the console proxy, same-origin and uncached', async () => {
     const { calls, fetch } = recorder(() => json(200, { items: [] }));
     const client = createClient({ fetch, now: () => 5 });
