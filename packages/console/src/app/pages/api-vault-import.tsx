@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import type { ImportReview } from '../api-vault-draft.js';
 import { Status } from '../components.js';
+import { NameInput } from './api-vault-name.js';
 
 const sources = { url: 'OpenAPI URL', file: 'Upload file', paste: 'Paste text' } as const;
 type Source = keyof typeof sources;
@@ -59,10 +60,7 @@ export function ImportFields() {
           Provide a base URL for a missing or relative server. You can rename a single imported environment here.
         </p>
         <div class="filters">
-          <label class="field">
-            Environment name
-            <input name="environment" maxLength={32} placeholder="staging" />
-          </label>
+          <NameInput label="Environment name" name="environment" placeholder="staging" />
           <label class="field field-wide">
             Fallback base URL
             <input type="url" name="baseUrl" placeholder="https://api.example.com/v1" />

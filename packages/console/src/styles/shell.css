@@ -1,3 +1,4 @@
+/* biome-ignore-all lint/style/noDescendingSpecificity: the flagged pairs never match the same element. */
 /* Brand */
 .brand-mark {
   flex: none;
@@ -57,7 +58,10 @@
   font-size: var(--ak-text-sm);
 }
 
-/* Only the links scroll: the account menu at the foot must be free to open over the page. */
+/*
+ * Only the links scroll: the account menu at the foot must be free to open over the page. The shadows
+ * at an edge show that the links go on that way; the covers scroll away with them.
+ */
 .sidenav-scroll {
   display: flex;
   flex: 1;
@@ -67,6 +71,11 @@
   margin: 0 calc(-1 * var(--ak-space-3));
   padding: 0 var(--ak-space-3);
   overflow-y: auto;
+  background:
+    linear-gradient(var(--ak-color-bg) 40%, transparent) top / 100% 2.5rem no-repeat local,
+    linear-gradient(transparent, var(--ak-color-bg) 60%) bottom / 100% 2.5rem no-repeat local,
+    linear-gradient(var(--ak-color-border-strong), transparent) top / 100% 0.75rem no-repeat scroll,
+    linear-gradient(transparent, var(--ak-color-border-strong)) bottom / 100% 0.75rem no-repeat scroll;
 }
 
 .sidenav ul {
@@ -184,8 +193,7 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
-.nav-dot,
-.run-dot {
+.nav-dot {
   flex: none;
   width: 0.4375rem;
   height: 0.4375rem;
@@ -193,16 +201,53 @@ kbd {
   background: var(--ak-color-signal-warn);
 }
 
-.run-dot {
-  margin: 0 0.25rem;
+/*
+ * A recent session's mark: a warn dot with a halo waits for the person, a signal dot works, a tick is
+ * done and a ring ended short (red when it failed). The state is also in the link's text and title.
+ */
+.run-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
 }
 
-.run-dot.live {
+.run-mark::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+}
+
+.run-mark.needs::before {
+  background: var(--ak-color-signal-warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ak-color-signal-warn) 30%, transparent);
+}
+
+.run-mark.live::before {
   background: var(--ak-color-signal);
 }
 
-.run-dot.done {
-  background: var(--ak-color-border-strong);
+.run-mark.ended::before {
+  border: 1.5px solid var(--ak-color-text-subtle);
+}
+
+.run-mark.failed::before {
+  border: 1.5px solid var(--ak-color-error);
+}
+
+.run-mark.done {
+  color: var(--ak-color-ok);
+}
+
+.run-mark.done::before {
+  content: none;
+}
+
+.run-mark > .icon {
+  width: 0.875rem;
+  height: 0.875rem;
 }
 
 .nav-group {
@@ -256,6 +301,7 @@ kbd {
 
 .account > summary {
   gap: var(--ak-space-2);
+  min-width: 0;
   padding: 0 var(--ak-space-1);
   list-style: none;
   font-weight: var(--ak-weight-medium);
@@ -273,7 +319,10 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: var(--ak-space-2);
-  width: 16rem;
+  width: min(19rem, calc(100vw - 2 * var(--ak-space-3)));
+  max-height: calc(100dvh - 5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--ak-space-3);
   background: var(--ak-color-surface);
   border: 1px solid var(--ak-color-border-strong);
@@ -374,8 +423,15 @@ kbd {
   outline: var(--ak-focus-width) solid var(--ak-color-focus);
 }
 
-.stop-button {
+/* Red at rest and under the pointer: more specific than the quiet button it is drawn as. */
+button.stop-button {
   flex: none;
+  padding: 0 var(--ak-space-2);
+  color: var(--ak-color-error);
+}
+
+button.stop-button:hover:not(:disabled) {
+  background: var(--ak-color-error-bg);
   color: var(--ak-color-error);
 }
 
@@ -393,6 +449,7 @@ kbd {
 }
 
 .who-id {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -464,8 +521,15 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: var(--ak-space-4);
+  min-width: 0;
   padding: var(--ak-space-4) var(--ak-space-3);
   border-right: 1px solid var(--ak-color-border);
+}
+
+.settings-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ak-space-4);
 }
 
 .settings-nav ul {
@@ -521,6 +585,50 @@ kbd {
   .settings-content {
     padding-inline: var(--ak-space-4);
   }
+
+  /* One row that scrolls sideways, so the page itself starts near the top. */
+  .settings-nav {
+    gap: var(--ak-space-2);
+    padding-block: var(--ak-space-2);
+  }
+
+  .settings-groups {
+    position: relative;
+    flex-direction: row;
+    gap: var(--ak-space-1);
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    background:
+      linear-gradient(to right, var(--ak-color-surface) 40%, transparent) left / 2.5rem 100% no-repeat local,
+      linear-gradient(to left, var(--ak-color-surface) 40%, transparent) right / 2.5rem 100% no-repeat local,
+      linear-gradient(to right, var(--ak-color-border-strong), transparent) left / 0.75rem 100% no-repeat scroll,
+      linear-gradient(to left, var(--ak-color-border-strong), transparent) right / 0.75rem 100% no-repeat scroll;
+  }
+
+  .settings-groups ul {
+    flex-wrap: nowrap;
+  }
+
+  .settings-groups .nav-group {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+}
+
+/* Nothing behind a dialog or the phone's menu scrolls, and a scroll that ends inside one stays there. */
+html:has(dialog:modal),
+html:has(.menu-open) {
+  overflow: hidden;
+}
+
+dialog,
+.command-list,
+.sidenav-scroll,
+.vault-choices {
+  overscroll-behavior: contain;
 }
 
 /* Search and commands */
@@ -606,4 +714,16 @@ kbd {
 
 .command-item[aria-selected="true"] {
   background: var(--ak-color-accent-soft);
+}
+
+/* A phone has no Escape key. */
+.command-close {
+  display: none;
+}
+
+@media (max-width: 48rem) {
+  .command-close {
+    display: inline-flex;
+    flex: none;
+  }
 }

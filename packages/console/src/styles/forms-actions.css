@@ -1,3 +1,4 @@
+/* biome-ignore-all lint/style/noDescendingSpecificity: the flagged pairs never match the same element. */
 /* Management workflows */
 .actions {
   display: inline-flex;
@@ -14,12 +15,66 @@ summary {
   min-height: var(--ak-control-height);
   display: flex;
   align-items: center;
+  gap: var(--ak-space-2);
   border-radius: var(--ak-radius-sm);
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
   cursor: pointer;
 }
 
 summary:hover {
   color: var(--ak-color-text);
+}
+
+/* A disclosure shows that it opens. Menus, the swarm rows and the sign-in button have their own look. */
+details:not(.account, .overflow-menu, .swarm-more, .sign-in-fallback) > summary::before {
+  content: "";
+  flex: none;
+  width: 0.375rem;
+  height: 0.375rem;
+  margin: 0 0.25rem 0 0.125rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+details[open]:not(.account, .overflow-menu, .swarm-more, .sign-in-fallback) > summary::before {
+  transform: rotate(45deg);
+}
+
+/* The chevron takes the start of the line, and what sat at its end stays there. */
+.run-list details > summary {
+  justify-content: flex-start;
+}
+
+.run-list .run-facts {
+  margin-left: auto;
+}
+
+@media (max-width: 48rem) {
+  summary {
+    min-height: var(--ak-control-height-lg);
+  }
+}
+
+/* A question asked in place names itself inside its box. */
+.confirm-panel > .confirm-title {
+  margin: 0;
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-semibold);
+}
+
+.stop-question > .confirm-title {
+  font-size: var(--ak-text-md);
+}
+
+.failure-code {
+  font-size: var(--ak-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.table-stack td > div {
+  min-width: 0;
 }
 
 /* The "…" menu of secondary actions. */
@@ -31,6 +86,7 @@ details.overflow-menu {
 .overflow-menu > summary {
   justify-content: center;
   min-width: var(--ak-control-height);
+  font-size: var(--ak-text-md);
   list-style: none;
   border: 1px solid var(--ak-color-border);
   border-radius: var(--ak-radius-md);
@@ -45,7 +101,8 @@ details.overflow-menu {
   position: absolute;
   top: calc(100% + var(--ak-space-1));
   right: 0;
-  z-index: 4;
+  /* Over the phone's header and bottom bar. */
+  z-index: 8;
   display: flex;
   flex-direction: column;
   min-width: 11rem;
@@ -55,6 +112,11 @@ details.overflow-menu {
   background: var(--ak-color-surface);
   box-shadow: var(--ak-shadow-md);
   text-align: left;
+}
+
+.overflow-menu.opens-up > .overflow-items {
+  top: auto;
+  bottom: calc(100% + var(--ak-space-1));
 }
 
 .overflow-items > button {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useState } from 'preact/hooks';
 import {
   CREDENTIAL_TYPES,
   type CredentialType,
@@ -10,6 +10,7 @@ import {
   readEnvironments,
 } from '../api-vault-views.js';
 import { Status } from '../components.js';
+import { Modal } from '../dismiss.js';
 import { CredentialState } from './api-vault-environments.js';
 
 export interface CredentialTarget {
@@ -32,12 +33,8 @@ function CredentialDialog({
   const query = shared ? recipients?.some((item) => item.credentialQuery) : environment.credentialQuery;
   const [type, setType] = useState<CredentialType>(query ? 'api_key' : 'bearer');
   const [problem, setProblem] = useState('');
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
   return (
-    <dialog class="vault-editor" ref={dialog} aria-labelledby="secret-heading" onCancel={close}>
+    <Modal class="vault-editor" aria-labelledby="secret-heading" onClose={close}>
       <h2 id="secret-heading">
         {replace ? 'Rotate' : 'Set'} {shared ? 'collection credential' : `credential for ${environment.name}`}
       </h2>
@@ -149,7 +146,7 @@ function CredentialDialog({
           </button>
         </div>
       </form>
-    </dialog>
+    </Modal>
   );
 }
 

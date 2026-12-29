@@ -1,6 +1,7 @@
-import { type ComponentChildren, Fragment } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { type ComponentChildren, createContext, Fragment } from 'preact';
+import { useContext, useEffect, useState } from 'preact/hooks';
 import { type ApiResult, type Failure, outcomeUnknown } from './api.js';
+import { useDismiss } from './dismiss.js';
 import { formatTime, freshness, relativeTime, type Tone } from './format.js';
 import { BrandMark } from './icons.js';
 import type { ResourceState } from './state.js';
@@ -88,20 +89,24 @@ export function failureRemedy(failure: Failure): string | null {
   return null;
 }
 
+/** The codes, for whoever is asked for help: under the words, never in front of them. */
+export function FailureCode({ status, code }: { status: number; code: string }) {
+  return (
+    <div class="meta failure-code">
+      HTTP {status}, {code}
+    </div>
+  );
+}
+
 /** Explains a failed request: what happened, the gateway's own message, and what to do next. */
 export function FailureNotice({ failure, onRetry }: { failure: Failure; onRetry?: () => void }) {
   const remedy = failureRemedy(failure);
   return (
     <div class={`notice ${FAILURE_TONES[failure.kind]}`} role={failure.kind === 'error' ? 'alert' : 'status'}>
       <strong>{FAILURE_TITLES[failure.kind]}</strong>
-      {failure.status !== null ? (
-        <span class="meta">
-          {' '}
-          (HTTP {failure.status}, {failure.code})
-        </span>
-      ) : null}
       <div>{failure.message}</div>
       {remedy ? <div class="meta">{remedy}</div> : null}
+      {failure.status !== null ? <FailureCode status={failure.status} code={failure.code} /> : null}
       {onRetry && failure.kind !== 'denied' && failure.kind !== 'unavailable' ? (
         <button type="button" onClick={onRetry}>
           Retry
@@ -209,7 +214,8 @@ export function DataTable<Row>({
             <tr key={rowKey(row)}>
               {columns.map((column) => (
                 <td key={column.header} class={column.numeric ? 'num' : undefined} data-label={column.header}>
-                  {column.render(row)}
+                  {/* One box per cell: a stacked cell lays its label and this side by side. */}
+                  <div>{column.render(row)}</div>
                 </td>
               ))}
             </tr>
@@ -220,35 +226,41 @@ export function DataTable<Row>({
   );
 }
 
+/** A menu with no room below opens upwards: none of it may end up under the window or the tab bar. */
+function placeMenu(menu: HTMLDetailsElement): void {
+  menu.classList.remove('opens-up');
+  const items = menu.querySelector('.overflow-items');
+  if (!items) return;
+  const bar = document.querySelector('.tabbar');
+  const floor = bar?.getClientRects().length ? bar.getBoundingClientRect().top : window.innerHeight;
+  const { bottom, height } = items.getBoundingClientRect();
+  if (bottom > floor && menu.getBoundingClientRect().top > height) menu.classList.add('opens-up');
+}
+
 /**
- * The "…" menu for a row's or a header's secondary actions. It closes after a choice, on Escape and on
- * a press outside; its items are ordinary buttons and links, so the keyboard needs nothing special.
+ * The "…" menu for a row's or a header's secondary actions. It closes after a choice and as any layer
+ * does; its items are ordinary buttons and links, so the keyboard needs nothing special.
  */
 export function OverflowMenu({ label, children }: { label: string; children: ComponentChildren }) {
-  const menu = useRef<HTMLDetailsElement>(null);
-  const close = (refocus: boolean) => {
-    if (!menu.current?.open) return;
-    menu.current.open = false;
-    if (refocus) menu.current.querySelector('summary')?.focus();
+  const [open, setOpen] = useState(false);
+  const shut = () => {
+    if (menu.current) menu.current.open = false;
+    setOpen(false);
   };
-  useEffect(() => {
-    const outside = (event: Event) => {
-      if (!menu.current?.contains(event.target as Node)) close(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
-  }, []);
+  const summary = (): HTMLElement | null => menu.current?.querySelector('summary') ?? null;
+  const menu = useDismiss<HTMLDetailsElement>(open, shut, { returnTo: summary });
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: closes the menu; the controls inside take the input.
     <details
       class="overflow-menu"
       ref={menu}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') close(true);
+      onToggle={(event) => {
+        const node = event.currentTarget;
+        if (node.open) placeMenu(node);
+        setOpen(node.open);
       }}
       onFocusOut={(event) => {
         const next = event.relatedTarget as Node | null;
-        if (next && !menu.current?.contains(next)) close(false);
+        if (next && !menu.current?.contains(next)) shut();
       }}
     >
       <summary aria-label={label} title={label}>
@@ -259,7 +271,9 @@ export function OverflowMenu({ label, children }: { label: string; children: Com
       <div
         class="overflow-items"
         onClick={(event) => {
-          if ((event.target as Element).closest('button, a')) close(true);
+          if (!(event.target as Element).closest('button, a')) return;
+          shut();
+          summary()?.focus();
         }}
       >
         {children}
@@ -281,7 +295,7 @@ export function Panel({
 }) {
   const headingId = id ? `${id}-title` : undefined;
   return (
-    <section class="panel" aria-labelledby={headingId}>
+    <section class="panel" id={id} aria-labelledby={headingId}>
       <div class="panel-head">
         <h2 id={headingId}>{title}</h2>
         {actions}
@@ -305,12 +319,26 @@ export function KeyValues({ items }: { items: readonly [string, ComponentChildre
   );
 }
 
+/** The sign-in that would grant a scope this session lacks, or null when no new sign-in offers it. */
+export const RenewSignIn = createContext<(scope: string) => string | null>(() => null);
+
 /** Explains a view the session may not open, before any request is made. */
 export function Locked({ scope, what }: { scope: string; what: string }) {
+  const renew = useContext(RenewSignIn)(scope);
   return (
     <div class="notice notice-warn" role="status">
-      <strong>Access denied.</strong> {what} needs a session with <code>{scope}</code>. Sign out and sign in with a
-      token that holds it.
+      <strong>Access denied.</strong>
+      {/* One block, so the sentence reads as one line: a notice stacks its children. */}
+      <div>
+        {what} needs a session with <code>{scope}</code>.{' '}
+        {renew ? (
+          <a href={renew} data-native="true">
+            Sign in again to enable
+          </a>
+        ) : (
+          'Sign out and sign in with a token that holds it.'
+        )}
+      </div>
     </div>
   );
 }

@@ -48,7 +48,8 @@ a.vault-active {
   margin-bottom: 0;
 }
 
-.vault-nav + * {
+/* Not a dialog: its margins are what centre it. */
+.vault-nav + :not(dialog) {
   margin-top: 0;
 }
 
@@ -561,8 +562,6 @@ dialog.vault-editor {
 }
 
 .vault-editor summary {
-  display: list-item;
-  list-style-position: inside;
   padding: var(--ak-space-2) 0;
   color: var(--ak-color-text-muted);
   font-weight: var(--ak-weight-medium);

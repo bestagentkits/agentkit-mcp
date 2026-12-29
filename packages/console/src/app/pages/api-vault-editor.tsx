@@ -13,8 +13,10 @@ import {
 } from '../api-vault-draft.js';
 import { effectText, readDryRun } from '../api-vault-views.js';
 import { ChangeOutcome } from '../components.js';
+import { Modal } from '../dismiss.js';
 import { useChange, useConsole } from '../state.js';
 import { ImportChoices, ImportFields } from './api-vault-import.js';
+import { NameInput } from './api-vault-name.js';
 
 function Choice({
   name,
@@ -196,36 +198,21 @@ function Fields({ draft }: { draft: Draft }) {
         </p>
       ) : null}
       {draft.kind === 'create' || (draft.kind === 'import' && !draft.id) ? (
-        <label class="field">
-          Collection name
-          <input
-            name="name"
-            maxLength={32}
-            required
-            placeholder="orders"
-            pattern="[a-z][a-z0-9_\-]*"
-            title="Start with a lowercase letter. Use lowercase letters, digits, dashes or underscores."
-          />
-        </label>
+        <NameInput label="Collection name" name="name" required placeholder="orders" />
       ) : null}
       {draft.kind === 'import' ? (
         <ImportFields />
       ) : (
         <>
           <div class="filters">
-            <label class="field">
-              Environment name
-              <input
-                required
-                maxLength={32}
-                name={draft.kind === 'create' ? 'environment' : 'name'}
-                readOnly={!!original && !copy}
-                placeholder="staging"
-                pattern="[a-z][a-z0-9_\-]*"
-                title="Start with a lowercase letter. Use lowercase letters, digits, dashes or underscores."
-                defaultValue={copy ? '' : stringValue(original?.name) || (draft.kind === 'create' ? 'default' : '')}
-              />
-            </label>
+            <NameInput
+              label="Environment name"
+              required
+              name={draft.kind === 'create' ? 'environment' : 'name'}
+              readOnly={!!original && !copy}
+              placeholder="staging"
+              defaultValue={copy ? '' : stringValue(original?.name) || (draft.kind === 'create' ? 'default' : '')}
+            />
             <label class="field field-wide">
               Base URL
               <input
@@ -289,10 +276,7 @@ export function VaultEditor({
   saved: (data: unknown) => void;
 }) {
   const { client } = useConsole();
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
+  const form = useRef<HTMLFormElement>(null);
   const change = useChange();
   const [problem, setProblem] = useState('');
   const [reading, setReading] = useState(false);
@@ -305,7 +289,8 @@ export function VaultEditor({
   const label = title(draft);
   const busy = reading || change.busy !== null;
   useEffect(() => {
-    if (change.busy || !dialog.current) return;
+    const dialog = form.current?.closest('dialog');
+    if (change.busy || !dialog) return;
     const selector =
       problem || (change.last && !change.last.result.ok)
         ? '[role="alert"]'
@@ -314,7 +299,7 @@ export function VaultEditor({
           : review
             ? '[data-step]'
             : 'input:not([readonly]), button[type="submit"]';
-    const target = dialog.current.querySelector<HTMLElement>(selector);
+    const target = dialog.querySelector<HTMLElement>(selector);
     if (target) {
       if (target.getAttribute('role') === 'alert') target.tabIndex = -1;
       target.focus();
@@ -384,19 +369,12 @@ export function VaultEditor({
     else setPreview(null);
   };
   return (
-    <dialog
-      ref={dialog}
-      class="vault-editor"
-      aria-labelledby="vault-heading"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) close();
-      }}
-    >
+    <Modal class="vault-editor" aria-labelledby="vault-heading" onClose={close} busy={busy}>
       <h2 id="vault-heading" tabIndex={-1} data-step="">
         {label}
       </h2>
       <form
+        ref={form}
         autoComplete="off"
         onSubmit={(event) => {
           event.preventDefault();
@@ -475,6 +453,6 @@ export function VaultEditor({
           )}
         </div>
       </form>
-    </dialog>
+    </Modal>
   );
 }

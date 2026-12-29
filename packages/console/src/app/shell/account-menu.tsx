@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import { useDismiss } from '../dismiss.js';
 import { versionLabel } from '../format.js';
 import { Icon } from '../icons.js';
 import { permissionModeLabel } from '../pages/permission-mode.js';
@@ -6,9 +7,6 @@ import { href } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { applyTheme, effectiveDark, readTheme, THEME_CHOICES, type ThemeChoice } from '../theme.js';
 import { type ShellProps, useListed } from './sidebar.js';
-
-/** Longer account names need the room the words "Stop all" would take. */
-const SHORT_NAME = 9;
 
 const THEME_LABELS: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
 
@@ -65,35 +63,25 @@ export function AccountMenu(props: ShellProps) {
   const permission = listed('settings', props.supported).find(
     ({ item, lock }) => item.path === '/settings/permission' && !lock,
   );
-  const menu = useRef<HTMLDetailsElement>(null);
   const settings = listed('settings', props.supported).find(({ lock }) => !lock);
-
-  // A click elsewhere, Escape or a navigation closes the menu.
-  useEffect(() => {
-    const close = (event: Event) => {
-      const node = menu.current;
-      if (!node?.open) return;
-      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !node.contains(event.target as Node)) {
-        node.open = false;
-        if (event instanceof KeyboardEvent) node.querySelector('summary')?.focus();
-      }
-    };
-    document.addEventListener('click', close);
-    document.addEventListener('keydown', close);
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('keydown', close);
-    };
-  }, []);
-  // Keyed by the address: the route object is new on every render, which would shut the menu at once.
-  const address = `${window.location.pathname}${window.location.search}`;
-  useEffect(() => {
+  const shut = () => {
     if (menu.current) menu.current.open = false;
-  }, [address]);
+    setOpen(false);
+  };
+  const summary = (): HTMLElement | null => menu.current?.querySelector('summary') ?? null;
+  const menu = useDismiss<HTMLDetailsElement>(open, shut, { returnTo: summary });
 
   return (
     <div class="account-row">
-      <details class="account" ref={menu} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <details
+        class="account"
+        ref={menu}
+        onToggle={(event) => setOpen(event.currentTarget.open)}
+        onFocusOut={(event) => {
+          const next = event.relatedTarget as Node | null;
+          if (next && !menu.current?.contains(next)) shut();
+        }}
+      >
         <summary title={identity}>
           <span class="who-avatar" aria-hidden="true">
             {identity.trim().charAt(0).toUpperCase() || '?'}
@@ -103,7 +91,17 @@ export function AccountMenu(props: ShellProps) {
             {identity}
           </span>
         </summary>
-        <div class="account-menu">
+        {/* A link or a button that was chosen closes the menu, also one that leads to the page already open. */}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: a key press on an item clicks it, which lands here. */}
+        {/* biome-ignore lint/a11y/useKeyWithClickEvents: the items are links and buttons with their own keys. */}
+        <div
+          class="account-menu"
+          onClick={(event) => {
+            if (!(event.target as Element).closest('a, button')) return;
+            shut();
+            summary()?.focus();
+          }}
+        >
           <p class="account-name" dir="auto">
             {identity}
           </p>
@@ -148,23 +146,24 @@ export function AccountMenu(props: ShellProps) {
         <Icon name={dark ? 'sun' : 'moon'} />
         <span class="visually-hidden">Toggle theme</span>
       </button>
-      {/* A name longer than a few letters keeps its room; the button then shows its icon alone. */}
-      <StopButton {...props} iconOnly={identity.length > SHORT_NAME} />
+      <StopButton {...props} />
     </div>
   );
 }
 
-export function StopButton({ canStop, askStop, iconOnly }: ShellProps & { iconOnly?: boolean }) {
+/** Always says what it does: a long account name gives up room for it, not the other way round. */
+export function StopButton({ canStop, askStop }: ShellProps) {
   if (!canStop) return null;
   return (
     <button
       type="button"
-      class={iconOnly ? 'ghost icon-button stop-button' : 'ghost stop-button'}
+      class="ghost stop-button"
+      title="Stop all agents"
       data-stop-agents
       onClick={(event) => askStop(event.currentTarget)}
     >
       <Icon name="stop" />
-      {iconOnly ? <span class="visually-hidden">Stop all agents</span> : <span>Stop all</span>}
+      <span>Stop all</span>
     </button>
   );
 }

@@ -1,6 +1,6 @@
-import { useEffect, useRef } from 'preact/hooks';
 import type { ApiResult } from '../api.js';
 import { type DiffView, type DryRunView, effectText } from '../api-vault-views.js';
+import { Modal } from '../dismiss.js';
 
 export function DiffSummary({ diff }: { diff: DiffView }) {
   const rows: [string, string[]][] = [
@@ -59,12 +59,8 @@ export function PendingChange({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
   return (
-    <dialog class="vault-editor" ref={dialog} onCancel={onCancel} aria-label={`Preview: ${pending.label}`}>
+    <Modal class="vault-editor" onClose={onCancel} busy={busy} aria-label={`Preview: ${pending.label}`}>
       <h3>Preview: {pending.label}</h3>
       <p class="meta">Nothing has changed yet. Confirming would:</p>
       {pending.plan.effects.length === 0 ? (
@@ -85,6 +81,6 @@ export function PendingChange({
           Cancel
         </button>
       </div>
-    </dialog>
+    </Modal>
   );
 }

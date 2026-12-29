@@ -1,6 +1,7 @@
 import type { ConnectionSetupResult, ConnectionView } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, Panel } from '../components.js';
+import { Dismissable } from '../dismiss.js';
 import { href, navigate } from '../router.js';
 import { useChange, useConsole } from '../state.js';
 import { HEADER_NAME } from './connection-new.js';
@@ -15,6 +16,13 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
   const remove = useChange<null>();
   const busy = Boolean(replace.busy || remove.busy);
   const valid = HEADER_NAME.test(header) && value.trim().length > 0;
+  const review = useRef<HTMLButtonElement>(null);
+  const disconnectButton = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  // A question that opens takes the focus on the way out.
+  useEffect(() => {
+    if (confirm) cancel.current?.focus();
+  }, [confirm]);
 
   async function save() {
     const credential = { type: 'api_key', headers: { [header]: value } };
@@ -37,7 +45,13 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
       <details>
         <summary>Replace credential with an API key or token</summary>
         <p class="meta">Use a header for secrets. Include the Bearer prefix when your server requires it.</p>
-        <div class="filters">
+        <form
+          class="filters"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (valid && !busy) setConfirm('replace');
+          }}
+        >
           <label class="field">
             Header name
             <input
@@ -65,12 +79,18 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
               }}
             />
           </label>
-          <button type="button" disabled={!valid || busy} onClick={() => setConfirm('replace')}>
+          <button type="submit" ref={review} disabled={!valid || busy}>
             Review replacement
           </button>
-        </div>
+        </form>
         {confirm === 'replace' && valid && (
-          <section class="notice notice-warn" aria-label="Confirm credential replacement">
+          <Dismissable
+            tag="section"
+            class="notice notice-warn"
+            aria-label="Confirm credential replacement"
+            onDismiss={() => setConfirm(null)}
+            returnTo={() => review.current}
+          >
             <p>
               This replaces all credentials for {name} with one {header} header, attempts to revoke any existing OAuth
               grant and tests the server. The header is sent to {connection.url}.
@@ -80,6 +100,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             </button>{' '}
             <button
               type="button"
+              ref={cancel}
               onClick={() => {
                 setConfirm(null);
                 setValue('');
@@ -87,7 +108,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             >
               Cancel
             </button>
-          </section>
+          </Dismissable>
         )}
         {replace.last && (
           <ChangeOutcome
@@ -104,7 +125,13 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
       </details>
       <p class="meta">Disable temporarily to keep this server’s settings. Disconnecting permanently removes them.</p>
       {confirm === 'remove' ? (
-        <section class="notice notice-warn" aria-label="Confirm disconnection">
+        <Dismissable
+          tag="section"
+          class="notice notice-warn"
+          aria-label="Confirm disconnection"
+          onDismiss={() => setConfirm(null)}
+          returnTo={() => disconnectButton.current}
+        >
           <p>
             Disconnect <strong>{name}</strong>? Its credential, catalog, approvals and connection policies will be
             deleted. Revoke access with the provider if needed.
@@ -112,13 +139,14 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
           <button type="button" disabled={busy} onClick={disconnect}>
             Confirm disconnect
           </button>{' '}
-          <button type="button" onClick={() => setConfirm(null)}>
+          <button type="button" ref={cancel} onClick={() => setConfirm(null)}>
             Cancel
           </button>
-        </section>
+        </Dismissable>
       ) : (
         <button
           type="button"
+          ref={disconnectButton}
           disabled={busy}
           onClick={() => {
             setValue('');

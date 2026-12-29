@@ -21,8 +21,31 @@ const statuses = { all: 'All collections', connected: 'Connected', attention: 'N
 const groupOf = (item: ConnectionView) =>
   !item.enabled ? 'disabled' : item.status === 'connected' ? 'connected' : 'attention';
 
+/** A word the gateway reports, as a label starts. */
+export const capitalized = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
 export const connectionLabel = (item: ConnectionView) =>
-  !item.enabled ? 'Disabled' : item.status === 'auth_required' ? 'Sign-in required' : item.status;
+  !item.enabled ? 'Disabled' : item.status === 'auth_required' ? 'Sign-in required' : capitalized(item.status);
+
+/** The mark of the header actions that make something new. */
+export function PlusIcon() {
+  return (
+    <svg
+      class="icon"
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.75"
+      stroke-linecap="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
 
 export function CollectionList({ items, now, total }: { items: ConnectionView[]; now: number; total: number }) {
   const [search, setSearch] = useState('');

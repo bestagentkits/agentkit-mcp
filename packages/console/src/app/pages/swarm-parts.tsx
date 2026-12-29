@@ -1,7 +1,8 @@
 import type { SwarmRunView } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useId, useRef, useState } from 'preact/hooks';
 import type { InputEvent } from '../components.js';
+import { Dismissable } from '../dismiss.js';
 import { formatTime, relativeTime } from '../format.js';
 import { Icon, type IconName } from '../icons.js';
 import {
@@ -49,11 +50,9 @@ export function ConfirmButton({
   const [open, setOpen] = useState(false);
   const opener = useRef<HTMLButtonElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
-  const wasOpen = useRef(false);
+  const title = useId();
   useEffect(() => {
     if (open) keep.current?.focus();
-    else if (wasOpen.current) opener.current?.focus();
-    wasOpen.current = open;
   }, [open]);
   if (!open) {
     return (
@@ -64,13 +63,16 @@ export function ConfirmButton({
     );
   }
   return (
-    <fieldset
+    <Dismissable
+      tag="fieldset"
       class="confirm-panel"
-      onKeyDown={(event: KeyboardEvent) => {
-        if (event.key === 'Escape') setOpen(false);
-      }}
+      aria-labelledby={title}
+      onDismiss={() => setOpen(false)}
+      returnTo={() => opener.current}
     >
-      <legend>{label}?</legend>
+      <h3 class="confirm-title" id={title}>
+        {label}?
+      </h3>
       <div>{consequences}</div>
       <div class="actions">
         <button
@@ -88,7 +90,7 @@ export function ConfirmButton({
           {keepLabel}
         </button>
       </div>
-    </fieldset>
+    </Dismissable>
   );
 }
 

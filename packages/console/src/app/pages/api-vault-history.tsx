@@ -42,6 +42,7 @@ export function VaultVersions({
           const head = view.items[0]?.version;
           return (
             <DataTable
+              stack
               caption={`${view.items.length} of ${view.total ?? view.items.length} versions, newest first`}
               rows={view.items}
               rowKey={(row) => String(row.version)}
@@ -117,6 +118,7 @@ export function VaultHistory({ state, now }: { state: ResourceState<unknown>; no
           const view = readHistory(data);
           return (
             <DataTable
+              stack
               caption={`${view.items.length} most recent calls`}
               rows={view.items}
               rowKey={(row) => row.id}

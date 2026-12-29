@@ -1,9 +1,10 @@
 import { useState } from 'preact/hooks';
 import type { ApiResult } from '../api.js';
 import { type Draft, object, stringValue } from '../api-vault-draft.js';
-import { type DiffView, readDryRun, readEnvironments, readVersionDiff } from '../api-vault-views.js';
+import { type DiffView, type OperationRow, readDryRun, readEnvironments, readVersionDiff } from '../api-vault-views.js';
 import {
   ChangeOutcome,
+  FailureCode,
   FailureNotice,
   Locked,
   OverflowMenu,
@@ -15,7 +16,7 @@ import {
 import { connectionTone, holds } from '../format.js';
 import { href, navigate } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
-import { collectionUrl, connectionLabel, type Section, sections } from './api-vault-browser.js';
+import { collectionUrl, connectionLabel, PlusIcon, type Section, sections } from './api-vault-browser.js';
 import { type Pending, PendingChange } from './api-vault-changes.js';
 import { type CredentialTarget, VaultCredentials } from './api-vault-credentials.js';
 import { VaultEditor } from './api-vault-editor.js';
@@ -64,6 +65,7 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
   const [draft, setDraft] = useState<Draft | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [diff, setDiff] = useState<{ version: number; view: DiffView | null } | null>(null);
+  const [approving, setApproving] = useState<OperationRow | null>(null);
 
   if (!manage) {
     return (
@@ -160,6 +162,14 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
 
   const data = connection.result?.ok ? connection.result.data : connection.last?.data;
   const kind = object(data?.connection)?.kind;
+  // Refused because this sign-in made the change itself: the gateway's words speak of "this client".
+  const last = change.last;
+  const ownChange =
+    approving && last?.label === `Approve ${approving.name}` && !last.result.ok
+      ? last.result.code === 'separation_of_duties'
+        ? { row: approving, failure: last.result }
+        : null
+      : null;
 
   return (
     <>
@@ -188,12 +198,12 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
         ) : null}
         {section === 'operations' && operations.result?.ok ? (
           <button type="button" class="primary" disabled={busy} onClick={() => open({ kind: 'operation', id })}>
-            New endpoint
+            <PlusIcon /> New endpoint
           </button>
         ) : null}
         {section === 'environments' && environments.result?.ok ? (
           <button type="button" class="primary" disabled={busy} onClick={() => open({ kind: 'environment', id })}>
-            New environment
+            <PlusIcon /> New environment
           </button>
         ) : null}
         {data ? (
@@ -250,7 +260,25 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
       environments.result.kind === 'unavailable' ? (
         <OffNotice />
       ) : null}
-      {change.last ? (
+      {ownChange ? (
+        <div class="notice notice-warn" role="alert">
+          <strong>Not approved: this sign-in made the change.</strong>
+          <div>
+            Whoever changes an operation cannot approve it with the same sign-in, so that one token can never do both.
+          </div>
+          <div class="meta">
+            Approve it as yourself with another sign-in. For example, send{' '}
+            <code>
+              PATCH /api/v1/connections/{id}/tools/{ownChange.row.name}
+            </code>{' '}
+            with <code>{JSON.stringify({ approve: true, fingerprint: ownChange.row.fingerprint })}</code> to the
+            management API, using an access token issued to a different app. Then refresh this page.
+          </div>
+          {ownChange.failure.status !== null ? (
+            <FailureCode status={ownChange.failure.status} code={ownChange.failure.code} />
+          ) : null}
+        </div>
+      ) : change.last ? (
         <ChangeOutcome
           label={change.last.label}
           result={change.last.result}
@@ -295,15 +323,16 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
                 page={setOffset}
                 open={open}
                 busy={busy || operations.loading || tools.loading || !operations.result?.ok}
-                approve={(row) =>
+                approve={(row) => {
+                  setApproving(row);
                   run(`Approve ${row.name}`, () =>
                     client.patch(
                       'PATCH /connections/{id}/tools/{name}',
                       { id, name: row.name },
                       { approve: true, fingerprint: row.fingerprint },
                     ),
-                  )
-                }
+                  );
+                }}
               />
             )}
           </Resource>

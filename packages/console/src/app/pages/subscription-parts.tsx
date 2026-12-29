@@ -1,13 +1,15 @@
 import type { SubscriptionAccountUsage, SubscriptionBindingView } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
-import { useId, useState } from 'preact/hooks';
-import { type Column, DataTable, type InputEvent, Status, Time } from '../components.js';
+import { useContext, useEffect, useId, useRef, useState } from 'preact/hooks';
+import { type Column, DataTable, type InputEvent, RenewSignIn, Status, Time } from '../components.js';
+import { Dismissable } from '../dismiss.js';
 import {
   confirmationMatches,
   DELETE_CONFIRMATION,
   deciderBlock,
   freshnessTone,
   localTime,
+  MANAGE_SUBSCRIPTIONS,
   meterValue,
   percentLabel,
   remainingTone,
@@ -16,11 +18,22 @@ import {
 
 /** Explains why the subscription pages cannot be used with this session, before any request. */
 export function DeciderNotice({ scopes }: { scopes: readonly string[] }) {
+  const renew = useContext(RenewSignIn)(MANAGE_SUBSCRIPTIONS);
   const reason = deciderBlock(scopes);
   if (!reason) return null;
   return (
     <div class="notice notice-warn" role="status">
-      <strong>Subscriptions are not available in this session.</strong> {reason}
+      <strong>Subscriptions are not available in this session.</strong>{' '}
+      {renew && !scopes.includes(MANAGE_SUBSCRIPTIONS) ? (
+        <>
+          This session does not hold {MANAGE_SUBSCRIPTIONS}.{' '}
+          <a href={renew} data-native="true">
+            Sign in again to enable
+          </a>
+        </>
+      ) : (
+        reason
+      )}
     </div>
   );
 }
@@ -100,8 +113,8 @@ export const bindingTone = (status: SubscriptionBindingView['status']) =>
 
 /**
  * A destructive change behind an explicit confirmation: the first button opens a panel that says
- * what goes, and the change runs only after the person types the confirmation word. Escape or
- * Cancel closes it without changing anything.
+ * what goes, and the change runs only after the person types the confirmation word. Leaving the
+ * panel, by any way, changes nothing.
  */
 export function ConfirmDestructive({
   label,
@@ -118,11 +131,17 @@ export function ConfirmDestructive({
 }) {
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState('');
+  const opener = useRef<HTMLButtonElement>(null);
+  const field = useRef<HTMLInputElement>(null);
   // Unique per instance: two labels that differ only in punctuation never share an element id.
   const id = `confirm-${useId()}`;
+  // Focus lands in the confirmation, so a keyboard user can type at once.
+  useEffect(() => {
+    if (open) field.current?.focus();
+  }, [open]);
   if (!open) {
     return (
-      <button type="button" class="danger" disabled={disabled || busy} onClick={() => setOpen(true)}>
+      <button type="button" class="danger" ref={opener} disabled={disabled || busy} onClick={() => setOpen(true)}>
         {label}…
       </button>
     );
@@ -131,46 +150,49 @@ export function ConfirmDestructive({
     setOpen(false);
     setTyped('');
   };
+  const ready = !busy && confirmationMatches(typed);
+  const confirm = () => {
+    onConfirm();
+    close();
+  };
   return (
-    <fieldset
+    <Dismissable
+      tag="fieldset"
       class="confirm-panel"
-      onKeyDown={(event: KeyboardEvent) => {
-        if (event.key === 'Escape') close();
-      }}
+      aria-labelledby={`${id}-title`}
+      onDismiss={close}
+      returnTo={() => opener.current}
     >
-      <legend>{label}?</legend>
+      <h3 class="confirm-title" id={`${id}-title`}>
+        {label}?
+      </h3>
       <div>{consequences}</div>
       <label class="field-label" for={`${id}-input`}>
         Type <code>{DELETE_CONFIRMATION}</code> to confirm
       </label>
       <input
         id={`${id}-input`}
+        ref={field}
         autocomplete="off"
         spellcheck={false}
         value={typed}
-        // Focus lands in the confirmation, so a keyboard user can type at once.
-        // biome-ignore lint/a11y/noAutofocus: the field opens on the person's own click.
-        autoFocus
         onInput={(event: InputEvent) => setTyped(event.currentTarget.value)}
+        // Not a form of its own: some of these sit inside one, which Enter must not send.
+        onKeyDown={(event: KeyboardEvent) => {
+          if (event.key !== 'Enter' || event.isComposing) return;
+          event.preventDefault();
+          if (ready) confirm();
+        }}
       />
       <div class="actions">
-        <button
-          type="button"
-          class="danger"
-          disabled={busy || !confirmationMatches(typed)}
-          aria-busy={busy}
-          onClick={() => {
-            onConfirm();
-            close();
-          }}
-        >
+        <button type="button" class="danger" disabled={!ready} aria-busy={busy} onClick={confirm}>
           {busy ? 'Working…' : label}
         </button>
         <button type="button" class="ghost" onClick={close}>
           Cancel
         </button>
       </div>
-    </fieldset>
+    </Dismissable>
   );
 }
 
