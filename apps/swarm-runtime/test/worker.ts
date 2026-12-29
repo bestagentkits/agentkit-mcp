@@ -87,6 +87,7 @@ export interface World {
   onWritten: (path: string) => void;
   /** Run before the agent hears that it has to stop. */
   onStop: () => Promise<void>;
+  onTerminate: (() => Promise<void>) | undefined;
   /** Run before the run hears an approval request, and before the agent hears that it was stored. */
   onApproval: () => Promise<void>;
   onApprovalStored: () => Promise<void>;
@@ -256,6 +257,7 @@ export function freshWorld(): World {
     onWrite: async () => {},
     onWritten: () => {},
     onStop: async () => {},
+    onTerminate: undefined,
     onApproval: async () => {},
     onApprovalStored: async () => {},
     onDestroy: async () => {},
@@ -416,6 +418,10 @@ export class TestAgent extends SwarmAgent {
   override async stop(ref: AttemptRef): Promise<void> {
     await world.onStop();
     return super.stop(ref);
+  }
+  override async terminate(ref: AttemptRef): Promise<void> {
+    if (world.onTerminate) await world.onTerminate();
+    return super.terminate(ref);
   }
   protected override web(): WebProvider | null {
     return world.web;
