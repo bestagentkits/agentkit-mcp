@@ -1098,13 +1098,27 @@ export class SwarmAgent extends DurableObject<Env> {
       (await cutOff(5000, undefined, async () => gateway.swarmDocuments?.({ owner, model, runId, inputs })).catch(
         () => false,
       ));
-    if (
+    const stale = () =>
       this.terminated() ||
       this.attempt()?.dispatchId !== current.dispatchId ||
       this.stopping(current) ||
-      this.outcome(current)
-    )
-      return false;
+      this.outcome(current);
+    if (stale()) return false;
+    // The run can commit a cancellation while the gateway checks the files. Its stop or
+    // terminate notification may still be in transit when the approval arrives.
+    if (authorized === true) {
+      const live = await cutOff(5000, undefined, () => this.run(current).heartbeat(refOf(current))).catch(() => null);
+      if (stale()) return false;
+      if (!live) {
+        this.end(failed(swarmError('internal', 'Could not confirm permission to continue')));
+        return false;
+      }
+      if (!live.ok || live.stop) {
+        if (!live.ok) this.end({ do: 'leave' });
+        this.ctx.storage.kv.put(`stop:${current.dispatchId}`, true);
+        return false;
+      }
+    }
     if (authorized !== true || inputs.some(({ source }) => source.expiresAt <= Date.now())) {
       this.end(failed(swarmError('access_revoked', 'The attached document is no longer authorized')));
       return false;
