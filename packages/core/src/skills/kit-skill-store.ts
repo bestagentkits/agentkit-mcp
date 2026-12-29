@@ -130,10 +130,10 @@ export async function listKitEntries(db: SqlDatabase, owner: string, kitId?: str
  * The owner's skill entries (JSON), only of kits confirmed at or after `since`: a kit whose
  * entitlement could not be confirmed for that long is no longer listed.
  */
-export async function listFreshKitEntries(db: SqlDatabase, owner: string, since: number): Promise<string[]> {
+export async function listFreshKitEntries(db: SqlDatabase, owner: string, since: number) {
   const { results } = await db
     .prepare(
-      `SELECT e.entry AS entry FROM kit_skill_entries e
+      `SELECT e.entry AS entry, e.release_digest AS releaseDigest FROM kit_skill_entries e
          JOIN kit_skill_syncs s ON s.owner = e.owner AND s.kit_id = e.kit_id
          LEFT JOIN kit_skill_selection p ON p.owner = e.owner
        WHERE e.owner = ? AND s.synced_at >= ?
@@ -141,8 +141,8 @@ export async function listFreshKitEntries(db: SqlDatabase, owner: string, since:
        ORDER BY e.identity LIMIT ?`,
     )
     .bind(owner, since, MAX_KIT_ENTRIES_PER_OWNER)
-    .all<{ entry: string }>();
-  return results.map((r) => r.entry);
+    .all<{ entry: string; releaseDigest: string }>();
+  return results;
 }
 
 export async function findKitEntry(db: SqlDatabase, owner: string, identity: string): Promise<KitEntryRow | null> {
@@ -156,6 +156,14 @@ export async function findKitEntry(db: SqlDatabase, owner: string, identity: str
     .bind(owner, identity)
     .first<EntryRow>();
   return row ? entryOf(row) : null;
+}
+
+/** A late refusal of old bytes must not remove a newer release of the same skill. */
+export async function dropQuarantinedEntry(db: SqlDatabase, owner: string, row: KitEntryRow): Promise<void> {
+  await db
+    .prepare('DELETE FROM kit_skill_entries WHERE owner = ? AND kit_id = ? AND identity = ? AND release_digest = ?')
+    .bind(owner, row.kitId, row.identity, row.releaseDigest)
+    .run();
 }
 
 export async function findKitSync(db: SqlDatabase, owner: string, kitId: string): Promise<KitSync | null> {
