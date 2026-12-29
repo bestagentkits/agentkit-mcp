@@ -56,7 +56,7 @@ Trang **Home** có checklist **Server setup**. Đây là trạng thái đọc t�
 hứa: request lỗi hiện là unknown. Thứ tự thông thường:
 
 1. **Sign in** bằng `mcp:manage`.
-2. **Add a connection** bằng URL Streamable HTTP hoặc import cấu hình client.
+2. **Add a server** bằng URL Streamable HTTP hoặc import cấu hình client.
 3. **Test it** và xem health của connection.
 4. **Authenticate it** nếu upstream yêu cầu OAuth.
 5. **Discover tools** bằng cách refresh catalog upstream.
@@ -103,7 +103,7 @@ development).
 
 ### Thêm một server
 
-Từ **Servers → Add a connection**, nhập tên lowercase duy nhất và endpoint. Có thể không dùng
+Từ **Servers → Add server**, nhập tên lowercase duy nhất và endpoint. Có thể không dùng
 credential hoặc thêm một header API key/token. Với OAuth, thêm server không có header rồi mở
 OAuth panel ở trang connection. Nếu cần nhiều header, import cấu hình client.
 

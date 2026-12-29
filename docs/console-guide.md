@@ -58,7 +58,7 @@ each item is derived from the gateway's current answer, and a failed read is sho
 The normal order is:
 
 1. **Sign in** with `mcp:manage`.
-2. **Add a connection** from a Streamable HTTP URL or import a client configuration.
+2. **Add a server** from a Streamable HTTP URL or import a client configuration.
 3. **Test it** and inspect the connection health.
 4. **Authenticate it** when the upstream asks for OAuth.
 5. **Discover tools** by refreshing the upstream catalog.
@@ -107,7 +107,7 @@ local development only).
 
 ### Add one server
 
-From **Servers → Add a connection**, enter a unique lowercase name and the server's endpoint.
+From **Servers → Add server**, enter a unique lowercase name and the server's endpoint.
 Use no credentials or add one API-key/token header. For an OAuth server, add it without a header,
 then use the connection's OAuth panel. For several headers, import a client configuration.
 

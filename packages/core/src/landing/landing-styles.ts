@@ -174,17 +174,22 @@ html:lang(vi) .eyebrow{letter-spacing:.1em;line-height:1.5}
   .feature-links a{gap:6px;font-size:13px}
   .feature-links svg:last-child{display:none}
   .links{gap:8px}
-  .links .btn,.menu-toggle span{display:none}
+  .links .btn:not(.nav-console),.menu-toggle span{display:none}
+  /* A phone keeps the way into the console: the language switch shrinks to the other language. */
+  .top .brand-chip,.languages [aria-current]{display:none}
+  .nav-console{padding:0 14px}
   .menu-toggle{justify-content:center;width:44px;padding:0}
   .menu-toggle svg{display:block}
   .h1-a{font-size:clamp(17px,5.2vw,22px);text-wrap:balance}
   .cta-row .btn{flex:1 1 100%}
 }
 @media (max-width:374px){
-  .top .brand-chip{display:none}
   .top .brand{gap:6px}
   .top-row{gap:6px}
   html:lang(vi) .eyebrow{font-size:11px;letter-spacing:.07em}
+}
+@media (max-width:339px){
+  .top .brand-word{display:none}
 }
 @media (max-width:360px){
   .cta-row .btn{padding-inline:12px;white-space:normal;line-height:1.3;text-align:center}

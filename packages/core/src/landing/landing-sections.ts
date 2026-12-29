@@ -1,8 +1,9 @@
 import type { FeatureGroup } from './landing-content.js';
 import * as en from './landing-content.js';
 import * as vi from './landing-content-vi.js';
-import { chatMockup, consoleMockup, ICONS } from './landing-illustrations.js';
+import { chatMockup, ICONS } from './landing-illustrations.js';
 import { gatewayScene } from './landing-iso-scene.js';
+import { type ConsoleShots, desktopShots, phoneShot } from './landing-shots.js';
 
 /**
  * The landing page's sections, each a pure function of already-escaped instance values. Static text
@@ -27,6 +28,8 @@ export interface PageValues {
   issuer: string;
   issuerHost: string;
   consoleEnabled: boolean;
+  /** Screenshots of the console, served by this instance. */
+  consoleShots: ConsoleShots;
   claudeCode: string;
   jsonConfig: string;
 }
@@ -175,12 +178,14 @@ export function consoleSection(v: PageValues, lang: Language = 'en'): string {
   const cta = v.consoleEnabled
     ? `<div class="cta-row">${consoleButton(v, 'btn-primary', lang)}</div>`
     : `<p class="fine">${vietnamese ? 'Cổng MCP này không có bảng điều khiển.' : 'This instance does not serve the console.'}</p>`;
-  return `<section id="console" class="band band-solid" aria-labelledby="console-title"><div class="wrap showcase">
-<div>${kicker(4, vietnamese ? 'Bảng điều khiển web' : 'Web console')}
+  const shots = v.consoleEnabled ? v.consoleShots : {};
+  return `<section id="console" class="band band-solid" aria-labelledby="console-title"><div class="wrap">
+<div class="showcase"><div>${kicker(4, vietnamese ? 'Bảng điều khiển web' : 'Web console')}
 <h2 id="console-title" class="h2">${vietnamese ? 'Quản lý cổng MCP trên trình duyệt.' : 'Your gateway, run from the browser.'}</h2>
 <p class="lead">${vietnamese ? 'Đăng nhập bằng AgentKit để quản lý kết nối, xét duyệt công cụ và kiểm tra lỗi ngay trên trình duyệt. Bạn không cần sửa tệp cấu hình.' : 'Sign in with your AgentKit account and manage your connections, tool reviews and diagnostics, without editing a config file.'}</p>
 <ul class="callouts">${items}</ul>${cta}</div>
-${v.consoleEnabled ? `<div>${consoleMockup(v.mcpHost, lang)}</div>` : ''}
+${phoneShot(shots, lang)}</div>
+${desktopShots(shots, lang)}
 </div></section>`;
 }
 
