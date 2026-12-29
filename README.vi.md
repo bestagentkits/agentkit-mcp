@@ -17,6 +17,10 @@ nhất có kiểm soát chính sách, đăng nhập bằng AgentKit OAuth. Giấ
 
 ## Tính năng chính
 
+- **SSH qua MCP (bản thử nghiệm, bật theo nhu cầu).** Ghép runner trong mạng riêng, cấp quyền
+  theo dịch vụ và thư mục, duyệt thay đổi và kiểm tra bằng chứng trong console.
+  Xem [hướng dẫn tự host](docs/ssh-self-hosting.md) và [thiết kế bảo mật](docs/adr/0079-ssh-over-mcp.md).
+
 - **Endpoint MCP từ xa.** Streamable HTTP không trạng thái, dựng trên TypeScript SDK v2 chính thức.
   Một handler phục vụ cả client 2026-07-28 lẫn client thế hệ 2025.
 - **Skills qua MCP.** Hỗ trợ native `skills/list`, `skills/get` và `resources/read` có kiểm tra

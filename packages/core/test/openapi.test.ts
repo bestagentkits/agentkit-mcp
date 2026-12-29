@@ -36,6 +36,7 @@ import type {
 import type { jobView } from '../src/modules/gateway/rest-jobs.js';
 import { SUBSCRIPTION_ERRORS } from '../src/modules/gateway/subscription-surface.js';
 import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
+import { sshModule } from '../src/modules/ssh/index.js';
 import { createSwarmModule } from '../src/modules/swarm/index.js';
 import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
 import type * as S from '../src/openapi/schemas.js';
@@ -194,7 +195,10 @@ describe('OpenAPI contract', () => {
   const mountedRoutes = async (env: Record<string, string>) => {
     const built = await createTestApp(
       { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...env },
-      { db: openNodeSqlite(), modules: [createSwarmModule({ runtime: {} as SwarmRuntime }), createGatewayModule()] },
+      {
+        db: openNodeSqlite(),
+        modules: [sshModule, createSwarmModule({ runtime: {} as SwarmRuntime }), createGatewayModule()],
+      },
     );
     return new Set(
       built.app.routes
@@ -221,6 +225,8 @@ describe('OpenAPI contract', () => {
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
+      MODULES: 'gateway,ssh',
+      AUTH_MODE: 'required',
       SWARM_GITHUB_ENABLED: 'true',
       SWARM_PREVIEW_DOMAIN: 'previews.example',
       ...TRIGGERS_ON,
@@ -391,6 +397,8 @@ describe('OpenAPI contract', () => {
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
+      MODULES: 'gateway,ssh',
+      AUTH_MODE: 'required',
       SWARM_PREVIEW_DOMAIN: 'previews.example',
       SWARM_GITHUB_ENABLED: 'true',
       ...TRIGGERS_ON,
@@ -418,6 +426,17 @@ describe('OpenAPI contract', () => {
           tags.includes('api-vault-webhooks')
         ) {
           expect(op.security, `${method} ${path}`).toEqual([]);
+          continue;
+        }
+        if (tags.includes('ssh')) {
+          const scopes = path.endsWith('/decide')
+            ? ['ssh:approve']
+            : path.endsWith('/files')
+              ? ['ssh:files:write']
+              : path.endsWith('/{artifactId}')
+                ? ['ssh:files:read', 'ssh:files:export']
+                : ['ssh:manage'];
+          expect(op.security).toEqual(path.includes('/runner/') ? [{ sshProof: [] }] : [{ bearerAuth: scopes }]);
           continue;
         }
         // The subscription routes name their own scopes; the access service checks them and the

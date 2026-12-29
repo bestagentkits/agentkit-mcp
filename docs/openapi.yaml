@@ -79,11 +79,524 @@ tags:
     description: "The device runtime of the API Vault device route: what an enrolled device calls with the person's own token (api-vault:device) and a device proof, outbound only (only with API_VAULT_DEVICE_ENABLED)"
   - name: ema-public
     description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG"
+  - name: ssh
+    description: "Optional owner-authorized jobs and transfers through a pinned SSH runner"
   - name: swarm
     description: "Swarm runs: agents that work in the background within the spending limits of the person (only with SWARM_ENABLED)"
   - name: swarm-owner
     description: "The owner's side of Swarm: approvals to spend, the connected GitHub account, the emergency stop and stopping an app (swarm:manage of a person from the console), and raising a limit (mcp:manage of a person on the account page); trigger rules for GitHub events; only with SWARM_ENABLED"
 paths:
+  /ssh:
+    get:
+      operationId: sshOverview
+      tags:
+        - ssh
+      summary: "Review paired runners, grants, pending jobs and receipts"
+      security:
+        - bearerAuth:
+            - "ssh:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshOverview"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+        - "ssh:run"
+        - "ssh:files:read"
+        - "ssh:files:write"
+        - "ssh:files:export"
+  /ssh/pair:
+    post:
+      operationId: sshPair
+      tags:
+        - ssh
+      summary: "Issue a single-use runner pairing code"
+      security:
+        - bearerAuth:
+            - "ssh:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshPair"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshPairCode"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+        - "ssh:run"
+        - "ssh:files:read"
+        - "ssh:files:write"
+        - "ssh:files:export"
+  /ssh/runners:
+    post:
+      operationId: sshRunners
+      tags:
+        - ssh
+      summary: "Activate or revoke a paired runner"
+      security:
+        - bearerAuth:
+            - "ssh:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshRunners"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshOk"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+        - "ssh:run"
+        - "ssh:files:read"
+        - "ssh:files:write"
+        - "ssh:files:export"
+  /ssh/grants:
+    post:
+      operationId: sshGrants
+      tags:
+        - ssh
+      summary: "Grant one client selected rights to a registered target"
+      security:
+        - bearerAuth:
+            - "ssh:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshGrants"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshOk"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+        - "ssh:run"
+        - "ssh:files:read"
+        - "ssh:files:write"
+        - "ssh:files:export"
+  /ssh/revoke:
+    post:
+      operationId: sshRevoke
+      tags:
+        - ssh
+      summary: "Revoke an SSH grant and stop outstanding work"
+      security:
+        - bearerAuth:
+            - "ssh:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshRevoke"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshOk"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+        - "ssh:run"
+        - "ssh:files:read"
+        - "ssh:files:write"
+        - "ssh:files:export"
+  /ssh/decide:
+    post:
+      operationId: sshDecide
+      tags:
+        - ssh
+      summary: "Approve or deny the exact pending job once"
+      security:
+        - bearerAuth:
+            - "ssh:approve"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshDecide"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshOk"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:approve"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+        - "ssh:run"
+        - "ssh:files:read"
+        - "ssh:files:write"
+        - "ssh:files:export"
+  /ssh/runner/pair:
+    post:
+      operationId: sshRunnerPair
+      tags:
+        - ssh
+      summary: "Register a pending runner and its targets"
+      security:
+        - sshProof: []
+      parameters:
+        - name: X-SSH-Key
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Time
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Nonce
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshRunnerPair"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRunnerIdentity"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+  /ssh/runner/poll:
+    post:
+      operationId: sshRunnerPoll
+      tags:
+        - ssh
+      summary: "Find the next job without receiving execution authority"
+      security:
+        - sshProof: []
+      parameters:
+        - name: X-SSH-Key
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Time
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Nonce
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshRunnerPoll"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshOffer"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+  /ssh/runner/confirm:
+    post:
+      operationId: sshRunnerConfirm
+      tags:
+        - ssh
+      summary: "Atomically dispatch a job once"
+      security:
+        - sshProof: []
+      parameters:
+        - name: X-SSH-Key
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Time
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Nonce
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshRunnerConfirm"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshDispatch"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+  /ssh/runner/heartbeat:
+    post:
+      operationId: sshRunnerHeartbeat
+      tags:
+        - ssh
+      summary: "Check whether the runner must cancel the job"
+      security:
+        - sshProof: []
+      parameters:
+        - name: X-SSH-Key
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Time
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Nonce
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshRunnerHeartbeat"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshCancel"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+  /ssh/runner/result:
+    post:
+      operationId: sshRunnerResult
+      tags:
+        - ssh
+      summary: "Submit a signed job observation"
+      security:
+        - sshProof: []
+      parameters:
+        - name: X-SSH-Key
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Time
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-SSH-Nonce
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshRunnerResult"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshOk"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+  /ssh/files:
+    post:
+      operationId: sshStageFile
+      tags:
+        - ssh
+      summary: "Stage up to 1 MiB for an approved create-only upload"
+      security:
+        - bearerAuth:
+            - "ssh:files:write"
+      parameters:
+        - name: X-SSH-Target
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              contentMediaType: application/octet-stream
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshFile"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:files:write"
+  /ssh/files/{artifactId}:
+    get:
+      operationId: sshExportFile
+      tags:
+        - ssh
+      summary: "Retrieve an approved unexpired file with the original grant"
+      security:
+        - bearerAuth:
+            - "ssh:files:read"
+            - "ssh:files:export"
+      parameters:
+        - name: artifactId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: "The artifact bytes, as an attachment"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:files:read"
+        - "ssh:files:export"
   /capabilities:
     get:
       operationId: getCapabilities
@@ -30216,6 +30729,11 @@ paths:
         - "mcp:invoke"
 components:
   securitySchemes:
+    sshProof:
+      type: apiKey
+      in: header
+      name: X-SSH-Signature
+      description: "Ed25519 proof over ak-ssh-v1, operation, timestamp, nonce and exact UTF-8 JSON separated by LF. See ADR 0079."
     bearerAuth:
       type: http
       scheme: bearer
@@ -30285,6 +30803,269 @@ components:
         - storage_unavailable
         - temporarily_unavailable
   schemas:
+    SshOk:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          const: true
+      required:
+        - ok
+      additionalProperties: false
+    SshPairCode:
+      type: object
+      properties:
+        code:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        expiresAt:
+          type: number
+      required:
+        - code
+        - expiresAt
+      additionalProperties: false
+    SshOverview:
+      type: object
+      properties:
+        runners:
+          type: array
+          items:
+            type: object
+            properties:
+              runnerId:
+                type: string
+                pattern: "^[a-zA-Z0-9_-]{1,64}$"
+              key:
+                type: string
+              targets:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    targetId:
+                      type: string
+                      pattern: "^[a-zA-Z0-9_-]{1,64}$"
+                    alias:
+                      type: string
+                      minLength: 1
+                      maxLength: 64
+                      pattern: "^[^\\p{Cc}\\p{Cf}]+$"
+                    os:
+                      type: string
+                      minLength: 1
+                      maxLength: 64
+                      pattern: "^[^\\p{Cc}\\p{Cf}]+$"
+                    environment:
+                      type: string
+                      minLength: 1
+                      maxLength: 64
+                      pattern: "^[^\\p{Cc}\\p{Cf}]+$"
+                    hostKey:
+                      type: string
+                      pattern: "^SHA256:[A-Za-z0-9+/]{43}$"
+                    roots:
+                      maxItems: 32
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          rootId:
+                            type: string
+                            pattern: "^[a-zA-Z0-9_-]{1,64}$"
+                          read:
+                            type: boolean
+                          write:
+                            type: boolean
+                          export:
+                            type: boolean
+                        required:
+                          - rootId
+                          - read
+                          - write
+                          - export
+                        additionalProperties: false
+                    actions:
+                      maxItems: 8
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          actionId:
+                            type: string
+                            enum:
+                              - system.summary
+                              - disk.usage
+                              - service.status
+                              - service.restart
+                          services:
+                            maxItems: 64
+                            type: array
+                            items:
+                              type: string
+                              pattern: "^[a-zA-Z0-9_-]{1,64}$"
+                        required:
+                          - actionId
+                        additionalProperties: false
+                  required:
+                    - targetId
+                    - alias
+                    - os
+                    - environment
+                    - hostKey
+                    - roots
+                    - actions
+                  additionalProperties: false
+              status:
+                type: string
+              lastSeen:
+                type: number
+            required:
+              - runnerId
+              - key
+              - targets
+              - status
+              - lastSeen
+            additionalProperties: false
+        grants:
+          type: array
+          items:
+            type: object
+            properties:
+              grantId:
+                type: string
+                pattern: "^[a-zA-Z0-9_-]{1,64}$"
+              targetId:
+                type: string
+                pattern: "^[a-zA-Z0-9_-]{1,64}$"
+              clientId:
+                type: string
+              expiresAt:
+                type: number
+            required:
+              - grantId
+              - targetId
+              - clientId
+              - expiresAt
+            additionalProperties: {}
+        jobs:
+          type: array
+          items:
+            type: object
+            properties:
+              jobId:
+                type: string
+                pattern: "^[a-zA-Z0-9_-]{1,64}$"
+              status:
+                type: string
+              traceId:
+                type: string
+            required:
+              - jobId
+              - status
+              - traceId
+            additionalProperties: {}
+      required:
+        - runners
+        - grants
+        - jobs
+      additionalProperties: false
+    SshFile:
+      type: object
+      properties:
+        artifactId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        sha256:
+          type: string
+        size:
+          type: number
+        expiresAt:
+          type: number
+      required:
+        - artifactId
+        - sha256
+        - size
+        - expiresAt
+      additionalProperties: false
+    SshRunnerIdentity:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          const: true
+        runnerId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+      required:
+        - ok
+        - runnerId
+      additionalProperties: false
+    SshOffer:
+      anyOf:
+        - type: object
+          properties: {}
+          additionalProperties: false
+        - type: object
+          properties:
+            jobId:
+              type: string
+              pattern: "^[a-zA-Z0-9_-]{1,64}$"
+            digest:
+              type: string
+          required:
+            - jobId
+            - digest
+          additionalProperties: false
+    SshDispatch:
+      type: object
+      properties:
+        jobId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        digest:
+          type: string
+        targetId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        tool:
+          type: string
+        hostKey:
+          type: string
+        args:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        deadline:
+          type: number
+      required:
+        - jobId
+        - digest
+        - targetId
+        - tool
+        - hostKey
+        - args
+        - deadline
+      additionalProperties: {}
+    SshCancel:
+      type: object
+      properties:
+        cancel:
+          type: boolean
+      required:
+        - cancel
+      additionalProperties: false
+    SshRefusal:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+      required:
+        - code
+        - message
+      additionalProperties: false
     SwarmQuote:
       type: object
       properties:
@@ -51466,6 +52247,288 @@ components:
           additionalProperties: false
       required:
         - device
+      additionalProperties: false
+    SshPair:
+      type: object
+      properties: {}
+      additionalProperties: false
+    SshRunners:
+      type: object
+      properties:
+        runnerId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        action:
+          type: string
+          enum:
+            - activate
+            - revoke
+      required:
+        - runnerId
+        - action
+      additionalProperties: false
+    SshGrants:
+      type: object
+      properties:
+        actions:
+          maxItems: 8
+          type: array
+          items:
+            type: string
+            enum:
+              - system.summary
+              - disk.usage
+              - service.status
+              - service.restart
+        services:
+          maxItems: 128
+          type: array
+          items:
+            type: string
+            pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        read:
+          maxItems: 32
+          type: array
+          items:
+            type: string
+            pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        write:
+          maxItems: 32
+          type: array
+          items:
+            type: string
+            pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        export:
+          maxItems: 32
+          type: array
+          items:
+            type: string
+            pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        targetId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        clientId:
+          type: string
+          pattern: "^[!-~]{1,255}$"
+        expiresAt:
+          type: integer
+          exclusiveMinimum: 0
+      required:
+        - actions
+        - read
+        - write
+        - export
+        - targetId
+        - clientId
+        - expiresAt
+      additionalProperties: false
+    SshRevoke:
+      type: object
+      properties:
+        grantId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+      required:
+        - grantId
+      additionalProperties: false
+    SshDecide:
+      type: object
+      properties:
+        jobId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        decision:
+          type: string
+          enum:
+            - approve
+            - deny
+      required:
+        - jobId
+        - decision
+      additionalProperties: false
+    SshRunnerPair:
+      type: object
+      properties:
+        code:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        targets:
+          minItems: 1
+          maxItems: 64
+          type: array
+          items:
+            type: object
+            properties:
+              targetId:
+                type: string
+                pattern: "^[a-zA-Z0-9_-]{1,64}$"
+              alias:
+                type: string
+                minLength: 1
+                maxLength: 64
+                pattern: "^[^\\p{Cc}\\p{Cf}]+$"
+              os:
+                type: string
+                minLength: 1
+                maxLength: 64
+                pattern: "^[^\\p{Cc}\\p{Cf}]+$"
+              environment:
+                type: string
+                minLength: 1
+                maxLength: 64
+                pattern: "^[^\\p{Cc}\\p{Cf}]+$"
+              hostKey:
+                type: string
+                pattern: "^SHA256:[A-Za-z0-9+/]{43}$"
+              roots:
+                maxItems: 32
+                type: array
+                items:
+                  type: object
+                  properties:
+                    rootId:
+                      type: string
+                      pattern: "^[a-zA-Z0-9_-]{1,64}$"
+                    read:
+                      type: boolean
+                    write:
+                      type: boolean
+                    export:
+                      type: boolean
+                  required:
+                    - rootId
+                    - read
+                    - write
+                    - export
+                  additionalProperties: false
+              actions:
+                maxItems: 8
+                type: array
+                items:
+                  type: object
+                  properties:
+                    actionId:
+                      type: string
+                      enum:
+                        - system.summary
+                        - disk.usage
+                        - service.status
+                        - service.restart
+                    services:
+                      maxItems: 64
+                      type: array
+                      items:
+                        type: string
+                        pattern: "^[a-zA-Z0-9_-]{1,64}$"
+                  required:
+                    - actionId
+                  additionalProperties: false
+            required:
+              - targetId
+              - alias
+              - os
+              - environment
+              - hostKey
+              - roots
+              - actions
+            additionalProperties: false
+      required:
+        - code
+        - targets
+      additionalProperties: false
+    SshRunnerPoll:
+      type: object
+      properties: {}
+      additionalProperties: false
+    SshRunnerConfirm:
+      type: object
+      properties:
+        jobId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+      required:
+        - jobId
+        - digest
+      additionalProperties: false
+    SshRunnerHeartbeat:
+      type: object
+      properties:
+        jobId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+      required:
+        - jobId
+        - digest
+      additionalProperties: false
+    SshRunnerResult:
+      type: object
+      properties:
+        jobId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        digest:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+        status:
+          type: string
+          enum:
+            - succeeded
+            - failed
+            - outcome_unknown
+            - cancelled
+        code:
+          type: string
+          enum:
+            - binary_file
+            - connection_failed
+            - create_conflict
+            - expired
+            - file_integrity_failed
+            - helper_failed
+            - host_key_changed
+            - os_mismatch
+            - restart_not_authorized
+            - invalid_range
+            - invalid_request
+            - path_denied
+            - policy_denied
+            - read_failed
+            - session_failed
+            - target_denied
+            - unreachable
+            - unsupported_capability
+            - version_conflict
+            - write_failed
+            - outcome_unknown
+            - cancelled
+        result:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        file:
+          type: object
+          properties:
+            data:
+              type: string
+              maxLength: 1398104
+            sha256:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+          required:
+            - data
+            - sha256
+          additionalProperties: false
+      required:
+        - jobId
+        - digest
+        - status
       additionalProperties: false
     SwarmQuoteRequest:
       type: object

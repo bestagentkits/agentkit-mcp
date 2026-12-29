@@ -1825,3 +1825,30 @@ AgentKit-Lease <jws>`; each bound manifest is read by `releaseDigest` (`?package
 ## Database connections
 
 A [database runner](databases.md) uses the connections management API under the same owner and management scope. Register the fixed HTTPS endpoint with kind `database` and a sealed bearer grant entered on a trusted surface. Only explicitly reviewed, read-only operations can run. The usual discovery, invocation, policy, profile and stop checks apply. An invocation approval requires a foreground repeat with matching arguments. The grant selects one tenant for every authorized client of this connection. Separate tenants need separate owners. Workspace sharing, OAuth enrollment and unattended execution are unavailable for these connections.
+
+## SSH authorization
+
+The optional `ssh` module serves direct OAuth users with explicit client and `grant_id` claims.
+Delegated, service, enterprise and client principals receive no SSH authority. General
+`mcp:invoke`, `mcp:manage` and HTTP device grants confer no SSH permissions.
+
+| Scope              | Authority after a matching owner grant                                                  |
+| ------------------ | --------------------------------------------------------------------------------------- |
+| `ssh:discover`     | List and inspect authorized aliases and capabilities                                    |
+| `ssh:run`          | Submit a listed typed action for an allowed service, follow or cancel the caller's jobs |
+| `ssh:files:read`   | List and read bounded UTF-8 excerpts, follow or cancel those jobs                       |
+| `ssh:files:export` | With read permission, request an approved download and retrieve its private artifact    |
+| `ssh:files:write`  | Stage an artifact and request an approved create-only upload                            |
+| `ssh:manage`       | Trusted console only, review state, pair and revoke runners, issue and revoke grants    |
+| `ssh:approve`      | Trusted console only, approve or deny an immutable pending job                          |
+
+Neither console scope is advertised to ordinary MCP clients. The issuer must independently
+restrict these scopes to the pinned console client and exact callback. Management rejects
+`mcp:invoke` and SSH execution and file scopes. The requester cannot approve its own work.
+Job follow-up requires the original tool permissions. The server checks the owner, issuer,
+client, runner, target and grant at every transition. A new OAuth grant cannot read an old
+job or file. Target entitlements are client-specific until revoked or expired. To stop an
+already accepted job, use console revocation or owner stop. Revoking OAuth alone is subject
+to the validity of issued access tokens and does not notify an offline runner.
+
+See [ADR 0079](adr/0079-ssh-over-mcp.md) for the separate runner proof and recovery contract.

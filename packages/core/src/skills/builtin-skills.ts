@@ -1,4 +1,5 @@
 import { DATABASE_SKILL_FILES } from './database-skills.js';
+import { SSH_SKILL_FILES } from './ssh-skill-files.js';
 import { SWARM_SKILL_FILES } from './swarm-skill-files.js';
 
 /**
@@ -108,5 +109,6 @@ export function builtinSkillFiles(config: {
     ...BUILTIN_SKILL_FILES,
     ...(config.enabledModules?.includes('gateway') && DATABASE_SKILL_FILES),
     ...(config.swarmEnabled && SWARM_SKILL_FILES),
+    ...(config.enabledModules?.includes('ssh') && SSH_SKILL_FILES),
   };
 }

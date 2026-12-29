@@ -1,0 +1,7 @@
+.ak-ssh-test-*/
+*.state/
+*.test
+*.exe
+/ssh-runner
+/runner.json
+/keys/

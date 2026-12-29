@@ -76,6 +76,10 @@ export async function stopAgents(ctx: GatewayContext, principal: Principal): Pro
     cancelOwnerJobsStatement(ctx.db, everyTenant, now),
     ...stopRunsStatements(ctx.db, { owner, by: owner }, now),
     endStoppedJobsStatement(ctx.db, owner, now),
+    ctx.db
+      .prepare(`UPDATE ssh_jobs SET status=CASE WHEN sent IS NULL THEN 'cancelled' ELSE 'outcome_unknown' END, code='stopped_by_owner', finished=?
+    WHERE owner=? AND issuer=? AND status IN ('pending_approval','queued','dispatched','cancel_requested')`)
+      .bind(now, owner, ctx.config.issuer),
   ]);
   const tasks = batchRows<StoppedJob>(results[1]);
   const here = abortAttempts(tasks.map(({ id }) => id));

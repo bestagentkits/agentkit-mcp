@@ -156,6 +156,13 @@ export const ENTERPRISE_PRINCIPAL_SCOPES: readonly string[] = [SCOPES.skillsRead
  * person) gets none of them; a service or enterprise principal never does either, by the lists above.
  */
 export const PERSON_ONLY_SCOPES: readonly string[] = [
+  SCOPES.sshDiscover,
+  SCOPES.sshRun,
+  SCOPES.sshRead,
+  SCOPES.sshWrite,
+  SCOPES.sshExport,
+  SCOPES.sshManage,
+  SCOPES.sshApprove,
   SCOPES.observabilityRead,
   SCOPES.observabilityTenant,
   SCOPES.observabilityOperator,
