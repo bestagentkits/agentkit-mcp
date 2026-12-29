@@ -46,5 +46,6 @@ done
 docker exec "$host" test -f /run/sshd.pid
 ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$host")
 pin=$(docker exec "$host" ssh-keygen -lf /etc/agentkit/host.pub -E sha256 | awk '{print $2}')
-profile --network "$network" -v "$work/private:/etc/agentkit:ro" -v "$runner:/ssh-runner:ro" \
+profile --network "$network" -e SSH_TEST_RESTORE="${SSH_TEST_RESTORE:-0}" \
+  -v "$work/private:/etc/agentkit:ro" -v "$runner:/ssh-runner:ro" \
   -v "$fixture/example.json:/example.json:ro" -e SSH_FIXTURE="$ip:2222" -e SSH_FIXTURE_PIN="$pin"

@@ -57,14 +57,14 @@ function auth([client_id, redirect_uri, scope], verifier) {
   return `/auth?${params}`;
 }
 
-async function signIn(client, verifier) {
+async function signIn(client, verifier, passphrase = secret) {
   const request = browser();
   const [client_id, redirect_uri, scope] = client;
   const start = await request(auth(client, verifier));
   assert.equal(start.status, 303);
   const login = await request(start.redirect);
   assert.ok(login.body.includes('name="owner"'));
-  const accepted = await request(start.redirect, { owner: secret });
+  const accepted = await request(start.redirect, { owner: passphrase });
   const consent = await request(accepted.redirect);
   const review = await request(consent.redirect);
   assert.ok(review.body.includes(scope));
@@ -94,7 +94,7 @@ async function signIn(client, verifier) {
 
 test('single-owner SSH OAuth profile', async (t) => {
   assert.throws(() => localIssuer(Buffer.from('short')));
-  const server = localIssuer(Buffer.from(secret));
+  let server = localIssuer(Buffer.from(secret));
   server.listen(4545, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => server.close());
@@ -121,6 +121,14 @@ test('single-owner SSH OAuth profile', async (t) => {
   }
   if (process.env.SSH_DOCKER_FIXTURE === 'yes') {
     const { offline } = await import('./offline.mjs');
-    await offline(tokens['ssh-console'], tokens['ssh-agent']);
+    await offline(tokens, async () => {
+      // A disaster recovery starts a new issuer and owner session. Never carry authorization tokens in a backup.
+      await new Promise((resolve) => server.close(resolve));
+      const fresh = randomBytes(32).toString('hex');
+      server = localIssuer(Buffer.from(fresh));
+      server.listen(4545, '127.0.0.1');
+      await once(server, 'listening');
+      for (const client of clients) tokens[client[0]] = await signIn(client, verifier(), fresh);
+    });
   }
 });

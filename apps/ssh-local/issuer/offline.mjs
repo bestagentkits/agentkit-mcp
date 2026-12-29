@@ -2,7 +2,9 @@
 import { strict as assert } from 'node:assert';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
 import { issuer, resource } from './server.mjs';
 
@@ -19,33 +21,74 @@ async function ready() {
   throw Error('Offline gateway failed to start');
 }
 
-export async function offline(owner, agent) {
+async function stop(child) {
+  const exited = once(child, 'exit');
+  assert.ok(child.kill());
+  await exited;
+}
+
+// Use the SQLite backup API. Restore only the snapshot and matching files into a new directory.
+// The profile is disposable. Runner identities, tokens and database sidecars stay behind.
+async function restoreSnapshot() {
+  const archive = '/state/snapshot';
+  const restored = '/state/restored';
+  mkdirSync(archive);
+  mkdirSync(restored);
+  const source = new DatabaseSync('/state/local.sqlite', { readOnly: true });
+  try {
+    await backup(source, `${archive}/local.sqlite`);
+  } finally {
+    source.close();
+  }
+  cpSync('/state/files', `${archive}/files`, { recursive: true });
+  copyFileSync('/state/keyring', '/state/saved-keyring');
+  cpSync(archive, restored, { recursive: true });
+  copyFileSync('/state/saved-keyring', `${restored}/keyring`);
+  const db = new DatabaseSync(`${restored}/local.sqlite`, { readOnly: true });
+  try {
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  } finally {
+    db.close();
+  }
+  const artifacts = readdirSync('/state/files', { recursive: true }).filter((path) =>
+    statSync(`/state/files/${path}`).isFile(),
+  );
+  assert.ok(artifacts.length > 0);
+  for (const path of artifacts) {
+    assert.ok(readFileSync(`/state/files/${path}`).equals(readFileSync(`${restored}/files/${path}`)));
+  }
+  return restored;
+}
+
+export async function offline(tokens, renew) {
   process.umask(0o077);
   writeFileSync('/state/keyring', JSON.stringify({ local: randomBytes(32).toString('base64') }), { flag: 'wx' });
-  const server = spawn(process.execPath, ['/gateway/main.js'], {
-    stdio: ['ignore', 'ignore', 'inherit'],
-    env: {
-      AGENTKIT_MCP_HOST: '127.0.0.1',
-      PORT: '8787',
-      AUTH_MODE: 'required',
-      MODULES: 'gateway,ssh',
-      MCP_RESOURCE_URL: resource,
-      OAUTH_ISSUER: issuer,
-      OAUTH_JWKS_URL: `${issuer}/jwks`,
-      GATEWAY_OWNER_SUBJECT: 'ee208fc6-c71f-48c9-be29-888dfadcea56',
-      CONSOLE_ENABLED: 'true',
-      CONSOLE_OAUTH_CLIENT_ID: 'ssh-console',
-      OBSERVABILITY_ENABLED: 'true',
-      DATA_ENCRYPTION_KEYS_FILE: '/state/keyring',
-      DATABASE_PATH: '/state/local.sqlite',
-      ARTIFACTS_ENABLED: 'true',
-      ARTIFACTS_DIR: '/state/files',
-    },
-  });
+  const start = (dir) =>
+    spawn(process.execPath, ['/gateway/main.js'], {
+      stdio: ['ignore', 'ignore', 'inherit'],
+      env: {
+        AGENTKIT_MCP_HOST: '127.0.0.1',
+        PORT: '8787',
+        AUTH_MODE: 'required',
+        MODULES: 'gateway,ssh',
+        MCP_RESOURCE_URL: resource,
+        OAUTH_ISSUER: issuer,
+        OAUTH_JWKS_URL: `${issuer}/jwks`,
+        GATEWAY_OWNER_SUBJECT: 'ee208fc6-c71f-48c9-be29-888dfadcea56',
+        CONSOLE_ENABLED: 'true',
+        CONSOLE_OAUTH_CLIENT_ID: 'ssh-console',
+        OBSERVABILITY_ENABLED: 'true',
+        DATA_ENCRYPTION_KEYS_FILE: `${dir}/keyring`,
+        DATABASE_PATH: `${dir}/local.sqlite`,
+        ARTIFACTS_ENABLED: 'true',
+        ARTIFACTS_DIR: `${dir}/files`,
+      },
+    });
+  let server = start('/state');
   const manage = async (route = '', body) => {
     const response = await fetch(`${gateway}/api/v1/ssh${route}`, {
       method: body ? 'POST' : 'GET',
-      headers: { authorization: `Bearer ${owner}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${tokens['ssh-console']}`, 'content-type': 'application/json' },
       body: body && JSON.stringify(body),
     });
     assert.equal(response.status, 200, `SSH console API ${route} failed (${response.status})`);
@@ -55,7 +98,7 @@ export async function offline(owner, agent) {
     const native = method === 'skills/list';
     const headers = {
       ...rpcHeaders,
-      authorization: `Bearer ${agent}`,
+      authorization: `Bearer ${tokens['ssh-agent']}`,
       'mcp-protocol-version': native ? '2026-07-28' : '2025-11-25',
     };
     if (native) headers['mcp-method'] = method;
@@ -112,17 +155,21 @@ export async function offline(owner, agent) {
     target.address = process.env.SSH_FIXTURE;
     target.hostKey = process.env.SSH_FIXTURE_PIN;
     target.actions = target.actions.filter((a) => !a.actionId.startsWith('service.'));
+    const pair = async (configPath) => {
+      writeFileSync(configPath, JSON.stringify(config), { flag: 'wx' });
+      const code = await manage('/pair', {});
+      const paired = spawnSync('/ssh-runner', ['pair', configPath], {
+        input: code.code,
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      assert.equal(paired.status, 0, 'Runner pairing failed');
+      const registered = (await manage()).runners[0];
+      assert.ok(registered.key && paired.stdout.trim().endsWith(registered.key));
+      return registered;
+    };
     const configPath = '/state/runner.json';
-    writeFileSync(configPath, JSON.stringify(config), { flag: 'wx' });
-    const code = await manage('/pair', {});
-    const paired = spawnSync('/ssh-runner', ['pair', configPath], {
-      input: code.code,
-      encoding: 'utf8',
-      timeout: 30000,
-    });
-    assert.equal(paired.status, 0, 'Runner pairing failed');
-    const registered = (await manage()).runners[0];
-    assert.ok(registered.key && paired.stdout.trim().endsWith(registered.key));
+    const registered = await pair(configPath);
     const runnerId = registered.runnerId;
     await manage('/runners', { runnerId, action: 'activate' });
     await manage('/grants', {
@@ -145,7 +192,7 @@ export async function offline(owner, agent) {
     await manage('/decide', { jobId: download.jobId, decision: 'approve' });
     const approved = await follow(download);
     const files = `${gateway}/api/v1/ssh/files`;
-    const auth = { authorization: `Bearer ${agent}` };
+    const auth = { authorization: `Bearer ${tokens['ssh-agent']}` };
     const bytes = await fetch(`${files}/${approved.artifactId}`, { headers: auth });
     assert.ok(bytes.ok && read.text && (await bytes.text()) === read.text);
     const stage = await fetch(files, {
@@ -166,7 +213,50 @@ export async function offline(owner, agent) {
     await manage('/decide', { jobId: upload.jobId, decision: 'approve' });
     const result = await follow(upload);
     assert.ok(result.verified && result.sha256 === artifact.sha256);
-    await manage('/runners', { runnerId, action: 'revoke' });
+    if (process.env.SSH_TEST_RESTORE === '1') {
+      await stop(runner);
+      // Include a pending request in a synthetic snapshot. The restored gateway must never dispatch it.
+      const pending = await tool('ssh_download_file', file);
+      assert.equal(pending.status, 'pending_approval');
+      await stop(server);
+      const restored = await restoreSnapshot();
+      await renew();
+      server = start(restored);
+      await ready();
+      const snapshot = await manage();
+      assert.ok(snapshot.jobs.some((j) => j.jobId === upload.jobId && j.receipt?.verification?.verified));
+      assert.ok(snapshot.jobs.some((j) => j.jobId === pending.jobId && j.plan?.args?.path === file.path));
+      // Revoke old access while the old runner is offline, before allowing a new identity to poll.
+      await manage('/runners', { runnerId, action: 'revoke' });
+      const revoked = await manage();
+      assert.equal(revoked.grants.length, 0);
+      assert.ok(revoked.jobs.some((j) => j.jobId === pending.jobId && j.status === 'cancelled' && !j.dispatchedAt));
+      const path = `${restored}/runner.json`;
+      const fresh = await pair(path);
+      assert.ok(fresh.key !== registered.key && fresh.runnerId !== runnerId);
+      await manage('/runners', { runnerId: fresh.runnerId, action: 'activate' });
+      assert.equal((await tool('ssh_list_targets', {})).targets.length, 0);
+      await manage('/grants', {
+        targetId: 'staging',
+        clientId: 'ssh-agent',
+        actions: [],
+        read: ['inbox'],
+        write: [],
+        export: [],
+        expiresAt: Date.now() + 300000,
+      });
+      runner = spawn('/ssh-runner', ['run', path], { stdio: 'ignore' });
+      const next = await follow(await tool('ssh_read_file', { ...file, path: 'inbox/output.txt' }));
+      assert.ok(next.text === 'offline fixture\n');
+      const previous = await fetch(`${files}/${approved.artifactId}`, {
+        headers: { authorization: `Bearer ${tokens['ssh-agent']}` },
+      });
+      assert.equal(previous.status, 404);
+      await manage('/runners', { runnerId: fresh.runnerId, action: 'revoke' });
+      console.log('Backup, clean restore, revocation of stale work, new identity and read-only grant passed');
+    } else {
+      await manage('/runners', { runnerId, action: 'revoke' });
+    }
     assert.equal((await tool('ssh_list_targets', {})).targets.length, 0);
     console.log('Offline OpenSSH action, read, approved export, verified upload and revocation passed');
   } finally {
