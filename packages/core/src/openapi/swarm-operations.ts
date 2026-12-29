@@ -241,6 +241,7 @@ const SwarmRun = z.object({
   goal: z.string(),
   profile,
   privacy: privacy.optional().describe('Only for the owner on the console'),
+  channelEligible: z.boolean().optional().describe('Only for the owner. The session can be offered for linking.'),
   mayPreview: z.literal(true).optional().describe('Only for the owner: the working agent may show a private preview'),
   repository: z.string().nullable(),
   clientId: z.string(),

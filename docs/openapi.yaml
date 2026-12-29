@@ -31044,6 +31044,9 @@ components:
           enum:
             - standard
             - private
+        channelEligible:
+          description: "Only for the owner. The session can be offered for linking."
+          type: boolean
         mayPreview:
           description: "Only for the owner: the working agent may show a private preview"
           type: boolean

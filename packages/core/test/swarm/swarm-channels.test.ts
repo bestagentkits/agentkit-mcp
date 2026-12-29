@@ -38,6 +38,8 @@ describe('Swarm Channels', () => {
     const { a, b, ask, live } = h;
     expect(h.fake.executor.dispatched).toHaveLength(2);
     expect(await ask(a, { action: 'read' })).toEqual({ ok: true, channels: [] });
+    expect(value(await live.status(owner(), a)).channelEligible).toBe(true);
+    expect(value(await live.status(agent(), a))).not.toHaveProperty('channelEligible');
     const channelId = await h.linkChannel();
     expect(await h.linkChannel()).toBe(channelId);
     expect(await ask(b, { action: 'read' })).toMatchObject({ channels: [{ channelId, latest: 0 }] });
@@ -134,6 +136,8 @@ describe('Swarm Channels', () => {
     const h = await running();
     const channelId = await h.linkChannel();
     await h.db.prepare(`UPDATE swarm_runs SET ${change} WHERE id=?`).bind(h.b).run();
+    if (change.startsWith('cloud_id') || change.startsWith('connected_tools'))
+      expect(value(await h.live.status(owner(), h.b)).channelEligible).toBe(false);
     expect(await h.ask(h.a, { action: 'send', channelId, to: h.b, text: 'hi', requestId: 'new' })).toMatchObject({
       ok: false,
     });

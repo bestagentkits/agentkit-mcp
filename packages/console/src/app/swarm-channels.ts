@@ -7,6 +7,7 @@ export type ChannelMessage = NonNullable<SwarmChannelData['messages']>[number];
 
 export function liveSession(run: SwarmRunView, now: number): boolean {
   return (
+    run.channelEligible !== false &&
     run.privacy === 'standard' &&
     !run.finished &&
     !run.cancelRequested &&

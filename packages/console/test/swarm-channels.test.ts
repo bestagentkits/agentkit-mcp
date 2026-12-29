@@ -17,6 +17,7 @@ describe('session channels', () => {
     expect(liveSession(run, now)).toBe(true);
     for (const change of [
       { privacy: 'private' },
+      { channelEligible: false },
       { finished: true },
       { cancelRequested: true },
       { stale: true },

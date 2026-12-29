@@ -250,6 +250,8 @@ export interface RunView {
   profile: SwarmTerms['profile'];
   /** Only for the owner on the console, who decides over the run's content. */
   privacy?: SwarmTerms['privacy'];
+  /** A Console hint about isolation. The write still checks live access to every session. */
+  channelEligible?: boolean;
   /** Only for the person, while the run works: its agent may show them a private preview. */
   mayPreview?: true;
   repository: string | null;
@@ -562,7 +564,21 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   /** A run for a caller, without content it may not see any more. */
   const shown = (run: StoredRun, viewer: { decides: boolean }): RunView => ({
     ...viewOf(content.served(run, viewer.decides)),
-    ...(viewer.decides ? { privacy: run.request.privacy } : {}),
+    ...(viewer.decides
+      ? {
+          privacy: run.request.privacy,
+          channelEligible:
+            run.request.privacy === 'standard' &&
+            !run.dedicatedCloud &&
+            !run.connectedTools &&
+            !run.request.tools?.length &&
+            !run.withheld &&
+            !isFinished(run) &&
+            !run.ending &&
+            !run.ownerPaused &&
+            run.deadlineAt > now(),
+        }
+      : {}),
     ...(viewer.decides && hasPreviews && !isFinished(run) && mayPreview(run) ? { mayPreview: true as const } : {}),
   });
   const { reconcile, observe } = createReconciler({

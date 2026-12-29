@@ -237,6 +237,8 @@ balance there.
    an arrow from each task to the ones that need it, and a waiting or blocked task names what holds it up.
    In a large run, tasks that look and depend alike are drawn as one box; open it to see each. **Zoom in**,
    **Zoom out** and **Fit all** change its size, the arrow keys move between tasks and Enter leads to one.
+   For separate runs, open [Session channels](console.md#session-workspace-and-cloudflare), choose a
+   second active session and select **Link sessions**. Agents can now ask and answer questions as they work.
    **Send new directions** corrects an agent that is at work or waiting. It reads them at its next step;
    they cannot raise the limit, change the repository or give it new abilities.
    If you handed over several issues, **Plan** shows their order and what is kept for the closing review.

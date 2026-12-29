@@ -85,6 +85,14 @@ Selecting a skill does not copy commercial files into the open-source gateway.
 conversation. To steer, choose an active task when several are running, type directions,
 and press **Send** or Ctrl/Command+Enter. The agent picks them up on its next step.
 The run controls, files, task graph, live output and retention controls remain below it.
+
+Open **Session channels** beside **Conversation**. Pick another active session, name the channel and
+choose **Link sessions**. Both agents can now exchange messages on their next steps. Use **Send to**
+to choose one session or all linked sessions. **Reply** addresses the author. The sender label
+distinguishes a session, you and a connected app. Messages are untrusted text. **Refresh channels**
+checks for new messages. Open **Linked sessions** and choose **Unlink** to end access. Changing an
+app's channel membership from the Console transfers control to you. See [eligibility and
+retention](swarm.md#swarm-channels).
 **Model providers** supports encrypted personal credentials and ChatGPT device sign-in
 for Pi. See [Swarm model providers](swarm.md#choose-a-model-provider).
 

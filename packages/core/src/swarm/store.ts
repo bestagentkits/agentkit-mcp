@@ -111,6 +111,8 @@ export interface StoredRun {
   installationId: number | null;
   /** What the calls of connected tools are made from. Never part of an answer. */
   connectedTools: string | null;
+  /** The worker selected at submission stays pinned for the lifetime of a run. */
+  dedicatedCloud?: boolean;
 }
 
 export interface RunRow {
@@ -150,6 +152,7 @@ export interface RunRow {
   withheld: number;
   installation_id: number | null;
   connected_tools: string | null;
+  cloud_id?: string | null;
 }
 
 export function toRun(row: RunRow): StoredRun {
@@ -191,6 +194,7 @@ export function toRun(row: RunRow): StoredRun {
     withheld: row.withheld === 1,
     installationId: row.installation_id,
     connectedTools: row.connected_tools ?? null,
+    dedicatedCloud: row.cloud_id != null,
   };
 }
 
