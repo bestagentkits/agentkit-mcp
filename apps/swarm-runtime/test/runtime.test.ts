@@ -21,7 +21,9 @@ import {
   WORKSPACE_PRICE_VERSION,
   WORKSPACE_SLICE_MS,
   type WorkspaceMeter,
+  workspaceProfile,
   workspaceSliceMicros,
+  workspaceVersion,
 } from '@agentkit-mcp/swarm';
 import { exampleAssignment, exampleRun } from '@agentkit-mcp/swarm/testing';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
@@ -8773,7 +8775,18 @@ describe('workspace time', () => {
 
   it('is priced for the container that the sandbox starts', () => {
     // Another size costs another amount, so it needs its own price list.
-    expect([...sandboxSource.matchAll(/instance: '([^']+)'/g)].map(([, size]) => size)).toEqual(['standard-1']);
+    expect(sandboxSource).toContain("instance: workspaceProfile(meter.priceVersion)?.instance ?? 'standard-1'");
+    expect(workspaceProfile(WORKSPACE_PRICE_VERSION)).toBeNull();
+    const image = 'sha256:' + 'a'.repeat(64);
+    for (const [size, rate] of [
+      ['standard-1', 6168],
+      ['standard-3', 18336],
+      ['standard-4', 33420],
+    ] as const) {
+      const pinned = workspaceVersion(WORKSPACE_PRICE_VERSION, size, image);
+      expect(workspaceProfile(pinned)).toMatchObject({ instance: size, image });
+      expect(workspaceSliceMicros(pinned)).toBe(rate);
+    }
     expect([WORKSPACE_SLICE_MS, workspaceSliceMicros(WORKSPACE_PRICE_VERSION)]).toEqual([5 * MINUTE, SLICE_MICROS]);
   });
 });

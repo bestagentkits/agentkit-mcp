@@ -12,7 +12,10 @@ not be saved, the summary lists that gap. Earlier runs and deployments without v
 only the agent's description of its checks.
 
 1. Match the base SHA and patch fingerprint with the change under review. Check the image digest,
-   platform, tool versions, working directory and install plan in each phase.
+   platform, tool versions, working directory and install plan in each phase. Both reports must
+   identify the versions required by either plan. Conflicting observed versions block comparison.
+   An unavailable inventory probe for an unused tool alone does not invalidate the test result.
+   The cache partition still uses the full inventory.
 2. Compare the command, exit code, elapsed milliseconds, attempts and counts for **each** check.
    A missing count means unknown. The log reference is a SHA-256 fingerprint. The report contains
    no raw command output, assertion text or test names.

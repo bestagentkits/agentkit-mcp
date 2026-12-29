@@ -213,7 +213,18 @@ export async function observe(
 
 const same = (a: string[], b: string[]) => JSON.stringify(a) === JSON.stringify(b);
 const commands = (plan: SetupPlan | undefined) => JSON.stringify([plan?.root, plan?.install, plan?.checks]);
-const versions = (phase: Phase) => JSON.stringify(Object.entries(phase.versions ?? {}).sort());
+// Optional inventory probes may time out independently on a busy guest. Keep the full
+// inventory for cache isolation and evidence. Require both plans' pins in both phases,
+// and reject any explicit drift even in tools neither phase requires.
+function sameToolchain(base: Phase, patch: Phase) {
+  const before = base.versions ?? {};
+  const after = patch.versions ?? {};
+  const pins = [...Object.entries(base.plan?.versions ?? {}), ...Object.entries(patch.plan?.versions ?? {})];
+  if (!pins.length)
+    return JSON.stringify(Object.entries(before).sort()) === JSON.stringify(Object.entries(after).sort());
+  if (!pins.every(([name, pin]) => before[name] === pin && after[name] === pin)) return false;
+  return Object.entries(before).every(([name, v]) => !Object.hasOwn(after, name) || after[name] === v);
+}
 const ran = (row: Observation) => (row.counts.passed ?? 0) + (row.counts.failed ?? 0);
 
 /** Unknown identities are never enough to classify a regression as an existing failure. */
@@ -236,7 +247,7 @@ export function compareTests(base: Phase | undefined, patch: Phase) {
     base.platform === patch.platform &&
     !!patch.image &&
     base.image === patch.image &&
-    versions(base) === versions(patch) &&
+    sameToolchain(base, patch) &&
     base.plan?.root === patch.plan?.root;
   const total = (rows: Observation[]) => rows.reduce((n, r) => n + ran(r), 0);
   const unprovenTests = (patch.testFiles ?? 0) > (base?.testFiles ?? 0) && total(after) <= total(before);
