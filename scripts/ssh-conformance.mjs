@@ -93,11 +93,22 @@ async function exercise(profile) {
     issuer.sign({ scope, client_id, sub, grant_id }, resource);
   let server;
   let send = fetch;
+  let interruptStore = false;
+  // Keep the SQLite handle alive until both adapters have finished recording their traces.
+  const pendingWork = [];
+  const trackWork = (work) => pendingWork.push(work);
+  const drain = async () => {
+    while (pendingWork.length) await Promise.all(pendingWork.splice(0));
+  };
   async function mockWorker() {
     const db = openNodeSqlite(env.DATABASE_PATH);
     const objects = new Map();
     const bucket = {
       async put(k, b) {
+        if (interruptStore) {
+          interruptStore = false;
+          throw new Error('Temporary storage failure in the test fixture');
+        }
         objects.set(k, new Uint8Array(b));
       },
       async get(k) {
@@ -121,12 +132,13 @@ async function exercise(profile) {
         db,
         modules,
         audit: sqlAuditSink(db),
+        trackWork,
         traceStore: { successSampleRatio: 1 },
         artifactStorage: createR2ArtifactStorage(bucket),
       });
       send = (url, init) => app.fetch(new Request(url, init));
       console.log('[SSH] Core recordAuditPayloads:true, successSampleRatio:1');
-    } else send = (url, init) => worker.fetch(new Request(url, init), bindings);
+    } else send = (url, init) => worker.fetch(new Request(url, init), bindings, { waitUntil: trackWork });
     return { url: resource, close: async () => db.close() };
   }
   const step = (name) => console.log('[SSH]', name);
@@ -477,10 +489,29 @@ async function exercise(profile) {
     const dc = await runner('poll', {});
     const dj = await runner('confirm', dc);
     check(dj.tool === 'ssh_download_file', 'wrong export dispatch');
+    let reservation;
+    if (profile === 'capture') {
+      step('retry a download receipt after storage fails, keeping the original reservation');
+      interruptStore = true;
+      await runner('result', { ...dc, status: 'succeeded', file: uj.source }, false);
+      check(!interruptStore, 'the transfer did not reach the object store');
+      const records = new DatabaseSync(env.DATABASE_PATH, { readOnly: true });
+      try {
+        reservation = records.prepare('SELECT id, expires FROM ssh_files WHERE job_id=?').get(dc.jobId);
+      } finally {
+        records.close();
+      }
+      check(reservation?.id, 'missing recovery record');
+      check(!(await fetchFile(owner, reservation.id)).ok, 'incomplete artifact released');
+      check(!(await runner('poll', {})).jobId, 'failed receipt requeued the operation');
+    }
     await runner('result', { ...dc, status: 'succeeded', file: uj.source });
     const d = await call(owner, 'ssh_get_job', { jobId: dc.jobId });
     const exportId = d.result?.artifactId;
     check(exportId && d.result.sha256 === sha, 'export artifact');
+    if (reservation) {
+      check(exportId === reservation.id && d.result.expiresAt === reservation.expires, 'reservation changed on retry');
+    }
     check(!(await fetchFile(anotherGrant, exportId)).ok, 'export to new OAuth grant');
     check(!(await fetchFile(other, exportId)).ok, 'export to unrelated tenant');
     check(!(await fetchFile(await access('ssh:files:read'), exportId)).ok, 'export with read only');
@@ -572,6 +603,7 @@ async function exercise(profile) {
     );
     check(!(await runner('poll', {})).jobId, 'stopped job returned after resume');
     step('audit/trace synthetic marker checks');
+    await drain();
     const db = new DatabaseSync(env.DATABASE_PATH, { readOnly: true });
     for (const table of ['ssh_jobs', 'audit_events', 'audit_payloads', 'trace_summaries'])
       check(
@@ -613,6 +645,7 @@ async function exercise(profile) {
       );
     console.log('[SSH] PASSED', passed);
   } finally {
+    await drain();
     if (server) await server.close();
     await issuer.close();
     rmSync(tmp, { recursive: true, force: true });
