@@ -1,9 +1,15 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { describeEvent, proseOf, type SwarmEvent, timelineRows, titleOf } from '../swarm.js';
 import { canSteer, type Task } from '../swarm-tasks.js';
 import { SessionChannels } from './swarm-channels.js';
 import { Ago } from './swarm-parts.js';
+
+/** Whether the end of the log is on screen, or just under its edge: where the page scrolls instead. */
+const atLogEnd = (log: HTMLElement) => {
+  const { bottom } = log.getBoundingClientRect();
+  return bottom > 0 && bottom <= window.innerHeight + 52;
+};
 
 interface Props {
   run: SwarmRunView;
@@ -24,6 +30,8 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
   const pending = useRef<{ target: string; text: string; id: string } | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const follows = useRef(true);
+  /** Where the page scrolls instead of the log: whether the reader was at the end of the conversation. */
+  const atEnd = useRef(false);
   const choices = tasks.filter((task) => canSteer(task, tasks, run));
   const target = selected ? choices.find((t) => t.id === selected) : tasks.length === 1 ? choices[0] : undefined;
   const rows = timelineRows(events).filter(
@@ -31,9 +39,21 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
   );
   const last = rows.at(-1)?.seq;
   const answers = result?.assignments.filter((a) => a.summary) ?? [];
+  useEffect(() => {
+    const track = () => {
+      if (list.current?.offsetParent) atEnd.current = atLogEnd(list.current);
+    };
+    window.addEventListener('scroll', track, { passive: true });
+    return () => window.removeEventListener('scroll', track);
+  }, []);
   useLayoutEffect(() => {
     const log = list.current;
-    if (log && follows.current) log.scrollTop = log.scrollHeight;
+    if (!log) return;
+    if (follows.current) log.scrollTop = log.scrollHeight;
+    // A log that does not scroll itself follows with the page; a hidden one moves nothing.
+    if (!log.offsetParent || getComputedStyle(log).overflowY !== 'visible') return;
+    if (atEnd.current) log.lastElementChild?.scrollIntoView({ block: 'nearest' });
+    atEnd.current = atLogEnd(log);
   }, [last, answers.length, channels]);
   const send = async () => {
     const text = draft.trim();
@@ -44,6 +64,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
       pending.current = null;
       setDraft('');
       follows.current = true;
+      atEnd.current = true;
     }
   };
   return (
@@ -56,7 +77,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
               {channels ? 'Back to conversation' : 'Session channels'}
             </button>
           )}
-          <a data-native href="#swarm-about">
+          <a class="swarm-run-controls" data-native href="#swarm-about">
             Run controls
           </a>
         </div>
@@ -89,7 +110,10 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
             return (
               <article class={owner ? 'swarm-person' : ''} key={event.seq}>
                 <header>
-                  <strong>{owner ? 'You' : agent ? titleOf(agent.title) : 'Swarm'}</strong>
+                  {/* One agent is named after the whole run, so its messages do not repeat the goal. */}
+                  <strong title={agent && tasks.length > 1 ? titleOf(agent.title) : undefined}>
+                    {owner ? 'You' : agent ? (tasks.length > 1 ? titleOf(agent.title) : 'Agent') : 'Swarm'}
+                  </strong>
                   <Ago value={event.at} now={now} />
                 </header>
                 <p>{event.type === 'steer.accepted' && event.text ? event.text : detail.title}</p>
@@ -99,7 +123,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
           })}
           {answers.map((a) => (
             <article key={a.id}>
-              <strong>{titleOf(a.title)} · Result</strong>
+              <strong>{tasks.length > 1 ? `${titleOf(a.title)} · Result` : 'Result'}</strong>
               <p>{proseOf(a.summary ?? '')}</p>
             </article>
           ))}
@@ -118,7 +142,8 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
               aria-label="Message the agent"
               placeholder="Send new directions…"
               value={draft}
-              disabled={busy}
+              readOnly={busy}
+              aria-busy={busy}
               maxLength={4000}
               onInput={(e) => setDraft(e.currentTarget.value)}
               onKeyDown={(e) => {

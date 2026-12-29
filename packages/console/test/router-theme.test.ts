@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { href, onLinkClick, parseRoute, segment } from '../src/app/router.js';
+import { areaHome, href, onLinkClick, parseRoute, segment } from '../src/app/router.js';
 import { parseTheme } from '../src/app/theme.js';
 
 describe('parseRoute', () => {
@@ -55,6 +55,21 @@ describe('parseRoute', () => {
   it('round-trips encoded identifiers', () => {
     const id = 'conn id/ü';
     expect(parseRoute(href(`/connections/${segment(id)}`))).toEqual({ page: 'connection', id });
+  });
+});
+
+describe('areaHome', () => {
+  it('leads an area address without a page to its first page', () => {
+    for (const [from, to] of [
+      ['/console/settings', '/console/settings/permission'],
+      ['/console/observability/', '/console/observability/audit'],
+      ['/console/skills', '/console/skills/library'],
+    ] as const) {
+      expect(areaHome(from)).toBe(to);
+      expect(parseRoute(to).page).not.toBe('not_found');
+    }
+    expect(areaHome('/console/settings/permission')).toBeUndefined();
+    expect(areaHome('/console/nope')).toBeUndefined();
   });
 });
 

@@ -24,12 +24,11 @@ function SessionRow({ run, now }: { run: SwarmRunView; now: number }) {
         <span class={`home-session-state tone-${tone}`}>
           <Icon name={stateIcon(run)} />
         </span>
-        <span class="home-session-title one-line" dir="auto">
-          <strong>{runTitle(run, now)}</strong>{' '}
-          <span class="meta">
-            {label}
-            {repository ? ` · ${repository}` : ''}
-            {run.stale ? ' · last known state' : ''}
+        <span class="home-session-title" dir="auto">
+          <strong class="one-line">{runTitle(run, now)}</strong>
+          <span class="home-session-label">{label}</span>
+          <span class="meta one-line">
+            {[repository, run.stale ? 'last known state' : ''].filter(Boolean).join(' · ')}
           </span>
         </span>
         <span class="home-session-progress">
