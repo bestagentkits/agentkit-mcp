@@ -24,7 +24,7 @@ function question({ name, baseSha }: { name: string; baseSha: string }, path = '
 describe('pinned repository reads', () => {
   it('screens the entire blob before paging the immutable source', async () => {
     const { github, delivery } = start({
-      text: '🧰' + 'a'.repeat(50000),
+      text: `🧰${'a'.repeat(50000)}`,
       binary: Buffer.concat([Buffer.alloc(60000, 65), Buffer.of(0)]),
     });
     const req = { ...question(github, 'text'), range: { offset: 1, items: 3 } };
@@ -32,7 +32,7 @@ describe('pinned repository reads', () => {
     expect(page).toMatchObject({
       ok: true,
       page: { start: 0, next: 16000, truncated: true },
-      text: '🧰' + 'a'.repeat(15998),
+      text: `🧰${'a'.repeat(15998)}`,
     });
     expect(await delivery().readPinned({ ...req, path: 'binary' })).toMatchObject({
       ok: false,

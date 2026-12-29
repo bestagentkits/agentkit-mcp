@@ -8,6 +8,7 @@ import {
   workspaceSliceId,
   workspaceSliceMicros,
   workspaceStartMicros,
+  workspaceVersion,
 } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { createFakeRuntime, exampleAssignment, exampleRun, type ScriptStep } from '../src/testing.js';
@@ -324,6 +325,30 @@ describe('settling workspace time', () => {
     const run = await t.run();
     expect(run.spend).toMatchObject({ actualMicros: SLICE, heldMicros: 0, unknownMicros: 0 });
     expect(run.revision).toBeGreaterThan(revision);
+  });
+
+  it('requires the same pinned tariff even with a zero-use receipt or after purge', async () => {
+    const t = setup();
+    const signed = workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-1', 'sha256:' + 'a'.repeat(64));
+    const other = workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-1', 'sha256:' + 'b'.repeat(64));
+    await t.start(signed, 1000000);
+    const ref = t.ref();
+    expect(code(buy(t, ref, 1))).toBe('ok');
+    expect(code(t.runtime.settleWorkspace(ref, final(0, { priceVersion: other })))).toBe('state_conflict');
+    expect(slices(t)).toEqual(['held']);
+    expect(code(t.runtime.settleWorkspace(ref, final(1, { complete: false, priceVersion: signed })))).toBe('ok');
+    expect(code(t.runtime.settleWorkspace(ref, final(0)))).toBe('state_conflict');
+    expect(code(t.runtime.settleWorkspace(ref, final(0, { priceVersion: signed })))).toBe('state_conflict');
+    expect(slices(t)).toEqual(['unknown']);
+    t.runtime.finish(ref, { status: 'succeeded', summary: 'Done' });
+    expect(code(t.runtime.forget(OWNER, RUN_ID))).toBe('ok');
+    expect(code(t.runtime.settleWorkspace(ref, final(4, { priceVersion: signed, complete: false })))).toBe('ok');
+    expect(code(t.runtime.settleWorkspace(ref, final(2, { priceVersion: signed })))).toBe('state_conflict');
+    expect(code(t.runtime.settleWorkspace(ref, final(5, { priceVersion: other })))).toBe('state_conflict');
+    expect(code(t.runtime.settleWorkspace(ref, final(5)))).toBe('state_conflict');
+    expect(slices(t)).toEqual(['unknown']);
+    expect(code(t.runtime.settleWorkspace(ref, final(5, { priceVersion: signed })))).toBe('ok');
+    expect(slices(t)).toEqual([SLICE]);
   });
 
   it('settles after the content of the run was deleted, and writes no content back', async () => {

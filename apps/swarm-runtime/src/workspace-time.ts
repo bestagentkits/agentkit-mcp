@@ -5,7 +5,8 @@ import {
   type SwarmError,
   WORKSPACE_SLICE_MS,
   WORKSPACE_START_SLICES,
-  workspaceSliceId, workspaceProfile,
+  workspaceProfile,
+  workspaceSliceId,
 } from '@agentkit-mcp/swarm';
 import { SandboxError, type WorkspaceMeter } from '@agentkit-mcp/swarm-sandbox/client';
 import { type Env, fundWorkspace } from './env.js';

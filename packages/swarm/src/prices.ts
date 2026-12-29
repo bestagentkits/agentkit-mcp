@@ -63,8 +63,11 @@ export type WorkspaceSize = keyof typeof WORKSPACE_RATES;
 
 /** One opaque, signed budget field travels through legacy queues, retries and settlement. */
 export function workspaceVersion(base: string, size: WorkspaceSize, image: string): string {
-  if (!(base === WEB_PRICE_VERSION || base === WORKSPACE_PRICE_VERSION) ||
-      !Object.hasOwn(WORKSPACE_RATES, size) || !/^sha256:[a-f0-9]{64}$/.test(image))
+  if (
+    !(base === WEB_PRICE_VERSION || base === WORKSPACE_PRICE_VERSION) ||
+    !Object.hasOwn(WORKSPACE_RATES, size) ||
+    !/^sha256:[a-f0-9]{64}$/.test(image)
+  )
     throw new RangeError('Unknown workspace rate or image');
   return `ws1.${base}.${size}.${image}`;
 }
@@ -72,8 +75,16 @@ export function workspaceVersion(base: string, size: WorkspaceSize, image: strin
 export function workspaceProfile(version?: string) {
   if (!version?.startsWith('ws1.')) return null;
   const [, base, size, image, ...tail] = version.split('.');
-  if (!base || !size || !image || tail.length || !Object.hasOwn(WORKSPACE_RATES, size) ||
-      !(base === WEB_PRICE_VERSION || base === WORKSPACE_PRICE_VERSION) || !/^sha256:[a-f0-9]{64}$/.test(image)) return null;
+  if (
+    !base ||
+    !size ||
+    !image ||
+    tail.length ||
+    !Object.hasOwn(WORKSPACE_RATES, size) ||
+    !(base === WEB_PRICE_VERSION || base === WORKSPACE_PRICE_VERSION) ||
+    !/^sha256:[a-f0-9]{64}$/.test(image)
+  )
+    return null;
   const instance = size as WorkspaceSize;
   return { version, base, instance, image, ...WORKSPACE_RATES[instance] };
 }

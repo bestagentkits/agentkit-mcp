@@ -10,6 +10,9 @@ meet. This page explains how to measure them. The tasks, the records and the eva
 graded by AI, not by a person, and says what it does not show. Three batches of ten tasks each are frozen,
 enough for the first gate. Later gates need more.
 
+See [Swarm Pi trials](swarm-pi-trial.md) for the separate zero-spend 100-team replay, measurement schema,
+and load gates. A scripted cohort never satisfies this benchmark's release requirements.
+
 ## What is compared
 
 | Arm     | Setup                                                                   |

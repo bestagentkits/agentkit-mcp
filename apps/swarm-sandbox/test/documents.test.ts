@@ -46,14 +46,15 @@ const native =
     '-I',
     '-c',
     `
-from PIL import Image
+from PIL import Image, ImageFont
+ImageFont.truetype('DejaVuSans.ttf',56)
 from reportlab.pdfgen import canvas
 from pathlib import Path
 assert all(Path('/usr/bin/'+s).is_file() for s in ['tesseract','pdfinfo','pdftotext'])
 `,
   ]).status === 0;
 const sample = (script: string) => {
-  const result = spawnSync('python3', ['-I', '-c', 'import sys\n' + script], { timeout: 5000 });
+  const result = spawnSync('python3', ['-I', '-c', `import sys\n${script}`], { timeout: 5000 });
   if (result.status !== 0) throw Error('Failed to construct synthetic input');
   return result.stdout;
 };

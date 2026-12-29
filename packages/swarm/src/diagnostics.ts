@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { UsageSchema } from './contracts.js';
+import { isTerminalRunState, type RunState, UsageSchema } from './contracts.js';
 import { SWARM_ERRORS } from './errors.js';
 import type { SyncSql } from './ports.js';
 import { workspaceProfile } from './prices.js';
@@ -70,18 +70,22 @@ export function peakUtc(ms: number, holidays: ReadonlySet<string>) {
     ((t.getUTCHours() >= 1 && t.getUTCHours() < 4) || (t.getUTCHours() >= 6 && t.getUTCHours() < 10))
   );
 }
-export interface TrialSample {
-  runId: string;
-  accepted: number | null;
-  cpuMs?: number;
-  peakMemoryBytes?: number;
-  doActiveMs?: number;
-  cacheHit?: boolean;
-}
+const count = z.int().nonnegative();
+const sampleSchema = z.strictObject({
+  runId: z.string().min(1),
+  accepted: count.nullable(),
+  cpuMs: count.optional(),
+  peakMemoryBytes: count.optional(),
+  doActiveMs: count.optional(),
+  cacheHit: z.boolean().optional(),
+});
+export type TrialSample = z.infer<typeof sampleSchema>;
 /** Only an operator with access to the coordinator storage may run this offline export.
  * No request, run identifiers, tools, provider text, arguments or output are copied to it. */
 export function trialReport(sql: SyncSql, samples: readonly TrialSample[], holidays: ReadonlySet<string> = new Set()) {
-  if (new Set(samples.map((s) => s.runId)).size !== samples.length) throw new Error('Duplicate run');
+  const verified = z.array(sampleSchema).max(10000).safeParse(samples);
+  if (!verified.success) throw new Error('Invalid measurement');
+  if (new Set(verified.data.map((s) => s.runId)).size !== samples.length) throw new Error('Duplicate run');
   return sql.transaction(() => {
     const all: number[] = [];
     const totals = tokenCounts();
@@ -90,18 +94,41 @@ export function trialReport(sql: SyncSql, samples: readonly TrialSample[], holid
       limited = 0,
       requests = 0,
       uncertainty = 0;
-    const runs = samples.map((sample) => {
+    let final = true;
+    const bases = new Set<string>();
+    const runs = verified.data.map((sample) => {
       const { runId } = sample;
-      const [run] = sql.all<{ state: string; reason: string | null; provider: string; price: string; count: number }>(
+      const [run] = sql.all<{
+        state: RunState;
+        cleaning: number;
+        reason: string | null;
+        provider: string;
+        price: string;
+        count: number;
+        retries: number;
+        alias: string;
+      }>(
         `SELECT state,json_extract(reason,'$.code') reason,
- json_extract(request,'$.model.provider') provider,json_extract(request,'$.budget.priceVersion') price,
+ EXISTS(SELECT 1 FROM swarm_outbox o WHERE o.run_id=swarm_run.run_id AND o.kind='terminate') AS cleaning,
+ (SELECT COALESCE(SUM(MAX(0,a.attempts-1)),0) FROM swarm_assignment a WHERE a.run_id=swarm_run.run_id) AS retries,
+ json_extract(request,'$.model.model') alias, json_extract(request,'$.model.provider') provider,json_extract(request,'$.budget.priceVersion') price,
  json_array_length(request,'$.assignments')-CASE WHEN json_extract(request,'$.closing') IS NULL THEN 0 ELSE 1 END AS count
  FROM swarm_run WHERE run_id=? AND purged=0`,
         runId,
       );
       if (!run) throw new Error('Unknown or expired run');
-      for (const value of [sample.accepted, sample.cpuMs, sample.peakMemoryBytes, sample.doActiveMs])
-        if (value != null && (!Number.isSafeInteger(value) || value < 0)) throw new Error('Invalid measurement');
+      if (!isTerminalRunState(run.state) || run.cleaning) final = false;
+      bases.add(run.provider);
+      const [workspace] = sql.all<{ usedMs: number | null; platformMs: number | null; complete: number | null }>(
+        `
+        SELECT SUM(used) usedMs, SUM(platform) platformMs, MIN(complete) complete FROM (
+          SELECT MAX(json_extract(usage,'$.usedMs')) used, MAX(json_extract(usage,'$.platformMs')) platform,
+                 MIN(COALESCE(json_extract(usage,'$.complete'),0)) complete
+          FROM swarm_call WHERE run_id=? AND kind='compute' GROUP BY attempt_id
+        )`,
+        runId,
+      );
+      if (workspace?.complete === 0) final = false;
       if (sample.accepted !== null && sample.accepted > run.count) throw new Error('Invalid accepted count');
       if (accepted !== null) accepted = sample.accepted === null ? null : accepted + sample.accepted;
       const profile = workspaceProfile(run.price);
@@ -115,7 +142,7 @@ export function trialReport(sql: SyncSql, samples: readonly TrialSample[], holid
       const times: number[] = [],
         tokens = tokenCounts(),
         models = new Set<string>();
-      let repriced: number | null = 0,
+      let repriced: number | null = run.alias === 'deepseek-flash' ? 0 : null,
         clockErrors = 0,
         missingUsage = 0,
         throttled = 0,
@@ -152,6 +179,7 @@ export function trialReport(sql: SyncSql, samples: readonly TrialSample[], holid
         }
         if (c.state === 'released') bucket.released++;
         if (c.kind !== 'model') continue;
+        if (c.state === 'held') repriced = null;
         if ((c.state === 'released' && !c.limited) || c.state === 'held') continue;
         modelCalls++;
         requests++;
@@ -193,6 +221,10 @@ export function trialReport(sql: SyncSql, samples: readonly TrialSample[], holid
       );
       return {
         state: run.state,
+        retries: run.retries,
+        workspaceMs: workspace?.usedMs ?? null,
+        platformMs: workspace?.platformMs ?? null,
+        workspaceComplete: workspace?.complete == null ? null : Boolean(workspace.complete),
         reason: run.reason && Object.hasOwn(SWARM_ERRORS, run.reason) ? run.reason : null,
         priceVersion: profile?.base ?? (/^\d{4}-\d\d-\d\d$/.test(run.price) ? run.price : 'other'),
         basis: run.provider === 'deepseek' ? 'direct estimate' : 'simulated',
@@ -224,7 +256,7 @@ export function trialReport(sql: SyncSql, samples: readonly TrialSample[], holid
         ledgerMicros: actual,
         unresolvedMicros: uncertainty,
         accepted,
-        costPerAcceptedMicros: accepted && !uncertainty ? actual / accepted : null,
+        costPerAcceptedMicros: final && bases.size === 1 && accepted && !uncertainty ? actual / accepted : null,
       },
     };
   });

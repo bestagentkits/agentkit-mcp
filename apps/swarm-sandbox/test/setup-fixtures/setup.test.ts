@@ -1,14 +1,34 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { planSetup, SETUP_VERSIONS } from '@agentkit-mcp/swarm';
+import {
+  planSetup,
+  SETUP_VERSIONS,
+  WORKSPACE_RATES,
+  WORKSPACE_SLICE_MS,
+  type WorkspaceSize,
+} from '@agentkit-mcp/swarm';
 import { expect, test } from 'vitest';
 import projects from './projects.json';
 
 // A fresh non-root container with no mounts or network per case. This checks the real
 // Docker toolchain against the planner, independently of Wrangler's local proxy.
-function disposable(script: string, input: unknown, browser = false) {
+function disposable(script: string, input: unknown, browser = false, size?: WorkspaceSize) {
   const image = browser ? 'agentkit-swarm-browser' : 'agentkit-swarm-workspace';
   const program = readFileSync(new URL(script, import.meta.url), 'utf8');
+  const profile = size && WORKSPACE_RATES[size];
+  const before = Date.now();
+  // All diagnostics are numeric and come from a disposable Linux cgroup. Never print the page or command.
+  const observe = String.raw`
+  const fixtureReady=Date.now();
+  process.on('exit',()=>{
+    const system=require('node:fs')
+    const read=(name)=>system.readFileSync('/sys/fs/cgroup/'+name,'utf8')
+    const cpuUsec=Number(read('cpu.stat').match(/usage_usec (\d+)/)[1])
+    const peakBytes=Number(read('memory.peak').trim())
+    const stat=system.statfsSync('/workspace')
+    console.log('measurement '+JSON.stringify({fixtureReady,cpuUsec,peakBytes,diskBytes:(stat.blocks-stat.bfree)*stat.bsize}))
+  });
+  `;
   const result = spawnSync(
     'docker',
     [
@@ -20,8 +40,8 @@ function disposable(script: string, input: unknown, browser = false) {
       '--user=node',
       '--cap-drop=ALL',
       '--security-opt=no-new-privileges',
-      '--memory=1g',
-      '--cpus=1',
+      `--memory=${profile?.memoryGiB ?? 1}g`,
+      `--cpus=${profile?.cpu ?? 1}`,
       '--pids-limit=180',
       '--read-only',
       '--tmpfs=/tmp:rw,exec,nosuid,nodev,uid=1000,gid=1000,size=384m',
@@ -39,12 +59,30 @@ function disposable(script: string, input: unknown, browser = false) {
       '75',
       'node',
       '-e',
-      program,
+      size ? observe + program : program,
     ],
-    { input: JSON.stringify(input), encoding: 'utf8', timeout: 100_000, maxBuffer: 512 * 1024 },
+    { input: JSON.stringify(input), encoding: 'utf8', timeout: size ? 180_000 : 100_000, maxBuffer: 512 * 1024 },
   );
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr + result.stdout).toBe(0);
+  if (profile) {
+    const match = result.stdout.match(/measurement (.+)$/m);
+    if (!match?.[1]) throw new Error('Missing container metrics');
+    const { fixtureReady, cpuUsec, peakBytes, diskBytes } = JSON.parse(match[1]);
+    const ms = Date.now() - before;
+    console.log(
+      JSON.stringify({
+        size,
+        script,
+        startup: fixtureReady - before,
+        cpuUsec,
+        peakBytes,
+        diskBytes,
+        ms,
+        estimatedMicros: Math.ceil((profile.sliceMicros * ms) / WORKSPACE_SLICE_MS),
+      }),
+    );
+  }
   return result.stdout;
 }
 
@@ -115,3 +153,19 @@ test('installed tool versions match the planner', () => {
 test('browser assertion fails, then passes, without exposing DOM text', () => {
   expect(disposable('browser.cjs', {}, true)).toContain('assertions verified');
 });
+
+test.runIf(process.env.SWARM_EXECUTOR_MATRIX === '10').each(['standard-1', 'standard-3', 'standard-4'] as const)(
+  'checks matching build and browser fixtures for %s',
+  (size) => {
+    const files = {
+      ...projects.npm,
+      'lib/index.js': 'module.exports=42;',
+      'add.test.js': `require('node:test')('fixture', () => require('node:assert/strict').equal(require('fixture-lib'),42));`,
+    };
+    const plan = planSetup(files);
+    expect(disposable('install.cjs', { files, plan }, false, size)).toMatch(/^(?:ℹ|#) pass 1$/mu);
+    expect(disposable('browser.cjs', {}, true, size)).toContain('assertions verified');
+  },
+  // Allow two slow VFS image copies. Each isolated program still gets at most 75 seconds.
+  370_000,
+);

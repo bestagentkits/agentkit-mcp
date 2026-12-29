@@ -329,12 +329,21 @@ for triggers, delegated callers, connected-tool runs and dedicated Cloudflare de
 list of URIs for snapshots only or `[]` to turn off both paths
 ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)).
 
+## Experimental coding features
+
+Check the [trial guide](swarm-pi-trial.md) before enabling new features. A compatible deployment can
+offer a signed `workspace` size and `fileReading: "text-v1"` for offline text extraction from approved uploads.
+Preview the terms before starting. Both options require a matching runtime. Neither grants further network
+or publication access. Omit them to use the existing defaults.
+
 ## Connected tools
 
-With `SWARM_TOOLS_ENABLED`, `swarm_preview` and `swarm_start` take `tools`, at most ten `{connection, tool}`
+With `SWARM_TOOLS_ENABLED`, `swarm_preview` and `swarm_start` take `tools`, by default at most ten `{connection, tool}`
 of the caller's own connected servers that only read, for example "check the open pull requests with the
 `search_pull_requests` tool of my GitHub connection". The caller also needs `mcp:discover` and `mcp:invoke`.
 
+- With [expanded reads](swarm-pi-trial.md#connected-reads-and-drafts) enabled at both ends, a run that
+  names 11–20 tools can make up to 300 connected calls. Lower overall tool limits still apply.
 - A run with tools starts like any other: the owner is asked only where their spending limits require it.
   The plan names the tools and says that what they answer goes to the model provider and is kept with the run.
 - A coding run with tools returns a patch for the owner to inspect. Each read must accept empty arguments.
@@ -354,7 +363,7 @@ of the caller's own connected servers that only read, for example "check the ope
   A reference gives no extra access and never contains a credential. Research calls by name alone still
   resolve the current operation at start. Device leases and `akvault://` references cannot be used.
 - No file is stored for an answer: one that is binary or too large is left out or refused.
-- The gateway makes every call itself, with the owner's credential, at most 100 for a run. It stops with
+- The gateway makes every call itself, with the owner's credential, by default at most 100 for a run. It stops with
   **Stop everything**, a revoked client, a disabled connection, a changed tool, or the run's end. Revoking the
   client's sign-in or key at your account does not reach a run that already started.
 - Tools that can write, shared connections, device routes, built-in modules and trigger rules are refused,

@@ -15,6 +15,7 @@ import {
   swarmError,
   WEB_PRICE_VERSION,
   type WebAccess,
+  WORKSPACE_PRICE_VERSION,
   type WorkspaceSize,
   webSearchMicros,
   workspaceProfile,
@@ -515,7 +516,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return personal ? { ...(web ?? { ok: true as const, search: null }), personal } : web;
   };
   // The runtime advertises review feedback only when GitHubDelivery is bound.
-  function dedicatedRefusal(web: WebNow, input: WorkInput) {
+  function dedicatedRefusal(web: WebNow, input: WorkInput, owner: string) {
     if (
       input.fileReading &&
       (!input.files.length ||
@@ -535,7 +536,12 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       return fail('tools_unavailable', 'This runtime supports up to ten connected tools.');
     if (
       input.workspace &&
-      (input.profile !== 'coding' || input.tools || !web?.ok || !web.workspaceImage || web.cloudId)
+      (input.profile !== 'coding' ||
+        input.tools ||
+        !web?.ok ||
+        !web.workspaceImage ||
+        web.cloudId ||
+        !presetsNow(owner, web, input.workspace).length)
     ) {
       return fail('coding_unavailable', 'That workspace requires an enabled hosted coding run without connected data.');
     }
@@ -558,9 +564,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     const current =
       web?.ok && web.search !== null ? presets.map((one) => ({ ...one, priceVersion: WEB_PRICE_VERSION })) : presets;
     const image = web?.ok && web.workspaceImage;
-    return size && image
-      ? current.map((p) => ({ ...p, priceVersion: workspaceVersion(p.priceVersion, size, image) }))
-      : current;
+    if (!size) return current;
+    if (!image || !/^sha256:[a-f0-9]{64}$/.test(image)) return [];
+    return current.flatMap((p) =>
+      p.priceVersion === WEB_PRICE_VERSION || p.priceVersion === WORKSPACE_PRICE_VERSION
+        ? [{ ...p, priceVersion: workspaceVersion(p.priceVersion, size, image) }]
+        : [],
+    );
   };
   // A subscription is never a fallback for the public provider. Require a signed, positive
   // capability response before asking for consent, recording a run or reserving any budget.
@@ -1311,7 +1321,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const plan = planStart(allowance, input.capMicros, leastOf(input));
       if (!plan.ok) return stopped ?? plan;
       const web = await webNow(viewer.owner);
-      const blocked = dedicatedRefusal(web, input);
+      const blocked = dedicatedRefusal(web, input, viewer.owner);
       if (blocked) return blocked;
       const found = await handover.gather(
         viewer.filter,
@@ -1461,7 +1471,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             return fail('approval_mismatch', 'AgentKit MCP access changed. Request a new run.');
           if (asked && asked.terms.cloudId !== web?.cloudId)
             return fail('approval_mismatch', 'The runtime changed. Request a new run.');
-          const blocked = dedicatedRefusal(web, input);
+          const blocked = dedicatedRefusal(web, input, owner);
           if (blocked) return blocked;
           if (web?.cloudId && (asked?.terms.tools?.length || asked?.terms.files.some((file) => file.kind === 'skill')))
             return fail('runtime_unavailable', 'Connected tools and gateway skills require the gateway runtime.');

@@ -270,6 +270,7 @@ interface OutboxRow {
   due_at: number;
 }
 interface CallRow {
+  usage: string | null;
   call_id: string;
   attempt_id: string;
   kind: string;
@@ -579,6 +580,8 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
     if (command.kind === 'stop_assignment') {
       const { assignmentId } = command;
+      if (this.trial && this.request(run).closing?.assignmentId === assignmentId)
+        return refuse('capability_denied', 'Cancel the entire trial run to stop its closing review');
       const assignment = this.assignment(run.run_id, assignmentId);
       if (!assignment) return refuse('not_found', 'No such assignment');
       if (this.endOf(run.run_id, assignmentId)?.ending) return DONE;
@@ -1053,14 +1056,19 @@ export class SwarmCoordinator implements SwarmRuntime {
           ? refuse('limit_reached', 'Other agents hold the rest of the budget right now')
           : refuse('budget_exhausted', 'The run budget cannot cover this call');
       }
+      // The content may expire before the final receipt arrives. Keep the public rate binding
+      // on the compute ledger together with the reservation, never in an agent-supplied field.
+      const rate =
+        call.kind === 'compute' ? workspaceProfile(this.request(run).budget.priceVersion)?.version : undefined;
       this.sql.all(
-        `INSERT INTO swarm_call VALUES (?, ?, ?, ?, ?, 'held', ?, 0, NULL, ?)`,
+        `INSERT INTO swarm_call VALUES (?, ?, ?, ?, ?, 'held', ?, 0, ?, ?)`,
         run.run_id,
         call.callId,
         attempt.attempt_id,
         attempt.assignment_id,
         call.kind,
         call.worstMicros,
+        rate ? JSON.stringify({ priceVersion: rate }) : null,
         this.now(),
       );
       if (maxTokens !== undefined) {
@@ -1162,11 +1170,12 @@ export class SwarmCoordinator implements SwarmRuntime {
         callId,
       );
       this.sql.all(
-        `INSERT OR REPLACE INTO swarm_call_end VALUES (?,?,?,?)`,
+        `INSERT INTO swarm_call_end VALUES (?,?,?,?) ON CONFLICT(run_id,call_id) DO UPDATE SET ended=excluded.ended, limited=excluded.limited WHERE ? = 0`,
         attempt.run_id,
         callId,
         this.now(),
         outcome.status === 'unsent' && outcome.http429 ? 1 : 0,
+        call.state === 'unknown' && state === 'unknown' ? 1 : 0,
       );
       if (state === 'released' && call.kind === 'model') {
         this.sql.all(
@@ -1207,13 +1216,20 @@ export class SwarmCoordinator implements SwarmRuntime {
       const attempt = this.attempt(ref.attemptId);
       if (attempt && attempt.fence !== ref.fence) return refuse('not_found', 'No such attempt');
       const slices = this.slices(ref.attemptId);
-      if (attempt && slices.length) {
-        const run = this.run(attempt.run_id);
-        if (!run) return refuse('not_found', 'No such run');
-        const profile = workspaceProfile(this.request(run).budget.priceVersion);
-        if (parsed.data.priceVersion !== profile?.version && (usedMs > 0 || !final || !complete))
-          return refuse('state_conflict', 'The meter is not for the approved workspace');
-      }
+      const first = slices[0];
+      const priceVersion: string | undefined = first?.usage ? JSON.parse(first.usage).priceVersion : undefined;
+      // Only a failed allocation can legitimately have no meter identity and zero time.
+      const neverStarted =
+        parsed.data.priceVersion === undefined &&
+        usedMs === 0 &&
+        platformMs === 0 &&
+        final &&
+        complete &&
+        slices.every((s) => s.state !== 'settled' && !(s.usage && JSON.parse(s.usage).usedMs));
+      if (priceVersion && slices.some((s) => s.state === 'unknown' && s.usage && JSON.parse(s.usage).usedMs > usedMs))
+        return refuse('state_conflict', 'The workspace meter cannot decrease after an uncertain receipt');
+      if (first && parsed.data.priceVersion !== priceVersion && !neverStarted)
+        return refuse('state_conflict', 'The meter is not for the approved workspace');
       const overruns: { call: CallRow; actual: number }[] = [];
       let runId: string | null = null;
       for (const [index, slice] of slices.entries()) {
@@ -1223,14 +1239,20 @@ export class SwarmCoordinator implements SwarmRuntime {
         const isFull = left >= WORKSPACE_SLICE_MS;
         if (!final && (isLast || !isFull)) continue;
         const state = !isFull && !complete ? 'unknown' : left > 0 ? 'settled' : 'released';
-        if (state === slice.state) continue;
+        // A purge can already have marked this receipt unknown. Keep the maximum observed
+        // usage in the ledger even if there is no state transition or new charge.
+        if (
+          state === slice.state &&
+          !(priceVersion && state === 'unknown' && usedMs > (slice.usage ? (JSON.parse(slice.usage).usedMs ?? 0) : 0))
+        )
+          continue;
         const used = isLast ? left : Math.min(left, WORKSPACE_SLICE_MS);
         const actual = state === 'settled' ? Math.ceil((slice.reserved * used) / WORKSPACE_SLICE_MS) : 0;
         this.sql.all(
           'UPDATE swarm_call SET state = ?, actual = ?, usage = ? WHERE run_id = ? AND call_id = ?',
           state,
           actual,
-          JSON.stringify({ usedMs, platformMs, complete }),
+          JSON.stringify({ usedMs, platformMs, complete, priceVersion }),
           slice.run_id,
           slice.call_id,
         );
@@ -1915,6 +1937,19 @@ export class SwarmCoordinator implements SwarmRuntime {
       takePlace(attempt.assignment_id);
     }
 
+    if (this.trial) {
+      // Each parked attempt may retain its VM. A wake above reuses that slot. New attempts,
+      // including reviews, must wait for termination ACKs even after a successful finish.
+      // At most 100 occupied teams × three slots also bounds the pool at 300 VMs.
+      const leases = this.sql.all<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM (
+        SELECT attempt_id FROM swarm_attempt WHERE run_id=? AND state <> 'ended'
+        UNION SELECT attempt_id FROM swarm_outbox WHERE run_id=? AND kind='terminate')`,
+        run.run_id,
+        run.run_id,
+      );
+      room = Math.min(room, limits.maxConcurrent - (leases[0]?.n ?? limits.maxConcurrent));
+    }
     const states = statesNow();
     if (review && states.get(review.id) === 'pending') {
       const others = requests.filter(({ id }) => id !== review.id).map(({ id }) => id);
@@ -1934,6 +1969,10 @@ export class SwarmCoordinator implements SwarmRuntime {
       const state = states.get(request.id) ?? '';
       if (!['pending', 'recovering', 'paused'].includes(state) || this.liveAttempt(run.run_id, request.id)) continue;
       if (request.dependsOn.some((id) => states.get(id) !== 'succeeded')) continue;
+      if (this.trial && this.assignment(run.run_id, id).attempts >= limits.maxAttempts) {
+        this.setAssignment(run.run_id, id, 'failed', swarmError('attempt_lost', 'The trial attempt limit was reached'));
+        continue;
+      }
       this.start(run, request);
       takePlace(request.id);
     }

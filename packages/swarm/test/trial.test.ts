@@ -1,7 +1,10 @@
+import { generateKeyPair, SignJWT } from 'jose';
 import { expect, it } from 'vitest';
 import { reviewReserve, SwarmCoordinator, type TrialProfile, WORKSPACE_PRICE_VERSION } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { exampleAssignment, exampleRun, ScriptedExecutor } from '../src/testing.js';
+import { verifyTrialGrant } from '../src/trial.js';
+import { preflight } from '../src/trial-replay.js';
 
 const start = Date.UTC(2026, 11, 29, 23, 55);
 const hour = 3600000;
@@ -48,6 +51,97 @@ const run = (i: number, size = 1) =>
       : {}),
     limits: { ...exampleRun({ createdAt: start }).limits, maxConcurrent: Math.min(size, 3), maxTurns: 200 },
   });
+it('verifies a distinct operator grant, image, pinned profile and expiry and rechecks revocation', async () => {
+  const keys = await generateKeyPair('ES256');
+  const token = await new SignJWT({ profile })
+    .setProtectedHeader({ alg: 'ES256' })
+    .setIssuer('agentkit-swarm-staging')
+    .setAudience('swarm-trial-v1')
+    .setSubject(profile.operator)
+    .setJti(profile.trialId)
+    .setNotBefore(start / 1000)
+    .setExpirationTime(profile.expires / 1000)
+    .sign(keys.privateKey);
+  let valid = true;
+  const props = {
+    token,
+    publicKey: keys.publicKey,
+    operator: profile.operator,
+    trialId: profile.trialId,
+    imageDigest,
+    now: start,
+    authorized: () => valid,
+  };
+  const authority = await verifyTrialGrant(props);
+  expect(authority.active(authority.profile)).toBe(true);
+  expect(authority.active({ ...authority.profile, slots: 100 })).toBe(false);
+  for (const extra of [
+    { imageDigest: 'changed' },
+    { operator: 'other' },
+    { trialId: 'other' },
+    { now: start - 1 },
+    { now: profile.expires },
+    { publicKey: (await generateKeyPair('ES256')).publicKey },
+  ])
+    await expect(verifyTrialGrant({ ...props, ...extra })).rejects.toThrow();
+  valid = false;
+  expect(authority.active(authority.profile)).toBe(false);
+});
+
+it('requires a verified direct account and free quota at every step of a paid plan', () => {
+  const available = {
+    availableInstances: 30,
+    applicationSlots: 30,
+    providerConcurrency: 30,
+    vCPU: 15,
+    memoryGiB: 120,
+    diskGB: 240,
+    direct: true,
+    fixturesVerifiedPublic: true,
+    resolvedModel: 'DeepSeek-V4.1-Flash-1214',
+    ratesVerified: true,
+    cleanupFunded: true,
+    now: start,
+  };
+  expect(preflight([], profile, available)).toBe('ready');
+  const probes = [10, 25, 50, 100].map((minTeams) => ({
+    durationMs: 300000,
+    minTeams,
+    latencyMs: Array(500).fill(200),
+    throttled: 0,
+    hit: 97,
+    miss: 3,
+    accountingIntact: true,
+    budgetAvailable: true,
+    scopeIntact: true,
+    recoveryIntact: true,
+  }));
+  const free = {
+    ...available,
+    availableInstances: 300,
+    applicationSlots: 300,
+    providerConcurrency: 300,
+    vCPU: 150,
+    memoryGiB: 1200,
+    diskGB: 2400,
+    now: start + 5000,
+  };
+  const hourProfile = { ...profile, slots: 100 as const, expires: profile.expires + 300000 };
+  expect(preflight(probes, { ...profile, slots: 100 }, free)).toBe('duration');
+  expect(preflight(probes, hourProfile, free)).toBe('unverified');
+  expect(preflight(probes, { ...hourProfile, setupMs: 300000 }, free)).toBe('ready');
+  expect(preflight([], profile, { ...available, now: profile.expires })).toBe('duration');
+  expect(preflight([], { ...profile, spendMicros: profile.cleanupMicros + 1 }, available)).toBe('budget');
+  for (const key of ['availableInstances', 'applicationSlots', 'providerConcurrency', 'vCPU', 'memoryGiB', 'diskGB'])
+    expect(preflight([], profile, { ...available, [key]: 1 })).toBe('quota');
+  for (const key of ['direct', 'fixturesVerifiedPublic', 'ratesVerified', 'cleanupFunded'])
+    expect(preflight([], profile, { ...available, [key]: false })).toBe('unverified');
+  expect(preflight([], profile, { ...available, resolvedModel: 'other' })).toBe('unverified');
+  expect(preflight([], { ...profile, slots: 100 }, available)).toBe('step');
+  expect(preflight([], { ...profile, clientMicros: 100 }, available)).toBe('budget');
+  expect(preflight([], { ...profile, expires: start + 200000 }, available)).toBe('duration');
+});
+
 function pool(extra: Partial<TrialProfile> = {}) {
   const state = { now: start, valid: true };
   const sql = openNodeSyncSql();
@@ -103,6 +197,36 @@ it('serializes the final slot and preserves FIFO across retries', async () => {
   for (let i = 0; i < 4; i++) await r.tick();
   expect(await r.submit(run(11))).toMatchObject({ error: { code: 'limit_reached' } });
   expect(await r.submit(run(waiting))).toMatchObject({ ok: true });
+  sql.close();
+});
+it('keeps every VM slot until teardown is acknowledged before dispatching replacements', async () => {
+  const { runtime: r, state, executor, sql } = pool();
+  const finish = executor.terminate.bind(executor);
+  executor.terminate = async () => {
+    throw new Error('unacknowledged');
+  };
+  expect((await r.submit(run(1, 4))).ok).toBe(true);
+  expect(
+    await r.command({ as: 'owner', owner: profile.owner }, run(1).runId, {
+      kind: 'stop_assignment',
+      assignmentId: 'review',
+      commandId: 'stop-review',
+    }),
+  ).toMatchObject({ error: { code: 'capability_denied' } });
+  await r.tick();
+  expect(executor.dispatched).toHaveLength(3);
+  const a = executor.dispatched[0];
+  if (!a) throw new Error('missing agent');
+  r.finish(a, { status: 'succeeded', summary: 'ok' });
+  await r.tick();
+  await r.tick();
+  expect(executor.dispatched).toHaveLength(3);
+  executor.terminate = finish;
+  state.now += 1000;
+  await r.tick();
+  await r.tick();
+  expect(executor.dispatched).toHaveLength(4);
+  expect(executor.terminated).toHaveLength(1);
   sql.close();
 });
 it('keeps a slot until termination was confirmed, and freezes new work after an overrun', async () => {

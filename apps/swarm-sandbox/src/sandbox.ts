@@ -250,7 +250,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       },
       alive: async (instance) => {
         const ledger = await ctx.storage.get<Ledger>('ledger');
-        if (ledger?.target && ledger.installationId !== null) {
+        if (!this.container().running || !ledger || ledger.instanceId !== instance) return false;
+        if (ledger.target && ledger.installationId !== null) {
           const service = this.env.REPOSITORY_CREDENTIALS;
           if (
             !service?.mayRestore ||
@@ -267,8 +268,11 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           )
             return false;
         }
+        // A long, quiet process can outlast the container's idle timeout. Refresh it at each alarm.
+        await this.keepAlive(this.container(), this.orEnd);
+        this.seen();
+        if (this.meter) await ctx.storage.put('meter', this.meter);
         return (
-          !!ledger &&
           this.env.SWARM_LONG_JOBS === 'on' &&
           this.container().running &&
           ledger.ready &&
@@ -467,6 +471,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const job = await this.serial(async () => {
         if (await this.ctx.storage.get('destroying')) throw removed();
         await this.observe();
+        if (!this.meter?.priceVersion || this.meter.final) throw new SandboxError('not_found', 'No funded workspace');
         return this.jobs.handle(request, async ({ command }) => {
           const ledger = await this.readyLedger();
           if (
@@ -640,9 +645,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
             ? ''
             : new TextDecoder('utf-8', { fatal: true }).decode(await this.capture(ledger));
         let index = 0;
-        return items.map((item) =>
-          item.path === null ? textRange(patch, item.offset, items.length) : pages[index++]!,
-        );
+        return items.map((item) => {
+          if (item.path === null) return textRange(patch, item.offset, items.length);
+          const page = pages[index++];
+          if (!page) throw new SandboxError('invalid_request', 'Incomplete workspace read');
+          return page;
+        });
       });
       // A preview can write between batches. A continuation can no longer prove the same revision.
       if (preview) this.revision = crypto.randomUUID();
@@ -1171,7 +1179,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       await this.ctx.storage.delete('saveAttempts');
       const expiry = snapshotDeadline(await this.ctx.storage.get<Ledger>('ledger'));
       if (generation !== this.generation) throw stopped();
-      const nextJob = await this.ctx.storage.get<{ job: { state: string; deadlineAt: number } }>('activeJob');
+      const nextJob = this.meter?.priceVersion
+        ? await this.ctx.storage.get<{ job: { state: string; deadlineAt: number } }>('activeJob')
+        : undefined;
       const due = nextJob?.job.state === 'running' ? Math.min(now + 30_000, nextJob.job.deadlineAt) : Infinity;
       await this.ctx.storage.setAlarm(this.beforePaidEnd(Math.min(now + this.idleMs, Math.max(now, expiry), due)));
     };

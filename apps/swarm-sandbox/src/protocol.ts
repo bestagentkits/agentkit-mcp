@@ -123,9 +123,7 @@ export type JobCommand =
 export interface WorkspaceRpc {
   job(request: JobCommand): Promise<Result<{ job: WorkspaceJob }>>;
   jobLogs(id: string, cursor: OutputCursor | null): Promise<Result<{ output: LiveOutput }>>;
-  open(
-    request: OpenRequest,
-  ): Promise<
+  open(request: OpenRequest): Promise<
     Result<
       Pick<Sandbox, 'origin' | 'imageDigest' | 'verificationV1'> & {
         readSession?: string;

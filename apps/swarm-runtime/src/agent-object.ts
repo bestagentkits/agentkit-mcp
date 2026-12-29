@@ -1471,10 +1471,11 @@ export class SwarmAgent extends DurableObject<Env> {
         };
       },
       openMs: this.openTimeoutMs() + (workspaceProfile(this.attempt()?.priceVersion) ? 900_000 : 0),
-      ...(this.env.SWARM_LONG_JOBS === 'on' &&
+      ...((this.env.SWARM_LONG_JOBS === 'on' || this.ctx.storage.kv.get('buildJob')) &&
         this.env.SANDBOX &&
         workspaceProfile(this.attempt()?.priceVersion) && {
           builds: {
+            canStart: () => this.env.SWARM_LONG_JOBS === 'on',
             access: () => workspaceJobs(this.env.SANDBOX!, current().attemptId),
             pending: () => this.ctx.storage.kv.get<{ id: string; mark: string }>('buildJob'),
             start: (id: string, mark: string) => this.ctx.storage.kv.put('buildJob', { id, mark }),
@@ -2447,6 +2448,7 @@ export class SwarmAgent extends DurableObject<Env> {
   }
   /** Whether a call may still change the workspace, even one that an earlier instance started. */
   private isWriting(): boolean {
+    if (this.ctx.storage.kv.get('buildJob')) return true;
     const calls = this.ctx.storage.kv.get<Record<string, number>>('writing') ?? {};
     return Object.values(calls).some((until) => until > Date.now());
   }

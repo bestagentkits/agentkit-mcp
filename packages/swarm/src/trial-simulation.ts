@@ -4,7 +4,7 @@ import { openNodeSyncSql } from './node-sqlite.js';
 import { WORKSPACE_PRICE_VERSION } from './prices.js';
 import { exampleAssignment, exampleRun, ScriptedExecutor } from './testing.js';
 import { TRIAL_STEPS, type TrialProfile } from './trial.js';
-import { assess, type TrialWindow } from './trial-replay.js';
+import { assess, preflight, type TrialWindow } from './trial-replay.js';
 
 /** Exercises admission, guards, refill, review and settlement. A virtual clock and scripted
  * completions cannot measure throughput, latency, real-world success or provider capacity. */
@@ -38,9 +38,24 @@ export async function simulate() {
       clientMicros: 500000000,
       repoMicros: 500000000,
       perRunMicros: 3000000,
-      spendMicros: step === 4 ? 200000000 : 10000000,
+      spendMicros: step === 4 ? 200000000 : 20000000,
       cleanupMicros: 1000000,
     };
+    const syntheticCapacity = {
+      availableInstances: 300,
+      applicationSlots: 300,
+      providerConcurrency: 300,
+      vCPU: 150,
+      memoryGiB: 1200,
+      diskGB: 2400,
+      direct: true,
+      fixturesVerifiedPublic: true,
+      resolvedModel: 'deepseek-v4.1-flash-1214',
+      ratesVerified: true,
+      cleanupFunded: true,
+      now: start,
+    };
+    if (preflight(windows, profile, syntheticCapacity) !== 'ready') throw new Error('Capacity gate failed');
     const sql = openNodeSyncSql();
     let now = start;
     try {

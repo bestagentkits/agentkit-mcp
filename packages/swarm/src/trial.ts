@@ -1,3 +1,4 @@
+import { jwtVerify } from 'jose';
 import { z } from 'zod/v4';
 import { isTerminalRunState, type RunRequest, type RunState, reviewReserve } from './contracts.js';
 import { type Result, refuse } from './errors.js';
@@ -33,6 +34,8 @@ export const TrialProfileSchema = z
     priceVersion: z.literal(WORKSPACE_PRICE_VERSION),
     start: amount,
     expires: amount,
+    /** Optional, explicitly signed staging setup allowance. It never changes the spend ceiling. */
+    setupMs: amount.max(300000).optional(),
     slots: z.union([z.literal(10), z.literal(25), z.literal(50), z.literal(100)]),
     gatewayMicros: amount.max(500_000_000),
     ownerMicros: amount.max(500_000_000),
@@ -42,7 +45,10 @@ export const TrialProfileSchema = z
     spendMicros: amount.max(200_000_000),
     cleanupMicros: amount,
   })
-  .refine((p) => p.expires > p.start && p.expires - p.start <= 3_600_000 && p.cleanupMicros <= p.spendMicros);
+  .refine(
+    (p) =>
+      p.expires > p.start && p.expires - p.start <= 3_600_000 + (p.setupMs ?? 0) && p.cleanupMicros <= p.spendMicros,
+  );
 export type TrialProfile = z.infer<typeof TrialProfileSchema>;
 export interface TrialAuthority {
   /** Supplied by the trusted operator's staging deployment, never from the submitted body. */
@@ -50,6 +56,46 @@ export interface TrialAuthority {
   imageDigest: string;
   /** Recheck current policy and revocation. Fail closed when the grant cannot be validated. */
   active: (binding: Readonly<TrialProfile>) => boolean;
+}
+
+/** For an isolated staging operator only. Pin the verifying key outside the untrusted
+ * environment and reserve the daily allowances under the unique trial ID before signing.
+ * Reopening the same database is safe. No signing or grant issuance is exposed here. */
+export async function verifyTrialGrant(input: {
+  token: string;
+  publicKey: CryptoKey;
+  operator: string;
+  trialId: string;
+  imageDigest: string;
+  now: number;
+  authorized: (profile: Readonly<TrialProfile>) => boolean;
+}): Promise<TrialAuthority> {
+  if (input.publicKey.type !== 'public' || !Number.isSafeInteger(input.now)) throw new Error('Invalid trial verifier');
+  const { payload } = await jwtVerify(input.token, input.publicKey, {
+    algorithms: ['ES256'],
+    issuer: 'agentkit-swarm-staging',
+    audience: 'swarm-trial-v1',
+    subject: input.operator,
+    requiredClaims: ['exp', 'nbf', 'jti'],
+    currentDate: new Date(input.now),
+  });
+  const p = TrialProfileSchema.parse(payload.profile);
+  if (
+    p.operator !== input.operator ||
+    payload.jti !== input.trialId ||
+    p.trialId !== input.trialId ||
+    p.imageDigest !== input.imageDigest ||
+    p.start !== Number(payload.nbf) * 1000 ||
+    p.expires !== Number(payload.exp) * 1000 ||
+    !input.authorized(structuredClone(p))
+  )
+    throw new Error('Trial grant mismatch');
+  const original = JSON.stringify(p);
+  return {
+    profile: p,
+    imageDigest: p.imageDigest,
+    active: (binding) => JSON.stringify(binding) === original && input.authorized(binding),
+  };
 }
 
 interface Balance {

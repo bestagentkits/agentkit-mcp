@@ -313,8 +313,9 @@ export interface GatewayConfig {
    * `SWARM_TOOLS_ENABLED`: research and patch-only coding runs can use read-only connected tools without web access
    * (ADRs 0074 and 0075). Off by default. Only with `SWARM_ENABLED`, on a gateway the runtime can call back.
    */
-  swarmToolsExtended?: boolean;
   swarmToolsEnabled: boolean;
+  /** Requires both connected tools and a compatible runtime. */
+  swarmToolsExtended?: boolean;
   /**
    * `SWARM_GITHUB_TRIGGERS_ENABLED`: GitHub events may start work under a rule a person made (ADR
    * 0070). Off by default: it needs a webhook set up on the GitHub App and is not proven on GitHub.
@@ -839,6 +840,9 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   }
   if (config.swarmToolsEnabled && !config.swarmEnabled) {
     throw new Error('SWARM_TOOLS_ENABLED needs SWARM_ENABLED=true');
+  }
+  if (config.swarmToolsExtended && !config.swarmToolsEnabled) {
+    throw new Error('SWARM_TOOLS_EXTENDED_ENABLED needs SWARM_TOOLS_ENABLED=true');
   }
   if (config.swarmCiFixEnabled && !config.swarmGitHubEnabled) {
     throw new Error('SWARM_CI_FIX_ENABLED needs SWARM_GITHUB_ENABLED=true');

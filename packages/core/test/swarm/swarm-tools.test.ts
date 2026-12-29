@@ -405,6 +405,14 @@ describe('connected tools of a run', () => {
     expect(TriggerInput.safeParse({ ...rule, tools: [ECHO] }).success).toBe(false);
   });
 
+  it('refuses the expanded list before admission when the peer advertises only legacy reads', async () => {
+    const h = await setup({ SWARM_TOOLS_EXTENDED_ENABLED: 'true' });
+    Object.assign(h.fake.runtime, { web: async () => ({ ok: true, search: null }) });
+    const tools = Array.from({ length: 11 }, (_, i) => ({ ...ECHO, tool: `echo${i}` }));
+    expect((await h.start(h.work(tools))).json.code).toBe('tools_unavailable');
+    expect(await h.count('SELECT COUNT(*) AS n FROM swarm_runs')).toBe(0);
+  });
+
   it('negotiates 20 connected reads only with a compatible runtime and counts the last call atomically', async () => {
     const h = await setup({ SWARM_TOOLS_EXTENDED_ENABLED: 'true' });
     const tools = Array.from({ length: 20 }, (_, i) => ({ ...ECHO, tool: 'echo' + i }));

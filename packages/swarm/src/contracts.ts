@@ -522,7 +522,7 @@ export const RunRequestSchema = z
         !documentModel(run.model) ||
         source.owner !== run.principal.owner ||
         source.runId !== run.runId ||
-        file.id !== 'in:' + source.artifactId ||
+        file.id !== `in:${source.artifactId}` ||
         source.expiresAt <= run.createdAt ||
         source.expiresAt > run.expiresAt
       )

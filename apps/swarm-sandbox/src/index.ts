@@ -103,7 +103,11 @@ export class OutboundGateway extends WorkerEntrypoint<SandboxEnv, EgressPolicy> 
   fetch(request: Request): Promise<Response> {
     return forward(request, this.ctx.props, this.env.REPOSITORY_CREDENTIALS, (allowed) => this.send(allowed), {
       version: this.env.SWARM_REGISTRY_POLICY,
-      store: () => caches.open('swarm-registry-v2'),
+      store: async () => {
+        // Recheck the live switch even on a previously issued verification grant.
+        if (this.env.SWARM_PACKAGE_CACHE !== 'on') throw new Error('cache disabled');
+        return caches.open('swarm-registry-v2');
+      },
     });
   }
 

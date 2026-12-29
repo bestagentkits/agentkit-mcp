@@ -1,6 +1,6 @@
 import { z } from 'zod/v4';
 import { distribution, flashPrice } from './diagnostics.js';
-import { TRIAL_STEPS } from './trial.js';
+import { TRIAL_STEPS, type TrialProfile, TrialProfileSchema } from './trial.js';
 
 // Raw aggregate counts only. No patches, prompts, identities or credentials.
 // Source: github.com/bestagentkits/agentkit-mcp/actions/runs/51563618710
@@ -58,7 +58,8 @@ export function assess(windows: readonly TrialWindow[]) {
   if (windows.length > targets.length) throw new Error('Too many windows');
   let baseline = 0;
   for (const [n, sample] of windows.entries()) {
-    const target = targets[n]!;
+    const target = targets[n];
+    if (target === undefined) throw new Error('Invalid trial step');
     const w = windowSchema.parse(sample);
     const p95 = distribution(w.latencyMs).p95;
     if (w.throttled > w.latencyMs.length || w.minTeams > target) throw new Error('Invalid window');
@@ -77,6 +78,50 @@ export function assess(windows: readonly TrialWindow[]) {
     ? { decision: 'measured', target: 100 }
     : { decision: 'next', target: targets[windows.length] };
 }
+/** Input from the trusted deployment, net of existing workloads. Never read from a model tool. */
+const capacity = z.strictObject({
+  availableInstances: nonnegative,
+  applicationSlots: nonnegative,
+  providerConcurrency: nonnegative,
+  vCPU: z.number().nonnegative().finite(),
+  memoryGiB: nonnegative,
+  diskGB: nonnegative,
+  direct: z.literal(true),
+  fixturesVerifiedPublic: z.literal(true),
+  resolvedModel: z.string().regex(/^deepseek-v4\.1-flash(?:-\d{4})?$/i),
+  ratesVerified: z.literal(true),
+  cleanupFunded: z.literal(true),
+  now: nonnegative,
+});
+export function preflight(windows: readonly TrialWindow[], profile: TrialProfile, available: unknown) {
+  if (!TrialProfileSchema.safeParse(profile).success) return 'unverified';
+  const step = assess(windows);
+  if (step.decision !== 'next' || step.target !== profile.slots) return 'step';
+  const resources = capacity.safeParse(available);
+  if (!resources.success) return 'unverified';
+  const free = resources.data;
+  const agents = profile.slots * 3;
+  if (
+    Math.min(free.availableInstances, free.applicationSlots, free.providerConcurrency) < agents ||
+    free.vCPU < agents / 2 ||
+    free.memoryGiB < agents * 4 ||
+    free.diskGB < agents * 8
+  )
+    return 'quota';
+  const duration = windows.length === 4 ? hour : 300000;
+  if (profile.expires - Math.max(profile.start, free.now) < duration) return 'duration';
+  const forecast = Math.ceil((project(profile.slots).peak * 1.2 * 1e6 * (duration + (profile.setupMs ?? 0))) / hour);
+  if (
+    profile.perRunMicros !== 3_000_000 ||
+    profile.cleanupMicros <= 0 ||
+    forecast + profile.cleanupMicros > profile.spendMicros ||
+    Math.min(profile.ownerMicros, profile.gatewayMicros, profile.clientMicros, profile.repoMicros) <
+      profile.slots * profile.perRunMicros
+  )
+    return 'budget';
+  return 'ready';
+}
+
 export function retryDelayMs(attempt: number, retryAfterMs: number, remainingMs: number) {
   if (![attempt, retryAfterMs, remainingMs].every((n) => Number.isSafeInteger(n) && n >= 0) || attempt >= 3)
     return null;

@@ -121,45 +121,82 @@ test.each([
   expect((await ask(url)).status).toBe(403);
 });
 
-test('npm-ci-v1 permits only the exact pinned archive and strips credentials even while a legacy worker denies it',async()=>{
-  const body='fixture';
-  const sha=await crypto.subtle.digest('SHA-512',new TextEncoder().encode(body));
-  const pin='sha512-'+btoa(String.fromCharCode(...new Uint8Array(sha)));
-  const url='https://registry.npmjs.org/fixture/-/fixture-1.2.3.tgz';
-  const install={version:'npm-ci-v1' as const,attempt:'fixture-workspace',expiresAt:Date.now()+10_000,pins:{[url]:pin}};
-  const policy={repository:null,packages:false,install};
-  const registry={version:'npm-ci-v1',store:async()=>{throw new Error('cache disabled')}};
-  const send=vi.fn(async(_req:Request)=>new Response(body,{headers:{'content-length':'7'}}));
-  const auth={authorization:'ignored',cookie:'ignored','x-foreign':'ignored'};
-  const req=new Request(url,{headers:auth});
-  expect(await (await forward(req,policy,undefined,send,registry)).text()).toBe(body);
+test('npm-ci-v1 permits only the exact pinned archive and strips credentials even while a legacy worker denies it', async () => {
+  const body = 'fixture';
+  const sha = await crypto.subtle.digest('SHA-512', new TextEncoder().encode(body));
+  const pin = 'sha512-' + btoa(String.fromCharCode(...new Uint8Array(sha)));
+  const url = 'https://registry.npmjs.org/fixture/-/fixture-1.2.3.tgz';
+  const install = {
+    version: 'npm-ci-v1' as const,
+    attempt: 'fixture-workspace',
+    expiresAt: Date.now() + 10_000,
+    pins: { [url]: pin },
+  };
+  const policy = { repository: null, packages: false, install };
+  const registry = {
+    version: 'npm-ci-v1',
+    store: async () => {
+      throw new Error('cache disabled');
+    },
+  };
+  const send = vi.fn(async (_req: Request) => new Response(body, { headers: { 'content-length': '7' } }));
+  const auth = { authorization: 'ignored', cookie: 'ignored', 'x-foreign': 'ignored' };
+  const req = new Request(url, { headers: auth });
+  expect(await (await forward(req, policy, undefined, send, registry)).text()).toBe(body);
   expect(send.mock.calls[0]?.[0].redirect).toBe('manual');
-  expect(Array.from(send.mock.calls[0]?.[0].headers.keys()??[])).toEqual([]);
-  for(const address of [url+'?x=y',url.replace('-1.2.3','-2.0.0'),url.replace('registry.npmjs.org','example.net')]){
-    const item=await forward(new Request(address),policy,undefined,send,registry);
+  expect(Array.from(send.mock.calls[0]?.[0].headers.keys() ?? [])).toEqual([]);
+  for (const address of [
+    url + '?x=y',
+    url.replace('-1.2.3', '-2.0.0'),
+    url.replace('registry.npmjs.org', 'example.net'),
+  ]) {
+    const item = await forward(new Request(address), policy, undefined, send, registry);
     expect(item.status).toBe(403);
   }
-  expect((await forward(new Request(url,{method:'POST'}),policy,undefined,send,registry)).status).toBe(403);
-  expect((await forward(req,policy,undefined,send)).status).toBe(403);
-  expect((await forward(req,policy,undefined,send,{...registry,version:'off'})).status).toBe(403);
-  expect((await forward(req,{...policy,install:{...install,expiresAt:Date.now()}},undefined,send,registry)).status).toBe(403);
+  expect((await forward(new Request(url, { method: 'POST' }), policy, undefined, send, registry)).status).toBe(403);
+  expect((await forward(req, policy, undefined, send)).status).toBe(403);
+  expect((await forward(req, policy, undefined, send, { ...registry, version: 'off' })).status).toBe(403);
+  expect(
+    (await forward(req, { ...policy, install: { ...install, expiresAt: Date.now() } }, undefined, send, registry))
+      .status,
+  ).toBe(403);
   expect(send).toHaveBeenCalledTimes(1);
-  const redirected=await forward(req,policy,undefined,async()=>Response.redirect('https://example.test'),registry);
+  const redirected = await forward(
+    req,
+    policy,
+    undefined,
+    async () => Response.redirect('https://example.test'),
+    registry,
+  );
   expect(redirected.status).toBe(403);
   expect(redirected.headers.has('location')).toBe(false);
 });
 
-test('a stalled request ends at the grant deadline even when the peer never answers',async()=>{
+test('a stalled request ends at the grant deadline even when the peer never answers', async () => {
   vi.useFakeTimers();
-  try{
-    const url='https://registry.npmjs.org/fixture/-/fixture-1.2.3.tgz';
-    const policy:EgressPolicy={repository:null,packages:false,install:{version:'npm-ci-v1',attempt:'fixture-workspace',expiresAt:Date.now()+250,pins:{[url]:'sha512-'+'A'.repeat(86)+'=='}}};
-    const send=vi.fn((_req:Request)=>new Promise<Response>(()=>{}));
-    const result=forward(new Request(url),policy,undefined,send,{version:'npm-ci-v1',store:async()=>{throw new Error()}});
+  try {
+    const url = 'https://registry.npmjs.org/fixture/-/fixture-1.2.3.tgz';
+    const policy: EgressPolicy = {
+      repository: null,
+      packages: false,
+      install: {
+        version: 'npm-ci-v1',
+        attempt: 'fixture-workspace',
+        expiresAt: Date.now() + 250,
+        pins: { [url]: 'sha512-' + 'A'.repeat(86) + '==' },
+      },
+    };
+    const send = vi.fn((_req: Request) => new Promise<Response>(() => {}));
+    const result = forward(new Request(url), policy, undefined, send, {
+      version: 'npm-ci-v1',
+      store: async () => {
+        throw new Error();
+      },
+    });
     await vi.advanceTimersByTimeAsync(250);
     expect((await result).status).toBe(403);
     expect(send.mock.calls[0]?.[0].signal.aborted).toBe(true);
-  }finally{
+  } finally {
     vi.useRealTimers();
   }
 });

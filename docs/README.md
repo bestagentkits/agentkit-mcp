@@ -25,6 +25,7 @@ point to the owning source. Start with the root [README](../README.md) for the o
 | How does Build with AK on the gateway match the old MCP?  | [Build with AK compatibility](build-with-ak-compatibility.md) |
 | Why is the architecture shaped this way?                  | [Architecture decisions](adr/)                                |
 | How do I operate, stop and troubleshoot Swarm?            | [Operate Swarm](swarm.md)                                     |
+| How do I reproduce the Pi trials and cost projections?    | [Swarm Pi trials](swarm-pi-trial.md)                          |
 | How is Swarm compared with a single agent?                | [Swarm coding benchmark](swarm-benchmark.md)                  |
 | How do I report a vulnerability?                          | [SECURITY.md](../SECURITY.md)                                 |
 

@@ -9,6 +9,7 @@ import {
   callSwarmChannel,
   callSwarmMcp,
   callSwarmTool,
+  checkSwarmDocuments,
   type Env,
   getSwarmModelCredential,
 } from './index.js';
@@ -27,6 +28,10 @@ export class SwarmGatewayTools extends WorkerEntrypoint<Env> {
 
   swarmMcp(request: unknown) {
     return callSwarmMcp(this.env, request, this.ctx);
+  }
+
+  swarmDocuments(grant: Parameters<typeof checkSwarmDocuments>[1]) {
+    return checkSwarmDocuments(this.env, grant);
   }
 
   swarmModelCredential(request: Parameters<typeof getSwarmModelCredential>[1]) {

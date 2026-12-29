@@ -106,9 +106,16 @@ it('reconciles a redacted cohort across retries, price boundaries, holidays and 
   expect(peakUtc(Date.UTC(2026, 11, 29, 4), new Set())).toBe(false);
   expect(JSON.stringify(report)).not.toMatch(/owner-1|secret-id|private string|sha256:|reported issue/);
   expect(() => trialReport(sql, [...samples, ...samples])).toThrow(/Duplicate/);
+  expect(() =>
+    trialReport(sql, [{ runId: request.runId, accepted: 1, cacheHit: 'malformed' as unknown as boolean }]),
+  ).toThrow(/Invalid measurement/);
+  expect(trialReport(sql, [{ runId: request.runId, accepted: 1 }]).cohort.costPerAcceptedMicros).toBeNull();
   begin('unknown');
   r.settleCall(a, 'unknown', { status: 'unknown' });
   expect(trialReport(sql, samples).cohort.unresolvedMicros).toBe(100);
+  now += 10;
+  r.settleCall(a, 'unknown', { status: 'unknown' });
+  expect(sql.all("SELECT ended FROM swarm_call_end WHERE call_id='unknown'")).toEqual([{ ended: now - 10 }]);
   now -= 500;
   r.settleCall(a, 'unknown', done);
   expect(trialReport(sql, samples).runs[0]).toMatchObject({ clockErrors: 1, flashEstimateMicros: null });

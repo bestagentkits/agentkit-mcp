@@ -187,7 +187,7 @@ export class SwarmRun extends DurableObject<Env> {
         principal.owner !== source.owner ||
         source.runId !== runId ||
         source.expiresAt <= Date.now() ||
-        input.id !== 'in:' + source.artifactId ||
+        input.id !== `in:${source.artifactId}` ||
         input.mediaType !== 'text/plain' ||
         input.kind ||
         content.byteLength > DOCUMENTS.transcriptBytes

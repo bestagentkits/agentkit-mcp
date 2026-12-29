@@ -1,5 +1,6 @@
 import type { ArtifactRef, LiveOutput, OutputCursor, ReadRange, Result, SandboxProvider } from '@agentkit-mcp/swarm';
 import {
+  type JobCommand,
   type PreviewRequest,
   type PreviewState,
   SandboxError,
@@ -117,7 +118,8 @@ export function createSandboxProvider(options: {
         ...(readSession &&
           service.readRanges && {
             readRanges: async (items: readonly ReadRange[], revision?: string) => {
-              const { pages, revision: seen } = unwrap(await service.readRanges!(key, readSession, items, revision));
+              if (!service.readRanges) throw new SandboxError('sandbox_unavailable', 'The read service is unavailable');
+              const { pages, revision: seen } = unwrap(await service.readRanges(key, readSession, items, revision));
               return { pages, revision: seen };
             },
           }),
@@ -165,10 +167,20 @@ function unwrap<T>(result: Result<T>): T {
 
 /** Status, log and cancel never allocate compute. */
 export function workspaceJobs(service: SandboxServiceRpc, key: string): import('@agentkit-mcp/swarm').WorkspaceJobs {
+  const unavailable = () => new SandboxError('sandbox_unavailable', 'The sandbox did not confirm the build state');
+  const control = async (action: JobCommand) => {
+    const answer = await service.job?.(key, action).catch(() => undefined);
+    if (!answer) throw unavailable();
+    return unwrap(answer).job;
+  };
   return {
-    start: async (id, command) => unwrap(await service.job!(key, { action: 'start', id, command })).job,
-    status: async (id) => unwrap(await service.job!(key, { action: 'status', id })).job,
-    cancel: async (id) => unwrap(await service.job!(key, { action: 'cancel', id })).job,
-    logs: async (id, cursor = null) => unwrap(await service.jobLogs!(key, id, cursor)).output,
+    start: (id, command) => control({ action: 'start', id, command }),
+    status: (id) => control({ action: 'status', id }),
+    cancel: (id) => control({ action: 'cancel', id }),
+    logs: async (id, cursor = null) => {
+      const answer = await service.jobLogs?.(key, id, cursor).catch(() => undefined);
+      if (!answer) throw unavailable();
+      return unwrap(answer).output;
+    },
   };
 }

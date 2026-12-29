@@ -29,6 +29,7 @@ import type { WebTools } from './web/agent-tools.js';
 /** What the tools may ask of the attempt that runs them. */
 export interface ToolHost {
   builds?: {
+    canStart(): boolean;
     access(): WorkspaceJobs;
     pending(): { id: string; mark: string } | undefined;
     start(id: string, mark: string): void;
@@ -387,7 +388,19 @@ export function installTools(
         }
         const reply = async (pages: ReadPage[], revision?: string): Promise<Reply> => {
           if (expired()) return STOPPED;
-          if ((expected && revision !== expected) || pages.length !== items.length) return stale;
+          if (
+            (expected && revision !== expected) ||
+            pages.length !== items.length ||
+            pages.some(
+              (page) =>
+                page.text.length > Math.floor(READ_LIMITS.characters / items.length) ||
+                page.start + page.text.length !== page.next ||
+                !Number.isSafeInteger(page.start) ||
+                page.start < 0 ||
+                new TextEncoder().encode(JSON.stringify(page.text)).length > READ_LIMITS.itemBytes,
+            )
+          )
+            return stale;
           // Neither a late answer nor a previously allowed batch may outlive its grant.
           const allowed = await host.allow('repo.read');
           if (expired() || allowed === 'stopped') return STOPPED;
@@ -401,24 +414,18 @@ export function installTools(
         try {
           // GitHub screens and hashes each complete blob before slicing. Bound source memory
           // there by fetching one immutable blob at a time. Workspace reads use one batch RPC.
-          const pinned = [];
+          const pinned: ReadPage[] = [];
           for (const { path, offset } of items) {
             const file = await host.readPinned(path, signal, { offset, items: items.length });
             if (expired() || file === 'stopped') return STOPPED;
             if (file && !file.ok) return refused(file.error);
-            pinned.push(file);
+            if (file)
+              pinned.push(file.page ? { ...file.page, text: file.text } : textRange(file.text, offset, items.length));
           }
           if (expired()) return STOPPED;
-          if (pinned.some((item) => item !== null)) {
-            if (!source.baseSha || (expected && expected !== source.baseSha)) return stale;
-            const pages: ReadPage[] = [];
-            for (const [i, item] of pinned.entries()) {
-              if (!item) return stale;
-              pages.push(
-                item.page ? { ...item.page, text: item.text } : textRange(item.text, items[i]!.offset, items.length),
-              );
-            }
-            return reply(pages, source.baseSha);
+          if (pinned.length) {
+            if (!source.baseSha) return stale;
+            return reply(pinned, source.baseSha);
           }
           const box = await host.workspace();
           if (expired()) return STOPPED;
@@ -430,7 +437,8 @@ export function installTools(
             // Rolling upgrades: never synthesize a single immutable view out of separate legacy RPCs.
             if (expected || items.length !== 1)
               return { text: 'This workspace supports one fresh read at a time.', isError: true };
-            const first = items[0]!;
+            const first = items[0];
+            if (!first) return stale;
             const bytes = first.path === null ? await sandbox.diff() : await sandbox.readFile(first.path);
             let text: string;
             try {
@@ -984,17 +992,27 @@ async function buildJob(host: ToolHost, args: Record<string, unknown>, signal: A
           ? { epoch: args.epoch, after: Number(args.after) }
           : null,
       );
+      // The sandbox log page is larger than a Pi reply. Advance only over the part Pi receives.
+      const { part } = excerpt(output.text, 0, INPUT_CHARS);
+      const after = output.from + part.length;
       return {
         text:
-          JSON.stringify({ epoch: output.epoch, after: output.next, missed: output.missed, more: output.more }) +
+          JSON.stringify({
+            epoch: output.epoch,
+            after,
+            missed: output.missed,
+            more: output.more || after < output.next,
+          }) +
           '\n' +
-          output.text,
+          part,
       };
     }
     if (!['start', 'status', 'cancel'].includes(String(args.action)))
       return { text: 'Use start, status, logs or cancel.', isError: true };
     const timeoutMs = Number(args.timeoutSeconds ?? 3600) * 1000;
     if (args.action === 'start') {
+      if (!builds.canStart())
+        return { text: 'New background jobs are disabled. Check or cancel the existing job.', isError: true };
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 3600000 || !args.command)
         return { text: 'Supply a command and a timeout from 1 to 3600 seconds.', isError: true };
       if (!pending) {
@@ -1006,6 +1024,8 @@ async function buildJob(host: ToolHost, args: Record<string, unknown>, signal: A
         if (!saved.ok) return refused(saved.error);
         const grant = await host.allow('sandbox.exec');
         if (grant === 'stopped' || !grant.ok || signal.aborted || host.stopped()) return STOPPED;
+        // A parallel start may have crossed the checkpoint and permission calls first.
+        if (builds.pending()) return { text: 'A build is already in progress. Check its status first.', isError: true };
         builds.start(id, host.writing(timeoutMs + SLACK_MS));
       }
     }
@@ -1034,10 +1054,10 @@ async function buildJob(host: ToolHost, args: Record<string, unknown>, signal: A
     return { text: JSON.stringify(result), isError: result.state !== 'running' && result.exitCode !== 0 };
   } catch (error) {
     const answer = answerIn(error);
-    const held = builds.pending();
-    if (held?.id === id && answer && (answer.code === 'not_found' || (!pending && args.action === 'start'))) {
-      host.written(held.mark);
-      builds.clear();
+    // A delayed start can arrive after a missing log or status. Hold the writer mark until the
+    // sandbox returns a terminal receipt, including an explicit cancellation tombstone.
+    if (builds.pending()?.id === id && answer?.code === 'not_found') {
+      return { text: 'The start has not been confirmed. Check the same id again or cancel it.', isError: true };
     }
     return answer
       ? refused(answer)
