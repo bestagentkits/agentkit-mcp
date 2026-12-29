@@ -353,6 +353,25 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // Starting stays with the agent that asked, so it is not here.
   {
     method: 'POST',
+    path: /^\/api\/v1\/swarm\/channels$/,
+    fields: [
+      'action',
+      'name',
+      'runIds',
+      'requestId',
+      'runId',
+      'channelId',
+      'unlink',
+      'after',
+      'to',
+      'kind',
+      'text',
+      'replyTo',
+      'timeoutMs',
+    ],
+  },
+  {
+    method: 'POST',
     path: /^\/api\/v1\/swarm\/runs\/[^/]+\/commands$/,
     fields: ['action', 'requestId', 'decision', 'capMicros', 'issue', 'before', 'text'],
   },
@@ -365,7 +384,11 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     path: /^\/api\/v1\/swarm\/limits\/lower$/,
     fields: ['perRunMicros', 'perDayMicros', 'perMonthMicros', 'clientId', 'repositoryId', 'projectRepositoryIds'],
   },
-  { method: 'POST', path: /^\/api\/v1\/swarm\/cloudflare$/, fields: ['action', 'accountId', 'apiToken', 'runtimeKey'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/swarm\/cloudflare$/,
+    fields: ['action', 'accountId', 'apiToken', 'runtimeKey', 'runtime'],
+  },
   { method: 'POST', path: /^\/api\/v1\/swarm\/providers$/, fields: ['action', 'provider', 'apiKey', 'loginId'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/connect$/, fields: ['updatesDraft', 'reviewFeedback'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/disconnect$/, fields: [] },

@@ -112,7 +112,7 @@ same value on both sides after any restore. The deployment can only inspect secr
 - For search, configure [the runtime](../apps/swarm-runtime/README.md) only after accepting the provider terms.
   For previews, use a new isolated domain, route and independent label key on both the runtime and preview
   Worker. Never route production traffic to the staging domain. Follow the [preview guide](../apps/swarm-preview/README.md).
-- Check `server_info`, the console and a research `swarm_preview`. Confirm the simulated ledger, one active run
+- Check `server_info`, the console and a research `swarm_preview`. Confirm the simulated ledger, two concurrent runs
   per person, up to ten issues per request and the existing daily caps of USD 20 per person and USD 100 total.
   Model, search and compute costs are real. No production customer charges or staging-only admin controls
   are enabled by this deployment.

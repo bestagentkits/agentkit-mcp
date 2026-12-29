@@ -19,6 +19,7 @@ import {
   parseConfig,
   provideQuickJSWasm,
   type R2BucketLike,
+  runtimeChannel,
   type ServiceBinding,
   type SkillProvider,
   type SqlDatabase,
@@ -470,6 +471,17 @@ export async function callSwarmTool(env: Env, call: unknown, ctx?: WaitUntil): P
   const config = configFor(env);
   const services = servicesFor(env, env.DB, config);
   return withRequestContext(ctx, () => swarmModuleFor(env, config).callTool(services, call));
+}
+
+/** The private Worker binding authenticates the runtime. The caller never supplies a sender in the message. */
+export async function callSwarmChannel(env: Env, owner: string, runId: string, input: unknown) {
+  try {
+    if (env.DB && env.SWARM_RUNTIME && configFor(env).swarmEnabled)
+      return await runtimeChannel(env.DB, owner, runId, input);
+  } catch {
+    // Keep binding and SQL exceptions out of the model context.
+  }
+  return { ok: false as const, error: { code: 'runtime_unavailable', message: 'Swarm Channels unavailable' } };
 }
 
 export async function callSwarmMcp(env: Env, request: unknown, ctx?: WaitUntil) {

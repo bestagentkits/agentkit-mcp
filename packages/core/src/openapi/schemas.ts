@@ -334,6 +334,19 @@ export const ErrorEnvelope = z
       )
       .optional()
       .describe('With `request_not_usable`: everything that is wrong with the request'),
+    details: z
+      .looseObject({
+        applied: z
+          .boolean()
+          .optional()
+          .describe('False when the gateway confirms the change was refused before saving'),
+        runtimes: z
+          .array(z.string())
+          .min(1)
+          .optional()
+          .describe('Worker names the owner can choose on Cloudflare verification'),
+      })
+      .optional(),
     correctedCall: z
       .record(z.string(), z.unknown())
       .optional()

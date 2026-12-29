@@ -2,16 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
 import { CONSOLE_CSP } from '../../src/console/routes.js';
 import { SWARM_TOOL_SCOPES } from '../../src/modules/swarm/tools.js';
+import { runtimeChannel } from '../../src/swarm/channels.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { KEYRING, payload } from '../gateway/gateway-harness.js';
 import { RESOURCE, rpc } from '../helpers.js';
 import { checkOpenCode, isStatusOnly, questions, statusProbe } from './status-intent.js';
 import { ACCOUNT_PAGE, APPROVED_PRESET, CONSOLE, FINISH, SWARM_ON, text } from './swarm-harness.js';
-import { createSurface, WORK } from './swarm-surface-harness.js';
+import { CHANNEL_LISTING_TOKENS, createSurface, RUN_LISTING_TOKENS, WORK } from './swarm-surface-harness.js';
 
 const TOOLS = Object.keys(SWARM_TOOL_SCOPES).sort();
-/** Estimated as characters / 4. Hosts read the listing in every session. */
-const LISTING_TOKENS = 2_500;
 /** Kept free, so that a new field does not have to fight for its description. */
 const LISTING_ROOM = 60;
 /** Everything that adds to what a Swarm token lists. */
@@ -95,7 +94,7 @@ describe('Swarm status questions', () => {
   it('fails closed on a side effect, malformed call, invented handle or extra action', () => {
     const read = choose('swarm_status');
     expect(isStatusOnly(action(read), false)).toBe(true);
-    for (const name of ['swarm_preview', 'swarm_start', 'swarm_control', 'swarm_limits']) {
+    for (const name of TOOLS.filter((tool) => tool !== 'swarm_status')) {
       expect(isStatusOnly(action(choose(name)), false)).toBe(false);
       expect(isStatusOnly(action(read, choose(name)), false)).toBe(false);
       expect(isStatusOnly(action(choose(name)), true)).toBe(false);
@@ -385,18 +384,32 @@ describe('Swarm over MCP and REST', () => {
     expect(await s.names(await s.token('swarm:read'))).toEqual([
       'swarm_events',
       'swarm_limits',
+      'swarm_message_read',
+      'swarm_message_wait',
       'swarm_preview',
       'swarm_result',
       'swarm_status',
     ]);
-    expect(await s.names(await s.token('swarm:run'))).toEqual(['swarm_control', 'swarm_start']);
+    expect(await s.names(await s.token('swarm:run'))).toEqual([
+      'swarm_channel_create',
+      'swarm_channel_link',
+      'swarm_control',
+      'swarm_message_send',
+      'swarm_start',
+    ]);
     expect(await s.names(await s.token('mcp:read mcp:invoke mcp:manage'))).toEqual([]);
     const full = await createSurface(LISTS_MOST);
     const { tools } = await (await full.mcp(full.agent)).listTools();
     const swarm = tools.filter((tool) => tool.name.startsWith('swarm_'));
     expect(swarm.map(({ name }) => name).sort()).toEqual(TOOLS);
     expect(JSON.stringify(swarm)).toContain('secondDraft');
-    expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThanOrEqual(LISTING_TOKENS - LISTING_ROOM);
+    const tokens = (list: typeof swarm) => Math.ceil(JSON.stringify(list).length / 4);
+    const channel = /^swarm_(channel|message)_/;
+    expect(tokens(swarm.filter(({ name }) => !channel.test(name)))).toBeLessThanOrEqual(
+      RUN_LISTING_TOKENS - LISTING_ROOM,
+    );
+    expect(tokens(swarm.filter(({ name }) => channel.test(name)))).toBeLessThanOrEqual(CHANNEL_LISTING_TOKENS);
+    expect(tokens(swarm)).toBeLessThanOrEqual(RUN_LISTING_TOKENS + CHANNEL_LISTING_TOKENS - LISTING_ROOM);
     // No fixed default: without an amount, the limits decide.
     for (const name of ['swarm_preview', 'swarm_start']) {
       const fields = swarm.find((tool) => tool.name === name)?.inputSchema.properties;
@@ -407,6 +420,97 @@ describe('Swarm over MCP and REST', () => {
         description: expect.stringMatching(/Left out: what their limits leave, or no limit/),
       });
     }
+  });
+
+  it('links live runs, sends and waits over MCP and REST without restarting either session', async () => {
+    // Exercise the two-slot staging configuration entirely inside the local gateway.
+    const claims = { iss: 'https://staging.agentkit.best', aud: 'https://staging.mcp.agentkit.best/mcp' };
+    const s = await createSurface(
+      {
+        ...SWARM_ON,
+        DEPLOY_ENV: 'staging',
+        OAUTH_ISSUER: claims.iss,
+        MCP_RESOURCE_URL: claims.aud,
+        ALLOWED_HOSTS: 'gw.test',
+        SWARM_G2_LIMITS_ENABLED: 'true',
+      },
+      APPROVED_PRESET,
+      [{ do: 'hang' }],
+    );
+    const agent = await s.token('swarm:read swarm:run', 'user-1', 'client-1', claims);
+    const owner = await s.token('swarm:manage', 'user-1', CONSOLE, claims);
+    const client = await s.mcp(agent);
+    const call = async (name: string, args: Record<string, unknown>) =>
+      payload(await client.callTool({ name, arguments: args }));
+    const post = (args: Record<string, unknown>, token = agent) => s.api('POST', '/swarm/channels', token, args);
+    const { runId } = (await call('swarm_start', WORK)).run;
+    const peer = (await call('swarm_start', { ...WORK, idempotencyKey: 'key-2' })).run.runId;
+    const create = { name: 'Compare sources', runIds: [runId, peer], requestId: 'both' };
+    const linked = await call('swarm_channel_create', create);
+    expect(linked.channels).toEqual([
+      { channelId: expect.any(String), name: create.name, runIds: [runId, peer].sort(), latest: 0 },
+    ]);
+    const { channelId } = linked.channels[0];
+    expect((await post({ action: 'create', ...create })).json).toEqual(linked);
+    expect(await call('swarm_message_read', { runId })).toEqual(linked);
+
+    const question = { runId, channelId, to: peer, kind: 'question', text: 'Can we cite this?', requestId: 'cite' };
+    const { messageId } = await call('swarm_message_send', question);
+    expect(messageId).toEqual(expect.any(String));
+    expect((await post({ ...question, action: 'send' })).json).toEqual({ messageId });
+    const read = await post({ action: 'read', runId: peer, channelId }, owner);
+    expect(read.json.messages).toMatchObject([
+      { id: messageId, seq: 1, from: 'client', to: peer, text: question.text },
+    ]);
+    expect(read.headers.get('cache-control')).toContain('no-store');
+    const wait = { runId, channelId, replyTo: messageId, timeoutMs: 0 };
+    expect(await call('swarm_message_wait', wait)).toEqual({ messages: [], timedOut: true });
+    const response = await runtimeChannel(s.db, 'user-1', peer, {
+      action: 'send',
+      channelId,
+      replyTo: messageId,
+      text: 'Yes, it is public.',
+      requestId: 'reply',
+    });
+    if (!response.ok) throw new Error(response.error.code);
+    expect((await call('swarm_message_wait', wait)).messages).toMatchObject([
+      { id: response.messageId, seq: 2, replyTo: messageId, from: peer, to: 'client', kind: 'reply' },
+    ]);
+    expect((await post({ action: 'read', runId, channelId, after: 2 })).json.messages).toEqual([]);
+    const removed = await call('swarm_channel_link', { runId: peer, channelId, unlink: true });
+    expect(removed.channels[0].runIds).toEqual([runId]);
+    expect((await post({ action: 'read', runId: peer, channelId })).status).toBe(404);
+    expect((await call('swarm_channel_link', { runId: peer, channelId })).channels[0].runIds).toContain(peer);
+    expect((await post({ action: 'link', runId: peer, channelId, unlink: true }, owner)).status).toBe(200);
+    expect((await post({ action: 'read', runId, channelId })).status).toBe(404);
+    expect(s.link.state.submitted.map((run) => run.runId)).toEqual([runId, peer]);
+    await client.close();
+  });
+
+  it('refuses missing channel scopes, forged senders and oversized waits before acting', async () => {
+    const s = await createSurface();
+    const runId = await s.started();
+    const channelId = `sch_${'1'.repeat(32)}`;
+    const send = { runId, channelId, text: 'hello', requestId: 'test' };
+    const reader = await s.token('swarm:read');
+    const writer = await s.token('swarm:run');
+    const post = (args: Record<string, unknown>, token = s.agent) => s.api('POST', '/swarm/channels', token, args);
+    const writeDenied = await post({ action: 'send', ...send }, reader);
+    expect(writeDenied.status).toBe(403);
+    expect(writeDenied.headers.get('www-authenticate')).toContain('scope="swarm:run"');
+    const readDenied = await post({ action: 'wait', runId, channelId, timeoutMs: 0 }, writer);
+    expect(readDenied.status).toBe(403);
+    expect(readDenied.headers.get('www-authenticate')).toContain('scope="swarm:read"');
+    expect((await post({ action: 'send', ...send, from: runId })).status).toBe(400);
+    expect((await post({ action: 'wait', runId, channelId, timeoutMs: 10_001 })).status).toBe(400);
+    const client = await s.mcp(s.agent);
+    expect((await client.callTool({ name: 'swarm_message_send', arguments: { ...send, from: runId } })).isError).toBe(
+      true,
+    );
+    expect(
+      (await client.callTool({ name: 'swarm_message_read', arguments: { action: 'send', ...send } })).isError,
+    ).toBe(true);
+    await client.close();
   });
 
   it('names the missing scope', async () => {

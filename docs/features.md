@@ -1040,6 +1040,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   used. Reaching one ends the work that needs more, keeps what was saved and says which limit it was; it
   cannot be raised on a working run, so the work goes on in a new run. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
   steps; the two take turns to go first, so on `free` either waits at most one run for the other.
+  - [Swarm Channels](swarm.md#swarm-channels) connects existing sessions across run IDs. The
+    gateway checks each send against live membership and the owner can unlink a session at any time.
   - Each event from `swarm_events` or `GET /api/v1/swarm/runs/{runId}/events` carries `version: 1`,
     the format the gateway returns even for earlier runs. Older gateways omit it and use the same format.
     Use `seq` for the order within a run and pass the page's `nextAfter` as `after` to resume.

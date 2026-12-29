@@ -58,6 +58,79 @@ const RESEARCH = {
   capMicros: 1_000_000,
 };
 
+async function smokeCloudflare({ page, check, shoot, focused }) {
+  await page.getByRole('heading', { name: 'Cloudflare', level: 1 }).waitFor();
+  const account = page.getByLabel('Cloudflare Account ID');
+  const token = page.getByLabel('Cloudflare API Token');
+  const key = page.getByLabel('Runtime signing key');
+  const picker = page.getByRole('combobox', { name: 'Swarm runtime' });
+  const submit = page.getByRole('button', { name: /Verify and (connect|replace)/ });
+  await account.waitFor();
+  await page.getByText('Run sessions on my infrastructure').click();
+  check(
+    (await token.getAttribute('type')) === 'password' &&
+      (await key.getAttribute('type')) === 'password' &&
+      !(await page.getByText('Cloudflare Workers AI').count()),
+    'Cloudflare pairs Swarm resources with masked credentials',
+  );
+  await shoot('swarm-cloudflare');
+  const runtimes = [];
+  const observe = (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/console/api/v1/swarm/cloudflare')
+      runtimes.push(request.postDataJSON().runtime);
+  };
+  page.on('request', observe);
+  const save = async (id, signingKey = '') => {
+    await account.fill(id.repeat(32));
+    await token.fill('smoke-fixture');
+    await key.fill(signingKey);
+    await submit.click();
+  };
+  const cleared = async () => !(await token.inputValue()) && !(await key.inputValue()) && !(await picker.count());
+  const signingKey = randomBytes(32).toString('hex');
+  await save('c', signingKey);
+  await page.getByText(/HTTP 502, provider_unavailable/).waitFor();
+  check(
+    (await cleared()) && !(await page.getByText('Outcome unknown.').count()),
+    'a refused verification clears secrets without warning that a change may have happened',
+  );
+  await save('a', signingKey);
+  await picker.waitFor();
+  check(
+    (await focused('Choose a Worker')) &&
+      (await picker.evaluate((select) => select.required && select.validity.valueMissing)) &&
+      !(await page.getByText('Request failed').count()) &&
+      (await token.inputValue()) === 'smoke-fixture' &&
+      (await key.inputValue()) === signingKey,
+    'the runtime prompt takes focus with no default, retaining the masked inputs',
+  );
+  await shoot('swarm-cloudflare-picker');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  check(await cleared(), 'cancel forgets both credentials and the offered Workers');
+  await save('a', signingKey);
+  await picker.selectOption('smoke-one');
+  await account.fill('b'.repeat(32));
+  check(await cleared(), 'a different account cannot inherit the previous credentials or runtime');
+  await token.fill('smoke-fixture');
+  await submit.click();
+  await page.locator('.swarm-resources code').getByText('smoke-only', { exact: true }).first().waitFor();
+  check(await cleared(), 'one Worker connects on the first submission');
+  await save('a');
+  await picker.waitFor();
+  await picker.pressSequentially('smoke-two');
+  check(
+    (await picker.inputValue()) === 'smoke-two' &&
+      runtimes.length === 5 &&
+      runtimes.every((value) => value === undefined),
+    'choosing a Worker never resubmits the form automatically',
+  );
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Enter');
+  await page.locator('.swarm-resources code').getByText('smoke-two', { exact: true }).first().waitFor();
+  check(runtimes.length === 6 && runtimes[5] === 'smoke-two' && (await cleared()), 'the chosen Worker is saved once');
+  page.off('request', observe);
+}
+
 /**
  * @param {{ chromium: any, issuer: string, port: number, check: (ok: unknown, message: string) => void,
  *   mint: (scope: string, subject: string, options: { client: string, audience: string }) => string }} smoke
@@ -347,19 +420,17 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.goto(`${origin}/console/swarm`);
     await page.getByText('No runs yet').waitFor();
 
+    // Give connection changes their own owner and mutation budget, independent of the run scenarios.
+    await context.clearCookies();
+    await signIn('smoke-cloudflare');
     await openSettings('/cloudflare');
-    await page.getByRole('heading', { name: 'Cloudflare', level: 1 }).waitFor();
-    await page.getByLabel('Cloudflare Account ID').waitFor();
-    check(
-      (await page.getByLabel('Cloudflare API Token').getAttribute('type')) === 'password' &&
-        (await page.getByLabel('Runtime signing key').getAttribute('type')) === 'password' &&
-        !(await page.getByText('Cloudflare Workers AI').count()),
-      'Cloudflare pairs Swarm resources with masked credentials',
-    );
-    await shoot('swarm-cloudflare');
+    await smokeCloudflare({ page, check, shoot, focused });
+    await context.clearCookies();
+    await signIn();
+    await page.goto(`${origin}/console/swarm`);
 
     // Exercise the real console proxy and gateway. The providers' HTTPS responses are scripted.
-    await page.getByRole('link', { name: 'Model providers', exact: true }).click();
+    await openSettings('?view=providers');
     const providers = page.getByRole('region', { name: 'Model providers' });
     const key = providers.getByLabel('DeepSeek API key', { exact: true });
     await key.waitFor();

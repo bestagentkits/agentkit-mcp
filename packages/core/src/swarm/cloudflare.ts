@@ -3,9 +3,14 @@ import * as z from 'zod/v4';
 import { type AuditSink, durableCommit } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import type { GatewayConfig } from '../config.js';
-import { readBoundedText } from '../net/bounded-body.js';
 import { batchChanges, type SqlDatabase } from '../store/sql.js';
 import { createCredentialVault, parseKeyring } from '../upstream/credential-vault.js';
+import {
+  CloudflareVerificationError,
+  discoverDeployment,
+  workerLabel as label,
+  subdomain,
+} from './cloudflare-discovery.js';
 
 const credentials = z.strictObject({
   accountId: z.string().regex(/^[a-f0-9]{32}$/i),
@@ -22,7 +27,7 @@ const credentials = z.strictObject({
     .optional(),
 });
 export const CloudflareBody = z.discriminatedUnion('action', [
-  credentials.extend({ action: z.literal('save') }),
+  credentials.extend({ action: z.literal('save'), runtime: label.optional() }),
   z.strictObject({ action: z.literal('test') }),
   z.strictObject({ action: z.literal('remove') }),
 ]);
@@ -34,7 +39,6 @@ export const CloudflareView = z.object({
   checkedAt: z.number().optional(),
   active: z.boolean().optional(),
 });
-const label = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
 const saved = credentials.extend({ runtime: label, sandbox: label, subdomain: label.optional() });
 type Saved = z.infer<typeof saved>;
 interface Row {
@@ -63,31 +67,6 @@ async function read(db: SqlDatabase, owner: string, activeOnly = false) {
     .bind(owner)
     .first<Row>();
 }
-async function cloudflare(c: z.infer<typeof credentials>, path: string) {
-  const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${c.accountId}/${path}`, {
-    headers: { authorization: `Bearer ${c.apiToken}`, accept: 'application/json' },
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
-  });
-  if (!r.ok) {
-    await r.body?.cancel();
-    throw new Error('Cloudflare access denied');
-  }
-  const answer = z
-    .object({ success: z.literal(true), result: z.unknown() })
-    .parse(JSON.parse(await readBoundedText(r, 2 * 1024 * 1024)));
-  return answer.result;
-}
-const namespace = z.object({ script: z.string().optional(), class: z.string().optional(), id: z.string() });
-const app = z.object({ durable_objects: z.object({ namespace_id: z.string().optional() }).nullish() });
-const settings = z.object({
-  bindings: z.array(
-    z.object({ name: z.string(), type: z.string(), service: z.string().optional(), entrypoint: z.string().optional() }),
-  ),
-});
-async function subdomain(c: z.infer<typeof credentials>) {
-  return z.object({ subdomain: label }).parse(await cloudflare(c, 'workers/subdomain')).subdomain;
-}
 /** Derive the host from the account, never a browser URL. The management token goes only to Cloudflare. */
 function client(c: Saved) {
   if (!c.subdomain || !c.runtimeKey) throw new Error('No paired runtime');
@@ -96,34 +75,25 @@ function client(c: Saved) {
     key: c.runtimeKey,
     fetch: async (request) => {
       if ((await subdomain(c)) !== c.subdomain) throw new Error('The account URL changed');
-      return fetch(request, { redirect: 'error' });
+      const response = await fetch(request, { redirect: 'manual' });
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel();
+        throw new Error('Runtime redirect refused');
+      }
+      return response;
     },
   });
 }
 
-export async function discoverSwarm(c: z.infer<typeof credentials>): Promise<Saved> {
-  const [objects, containers] = await Promise.all([
-    cloudflare(c, 'workers/durable_objects/namespaces'),
-    cloudflare(c, 'containers/applications'),
-  ]);
-  const spaces = z.array(namespace).parse(objects);
-  const apps = z.array(app).parse(containers);
-  const candidates = spaces.filter(
-    (n) => n.class === 'SwarmRun' && n.script && spaces.some((a) => a.script === n.script && a.class === 'SwarmAgent'),
-  );
-  if (candidates.length !== 1) throw new Error('Expected one Swarm runtime');
-  const runtime = label.parse(candidates[0]?.script);
-  const { bindings } = settings.parse(await cloudflare(c, `workers/scripts/${runtime}/settings`));
-  const sandbox = label.parse(
-    bindings.find((b) => b.name === 'SANDBOX' && b.type === 'service' && b.entrypoint === 'SandboxService')?.service,
-  );
-  const target = spaces.find((n) => n.script === sandbox && n.class === 'SwarmSandbox');
-  if (!target || !apps.some((a) => a.durable_objects?.namespace_id === target.id))
-    throw new Error('Missing sandbox Container');
+async function discoverSwarm(c: z.infer<typeof credentials>, selected?: string, prior?: Saved): Promise<Saved> {
+  const { runtime, sandbox } = await discoverDeployment(c, selected);
   const result = { ...c, runtime, sandbox, ...(c.runtimeKey && { subdomain: await subdomain(c) }) };
+  if (prior && (prior.runtime !== runtime || prior.sandbox !== sandbox || prior.subdomain !== result.subdomain))
+    throw new CloudflareVerificationError('The saved deployment changed. Verify and replace it to reconnect.');
   if (c.runtimeKey) {
     const capability = await client(result).web?.();
-    if (!capability?.ok || !capability.directModelConfigured) throw new Error('Dedicated runtime unavailable');
+    if (!capability?.ok || !capability.directModelConfigured)
+      throw new CloudflareVerificationError('Check the workers.dev endpoint, runtime signing key and direct model.');
   }
   return result;
 }
@@ -148,7 +118,7 @@ export async function changeCloudflare(
   audit: AuditSink,
   principal: Principal,
   body: z.infer<typeof CloudflareBody>,
-) {
+): Promise<{ message: string; runtimes?: string[] } | undefined> {
   const owner = principal.subject;
   const event = { action: `swarm.cloudflare.${body.action}`, target: 'swarm' };
   const commit = durableCommit(db, audit, principal, { ...event, outcome: 'success' });
@@ -167,7 +137,7 @@ export async function changeCloudflare(
       before: true,
       applied,
     });
-    return applied(result) ? undefined : changed;
+    return applied(result) ? undefined : { message: changed };
   };
   if (body.action === 'remove') {
     if (!row) return;
@@ -179,12 +149,15 @@ export async function changeCloudflare(
     const source = body.action === 'save' ? body : prior;
     if (!source) throw new Error('Connection not found');
     const { accountId, apiToken, runtimeKey } = source;
-    c = await discoverSwarm({ accountId, apiToken, runtimeKey });
-    if (prior && (prior.runtime !== c.runtime || prior.sandbox !== c.sandbox || prior.subdomain !== c.subdomain))
-      throw new Error('Target changed');
-  } catch {
+    c = await discoverSwarm({ accountId, apiToken, runtimeKey }, source.runtime, prior);
+  } catch (error) {
     await audit.record(principal, { ...event, outcome: 'denied' });
-    return 'Check account access, one Swarm runtime, its SANDBOX binding and the linked Container. For execution, verify workers.dev, the signing key and a direct model.';
+    if (error instanceof CloudflareVerificationError) {
+      if (error.runtimes && body.action === 'test')
+        return { message: 'The saved runtime is missing. Verify and replace it to reconnect.' };
+      return { message: error.message, runtimes: error.runtimes };
+    }
+    return { message: 'Could not verify Cloudflare. Check account access and the deployment, then try again.' };
   }
   if (body.action === 'test') {
     await commit([

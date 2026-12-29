@@ -49,6 +49,8 @@ export function meteredProvider(
     entry: CatalogModel;
     meter: Meter;
     personalKey?: () => Promise<string | null>;
+    /** Resolve tools that may change mid-session before reserving their input tokens. */
+    prepare?: (context: TranscriptContext, signal?: AbortSignal) => Promise<TranscriptContext>;
     timeoutMs: number;
     fetch?: typeof fetch | undefined;
     /** What this provider wants with every request. */
@@ -58,7 +60,7 @@ export function meteredProvider(
   const { entry, meter, timeoutMs } = options;
   const metered =
     (send: Send): Send =>
-    (model, context, own) => {
+    (model, original, own) => {
       const out = createAssistantMessageEventStream();
       const end = (reason: 'error' | 'aborted') => {
         const error = stoppedMessage(model, reason);
@@ -77,6 +79,8 @@ export function meteredProvider(
           return end('error');
         }
         const headers = { ...own?.headers, ...(await options.headers?.()) };
+        const context = options.prepare ? await options.prepare(original, own?.signal) : original;
+        if (own?.signal?.aborted) return end('aborted');
         const callId = await meter.begin(worstCase(entry, context), own?.signal);
         if (!callId) return end('error');
         if (own?.signal?.aborted) {

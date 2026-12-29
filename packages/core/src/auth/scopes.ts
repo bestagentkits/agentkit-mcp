@@ -72,9 +72,9 @@ export const SCOPES = {
   contributorRead: 'contributor:read',
   /** Propose a mission, submit a publication for review and withdraw one (confirmed). */
   contributorWrite: 'contributor:write',
-  /** Preview a Swarm run and read the caller's own runs, events and results (`SWARM_ENABLED`). */
+  /** Preview a Swarm run and read the caller's own runs, events, results and channel messages (`SWARM_ENABLED`). */
   swarmRead: 'swarm:read',
-  /** Start a Swarm run within the owner's limits, pause, resume, steer or cancel it, and lower a limit. */
+  /** Start or control runs, link them in channels, send messages and lower a limit. */
   swarmRun: 'swarm:run',
   /**
    * Decide what Swarm may spend and stop it: approve a run past a limit, raise the limit of a run,
