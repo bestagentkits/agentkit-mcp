@@ -978,6 +978,17 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       .getByText('Leave out providers without a free plan.')
       .waitFor();
     await shoot('swarm-run-steer');
+    // With several agents the composer also names a recipient: a long task title narrows with it.
+    await page.locator('.swarm-compose-bar').evaluate((bar) => {
+      const label = document.createElement('label');
+      label.id = 'long-recipient';
+      label.textContent = 'Send to ';
+      const select = label.appendChild(document.createElement('select'));
+      select.appendChild(new Option('Keep every receipt on the day it was paid, '.repeat(4)));
+      bar.prepend(label);
+    });
+    await shoot('swarm-run-recipient', ['light']);
+    await page.locator('#long-recipient').evaluate((label) => label.remove());
     await pressed('Stop this run');
     check(await focused('Keep it running'), 'a confirmation puts the focus on the way out');
     await shoot('swarm-run-confirm', ['light']);

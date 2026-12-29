@@ -17,7 +17,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
   const busy = Boolean(replace.busy || remove.busy);
   const database = connection.kind === 'database';
   const valid = database ? /^[A-Za-z0-9_-]{32,256}$/.test(value) : HEADER_NAME.test(header) && value.trim().length > 0;
-  const review = useRef<HTMLButtonElement>(null);
+  const secret = useRef<HTMLInputElement>(null);
   const disconnectButton = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   // A question that opens takes the focus on the way out.
@@ -43,7 +43,14 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
 
   return (
     <Panel title="Manage access" id="connection-access">
-      <details>
+      <details
+        onToggle={(event) => {
+          // Folding the section away forgets a typed secret, reviewed or not.
+          if (event.currentTarget.open) return;
+          setValue('');
+          setConfirm(null);
+        }}
+      >
         <summary>{database ? 'Replace database runner grant' : 'Replace credential with an API key or token'}</summary>
         <p class="meta">
           {database
@@ -73,6 +80,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
           <label class="field">
             {database ? 'New runner grant' : 'New header value'}
             <input
+              ref={secret}
               type="password"
               value={value}
               disabled={busy}
@@ -84,7 +92,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
               }}
             />
           </label>
-          <button type="submit" ref={review} disabled={!valid || busy}>
+          <button type="submit" disabled={!valid || busy}>
             Review replacement
           </button>
         </form>
@@ -99,7 +107,8 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
               setConfirm(null);
               setValue('');
             }}
-            returnTo={() => review.current}
+            // The Review button is disabled once the field is empty: focus goes back to the field.
+            returnTo={() => secret.current}
           >
             <p>
               This replaces all credentials for {name} with one {header} header, attempts to revoke any existing OAuth
@@ -143,7 +152,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
           returnTo={() => disconnectButton.current}
         >
           <p>
-            Disconnect <strong>{name}</strong>? Its credential, catalog, approvals and connection policies will be
+            Disconnect <strong>{name}</strong>? Its credential, catalog, approvals and server policies will be
             deleted. Revoke access with the provider if needed.
           </p>
           <button type="button" disabled={busy} onClick={disconnect}>

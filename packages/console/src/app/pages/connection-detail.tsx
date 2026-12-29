@@ -59,7 +59,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
     return (
       <>
         <h1>Server</h1>
-        <Locked scope={MANAGE} what="Connection details" />
+        <Locked scope={MANAGE} what="Server details" />
       </>
     );
   }
@@ -155,7 +155,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
               }
               disabled={busy || !item.enabled}
               aria-busy={actions.busy === 'Refresh catalog'}
-              title={item.enabled ? undefined : 'Enable the connection before refreshing its catalog'}
+              title={item.enabled ? undefined : 'Enable the server before refreshing its catalog'}
             >
               {actions.busy === 'Refresh catalog' ? 'Refreshing…' : 'Refresh catalog'}
             </button>

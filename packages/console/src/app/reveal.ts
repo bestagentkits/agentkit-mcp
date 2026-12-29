@@ -42,8 +42,11 @@ export function useOutcome<T extends HTMLElement = HTMLDivElement>(answer: unkno
       // The top bar and the phone's tab bar cover the edges.
       const seen = top >= 64 && bottom <= window.innerHeight - 64;
       if (!seen && !refused) return;
-      if (!seen) element.scrollIntoView({ block: 'center' });
       const active = document.activeElement;
+      // Someone already typing has moved on: the answer is announced and the page stays with them.
+      if (!seen && !active?.matches('input, textarea, select, [contenteditable]')) {
+        element.scrollIntoView({ block: 'center' });
+      }
       if (active && active !== document.body) return;
       element.tabIndex = -1;
       element.focus({ preventScroll: true });

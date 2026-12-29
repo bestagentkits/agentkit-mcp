@@ -25,7 +25,7 @@ export function permissionModeLabel(mode: PermissionsView['mode']): { text: stri
         text: 'Automatic',
         tone: 'ok',
         detail:
-          'Every tool of your connections runs without an approval prompt, unless an override below asks or denies. Disabled, quarantined and changed tools stay blocked, and every call is still audited.',
+          'Every tool of your servers runs without an approval prompt, unless an override below asks or denies. Disabled, quarantined and changed tools stay blocked, and every call is still audited.',
       };
     case 'default':
       return {
@@ -222,7 +222,7 @@ export function PermissionModePanel({
                   <label class="field">
                     Every tool of
                     <select value={target} onChange={(event: InputEvent) => setPicked(event.currentTarget.value)}>
-                      <option value="">Choose a connection</option>
+                      <option value="">Choose a server</option>
                       {[...connections].map(([id, name]) => (
                         <option key={id} value={id}>
                           {name}

@@ -435,6 +435,17 @@ html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
   gap: var(--ak-space-2) var(--ak-space-3);
 }
 
+/* A long task title narrows with the composer instead of pushing Send off the screen. */
+.swarm-compose .field,
+.swarm-compose-bar {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.swarm-compose select {
+  max-width: 100%;
+}
+
 .swarm-compose-bar label {
   min-width: 0;
   max-width: 100%;
@@ -1116,6 +1127,17 @@ html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
   .swarm-tablist button {
     padding: 0 var(--ak-space-1);
     font-size: 0.8125rem;
+  }
+}
+
+@media (max-width: 21rem) {
+  .swarm-tablist {
+    gap: 0;
+  }
+
+  .swarm-tablist button {
+    padding: 0 2px;
+    font-size: var(--ak-text-xs);
   }
 }
 

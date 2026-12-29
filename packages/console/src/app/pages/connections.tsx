@@ -141,7 +141,7 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
     return (
       <>
         <h1>Servers</h1>
-        <Locked scope={MANAGE} what="The connection list" />
+        <Locked scope={MANAGE} what="The server list" />
       </>
     );
   }
