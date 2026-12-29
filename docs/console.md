@@ -96,7 +96,8 @@ gateway runtime selected. No infrastructure is provisioned or removed.
 
 To send sessions to that deployment, expand **Run sessions on my infrastructure** and supply
 its dedicated `SWARM_RUNTIME_KEY`. The runtime needs a workers.dev endpoint and a direct
-model. New tasks, files and directions go there. Gateway model credentials, connected tools
+model. For repository work, bind GitHubDelivery and the sandbox's RepositoryCredentials
+to the same GitHub App used by the gateway. New tasks, files and directions go there. Gateway model credentials, connected tools
 and gateway skills stay on the gateway. The management token is encrypted and used only
 with the Cloudflare API. Stop active sessions and delete retained content or let it expire
 before switching deployments. Each run and its cleanup stay on the deployment that started it.

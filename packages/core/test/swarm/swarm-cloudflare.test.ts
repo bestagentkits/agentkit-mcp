@@ -1,6 +1,6 @@
 import { createRuntimeHandler } from '@agentkit-mcp/swarm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CONSOLE } from './swarm-harness.js';
+import { CONSOLE, SWARM_ON } from './swarm-harness.js';
 import { createSurface, WORK } from './swarm-surface-harness.js';
 
 const path = '/swarm/cloudflare';
@@ -91,6 +91,22 @@ describe('personal Swarm infrastructure', () => {
     for (const value of [save.accountId, save.apiToken, pair.runtimeKey]) {
       expect(JSON.stringify([prior, audit, s.bodies])).not.toContain(value);
     }
+  });
+  it('refuses GitHub work before admission on a dedicated runtime without its delivery binding', async () => {
+    const s = await createSurface({ ...SWARM_ON, SWARM_GITHUB_ENABLED: 'true' });
+    cloud(s);
+    expect((await s.api('POST', path, s.owner, pair)).json).toMatchObject({ active: true });
+    const quote = { goal: 'Fix sign-in', profile: 'coding', repository: { repository: 'acme/app' } };
+    for (const [url, body] of [
+      ['/swarm/quotes', quote],
+      ['/swarm/runs', { ...quote, idempotencyKey: 'pair' }],
+    ] as const) {
+      expect((await s.api('POST', url, s.agent, body)).json).toMatchObject({
+        error: 'coding_unavailable',
+        message: expect.stringContaining('GitHub delivery'),
+      });
+    }
+    expect((await s.db.prepare('SELECT id FROM swarm_runs').all()).results).toHaveLength(0);
   });
   it('routes signed calls to the paired deployment, including reads, and protects retained sessions', async () => {
     const s = await createSurface();

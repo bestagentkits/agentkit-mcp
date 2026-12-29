@@ -505,6 +505,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     const [web, personal] = await Promise.all([runtime.web?.() ?? null, owner ? personalPreset(db, owner) : undefined]);
     return personal ? { ...(web ?? { ok: true as const, search: null }), personal } : web;
   };
+  // The runtime advertises review feedback only when GitHubDelivery is bound.
+  function dedicatedRefusal(web: WebNow, input: WorkInput) {
+    if (!web?.cloudId) return;
+    if (!web.ok) return failWith(web.error);
+    if (github && input.repository && !web.reviewFeedback)
+      return fail(
+        'coding_unavailable',
+        'Connect GitHub delivery to your Cloudflare runtime before starting repository work.',
+      );
+    if (input.tools?.length || input.skills?.length)
+      return fail('runtime_unavailable', 'Connected tools and gateway skills require the gateway runtime.');
+  }
   /**
    * The presets as a new run would get them now. The price list that counts paid searches only where
    * search is configured: a runtime from before it refuses every run under a list it does not know.
@@ -1219,6 +1231,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const allowance = await store.allowance(viewer.owner, now(), operator, '', principal?.clientId);
       const plan = planStart(allowance, input.capMicros, leastOf(input));
       if (!plan.ok) return stopped ?? plan;
+      const web = await webNow(viewer.owner);
+      const blocked = dedicatedRefusal(web, input);
+      if (blocked) return blocked;
       const found = await handover.gather(
         viewer.filter,
         jobPrincipal(principal),
@@ -1229,9 +1244,6 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const pins = await pinsOf(principal, input, found.value.work.repository, found.value.work.installationId, true);
       if (!pins.ok) return stopped ?? pins;
       const { work, files } = found.value;
-      const web = await webNow(viewer.owner);
-      if (web?.cloudId && (input.tools?.length || input.skills?.length))
-        return fail('runtime_unavailable', 'Connected tools and gateway skills require the gateway runtime.');
       const today = presetsNow(viewer.owner, web)[0] ?? preset;
       const allowed =
         forRule || !input.repository ? offered : await forConnection(viewer.owner, web, !!plan.value.asks);
@@ -1359,14 +1371,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           const web = await webNow(owner);
           if (asked && asked.terms.cloudId !== web?.cloudId)
             return fail('approval_mismatch', 'The runtime changed. Request a new run.');
-          if (web?.cloudId && !web.ok) return failWith(web.error);
-          if (
-            web?.cloudId &&
-            (input.tools?.length ||
-              input.skills?.length ||
-              asked?.terms.tools?.length ||
-              asked?.terms.files.some((file) => file.kind === 'skill'))
-          )
+          const blocked = dedicatedRefusal(web, input);
+          if (blocked) return blocked;
+          if (web?.cloudId && (asked?.terms.tools?.length || asked?.terms.files.some((file) => file.kind === 'skill')))
             return fail('runtime_unavailable', 'Connected tools and gateway skills require the gateway runtime.');
           const selected = web?.personal?.model ?? presetsOf(owner)[0].model;
           if (asked && asked.terms.model.credentialId !== selected.credentialId) {

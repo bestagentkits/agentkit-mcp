@@ -101,7 +101,8 @@ export function CloudflarePanel({ now }: { now: number }) {
                 <summary>Run sessions on my infrastructure</summary>
                 <p>
                   Use a dedicated Swarm runtime on workers.dev with its own model and sandbox. Connecting sends new
-                  tasks, files and directions to that deployment. Gateway model keys stay here.
+                  tasks, files and directions to that deployment. Gateway model keys stay here. Repository work needs
+                  GitHub delivery configured for the same GitHub App.
                 </p>
                 <label class="field">
                   Runtime signing key
