@@ -67,6 +67,9 @@ function summarize(entry: SkillEntry) {
   };
 }
 
+/** Why some expected skills are not in the answer; absent when nothing is wrong. */
+const Notices = z.array(z.string()).optional().describe('Why some skills are missing; tell the user');
+
 /** Run a tool handler, answering a refused scope with the `insufficient_scope` tool error. */
 async function scoped(run: () => Promise<CallToolResult>): Promise<CallToolResult> {
   try {
@@ -84,9 +87,18 @@ async function scoped(run: () => Promise<CallToolResult>): Promise<CallToolResul
  */
 export function registerSkillCompatTools(
   server: McpServer,
-  deps: { skills: SkillProvider; principal: Principal | undefined },
+  deps: {
+    skills: SkillProvider;
+    principal: Principal | undefined;
+    /** Asked after a listing, so it reports on the sync that listing started. */
+    notices?: ((principal: Principal | undefined) => Promise<string[]>) | undefined;
+  },
 ) {
   const { skills, principal } = deps;
+  const missing = async () => {
+    const notices = (await deps.notices?.(principal)) ?? [];
+    return notices.length > 0 ? { notices } : {};
+  };
   server.registerTool(
     SKILLS_SEARCH,
     {
@@ -102,7 +114,7 @@ export function registerSkillCompatTools(
           limit: z.number().int().min(1).max(25).default(10),
         })
         .strict(),
-      outputSchema: z.object({ results: z.array(SkillSummary.extend({ score: z.number() })) }),
+      outputSchema: z.object({ results: z.array(SkillSummary.extend({ score: z.number() })), notices: Notices }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ query, limit }) =>
@@ -117,7 +129,7 @@ export function registerSkillCompatTools(
         const telling = rank(false);
         // Better a loose match than none: "db" is part of "PostgresDB".
         const results = telling.length > 0 ? telling : rank(true);
-        return jsonResult({ results });
+        return jsonResult({ results, ...(await missing()) });
       }),
   );
 
@@ -129,10 +141,14 @@ export function registerSkillCompatTools(
       scopeChallenge: requireSkillsReadChallenge,
       description: 'List every skill you may use, with its URI.',
       inputSchema: z.object({}).strict(),
-      outputSchema: z.object({ skills: z.array(SkillSummary) }),
+      outputSchema: z.object({ skills: z.array(SkillSummary), notices: Notices }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async () => scoped(async () => jsonResult({ skills: (await skills.list(principal)).map(summarize) })),
+    async () =>
+      scoped(async () => {
+        const entries = (await skills.list(principal)).map(summarize);
+        return jsonResult({ skills: entries, ...(await missing()) });
+      }),
   );
 
   server.registerTool(

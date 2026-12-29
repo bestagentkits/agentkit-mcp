@@ -312,7 +312,9 @@ async function setup(options: Options = {}) {
     },
     { exchanger, trust, fetch: fetchImpl, now: () => clock.at, jwks },
   );
+  const warnings: string[] = [];
   const kits = createKitSkills({
+    warn: (message) => warnings.push(message),
     db,
     leases,
     skillx: { trust, refreshKeys: async () => [] },
@@ -320,7 +322,7 @@ async function setup(options: Options = {}) {
     now: () => clock.at,
   });
   const count = (fragment: string) => calls.filter((c) => c.url.includes(fragment)).length;
-  return { db, kits, calls, clock, count, fetchImpl };
+  return { db, kits, calls, clock, count, fetchImpl, warnings };
 }
 
 describe('bearerTokenOf', () => {
@@ -777,6 +779,65 @@ describe('kit skills, failure handling', () => {
     clock.at += KIT_SYNC_TTL_MS;
     expect(await kits.provider.list(person())).toEqual([]);
     expect(await kits.provider.get(URI, person())).toBeUndefined();
+  });
+});
+
+describe('kit skills, why a kit is empty', () => {
+  it.each<[string, string, Options]>([
+    ['lease', 'unreachable', { leaseStatus: () => 500 }],
+    ['release', 'unreachable', { bindingsStatus: () => 500 }],
+    ['release', 'not_found', { bindingsStatus: () => 404 }],
+    ['skills', 'unreachable', { fileError: () => true }],
+    ['skills', 'unavailable', { fileMissing: () => true }],
+    ['lease', 'refused', { leaseStatus: () => 403 }],
+  ])('names the %s step (%s) instead of an empty list', async (step, reason, options) => {
+    const { kits, warnings } = await setup(options);
+    expect(await kits.provider.list(person())).toEqual([]);
+    const problems = await kits.problems(person());
+    expect(problems).toEqual([expect.objectContaining({ kit: KIT, step, reason })]);
+    expect(problems[0]?.message).toContain('Synthetic Kit Kit skills are missing');
+    if (reason !== 'unavailable') expect(warnings.join()).toContain(`"step":"${step}","reason":"${reason}"`);
+    expect(warnings.join()).not.toContain('token-of-');
+  });
+
+  it('names the entitlement check when the kit listing fails, and clears it once a sync works', async () => {
+    let fail = true;
+    const { kits, clock } = await setup({ listStatus: () => (fail ? 503 : undefined) });
+    expect(await kits.provider.list(person())).toEqual([]);
+    expect(await kits.problems(person())).toEqual([
+      expect.objectContaining({ step: 'entitlement', reason: 'unreachable' }),
+    ]);
+    await expect(kits.sync(person())).rejects.toMatchObject({
+      code: 'kit_skills_unavailable',
+      message: expect.stringContaining('checking your AgentKit purchases'),
+    });
+    fail = false;
+    clock.at += 61_000;
+    expect(await kits.provider.list(person())).toHaveLength(1);
+    expect(await kits.problems(person())).toEqual([]);
+  });
+
+  it('keeps saying a kit has no published skills in another isolate', async () => {
+    const { kits, db } = await setup({
+      kits: () => [{ id: KIT, releases: [{ channel: 'stable', version: '1.1.0', digests: [OLD_DIGEST] }] }],
+    });
+    await kits.provider.list(person());
+    const fresh = createKitSkills({
+      db,
+      leases: {} as KitLeaseClient,
+      skillx: { trust, refreshKeys: async () => [] },
+      channels: ['stable'],
+      now: () => NOW,
+    });
+    expect(await fresh.problems(person())).toEqual([
+      expect.objectContaining({ kit: KIT, step: 'release', reason: 'unpublished' }),
+    ]);
+  });
+
+  it('says nothing to a person who owns no kit', async () => {
+    const { kits } = await setup({ kits: () => [] });
+    await kits.provider.list(person());
+    expect(await kits.problems(person())).toEqual([]);
   });
 });
 

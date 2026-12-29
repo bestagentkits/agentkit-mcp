@@ -7,6 +7,7 @@ import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
 import { OVERRIDE_MODES, PERMISSION_MODES } from '../policy/permission-mode.js';
+import { KIT_PROBLEM_REASONS, KIT_STEPS } from '../skills/kit-problems.js';
 import { SWARM_FAILURE_CODES } from '../swarm/failure.js';
 import { JOB_STATUSES } from '../tasks/job-store.js';
 import type { ConnectionStoreErrorCode } from '../upstream/connection-model.js';
@@ -1147,7 +1148,16 @@ export const KitSyncView = z.object({
     )
     .describe('The kit skills served to the caller, each read under a fresh entitlement lease'),
 });
-export const KitSyncList = z.object({ kits: z.array(KitSyncView) });
+export const KitProblemView = z.object({
+  kit: z.string().optional().describe('The kit ID; absent when the failure came before any kit was known'),
+  step: z.enum(KIT_STEPS).describe('The sync step that failed'),
+  reason: z.enum(KIT_PROBLEM_REASONS),
+  message: z.string().describe('What failed and what to do next, safe to show the person'),
+});
+export const KitSyncList = z.object({
+  kits: z.array(KitSyncView),
+  problems: z.array(KitProblemView).optional().describe('Why a kit serves no skills; absent when nothing is wrong'),
+});
 export const KitCatalog = z.object({
   revision: z
     .number()

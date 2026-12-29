@@ -162,7 +162,9 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
     if (!kits) return apiError(c, 404, 'kit_skills_unavailable', 'Kit skills are not enabled on this instance');
     // Kits are a person's own: other principal kinds never sync and see none.
     const { principal } = c.var;
-    return c.json({ kits: principal.kind === 'user' ? await kits.status(principal.subject) : [] });
+    if (principal.kind !== 'user') return c.json({ kits: [] });
+    const problems = await kits.problems(principal);
+    return c.json({ kits: await kits.status(principal.subject), ...(problems.length ? { problems } : {}) });
   });
 
   api.post(`${base}/kits`, async (c) => {
@@ -177,7 +179,8 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
         target: 'kits',
         detail: { kits: view.length, skills: view.reduce((n, k) => n + k.skills.length, 0) },
       });
-      return c.json({ kits: view });
+      const problems = await kits.problems(principal);
+      return c.json({ kits: view, ...(problems.length ? { problems } : {}) });
     } catch (error) {
       if (!(error instanceof KitSkillsError)) throw error;
       await gateway.audit.record(principal, {

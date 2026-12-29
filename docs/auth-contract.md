@@ -1804,6 +1804,10 @@ not installed: the library still refuses `@agentkit/*` installs with 403 `entitl
   documents), so it fits a Worker request's subrequest limit; a larger kit finishes over the next
   listings. A kit with no published bindings is recorded as such and asked about again only once the
   sync is due. An authorization server without the listing (404) counts as no kit.
+- **Failed steps**: a kit left without skills names the step (`entitlement`, `lease`, `release` or
+  `skills`) and a reason in the listing tools' `notices` and the management API's `problems`, and is
+  logged the same way. Messages hold a kit ID and fixed text only. Failure details are kept per
+  isolate; only what the stored sync shows (such as no published skills) is known to every isolate.
 
 - **Lease audience** is this gateway's `MCP_RESOURCE_URL`: `https://mcp.agentkit.best/mcp` in
   production, `https://staging.mcp.agentkit.best/mcp` on staging. agentkit.best accepts exactly this
