@@ -1,6 +1,14 @@
-import type { PermissionsView, ProfileView, ToolDetail } from '@agentkit-mcp/core/console-api';
-import { OverflowMenu } from '../components.js';
+import type {
+  PermissionsView,
+  PermissionTightenEnvelope,
+  ProfileView,
+  ToolDetail,
+} from '@agentkit-mcp/core/console-api';
+import { OverflowMenu, Status } from '../components.js';
 import { policiesFor, ruleOutcome, toolRef } from '../exposure.js';
+import { codeLabel } from '../format.js';
+import { safeExternalUrl } from '../links.js';
+import { href } from '../router.js';
 import type { OwnerPolicies } from './exposure.js';
 import { holdReason, pinState, toolNeedsReview } from './tool-state.js';
 import { ToolState } from './tool-view.js';
@@ -25,6 +33,27 @@ const STRICTER: Record<Rule, readonly Stricter[]> = {
 export const ruleOf = (policies: OwnerPolicies, tool: Pick<ToolDetail, 'connectionId' | 'name' | 'risk'>): Rule =>
   ruleOutcome(policiesFor(policies.items, tool.connectionId, tool.name), 'invoke', tool.risk, policies.automatic)
     .effect;
+
+/**
+ * What making a tool stricter did. The console only tightens, so it names the page that undoes it:
+ * the one the gateway reports, else this console's permission page.
+ */
+export function TightenedNote({ label, data }: { label: string; data: PermissionTightenEnvelope }) {
+  const account = safeExternalUrl(data.permissions.settingsUrl);
+  return (
+    <>
+      <Status tone="ok">done</Status>{' '}
+      {data.changed ? `${label}. It applies from the next call.` : `Nothing changed: “${label}” already held.`}{' '}
+      {account ? (
+        <a href={account} target="_blank" rel="noopener noreferrer">
+          Undo it on your account page
+        </a>
+      ) : (
+        <a href={href('/settings/permission')}>Undo it under Permission</a>
+      )}
+    </>
+  );
+}
 
 /** What the owner's own rules do with the listed tools, in one sentence. */
 export function rulesSentence(tools: readonly ToolDetail[], policies: OwnerPolicies | undefined): string {
@@ -113,7 +142,7 @@ function ToolRow({
         {rule && tool.enabled && tool.state === 'active' ? (
           <span
             class={`rule rule-${rule}`}
-            title={override ? `Your override: ${override.mode}` : 'From your permission mode and policies'}
+            title={override ? `Your own choice: ${codeLabel(override.mode)}` : 'From your permission mode and policies'}
           >
             {RULE_LABELS[rule]}
           </span>

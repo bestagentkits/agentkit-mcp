@@ -2,7 +2,7 @@ import type { ConnectionView, ToolCatalogList } from '@agentkit-mcp/core/console
 import { useState } from 'preact/hooks';
 import type { ConsoleClient } from '../api.js';
 import { ChangeOutcome, DataTable, Locked, RefreshButton, Resource, Status, useNow } from '../components.js';
-import { connectionTone, formatTime, holds, relativeTime } from '../format.js';
+import { connectionTone, formatTime, holds, relativeTime, serverStatus } from '../format.js';
 import { Icon } from '../icons.js';
 import { href, segment } from '../router.js';
 import { useShellData } from '../shell/data.js';
@@ -26,11 +26,6 @@ export function serverAddress(url: string): string {
   } catch {
     return url;
   }
-}
-
-export function serverStatus({ status, enabled }: Pick<ConnectionView, 'status' | 'enabled'>): string {
-  if (!enabled) return 'Off';
-  return { connected: 'Connected', auth_required: 'Sign-in required', error: 'Error', pending: 'Not checked' }[status];
 }
 
 /** The largest page `GET /tools` serves, and how many pages the Tools column reads at most. */
@@ -170,6 +165,18 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
         </a>
         <RefreshButton busy={list.loading} onClick={reload} />
         <a class="button-primary" href={href('/connections/new')}>
+          <svg
+            class="icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path d="M12 5v14M5 12h14" />
+          </svg>
           Add server
         </a>
       </div>
@@ -185,18 +192,18 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
           }}
         />
       ) : null}
-      <Resource state={list} now={now} label="connections">
+      <Resource state={list} now={now} label="servers">
         {(data) =>
           data.total === 0 ? (
             <div class="empty-hero">
               <h2>No servers yet</h2>
-              <p>No connections yet. Discover a server or add your own endpoint.</p>
+              <p>Discover a server or add your own endpoint.</p>
               <div class="actions">
                 <a class="button-primary" href={href('/discover')}>
                   Discover servers
                 </a>
                 <a class="button" href={href('/connections/new')}>
-                  Add a connection
+                  Add a server
                 </a>
               </div>
             </div>
@@ -205,10 +212,10 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
               <div class="server-table">
                 <DataTable
                   stack
-                  caption={`Connections ${data.items.length === 0 ? 0 : offset + 1} to ${offset + data.items.length} of ${data.total}`}
+                  caption={`Servers ${data.items.length === 0 ? 0 : offset + 1} to ${offset + data.items.length} of ${data.total}`}
                   rows={data.items}
                   rowKey={(item) => item.id}
-                  empty="No connections on this page."
+                  empty="No servers on this page."
                   columns={[
                     {
                       header: 'Server',
@@ -266,7 +273,7 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
                   ]}
                 />
               </div>
-              <nav aria-label="Connection pages" class="pager">
+              <nav aria-label="Server pages" class="pager">
                 {offset > 0 ? (
                   <a class="button" href={href('/connections', { offset: String(Math.max(0, offset - PAGE_SIZE)) })}>
                     Previous page

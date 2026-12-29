@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { DataTable, type InputEvent, Locked, Panel, RefreshButton, Resource, Status, useNow } from '../components.js';
 import { policiesFor, ruleOutcome, toolInScope, toolRef } from '../exposure.js';
 import { holds } from '../format.js';
+import { linkTo, useReveal } from '../reveal.js';
 import { href, navigate } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { pageOffset } from './connections.js';
@@ -64,6 +65,13 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
   const connections = servers.result?.ok ? servers.result.data.items : [];
   const link = (start: number, tool?: string) =>
     href('/tools', { ...filters, refine, offset: start ? String(start) : undefined, tool });
+  // The inspector is above the table: it is on screen only once its tool is in the loaded page.
+  const inspected = selected && list.result?.ok ? selected : null;
+  useReveal(
+    inspected,
+    () => document.getElementById('tool-inspector-title'),
+    (ref) => linkTo(link(offset, ref)),
+  );
   if (!manage)
     return (
       <>

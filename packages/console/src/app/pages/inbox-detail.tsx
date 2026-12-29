@@ -1,3 +1,4 @@
+import type { PermissionTightenEnvelope } from '@agentkit-mcp/core/console-api';
 import { ChangeOutcome, FailureNotice, KeyValues, Resource, Status, Time, useNow } from '../components.js';
 import { holds, type Tone } from '../format.js';
 import { Icon } from '../icons.js';
@@ -5,9 +6,11 @@ import { approvalLink } from '../links.js';
 import { href, segment } from '../router.js';
 import { useShellData } from '../shell/data.js';
 import { useChange, useConsole, useResource } from '../state.js';
+import { TightenedNote } from './connection-tools.js';
 import { riskImpact } from './risk.js';
 import { APP_STOPPED, STOP_APP } from './swarm-parts.js';
 import { StartRequest } from './swarm-requests.js';
+import { approvalLabel } from './waiting-items.js';
 
 export const statusTone = (status: string): Tone =>
   status === 'pending'
@@ -43,6 +46,11 @@ export function CallDetail({ id }: { id: string }) {
   const { client } = useConsole();
   const now = useNow();
   const detail = useResource(() => client.get('GET /approvals/{id}', { id }), [id]);
+  const block = useChange<PermissionTightenEnvelope>();
+  const blockTool = (connectionId: string, tool: string) =>
+    block.run(`Block: ${tool}`, () =>
+      client.post('POST /permissions/tighten', {}, { connectionId, tool, mode: 'deny' }),
+    );
   return (
     <Resource state={detail} now={now} label="the approval">
       {({ approval }) => {
@@ -64,10 +72,10 @@ export function CallDetail({ id }: { id: string }) {
                 ...(pending
                   ? []
                   : [
-                      ['Status', <Status tone={statusTone(approval.status)}>{approval.status}</Status>] as [
-                        string,
-                        preact.ComponentChildren,
-                      ],
+                      [
+                        'Status',
+                        <Status tone={statusTone(approval.status)}>{approvalLabel(approval.status)}</Status>,
+                      ] as [string, preact.ComponentChildren],
                     ]),
                 [
                   'Tool',
@@ -133,11 +141,26 @@ export function CallDetail({ id }: { id: string }) {
                 identifies them.
               </p>
             )}
-            {pending ? (
-              <p class="inbox-actions">
-                <DecideLink id={approval.id} primary />
-                <span class="meta">Tool calls are never decided in this console.</span>
-              </p>
+            <p class="inbox-actions">
+              {pending ? <DecideLink id={approval.id} primary /> : null}
+              {/* Blocking decides nothing about this call: it stops the tool for the calls that follow. */}
+              {approval.connectionName ? (
+                <button
+                  type="button"
+                  disabled={block.busy !== null || block.last?.result.ok}
+                  onClick={() => blockTool(approval.connectionId, approval.toolName)}
+                >
+                  Block this tool
+                </button>
+              ) : null}
+              {pending ? <span class="meta">Tool calls are never decided in this console.</span> : null}
+            </p>
+            {block.last ? (
+              <ChangeOutcome
+                label={block.last.label}
+                result={block.last.result}
+                success={(data) => <TightenedNote label={block.last?.label ?? ''} data={data} />}
+              />
             ) : null}
             <p class="meta">
               Opening the details shows the call's arguments, with credential values hidden, and records that you read

@@ -1,8 +1,11 @@
 import type { DiagnosticRecord } from '@agentkit-mcp/core/console-api';
+import { useEffect, useRef, useState } from 'preact/hooks';
 
 const HOUR = 3_600_000;
-const WIDTH = 960;
 const HEIGHT = 140;
+/** Room one time label needs, and half of it: how close to an edge its middle may sit. */
+const LABEL = 56;
+const HALF_LABEL = 18;
 const BASE = HEIGHT - 20;
 const TOP = 16;
 
@@ -39,6 +42,10 @@ const label = (start: number, days: boolean) => {
   return days ? iso.slice(5, 10) : iso.slice(11, 16);
 };
 
+/** Label every n-th bar so the labels never touch, and never more than about eight. */
+export const labelEvery = (bars: number, width: number) =>
+  Math.max(1, Math.ceil(bars / Math.max(1, Math.min(8, Math.floor(width / LABEL)))));
+
 export const countLabel = (count: number, failed: number) =>
   `${count} ${count === 1 ? 'record' : 'records'}, ${failed} failed`;
 
@@ -57,12 +64,26 @@ export function AuditChart({
 }) {
   const buckets = auditBuckets(rows, since, until);
   if (rows.length === 0 || buckets.length === 0) return null;
+  return <Bars buckets={buckets} total={rows.length} days={until - since > 25 * HOUR} />;
+}
+
+/** Drawn at the width it is shown at, so labels keep the page's type size on every screen. */
+function Bars({ buckets, total, days }: { buckets: readonly Bucket[]; total: number; days: boolean }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(960);
+  useEffect(() => {
+    if (!box.current) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry && entry.contentRect.width > 0) setWidth(Math.round(entry.contentRect.width));
+    });
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, []);
   const max = Math.max(1, ...buckets.map((bucket) => bucket.other + bucket.failed));
-  const slot = WIDTH / buckets.length;
+  const slot = width / buckets.length;
   const bar = Math.min(16, slot * 0.6);
   const tall = (count: number) => (count === 0 ? 0 : Math.max(2, (count / max) * (BASE - TOP)));
-  const days = until - since > 25 * HOUR;
-  const every = Math.ceil(buckets.length / 8);
+  const every = labelEvery(buckets.length, width);
   const failed = buckets.reduce((sum, bucket) => sum + bucket.failed, 0);
   return (
     <figure class="audit-chart">
@@ -73,32 +94,35 @@ export function AuditChart({
           <span class="key-failed">Failed</span>
         </span>
       </figcaption>
-      <svg
-        viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-        role="img"
-        aria-label={`Records over the window: ${countLabel(rows.length, failed)}`}
-      >
-        <line class="grid" x1="0" x2={WIDTH} y1={TOP} y2={TOP} />
-        <line class="axis" x1="0" x2={WIDTH} y1={BASE} y2={BASE} />
-        {buckets.map((bucket, index) => {
-          const x = index * slot + (slot - bar) / 2;
-          const other = tall(bucket.other);
-          const bad = tall(bucket.failed);
-          return (
-            <g key={bucket.start}>
-              <title>{`${label(bucket.start, days)}: ${countLabel(bucket.other + bucket.failed, bucket.failed)}`}</title>
-              <rect class="hit" x={index * slot} y="0" width={slot} height={BASE} />
-              <rect class="other" x={x} y={BASE - other} width={bar} height={other} rx="2" />
-              <rect class="failed" x={x} y={BASE - other - (other ? 2 : 0) - bad} width={bar} height={bad} rx="2" />
-              {index % every === 0 ? (
-                <text x={index * slot + slot / 2} y={HEIGHT - 4}>
-                  {label(bucket.start, days)}
-                </text>
-              ) : null}
-            </g>
-          );
-        })}
-      </svg>
+      <div ref={box}>
+        <svg
+          viewBox={`0 0 ${width} ${HEIGHT}`}
+          height={HEIGHT}
+          role="img"
+          aria-label={`Records over the window: ${countLabel(total, failed)}`}
+        >
+          <line class="grid" x1="0" x2={width} y1={TOP} y2={TOP} />
+          <line class="axis" x1="0" x2={width} y1={BASE} y2={BASE} />
+          {buckets.map((bucket, index) => {
+            const x = index * slot + (slot - bar) / 2;
+            const other = tall(bucket.other);
+            const bad = tall(bucket.failed);
+            return (
+              <g key={bucket.start}>
+                <title>{`${label(bucket.start, days)}: ${countLabel(bucket.other + bucket.failed, bucket.failed)}`}</title>
+                <rect class="hit" x={index * slot} y="0" width={slot} height={BASE} />
+                <rect class="other" x={x} y={BASE - other} width={bar} height={other} rx="2" />
+                <rect class="failed" x={x} y={BASE - other - (other ? 2 : 0) - bad} width={bar} height={bad} rx="2" />
+                {index % every === 0 ? (
+                  <text x={Math.min(width - HALF_LABEL, Math.max(HALF_LABEL, index * slot + slot / 2))} y={HEIGHT - 4}>
+                    {label(bucket.start, days)}
+                  </text>
+                ) : null}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
     </figure>
   );
 }

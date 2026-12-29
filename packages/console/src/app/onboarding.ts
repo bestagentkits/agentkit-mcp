@@ -1,5 +1,6 @@
 import type { Capabilities, ConnectionList, ProfileList, ToolList } from '@agentkit-mcp/core/console-api';
 import type { ApiResult } from './api.js';
+import { plainSentence } from './format.js';
 
 /**
  * First-run setup as a checklist derived only from what the gateway answered. A step is `done` only
@@ -46,14 +47,14 @@ export function onboardingSteps(input: OnboardingInput): { steps: OnboardingStep
     title: 'Sign in',
     state: manage ? 'done' : 'todo',
     detail: manage
-      ? 'Signed in with mcp:manage, so this session can set up connections.'
-      : 'This session cannot set up connections: sign out and sign in with a token that holds mcp:manage (and not mcp:invoke).',
+      ? 'You are signed in and can set up servers.'
+      : 'This sign-in cannot set up servers: sign out and sign in with a token that may manage them (mcp:manage, without mcp:invoke).',
   });
   type Head = Pick<OnboardingStep, 'id' | 'title'>;
-  const ADD: Head = { id: 'add', title: 'Add a connection' };
+  const ADD: Head = { id: 'add', title: 'Add a server' };
   const TEST: Head = { id: 'test', title: 'Test it' };
-  const AUTH: Head = { id: 'authenticate', title: 'Authenticate it' };
-  const DISCOVER: Head = { id: 'discover', title: 'Discover tools' };
+  const AUTH: Head = { id: 'authenticate', title: 'Sign in to it' };
+  const DISCOVER: Head = { id: 'discover', title: 'Load its tools' };
   const PIN: Head = { id: 'pin', title: 'Pin tools' };
   const EXPOSURE: Head = { id: 'exposure', title: 'Pick an exposure profile' };
   const rest = [ADD, TEST, AUTH, DISCOVER, PIN, EXPOSURE];
@@ -64,8 +65,8 @@ export function onboardingSteps(input: OnboardingInput): { steps: OnboardingStep
         ...step,
         state: gatewayOff ? 'unavailable' : 'locked',
         detail: gatewayOff
-          ? 'The gateway module is off on this instance; the operator adds gateway to MODULES to serve connections.'
-          : 'Needs a session with mcp:manage.',
+          ? 'Servers are off on this gateway; an operator turns them on by adding gateway to MODULES.'
+          : 'Needs a sign-in that may manage servers (mcp:manage).',
       });
     }
     return { steps, complete: false };
@@ -81,12 +82,12 @@ export function onboardingSteps(input: OnboardingInput): { steps: OnboardingStep
     !list
       ? { ...ADD, state: 'unknown', detail: listUnknown }
       : list.total > 0
-        ? { ...ADD, state: 'done', detail: `${list.total} connection${list.total === 1 ? '' : 's'}.` }
+        ? { ...ADD, state: 'done', detail: `${list.total} server${list.total === 1 ? '' : 's'}.` }
         : {
             ...ADD,
             state: 'todo',
             detail: 'Add a remote MCP server by its URL, or import your MCP client configuration.',
-            action: { label: 'Add a connection', path: '/connections/new' },
+            action: { label: 'Add a server', path: '/connections/new' },
           },
   );
 
@@ -99,12 +100,12 @@ export function onboardingSteps(input: OnboardingInput): { steps: OnboardingStep
       ...TEST,
       state: 'todo',
       detail: first.lastError
-        ? `No connection is connected yet. ${first.name}: ${first.lastError}`
-        : `No connection is connected yet; test ${first.name}.`,
+        ? `No server is connected yet. ${first.name}: ${plainSentence(first.lastError)}`
+        : `No server is connected yet; test ${first.name}.`,
       action: { label: `Open ${first.name}`, path: `/connections/${encodeURIComponent(first.id)}` },
     });
   } else {
-    steps.push({ ...TEST, state: 'blocked', detail: 'Add a connection first.' });
+    steps.push({ ...TEST, state: 'blocked', detail: 'Add a server first.' });
   }
 
   if (!list) {
@@ -113,33 +114,33 @@ export function onboardingSteps(input: OnboardingInput): { steps: OnboardingStep
     steps.push({
       ...AUTH,
       state: 'todo',
-      detail: `${needsAuth.name} needs authorization: start the OAuth flow and approve access; the gateway finishes it in the browser.`,
-      action: { label: `Authorize ${needsAuth.name}`, path: `/connections/${encodeURIComponent(needsAuth.id)}` },
+      detail: `${needsAuth.name} needs you to sign in: start it and approve access; the gateway finishes in the browser.`,
+      action: { label: `Sign in to ${needsAuth.name}`, path: `/connections/${encodeURIComponent(needsAuth.id)}` },
     });
   } else if (connected) {
     steps.push({
       ...AUTH,
       state: 'done',
-      detail: 'No enabled connection is waiting for authorization.',
+      detail: 'No server that is on is waiting for a sign-in.',
     });
   } else {
-    steps.push({ ...AUTH, state: 'blocked', detail: 'Test a connection first; it says whether it needs OAuth.' });
+    steps.push({ ...AUTH, state: 'blocked', detail: 'Test a server first; it says whether it needs a sign-in.' });
   }
 
   const tools = input.tools?.ok ? input.tools.data : undefined;
   if (!list) {
     steps.push({ ...DISCOVER, state: 'unknown', detail: listUnknown });
   } else if (!connected) {
-    steps.push({ ...DISCOVER, state: 'blocked', detail: 'Needs a connected connection.' });
+    steps.push({ ...DISCOVER, state: 'blocked', detail: 'Needs a connected server.' });
   } else if (!tools) {
     steps.push({ ...DISCOVER, state: 'unknown', detail: unknownFrom(input.tools) });
   } else if (tools.items.length > 0) {
-    steps.push({ ...DISCOVER, state: 'done', detail: `${connected.name} has catalogued tools.` });
+    steps.push({ ...DISCOVER, state: 'done', detail: `${connected.name} has tools.` });
   } else {
     steps.push({
       ...DISCOVER,
       state: 'todo',
-      detail: `${connected.name} has no catalogued tool; refresh its catalog.`,
+      detail: `${connected.name} has no tool yet; refresh it.`,
       action: { label: `Open ${connected.name}`, path: `/connections/${encodeURIComponent(connected.id)}` },
     });
   }
@@ -163,8 +164,7 @@ export function onboardingSteps(input: OnboardingInput): { steps: OnboardingStep
       steps.push({
         ...PIN,
         state: 'optional',
-        detail:
-          'Pin the tools agents should always see as direct tools; open a connection and pin them in its tool list.',
+        detail: 'Pin the tools agents should always see as direct tools; open a server and pin them in its tool list.',
         ...(connected
           ? { action: { label: `Open ${connected.name}`, path: `/connections/${encodeURIComponent(connected.id)}` } }
           : {}),
