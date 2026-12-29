@@ -39,3 +39,5 @@ b610226363567f5724d2bf19ff3e79135fcb0c7a:packages/core/test/apivault/fixtures/re
 de582e12f8240c3b1ff76a7c4be791fc97124fa5:test/swarm-benchmark/test/recording.test.js:generic-api-key:220
 # First 16 hex digits of the generated stylesheet SHA-256 in the Console design branch (#503).
 4cca78dfd1ecea22a03f8c16bd585d6a6564820f:packages/core/src/apps/design-tokens.ts:generic-api-key:6
+# The same stylesheet digest, at the squash commit that landed the Minimal console design on dev (#500).
+555b8f7bd311bf268cc2f3f565c16762cd842ad2:packages/core/src/apps/design-tokens.ts:generic-api-key:6
