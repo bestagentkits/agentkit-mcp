@@ -345,6 +345,25 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // Starting stays with the agent that asked, so it is not here.
   {
     method: 'POST',
+    path: /^\/api\/v1\/swarm\/channels$/,
+    fields: [
+      'action',
+      'name',
+      'runIds',
+      'requestId',
+      'runId',
+      'channelId',
+      'unlink',
+      'after',
+      'to',
+      'kind',
+      'text',
+      'replyTo',
+      'timeoutMs',
+    ],
+  },
+  {
+    method: 'POST',
     path: /^\/api\/v1\/swarm\/runs\/[^/]+\/commands$/,
     fields: ['action', 'requestId', 'decision', 'capMicros', 'issue', 'before', 'text'],
   },

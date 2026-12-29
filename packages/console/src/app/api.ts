@@ -9,6 +9,7 @@ export interface CloudflareView {
   active?: boolean;
 }
 export type SwarmProvidersView = T.SwarmProvidersView;
+export type SwarmChannelData = T.SwarmChannelData;
 
 /**
  * The console's typed client. Every route it calls is listed in {@link Endpoints} as
@@ -137,6 +138,7 @@ export interface Endpoints {
   'POST /api-credential-requests/{id}/fulfill': unknown;
   'POST /api-credential-requests/{id}/decline': unknown;
   'GET /swarm/runs': { runs: T.SwarmRunView[] };
+  'POST /swarm/channels': SwarmChannelData;
   'GET /swarm/runs/{runId}': T.SwarmRunView;
   'GET /swarm/runs/{runId}/events': T.SwarmEventsView;
   'GET /swarm/runs/{runId}/assignments/{assignmentId}/output': T.SwarmOutputView;
@@ -290,6 +292,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /api-credential-requests/{id}/fulfill',
   'POST /api-credential-requests/{id}/decline',
   'GET /swarm/runs',
+  'POST /swarm/channels',
   'GET /swarm/runs/{runId}',
   'GET /swarm/runs/{runId}/events',
   'GET /swarm/runs/{runId}/assignments/{assignmentId}/output',

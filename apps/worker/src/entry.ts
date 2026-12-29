@@ -4,7 +4,14 @@
 
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { ToolAnswer } from '@agentkit-mcp/core';
-import { applySwarmOperator, callSwarmMcp, callSwarmTool, type Env, getSwarmModelCredential } from './index.js';
+import {
+  applySwarmOperator,
+  callSwarmChannel,
+  callSwarmMcp,
+  callSwarmTool,
+  type Env,
+  getSwarmModelCredential,
+} from './index.js';
 
 export { BackgroundCalls, default } from './index.js';
 
@@ -14,6 +21,10 @@ export { BackgroundCalls, default } from './index.js';
  * tool the owner approved (ADR 0074).
  */
 export class SwarmGatewayTools extends WorkerEntrypoint<Env> {
+  swarmChannel(owner: string, runId: string, input: unknown) {
+    return callSwarmChannel(this.env, owner, runId, input);
+  }
+
   swarmMcp(request: unknown) {
     return callSwarmMcp(this.env, request, this.ctx);
   }

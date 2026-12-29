@@ -16,6 +16,7 @@ import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { createRegistry } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { AGENTKIT_SKILLS, type AgentKitSkillTool } from './agentkit-mcp.js';
+import { CHANNEL_TOOLS, type ChannelAccess, callChannel } from './channels.js';
 import { cutOff } from './model-gate.js';
 import type { WebTools } from './web/agent-tools.js';
 
@@ -46,6 +47,8 @@ export interface ToolHost {
   ): Promise<SendResult<{ id: string }> | 'stopped'>;
   /** All of one message, or the short form of every one. */
   readMessages(id?: string): Promise<Result<{ messages: PeerMessage[] }> | 'stopped'>;
+  /** Current dispatch only. A registered tool never retains authority over a wake or replacement. */
+  channels?(): ChannelAccess | undefined;
   /** What linked work wrote that neither `shown` nor an earlier result holds, as text for the agent. */
   news(shown: string): string | null;
   /**
@@ -669,6 +672,16 @@ export function installTools(
       ...(linked || results.some(({ files }) => files.length > 0) ? [readResult] : []),
       ...(linked?.length ? [sendMessage] : []),
       ...(linked ? [readMessages] : []),
+      ...(host.channels?.()
+        ? CHANNEL_TOOLS.map((spec) =>
+            tool({ ...spec, repeatable: true }, async (args, signal, callId) => {
+              const access = host.channels?.();
+              if (!access) return STOPPED;
+              const answer = await callChannel(access, spec.name, args, callId, signal);
+              return answer === 'stopped' ? STOPPED : answer;
+            }),
+          )
+        : []),
       tool(
         {
           name: 'request_approval',

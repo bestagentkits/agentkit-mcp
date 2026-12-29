@@ -9,6 +9,7 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
 import { POLLED_ATTRIBUTE } from '../../observability/trace-store.js';
+import { ChannelBody } from '../../swarm/channels.js';
 import { CloudflareBody, changeCloudflare, cloudflareSettings } from '../../swarm/cloudflare.js';
 import { fail, notFound, type SwarmResult, statusOf } from '../../swarm/failure.js';
 import { changeProvider, ProviderBody, providerSettings } from '../../swarm/providers.js';
@@ -224,6 +225,17 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     }
   }
 
+  api.post('/channels', async (c) => {
+    const body = await readBody(c, ChannelBody);
+    if (body instanceof Response) return body;
+    // A simple read polls the Console. A bounded wait consumes several reads on the caller's behalf.
+    if (body.action !== 'read') {
+      const limited = await overLimit(c);
+      if (limited) return limited;
+    }
+    return reply(c, await c.var.swarm.service.channel(c.var.principal, body));
+  });
+
   api.post('/quotes', async (c) => {
     const body = await readBody(c, inputs.preview);
     if (body instanceof Response) return body;
@@ -287,7 +299,7 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
     });
   }
 
-  // Never an MCP tool: only the person on the console reads what the agents told each other.
+  // Only the person on the console reads internal task messages. Channel messages are separate.
   api.get('/runs/:runId/assignments/:assignmentId/messages', async (c) => {
     c.header('Cache-Control', 'no-store');
     const query = parseQuery(c, MessagesQuery);

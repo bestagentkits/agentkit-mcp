@@ -21,6 +21,7 @@ import {
   task,
   value,
 } from './swarm-harness.js';
+import { CHANNEL_LISTING_TOKENS, RUN_LISTING_TOKENS } from './swarm-surface-harness.js';
 
 const ORIGIN = 'https://gw.test';
 const REPOSITORY = { repository: 'acme/app' };
@@ -909,7 +910,7 @@ describe('GitHub over MCP and REST', () => {
     expect((await s.api('POST', '/swarm/quotes', await s.token('swarm:read'), work)).status).toBe(403);
     const { tools } = await client.listTools();
     const swarm = tools.filter(({ name }) => name.startsWith('swarm_'));
-    expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThan(2_500);
+    expect(Math.ceil(JSON.stringify(swarm).length / 4)).toBeLessThan(RUN_LISTING_TOKENS + CHANNEL_LISTING_TOKENS);
     expect(swarm.map(({ name }) => name).join()).not.toMatch(/github|connect/);
 
     expect((await s.api('POST', '/swarm/github/disconnect', s.agentToken, {})).status).toBe(403);
