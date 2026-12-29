@@ -1,5 +1,6 @@
-import type { ConnectionView } from '@agentkit-mcp/core/console-api';
+import type { ConnectionView, ToolCatalogList } from '@agentkit-mcp/core/console-api';
 import { useState } from 'preact/hooks';
+import type { ConsoleClient } from '../api.js';
 import { ChangeOutcome, DataTable, Locked, RefreshButton, Resource, Status, useNow } from '../components.js';
 import { connectionTone, formatTime, holds, relativeTime } from '../format.js';
 import { Icon } from '../icons.js';
@@ -32,8 +33,26 @@ export function serverStatus({ status, enabled }: Pick<ConnectionView, 'status' 
   return { connected: 'Connected', auth_required: 'Sign-in required', error: 'Error', pending: 'Not checked' }[status];
 }
 
+/** The largest page `GET /tools` serves, and how many pages the Tools column reads at most. */
+const TOOL_PAGE = 25;
+const TOOL_PAGES = 40;
+
+/** Every catalogued tool, page by page; `nextOffset` stays set when there are more than the bound. */
+export async function readAllTools(client: Pick<ConsoleClient, 'get'>) {
+  const items: ToolCatalogList['items'] = [];
+  let offset = 0;
+  for (let page = 1; ; page++) {
+    const answer = await client.get('GET /tools', {}, { limit: TOOL_PAGE, offset });
+    if (!answer.ok) return answer;
+    items.push(...answer.data.items);
+    const { nextOffset } = answer.data;
+    if (nextOffset === null || page === TOOL_PAGES) return { ...answer, data: { items, nextOffset } };
+    offset = nextOffset;
+  }
+}
+
 /**
- * Tools per connection, only when the gateway listed every catalogued tool in one answer; a partial
+ * Tools per connection, only when the gateway listed every catalogued tool; a partial
  * list would show wrong numbers, so the column is left out then.
  */
 export function toolCounts(
@@ -120,7 +139,7 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
     manage,
     offset,
   ]);
-  const tools = useResource(manage ? () => client.get('GET /tools', {}, { limit: 100 }) : null, [manage]);
+  const tools = useResource(manage ? () => readAllTools(client) : null, [manage]);
   const profiles = useProfiles(manage);
   const change = useChange<unknown>();
   if (!manage) {
@@ -185,6 +204,7 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
             <>
               <div class="server-table">
                 <DataTable
+                  stack
                   caption={`Connections ${data.items.length === 0 ? 0 : offset + 1} to ${offset + data.items.length} of ${data.total}`}
                   rows={data.items}
                   rowKey={(item) => item.id}
@@ -262,7 +282,10 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
           )
         }
       </Resource>
-      <ExposureSettings profiles={profiles} />
+      <details class="server-exposure">
+        <summary>Exposure profile</summary>
+        <ExposureSettings profiles={profiles} />
+      </details>
       <GatewayAddress url={session.resourceUrl} />
     </>
   );

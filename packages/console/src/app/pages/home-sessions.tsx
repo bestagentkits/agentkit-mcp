@@ -11,7 +11,7 @@ import { Ago } from './swarm-parts.js';
 const SHOWN = 4;
 const SAY = 'Use Swarm to fix the checkout test.';
 
-const stateIcon = (run: SwarmRunView): IconName => (run.finished ? 'approvals' : 'swarm');
+const stateIcon = (run: SwarmRunView): IconName => (run.finished ? 'check-circle' : 'swarm');
 
 function SessionRow({ run, now }: { run: SwarmRunView; now: number }) {
   const { label, tone } = runStatus(run);
@@ -24,7 +24,7 @@ function SessionRow({ run, now }: { run: SwarmRunView; now: number }) {
         <span class={`home-session-state tone-${tone}`}>
           <Icon name={stateIcon(run)} />
         </span>
-        <span class="home-session-title">
+        <span class="home-session-title one-line" dir="auto">
           <strong>{runTitle(run, now)}</strong>{' '}
           <span class="meta">
             {label}

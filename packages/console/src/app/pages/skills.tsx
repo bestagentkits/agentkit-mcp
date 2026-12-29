@@ -77,9 +77,6 @@ function Skills({ query, store }: Props & { store: boolean }) {
             Check purchases
           </button>
         )}
-        <a href={href(store ? LIBRARY : STORE)} class={store ? 'button' : 'button-primary'}>
-          {store ? 'My skills' : 'Browse Skill Store'}
-        </a>
       </div>
       {readOnly && (
         <p class="notice notice-warn">Read only. To change your library, sign in with mcp:manage without mcp:invoke.</p>
@@ -87,7 +84,13 @@ function Skills({ query, store }: Props & { store: boolean }) {
       {store ? (
         skillx
       ) : (
-        <SkillViews query={query} kits={kits} library={library.last?.data} reloadLibrary={library.reload}>
+        <SkillViews
+          query={query}
+          kits={kits}
+          library={library.last?.data}
+          libraryFailed={library.result?.ok === false}
+          reloadLibrary={library.reload}
+        >
           {skillx}
         </SkillViews>
       )}
@@ -95,35 +98,62 @@ function Skills({ query, store }: Props & { store: boolean }) {
   );
 }
 
+/**
+ * The group the page opens on: the first one with something in it, so nobody lands on an empty list.
+ * Empty until the answers that decide it have arrived.
+ */
+export function firstGroup(groups: {
+  kits: readonly { kit: string; skills: readonly unknown[] }[];
+  kitsRead: boolean;
+  installed: number | undefined;
+  libraryFailed: boolean;
+  core: number;
+  examples: number;
+}): string {
+  const kit = groups.kits.find((entry) => entry.skills.length > 0) ?? groups.kits[0];
+  if (kit) return `kit:${kit.kit}`;
+  if (groups.libraryFailed) return 'installed';
+  if (!groups.kitsRead) return '';
+  if (groups.core > 0) return 'core';
+  if (groups.installed === undefined) return '';
+  if (groups.installed > 0) return 'installed';
+  return groups.examples > 0 ? 'examples' : 'installed';
+}
+
 /** The kits on the left, the skills of the chosen one on the right. */
 function SkillViews({
   query,
   kits,
   library,
+  libraryFailed,
   reloadLibrary,
   children,
 }: {
   query: URLSearchParams;
   kits: KitState;
   library: SkillInstallationView[] | undefined;
+  libraryFailed: boolean;
   reloadLibrary: () => void;
   children: ComponentChildren;
 }) {
   const { session } = useConsole();
   const shared = session.sharedSkills;
   const owned = kits.kits.filter((kit) => kit.kit !== 'core');
+  const { core } = coreSummary(kits.kits);
   const chosen =
     query.get('view') ??
     (query.get('q') || query.get('status')
       ? 'installed'
-      : owned[0]
-        ? `kit:${owned[0].kit}`
-        : kits.result
-          ? 'installed'
-          : '');
+      : firstGroup({
+          kits: owned,
+          kitsRead: !!kits.result,
+          installed: library?.length,
+          libraryFailed,
+          core: core.length,
+          examples: shared ? shared.builtin.length + shared.configured.length : 0,
+        }));
   const kit = owned.find((entry) => chosen === `kit:${entry.kit}`);
   const view = chosen.startsWith('kit:') && !kit ? 'installed' : chosen;
-  const { core } = coreSummary(kits.kits);
   const link = (id: string, label: string, note: string) => (
     <li key={id}>
       <a href={href(LIBRARY, { view: id })} aria-current={view === id ? 'page' : undefined}>

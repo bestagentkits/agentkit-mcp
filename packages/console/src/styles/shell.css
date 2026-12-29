@@ -48,13 +48,25 @@
 .sidenav {
   position: sticky;
   top: 0;
+  z-index: 4;
   display: flex;
   flex-direction: column;
   gap: var(--ak-space-4);
   height: 100dvh;
-  overflow-y: auto;
   padding: var(--ak-space-3);
   font-size: var(--ak-text-sm);
+}
+
+/* Only the links scroll: the account menu at the foot must be free to open over the page. */
+.sidenav-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--ak-space-4);
+  min-height: 0;
+  margin: 0 calc(-1 * var(--ak-space-3));
+  padding: 0 var(--ak-space-3);
+  overflow-y: auto;
 }
 
 .sidenav ul {
@@ -244,7 +256,7 @@ kbd {
 
 .account > summary {
   gap: var(--ak-space-2);
-  padding: 0 var(--ak-space-2);
+  padding: 0 var(--ak-space-1);
   list-style: none;
   font-weight: var(--ak-weight-medium);
 }
@@ -290,6 +302,14 @@ kbd {
   font-size: var(--ak-text-sm);
   font-weight: var(--ak-weight-medium);
   text-decoration: none;
+}
+
+.menu-value {
+  margin-left: auto;
+  color: var(--ak-color-text-subtle);
+  font-size: var(--ak-text-xs);
+  font-weight: 400;
+  text-align: right;
 }
 
 .menu-item:hover {
@@ -355,6 +375,7 @@ kbd {
 }
 
 .stop-button {
+  flex: none;
   color: var(--ak-color-error);
 }
 
@@ -412,6 +433,96 @@ kbd {
   color: var(--ak-color-accent-soft-text);
 }
 
+/* Settings: the pages listed beside the one that is open, under a "Settings › Page" line. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 13.75rem minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  flex: 1;
+  margin: calc(-1 * var(--ak-space-6)) calc(-1 * var(--ak-space-6)) 0;
+}
+
+.settings-path {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-2);
+  min-height: 3.25rem;
+  margin: 0;
+  padding: var(--ak-space-2) var(--ak-space-6);
+  border-bottom: 1px solid var(--ak-color-border);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+}
+
+.settings-path strong {
+  color: var(--ak-color-text);
+  font-weight: var(--ak-weight-medium);
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ak-space-4);
+  padding: var(--ak-space-4) var(--ak-space-3);
+  border-right: 1px solid var(--ak-color-border);
+}
+
+.settings-nav ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-nav .nav-link,
+.settings-nav .nav-locked {
+  align-items: center;
+  white-space: nowrap;
+}
+
+.settings-reason {
+  margin: 0;
+  padding: 0 0.625rem;
+  color: var(--ak-color-text-subtle);
+  font-size: var(--ak-text-xs);
+}
+
+.settings-content {
+  min-width: 0;
+  padding: var(--ak-space-6) var(--ak-space-6) 0;
+}
+
+@media (max-width: 64rem) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+  }
+
+  .settings-nav {
+    border-right: 0;
+    border-bottom: 1px solid var(--ak-color-border);
+  }
+
+  .settings-nav ul {
+    flex-flow: row wrap;
+    gap: var(--ak-space-1);
+  }
+}
+
+@media (max-width: 48rem) {
+  .settings-layout {
+    margin: calc(-1 * var(--ak-space-5)) calc(-1 * var(--ak-space-4)) 0;
+  }
+
+  .settings-path,
+  .settings-content {
+    padding-inline: var(--ak-space-4);
+  }
+}
+
 /* Search and commands */
 .command {
   width: min(40rem, calc(100vw - 2rem));
@@ -434,18 +545,43 @@ kbd {
   background: color-mix(in srgb, var(--ak-color-bg) 70%, transparent);
 }
 
-.command > input {
+.command-search {
+  display: flex;
   flex: none;
-  width: 100%;
-  min-height: 3rem;
-  border: 0;
+  align-items: center;
+  gap: var(--ak-space-2);
+  padding: 0 var(--ak-space-3);
   border-bottom: 1px solid var(--ak-color-border);
-  border-radius: 0;
+  color: var(--ak-color-text-subtle);
 }
 
+.command-search:focus-within {
+  border-bottom-color: var(--ak-color-focus);
+}
+
+.command-search > input {
+  flex: 1;
+  min-width: 0;
+  min-height: 3rem;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+/* The row's own line shows the focus; the field draws no box inside it. */
+.command-search > input:focus-visible {
+  box-shadow: none;
+}
+
+/* The shadows at an edge show that the list goes on that way; the covers scroll away with it. */
 .command-list {
   overflow-y: auto;
   padding: var(--ak-space-2);
+  background:
+    linear-gradient(var(--ak-color-surface) 40%, transparent) top / 100% 2.5rem no-repeat local,
+    linear-gradient(transparent, var(--ak-color-surface) 60%) bottom / 100% 2.5rem no-repeat local,
+    linear-gradient(var(--ak-color-border-strong), transparent) top / 100% 0.75rem no-repeat scroll,
+    linear-gradient(transparent, var(--ak-color-border-strong)) bottom / 100% 0.75rem no-repeat scroll;
 }
 
 .command-list .nav-group {

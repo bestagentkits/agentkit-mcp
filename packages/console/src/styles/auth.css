@@ -110,6 +110,11 @@
   margin-bottom: var(--ak-space-3);
 }
 
+.sign-in-more > summary {
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+}
+
 .sign-in .sign-in-host {
   margin: var(--ak-space-8) 0 0;
   color: var(--ak-color-text-subtle);

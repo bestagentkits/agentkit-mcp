@@ -1,16 +1,6 @@
 import type { DiagnosticRecord } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
-import {
-  DataTable,
-  FailureNotice,
-  Locked,
-  Panel,
-  RefreshButton,
-  Resource,
-  Status,
-  Time,
-  useNow,
-} from '../components.js';
+import { useEffect, useState } from 'preact/hooks';
+import { DataTable, FailureNotice, Locked, Panel, Resource, Status, Time, useNow } from '../components.js';
 import { holds, outcomeTone } from '../format.js';
 import { Icon } from '../icons.js';
 import { href } from '../router.js';
@@ -19,9 +9,18 @@ import { useConsole, useResource } from '../state.js';
 import { IncidentList } from './health.js';
 import { HomeHealth } from './home-health.js';
 import { HomeSessions, StartFromChat } from './home-sessions.js';
-import { GettingStarted } from './onboarding.js';
+import { SetupChecklist, useOnboarding } from './onboarding.js';
 import { RunSummaryPanel } from './run-summary.js';
-import { callItems, homeHeadline, runItems, startItems, type WaitingItem } from './waiting-items.js';
+import {
+  callItems,
+  homeHeadline,
+  homeLead,
+  runItems,
+  signInItems,
+  startItems,
+  type WaitingItem,
+} from './waiting-items.js';
+import { WorkspaceSummary } from './workspace-summary.js';
 
 const MANAGE = 'mcp:manage';
 const READ = 'observability:read';
@@ -65,29 +64,44 @@ export function OverviewPage() {
   const healthz = useResource(() => client.healthz(), [], REFRESH_MS);
   const overview = useResource(read ? () => client.get('GET /observability/overview') : null, [read], REFRESH_MS);
   const health = useResource(read ? () => client.get('GET /observability/health') : null, [read], REFRESH_MS);
-  const audit = useResource(read ? () => client.get('GET /observability/audit', {}, { limit: 10 }) : null, [read]);
-  const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read]);
-  const { approvals, swarmApprovals, runs, connections, limits } = shell;
+  const audit = useResource(
+    read ? () => client.get('GET /observability/audit', {}, { limit: 10 }) : null,
+    [read],
+    REFRESH_MS,
+  );
+  const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read], REFRESH_MS);
+  const { approvals, swarmApprovals, runs, connections } = shell;
 
-  const sources = [...(shell.manage ? [approvals] : []), ...(shell.swarm ? [swarmApprovals, runs] : [])];
-  const loading = sources.some((state) => state.loading);
+  // Coming back to the tab reads the summaries of this page again; the shell re-reads what waits.
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    const wake = () => {
+      if (document.visibilityState === 'visible') setGeneration((n) => n + 1);
+    };
+    document.addEventListener('visibilitychange', wake);
+    return () => document.removeEventListener('visibilitychange', wake);
+  }, []);
+  const onboarding = useOnboarding(generation);
+
+  const sources = [...(shell.manage ? [approvals, connections] : []), ...(shell.swarm ? [swarmApprovals, runs] : [])];
   const failures = sources.flatMap((state, source) =>
     state.result && !state.result.ok ? [{ source, failure: state.result, retry: state.reload }] : [],
   );
-  const busy = loading || healthz.loading || overview.loading || health.loading;
-  const [generation, refresh] = useState(0);
-  const refreshAll = () => {
-    refresh((n) => n + 1);
-    for (const state of [healthz, overview, health, audit, incidents, ...sources, connections]) state.reload();
-    if (shell.swarm) limits.reload();
-  };
 
   const items = [
     ...runItems(runs.last?.data.runs ?? [], now),
+    ...signInItems(connections.last?.data.items ?? []),
     ...startItems(swarmApprovals.last?.data.approvals ?? [], now),
     ...callItems(approvals.last?.data.items ?? [], connections.last?.data.items ?? [], now),
   ];
-  const headline = homeHeadline(shell.waiting, { loading, failed: failures.length > 0 });
+  const headline = homeHeadline(shell.waiting, { loading: shell.checking, failed: shell.unchecked });
+  const pending = overview.result?.ok
+    ? String(overview.result.data.approvals.pending)
+    : approvals.result?.ok
+      ? String(approvals.result.data.items.length) + (approvals.result.data.nextOffset !== null ? '+' : '')
+      : approvals.loading
+        ? undefined
+        : 'Unavailable';
 
   return (
     <div class="home">
@@ -96,15 +110,13 @@ export function OverviewPage() {
           {headline === 'Home' ? null : <span class="visually-hidden">Home: </span>}
           {headline}
         </h1>
-        <RefreshButton onClick={refreshAll} busy={busy} />
         <p>
-          {items.length > 0
-            ? 'Your agents wait for your answer before they go on.'
-            : !shell.manage && !shell.swarm
-              ? 'This session cannot see what waits for a person.'
-              : shell.waiting?.count === 0 && failures.length === 0
-                ? 'No decision is waiting. Your agents can go on by themselves.'
-                : ''}
+          {homeLead({
+            items: items.length,
+            reads: shell.manage || shell.swarm,
+            settled: !shell.checking && !shell.unchecked && shell.waiting?.count === 0 && !shell.waiting.more,
+            agents: shell.agents,
+          })}
         </p>
       </header>
       {failures.map(({ source, failure, retry }) => (
@@ -123,23 +135,21 @@ export function OverviewPage() {
           <StartFromChat />
         </>
       ) : null}
+      {onboarding.incomplete ? <SetupChecklist onboarding={onboarding} /> : null}
 
-      <div class="home-more">
+      <details class="home-more home-details">
+        <summary>
+          Gateway details
+          {shell.troubled.length > 0
+            ? ` · ${shell.troubled.length === 1 ? '1 server needs' : `${shell.troubled.length} servers need`} a look`
+            : ''}
+        </summary>
         <RunSummaryPanel
           generation={generation}
-          listed={[...(shell.manage ? ['approval'] : []), ...(shell.swarm ? ['swarm_approval', 'swarm_budget'] : [])]}
-        />
-        <GettingStarted
-          generation={generation}
-          pending={
-            overview.result?.ok
-              ? String(overview.result.data.approvals.pending)
-              : approvals.result?.ok
-                ? String(approvals.result.data.items.length) + (approvals.result.data.nextOffset !== null ? '+' : '')
-                : approvals.loading
-                  ? undefined
-                  : 'Unavailable'
-          }
+          listed={[
+            ...(shell.manage ? ['approval', 'sign_in'] : []),
+            ...(shell.swarm ? ['swarm_approval', 'swarm_budget'] : []),
+          ]}
         />
         <Panel title="Attention inbox" id="incidents" actions={<a href={href('/observability/health')}>Health</a>}>
           {!read ? (
@@ -150,8 +160,20 @@ export function OverviewPage() {
             </Resource>
           )}
         </Panel>
+        <WorkspaceSummary
+          generation={generation}
+          pending={pending}
+          verified={onboarding.complete}
+          connected={onboarding.connected}
+        />
+        {onboarding.incomplete ? null : (
+          <details class="setup-guide">
+            <summary>Server setup checklist</summary>
+            <SetupChecklist onboarding={onboarding} />
+          </details>
+        )}
         <HomeHealth now={now} reads={{ healthz, health, overview, audit }} />
-      </div>
+      </details>
     </div>
   );
 }

@@ -32,6 +32,7 @@ export function IncidentList({
   return (
     <>
       <DataTable
+        stack
         caption="Incidents, most recently seen first"
         rows={items}
         rowKey={(item) => item.id}
@@ -84,6 +85,7 @@ export function IncidentList({
 function SignalTable({ caption, rows, now }: { caption: string; rows: readonly SignalView[]; now: number }) {
   return (
     <DataTable
+      stack
       caption={caption}
       rows={rows}
       rowKey={(row) => row.name}
@@ -201,6 +203,7 @@ export function HealthPage() {
                 />
                 <p class="meta">Recording counts belong to the process that answered, not to the whole deployment.</p>
                 <DataTable
+                  stack
                   caption="Connection health"
                   rows={data.connections.items}
                   rowKey={(item) => item.id}

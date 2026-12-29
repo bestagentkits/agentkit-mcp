@@ -25,17 +25,16 @@ export interface HealthReads {
   audit: ResourceState<AuditPageView>;
 }
 
-/** The gateway's own state, below what concerns the person: closed until a connection needs a look. */
+/** The gateway's own state, shown with the other gateway details below what concerns the person. */
 export function HomeHealth({ now, reads }: { now: number; reads: HealthReads }) {
   const { session, capabilities } = useConsole();
-  const { connections, troubled } = useShellData();
+  const { connections } = useShellData();
   const { healthz, health, overview, audit } = reads;
   const manage = holds(session.scopes, MANAGE);
   const read = holds(session.scopes, READ);
   const observabilityOn = capabilities?.auth.scopesSupported.includes(READ);
   return (
-    <details class="home-details" open={troubled.length > 0}>
-      <summary>Gateway health and recent activity</summary>
+    <>
       <Panel
         title="Connections health"
         id="connections-health"
@@ -204,6 +203,6 @@ export function HomeHealth({ now, reads }: { now: number; reads: HealthReads }) 
           </Resource>
         )}
       </Panel>
-    </details>
+    </>
   );
 }

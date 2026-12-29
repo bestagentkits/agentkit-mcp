@@ -36,7 +36,7 @@ function DisabledGitHub({ back }: Pick<GitHubProps, 'back'>) {
   }, []);
   return (
     <section ref={place} tabIndex={-1} class="swarm-block swarm-github" aria-label="GitHub App">
-      <GitHubAppSetup enabled={false} />
+      <GitHubAppSetup enabled={false} setup />
     </section>
   );
 }
@@ -116,11 +116,6 @@ function GitHubConnection({ back, now }: GitHubProps) {
       ) : returned?.has('error') ? (
         <p role="status">GitHub was not connected. You can try again whenever you like.</p>
       ) : null}
-      {github.result?.ok && github.result.data.available && github.result.data.installUrl ? (
-        <a class="button" href={github.result.data.installUrl} target="_blank" rel="noopener noreferrer">
-          Install GitHub App
-        </a>
-      ) : null}
       <Resource state={github} now={now} label="your GitHub connection">
         {({ available, account, fixesChecks, reviewFeedback }) => {
           if (account) {
@@ -166,6 +161,13 @@ function GitHubConnection({ back, now }: GitHubProps) {
           if (!available) return <p>This gateway is not set up for GitHub yet. Research runs work without it.</p>;
           return (
             <>
+              {github.result?.ok && github.result.data.installUrl ? (
+                <p>
+                  <a class="button" href={github.result.data.installUrl} target="_blank" rel="noopener noreferrer">
+                    Install GitHub App
+                  </a>
+                </p>
+              ) : null}
               <p>
                 Connect GitHub once, and your agents can fix code for you. They can only work on repositories you can
                 push to.
@@ -183,7 +185,11 @@ function GitHubConnection({ back, now }: GitHubProps) {
           );
         }}
       </Resource>
-      <GitHubAppSetup enabled />
+      <GitHubAppSetup
+        enabled
+        installUrl={github.last?.data.account ? github.last.data.installUrl : undefined}
+        setup={github.last?.data.available === false || returned?.has('setup') === true}
+      />
     </section>
   );
 }

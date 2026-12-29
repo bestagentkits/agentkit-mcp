@@ -243,7 +243,6 @@ try {
   await page.goto(`${origin}/console`);
 
   // First-run onboarding reads what the gateway reports: with no connection, adding one is next.
-  await page.getByText('Server setup checklist').click();
   await page.getByRole('heading', { name: 'Get started' }).waitFor();
   check(
     (await page.locator('section[aria-labelledby="get-started-title"]').textContent())?.includes('Add a connection'),
@@ -283,6 +282,7 @@ try {
   );
 
   await page.goto(`${origin}/console/connections`);
+  await page.locator('details.server-exposure > summary').click();
   await page.getByRole('heading', { name: 'Exposure profile' }).waitFor();
   await page.getByRole('combobox', { name: /^Mode/ }).selectOption('direct');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -374,6 +374,7 @@ try {
 
   // What the agents did, from the calls made before this browser opened.
   await page.goto(`${origin}/console`);
+  await page.locator('details.home-details > summary').click();
   const runs = page.getByRole('region', { name: 'What your agents did' });
   await runs.locator('.run-list details').first().waitFor();
   const firstRun = runs.locator('.run-list summary').first();

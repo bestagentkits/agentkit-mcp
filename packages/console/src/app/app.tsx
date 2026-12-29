@@ -30,9 +30,16 @@ import { SwarmTriggersPage } from './pages/swarm-triggers.js';
 import { TelemetryPage } from './pages/telemetry.js';
 import { ToolExplorerPage } from './pages/tools.js';
 import { TracePage, TracesPage } from './pages/traces.js';
-import { href, onLinkClick, type Route, useLocation } from './router.js';
+import { href, onLinkClick, type Route, useLocation, viewOf } from './router.js';
 import { CommandPalette } from './shell/command.js';
-import { ShellDataContext, useLoadShellData } from './shell/data.js';
+import {
+  type AgentsState,
+  type CapabilitiesState,
+  type DataPage,
+  ShellDataContext,
+  useLoadShellData,
+} from './shell/data.js';
+import { SettingsNav } from './shell/settings-nav.js';
 import { AreaTabs, currentArea, Sidebar, TabBar, TopBar } from './shell/sidebar.js';
 import { loginHref, SignIn } from './sign-in.js';
 import { ConsoleContext, type ConsoleContextValue, useConsole } from './state.js';
@@ -293,24 +300,47 @@ function Shell({
   onSignedOut: () => void;
 }) {
   const [capabilities, setCapabilities] = useState<Capabilities | undefined>(undefined);
-  useEffect(() => {
+  const [capabilitiesState, setCapabilitiesState] = useState<CapabilitiesState>('loading');
+  const readCapabilities = useCallback(() => {
     client.get('GET /capabilities').then((answer) => {
       if (answer.ok) setCapabilities(answer.data);
       else if (answer.kind === 'signed_out') onSignedOut();
+      setCapabilitiesState(answer.ok ? 'read' : 'failed');
     });
   }, [client, onSignedOut]);
+  useEffect(readCapabilities, [readCapabilities]);
+  // A document that could not be read is asked for again, on the same rhythm as the rest of the shell.
+  useEffect(() => {
+    if (capabilitiesState !== 'failed') return;
+    const again = () => {
+      if (document.visibilityState === 'visible') readCapabilities();
+    };
+    const timer = window.setInterval(again, 60_000);
+    document.addEventListener('visibilitychange', again);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', again);
+    };
+  }, [capabilitiesState, readCapabilities]);
   const context = useMemo<ConsoleContextValue>(
     () => ({ client, session, capabilities, onSignedOut }),
     [client, session, capabilities, onSignedOut],
   );
   return (
     <ConsoleContext.Provider value={context}>
-      <Frame />
+      <Frame capabilitiesState={capabilitiesState} />
     </ConsoleContext.Provider>
   );
 }
 
-function Frame() {
+/** The page whose arrival re-reads shell data. */
+function dataPage(route: Route, query: URLSearchParams): DataPage {
+  if (route.page === 'overview') return 'home';
+  if (route.page === 'approvals') return 'needs';
+  return route.page === 'swarm' && viewOf(query) === 'spending' ? 'spending' : null;
+}
+
+function Frame({ capabilitiesState }: { capabilitiesState: CapabilitiesState }) {
   const { client, session, capabilities, onSignedOut } = useConsole();
   const { route, query, key } = useLocation();
   const identity =
@@ -318,12 +348,45 @@ function Frame() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [signOutFailure, setSignOutFailure] = useState<Failure | null>(null);
-  const [agents, setAgents] = useState<'working' | 'stopped' | 'unknown'>('unknown');
+  const [agents, setAgents] = useState<AgentsState>('unknown');
   const [askingToStop, setAskingToStop] = useState(false);
   const stopButton = useRef<HTMLButtonElement | null>(null);
   const main = useRef<HTMLElement>(null);
   const firstRender = useRef(true);
-  const data = useLoadShellData();
+  const data = useLoadShellData(capabilitiesState, dataPage(route, query));
+  /** Give the content back to the keyboard before focusing into it; the next render agrees. */
+  const release = () => {
+    if (main.current) main.current.inert = false;
+  };
+  const closeMenu = () => {
+    if (!menuOpen) return;
+    release();
+    setMenuOpen(false);
+    main.current?.focus();
+  };
+
+  // The phone menu covers the page: focus goes into it, Escape leaves it, and a wider window drops it.
+  useEffect(() => {
+    if (!menuOpen) return;
+    document.querySelector<HTMLElement>('#sidenav a, #sidenav button')?.focus();
+    const onEscape = (event: KeyboardEvent) => {
+      // An open account menu or dialog takes Escape first.
+      if (event.key !== 'Escape' || document.querySelector('.account[open], dialog[open]')) return;
+      release();
+      setMenuOpen(false);
+      document.querySelector<HTMLElement>('.tabbar > button')?.focus();
+    };
+    const narrow = window.matchMedia('(max-width: 48rem)');
+    const widened = () => {
+      if (!narrow.matches) setMenuOpen(false);
+    };
+    document.addEventListener('keydown', onEscape, true);
+    narrow.addEventListener('change', widened);
+    return () => {
+      document.removeEventListener('keydown', onEscape, true);
+      narrow.removeEventListener('change', widened);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
@@ -338,14 +401,14 @@ function Frame() {
 
   // On each navigation: name the page, close the mobile menu and move focus to the content.
   useEffect(() => {
-    const view = route.page === 'swarm' ? query.get('view') : null;
-    const named = NAV.flatMap((section) => section.items).find((item) => item.view !== undefined && item.view === view);
+    const named = namedByView(route, query);
     document.title = `${named?.label ?? TITLES[route.page]} · AgentKit MCP console`;
     if (firstRender.current) {
       // Nothing to close yet, and a menu opened this early must stay open.
       firstRender.current = false;
       return;
     }
+    release();
     setMenuOpen(false);
     setSearching(false);
     main.current?.focus();
@@ -375,6 +438,7 @@ function Frame() {
   };
   const askStop = (button: HTMLButtonElement | null) => {
     stopButton.current = button;
+    release();
     setMenuOpen(false);
     setAskingToStop(true);
   };
@@ -383,7 +447,7 @@ function Frame() {
   const shell = { route, query, identity, renewable, supported, canStop, askStop, signOut };
 
   return (
-    <ShellDataContext.Provider value={data}>
+    <ShellDataContext.Provider value={{ ...data, agents }}>
       <a class="skip-link" href="#main">
         Skip to content
       </a>
@@ -394,9 +458,9 @@ function Frame() {
           onMenu={() => setMenuOpen(!menuOpen)}
           onSearch={() => setSearching(true)}
         />
-        <Sidebar {...shell} onSearch={() => setSearching(true)} />
+        <Sidebar {...shell} onSearch={() => setSearching(true)} onNavigate={closeMenu} />
         <div class="workspace">
-          <main id="main" ref={main} tabIndex={-1}>
+          <main id="main" ref={main} tabIndex={-1} inert={menuOpen}>
             <StopAgents
               asking={askingToStop}
               onClose={() => {
@@ -406,8 +470,23 @@ function Frame() {
               onKnown={setAgents}
             />
             {signOutFailure ? <FailureNotice failure={signOutFailure} onRetry={signOut} /> : null}
-            <AreaTabs {...shell} area={where} />
-            <Page route={swarmOff ? { page: 'not_found' } : route} query={query} />
+            {where === 'settings' && !swarmOff ? (
+              <div class="settings-layout">
+                <p class="settings-path">
+                  Settings <span aria-hidden="true">›</span>{' '}
+                  <strong>{namedByView(route, query)?.label ?? TITLES[route.page]}</strong>
+                </p>
+                <SettingsNav {...shell} />
+                <div class="settings-content">
+                  <Page route={route} query={query} />
+                </div>
+              </div>
+            ) : (
+              <>
+                <AreaTabs {...shell} area={where} />
+                <Page route={swarmOff ? { page: 'not_found' } : route} query={query} />
+              </>
+            )}
           </main>
         </div>
         <TabBar {...shell} menuOpen={menuOpen} onMenu={() => setMenuOpen(!menuOpen)} />
@@ -415,6 +494,12 @@ function Frame() {
       {searching ? <CommandPalette {...shell} onClose={() => setSearching(false)} /> : null}
     </ShellDataContext.Provider>
   );
+}
+
+/** The navigation entry a `?view=` selects, such as a settings page that shares `/swarm`. */
+function namedByView(route: Route, query: URLSearchParams): NavItem | undefined {
+  const view = route.page === 'swarm' ? viewOf(query) : undefined;
+  return view === undefined ? undefined : NAV.flatMap((section) => section.items).find((item) => item.view === view);
 }
 
 export function renewLink(item: NavItem, lock: string | null, renewable: readonly string[]) {

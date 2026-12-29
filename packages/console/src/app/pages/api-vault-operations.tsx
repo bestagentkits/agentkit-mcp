@@ -24,9 +24,49 @@ function Method({ value }: { value: string }) {
   );
 }
 
+interface Field {
+  name: string;
+  where: string;
+  description: string;
+  required: boolean;
+}
+
+/** The body's fields as dotted names, two levels deep; deeper shapes stay in the raw schema. */
+export function bodyFields(schema: unknown, prefix = '', depth = 0): Field[] {
+  const shape = object(schema);
+  const properties = object(shape?.properties);
+  if (!properties) return [];
+  const required = Array.isArray(shape?.required) ? shape.required : [];
+  return Object.entries(properties).flatMap(([key, value]) => {
+    const field = object(value);
+    const name = `${prefix}${key}`;
+    return [
+      {
+        name,
+        where: 'body',
+        description: stringValue(field?.description) || stringValue(field?.type),
+        required: required.includes(key),
+      },
+      ...(depth < 1 ? bodyFields(field, `${name}.`, depth + 1) : []),
+    ];
+  });
+}
+
 function Request({ original }: { original: Definition }) {
   const params = Array.isArray(original.parameters) ? original.parameters : [];
   const body = object(original.body);
+  const fields: Field[] = [
+    ...params.map((item) => {
+      const param = object(item);
+      return {
+        name: stringValue(param?.name),
+        where: stringValue(param?.in),
+        description: stringValue(param?.description),
+        required: param?.required === true,
+      };
+    }),
+    ...bodyFields(body?.schema),
+  ];
   return (
     <section class="vault-request-shape" aria-label="Request">
       <div class="vault-subhead">
@@ -35,26 +75,26 @@ function Request({ original }: { original: Definition }) {
           {params.length} parameters · {body ? 'JSON body' : 'No body'}
         </span>
       </div>
-      {params.length ? (
+      {fields.length ? (
         <ul class="vault-params">
-          {params.map((item) => {
-            const param = object(item);
-            const name = stringValue(param?.name);
-            const location = stringValue(param?.in);
-            return (
-              <li key={`${name}:${location}`}>
-                <code>{name}</code>
-                <span>
-                  {stringValue(param?.description) || `In the ${location}`}
-                  {stringValue(param?.description) ? <span class="meta"> · {location}</span> : null}
-                </span>
-                <span class="meta">{param?.required ? 'Required' : 'Optional'}</span>
-              </li>
-            );
-          })}
+          {fields.map((field) => (
+            <li key={`${field.where}:${field.name}`}>
+              <code>{field.name}</code>
+              <span>
+                {field.description || `In the ${field.where}`}
+                {field.description ? <span class="meta"> · {field.where}</span> : null}
+              </span>
+              <span class="meta">{field.required ? 'Required' : 'Optional'}</span>
+            </li>
+          ))}
         </ul>
       ) : null}
-      {body?.schema ? <pre>{JSON.stringify(body.schema, null, 2)}</pre> : null}
+      {body?.schema ? (
+        <details>
+          <summary>Raw JSON schema</summary>
+          <pre>{JSON.stringify(body.schema, null, 2)}</pre>
+        </details>
+      ) : null}
     </section>
   );
 }
@@ -84,12 +124,15 @@ export function OperationList({
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [selected, setSelected] = useState<string | null>(null);
+  // An approved operation may no longer match the state filter; it stays listed and selected.
+  const [approved, setApproved] = useState<string | null>(null);
   const detail = useRef<HTMLElement>(null);
   const view = readOperations(data, tools);
   const rows = view.items.filter(
     (row) =>
-      (filter === 'all' || row.state === filter) &&
-      `${row.name} ${row.method} ${row.path}`.toLowerCase().includes(search.trim().toLowerCase()),
+      row.name === approved ||
+      ((filter === 'all' || row.state === filter) &&
+        `${row.name} ${row.method} ${row.path}`.toLowerCase().includes(search.trim().toLowerCase())),
   );
   // Until the person picks one, show the first that waits for review.
   const row = rows.find((item) => item.name === selected) ?? rows.find((item) => item.fingerprint) ?? rows[0];
@@ -104,12 +147,22 @@ export function OperationList({
               <input
                 type="search"
                 value={search}
-                onInput={(event) => setSearch(event.currentTarget.value)}
+                onInput={(event) => {
+                  setApproved(null);
+                  setSearch(event.currentTarget.value);
+                }}
                 placeholder="Find a name, method or path"
                 aria-label="Search operations on this page"
               />
             </label>
-            <select aria-label="Review state" value={filter} onChange={(event) => setFilter(event.currentTarget.value)}>
+            <select
+              aria-label="Review state"
+              value={filter}
+              onChange={(event) => {
+                setApproved(null);
+                setFilter(event.currentTarget.value);
+              }}
+            >
               <option value="all">All states</option>
               <option value="active">Active</option>
               <option value="quarantined">Quarantined</option>
@@ -170,7 +223,11 @@ export function OperationList({
                     class="primary"
                     disabled={busy}
                     aria-label={`Approve ${row.name}`}
-                    onClick={() => approve(row)}
+                    onClick={() => {
+                      setSelected(row.name);
+                      setApproved(row.name);
+                      approve(row);
+                    }}
                   >
                     Approve
                   </button>

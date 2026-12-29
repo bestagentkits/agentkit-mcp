@@ -240,7 +240,7 @@ export async function readCatalog(
     return reply(
       {
         error: 'registry_unavailable',
-        message: 'SkillX is unavailable. Your installed skills are still in My Skills.',
+        message: 'SkillX is unavailable. Your installed skills are still in Skills.',
       },
       502,
     );

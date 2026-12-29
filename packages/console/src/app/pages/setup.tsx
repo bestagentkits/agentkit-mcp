@@ -359,7 +359,7 @@ function SignInStep(props: StepProps) {
         )}
         <p class="meta">
           It opens in a new tab. Approve there, then come back: this page checks again by itself. The link ends{' '}
-          <Time value={started.expiresAt} now={now} />.
+          <Time value={started.expiresAt} now={now} exact />.
         </p>
         <p>
           <button type="button" disabled={starting.busy !== null} onClick={start}>

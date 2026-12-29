@@ -1,6 +1,7 @@
 import type { ApprovalView, ConnectionView, SwarmApprovalView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import type { IconName } from '../icons.js';
 import { href, segment } from '../router.js';
+import { type AgentsState, needsSignIn } from '../shell/data.js';
 import {
   budgetMoney,
   groupRuns,
@@ -15,7 +16,7 @@ import {
 /** One thing that waits for the person, as Home and Needs you both list it. */
 export interface WaitingItem {
   key: string;
-  kind: 'budget' | 'answer' | 'start' | 'call';
+  kind: 'budget' | 'answer' | 'sign_in' | 'start' | 'call';
   /** The id the Needs you page selects it by; runs open their own page instead. */
   id: string;
   icon: IconName;
@@ -35,12 +36,41 @@ export function homeHeadline(
   waiting: { count: number; more: boolean } | null,
   { loading, failed }: { loading: boolean; failed: boolean },
 ): string {
-  if (!waiting) return loading ? 'Checking what needs you' : 'Home';
+  // No count is said before every source answered: it could still grow, and zero could be wrong.
+  if (loading) return 'Checking what needs you';
+  if (!waiting) return failed ? 'Not everything could be checked' : 'Home';
   const { count, more } = waiting;
   if (count === 0) return failed || more ? 'Not everything could be checked' : 'Nothing needs you';
   if (more) return `More than ${count} things need you`;
   if (count === 1) return 'One thing needs you';
   return `${WORDS[count - 1] ?? count} things need you`;
+}
+
+/** The line under the Home heading. It says agents go on only when nothing is unread or stopping them. */
+export function homeLead({
+  items,
+  reads,
+  settled,
+  agents,
+}: {
+  items: number;
+  /** Whether this session can read anything that waits. */
+  reads: boolean;
+  /** Every source answered, and none holds anything. */
+  settled: boolean;
+  agents: AgentsState;
+}): string {
+  // The banner above already says that everything is stopped.
+  if (agents === 'stopped') {
+    if (items > 0) return 'Stop all is in effect: they go on only after you let your agents work again.';
+    return settled ? 'No decision is waiting.' : '';
+  }
+  if (items > 0) return 'Your agents wait for your answer before they go on.';
+  if (!reads) return 'This session cannot see what waits for a person.';
+  if (!settled) return '';
+  return agents === 'working'
+    ? 'No decision is waiting. Your agents can go on by themselves.'
+    : 'No decision is waiting.';
 }
 
 /** `ends in 42 minutes`, or that the time is over. */
@@ -69,6 +99,22 @@ export function runItems(runs: readonly SwarmRunView[], now: number): WaitingIte
       decide: false,
     };
   });
+}
+
+/** Servers whose sign-in lapsed, as the gateway's own run summary counts them. */
+export function signInItems(connections: readonly ConnectionView[]): WaitingItem[] {
+  return needsSignIn(connections).map((connection) => ({
+    key: `sign_in ${connection.id}`,
+    kind: 'sign_in',
+    id: connection.id,
+    icon: 'server',
+    title: `${connection.name} needs you to sign in again`,
+    sub: 'Its tools cannot be called until you do.',
+    href: href(`/connections/${segment(connection.id)}`),
+    action: 'Sign in',
+    at: new Date(connection.lastRefreshedAt ?? connection.createdAt).getTime(),
+    decide: false,
+  }));
 }
 
 export function startItems(requests: readonly SwarmApprovalView[], now: number): WaitingItem[] {
@@ -120,6 +166,42 @@ export function historyItems(
       title: `${approval.requesterClientId} asked to run ${approval.toolName}`,
       sub: `${approval.status} · on ${names.get(approval.connectionId) ?? approval.connectionId}`,
       decide: false,
+    };
+  });
+}
+
+const SETTLED: Record<string, string> = {
+  approved: 'Approved',
+  denied: 'Declined',
+  consumed: 'Approved and run',
+  expired: 'Expired unanswered',
+};
+
+/** Calls decided, or run out, since the person's local midnight. */
+export function settledToday(
+  approvals: readonly ApprovalView[],
+  connections: readonly ConnectionView[],
+  now: number,
+): WaitingItem[] {
+  const today = new Date(now).toDateString();
+  const names = new Map(connections.map(({ id, name }) => [id, name] as const));
+  const settled = approvals.flatMap((approval) => {
+    const at = new Date(approval.decidedAt ?? approval.expiresAt).getTime();
+    return approval.status !== 'pending' && at <= now && new Date(at).toDateString() === today
+      ? [{ approval, at }]
+      : [];
+  });
+  return historyItems(
+    settled.map(({ approval }) => approval),
+    connections,
+    now,
+  ).map((item, index) => {
+    const { approval, at } = settled[index] as (typeof settled)[number];
+    return {
+      ...item,
+      icon: 'check-circle',
+      sub: `${SETTLED[approval.status] ?? approval.status} · on ${names.get(approval.connectionId) ?? approval.connectionId}`,
+      at,
     };
   });
 }

@@ -224,7 +224,7 @@ function IntentTable({ intents, now }: { intents: readonly SubscriptionIntentVie
             listedIntentStatus(intent, now) === 'unfinished' ? (
               <a href={href(`/subscriptions/intents/${segment(intent.id)}`)}>Finish disconnect</a>
             ) : (
-              <Time value={intent.expiresAt} now={now} />
+              <Time value={intent.expiresAt} now={now} exact />
             ),
         },
       ]}
@@ -250,7 +250,7 @@ function PairingTable({ pairings, now }: { pairings: readonly DeviceGrantView[];
         },
         { header: 'Provider', render: (grant) => `${grant.provider} via ${grant.integration}` },
         { header: 'Signed in with', render: (grant) => <code>{grant.clientId}</code> },
-        { header: 'Expires', render: (grant) => <Time value={grant.expiresAt} now={now} /> },
+        { header: 'Expires', render: (grant) => <Time value={grant.expiresAt} now={now} exact /> },
       ]}
       rows={pairings}
       rowKey={(grant) => grant.id}

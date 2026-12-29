@@ -1,4 +1,5 @@
 import type { ConnectionHealth, ConnectionView, PermissionsView } from '@agentkit-mcp/core/console-api';
+import { useState } from 'preact/hooks';
 import { KeyValues, Resource, Status, Time } from '../components.js';
 import { connectionTone } from '../format.js';
 import { safeExternalUrl } from '../links.js';
@@ -35,6 +36,8 @@ export function ConnectionAside({
   onEnable: (enabled: boolean) => void;
   onQuarantine: () => void;
 }) {
+  // Turning views off cannot be undone here, so the switch asks first.
+  const [confirmOff, setConfirmOff] = useState(false);
   return (
     <aside class="aside server-aside" aria-label="About this server">
       <section aria-labelledby="connection-title">
@@ -72,7 +75,7 @@ export function ConnectionAside({
                   data.health.auth.oauth ? (
                     <>
                       {data.health.auth.oauth.refreshable ? 'refreshable' : 'not refreshable'}, expires{' '}
-                      <Time value={data.health.auth.oauth.expiresAt} now={now} />
+                      <Time value={data.health.auth.oauth.expiresAt} now={now} exact />
                     </>
                   ) : data.health.auth.type === 'oauth' ? null : (
                     'not used'
@@ -116,13 +119,40 @@ export function ConnectionAside({
             role="switch"
             class="switch"
             aria-labelledby="views-title"
-            aria-describedby="views-help"
+            aria-describedby="views-warning views-help"
             checked={connection.appsFederation}
             aria-checked={connection.appsFederation}
             disabled={busy || !connection.appsFederation}
-            onChange={(event) => onViews(event.currentTarget.checked)}
+            onChange={(event) => {
+              event.currentTarget.checked = connection.appsFederation;
+              setConfirmOff(true);
+            }}
           />
         </div>
+        {connection.appsFederation ? (
+          <p class="views-warning" id="views-warning">
+            Turning this off quarantines the tools that link a view until you approve them again, and the console cannot
+            turn it back on.
+          </p>
+        ) : null}
+        {confirmOff && connection.appsFederation ? (
+          <div class="actions">
+            <button
+              type="button"
+              class="danger"
+              disabled={busy}
+              onClick={() => {
+                setConfirmOff(false);
+                onViews(false);
+              }}
+            >
+              Turn views off
+            </button>
+            <button type="button" onClick={() => setConfirmOff(false)}>
+              Keep them on
+            </button>
+          </div>
+        ) : null}
         <details>
           <summary>What this changes</summary>
           <p class="meta" id="views-help">

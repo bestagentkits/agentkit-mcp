@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { FailureNotice, type InputEvent, Locked, RefreshButton, Resource, useNow } from '../components.js';
 import { holds } from '../format.js';
 import { Icon } from '../icons.js';
@@ -7,7 +8,15 @@ import { useConsole, useResource } from '../state.js';
 import { About, CallDetail, DecideLink, RequestDetail } from './inbox-detail.js';
 import { PermissionModePanel } from './permission-mode.js';
 import { Ago } from './swarm-parts.js';
-import { callItems, historyItems, runItems, startItems, type WaitingItem } from './waiting-items.js';
+import {
+  callItems,
+  historyItems,
+  runItems,
+  settledToday,
+  signInItems,
+  startItems,
+  type WaitingItem,
+} from './waiting-items.js';
 
 export { riskImpact } from './risk.js';
 
@@ -43,6 +52,20 @@ function Items({ items, now, selected }: { items: readonly WaitingItem[]; now: n
   );
 }
 
+/** The width from which the list and the chosen item sit side by side. */
+const WIDE = '(min-width: 64.01rem)';
+
+function useWide(): boolean {
+  const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
+  useEffect(() => {
+    const media = window.matchMedia(WIDE);
+    const change = () => setWide(media.matches);
+    media.addEventListener('change', change);
+    return () => media.removeEventListener('change', change);
+  }, []);
+  return wide;
+}
+
 export function ApprovalsPage({ query }: { query: URLSearchParams }) {
   const { client, session } = useConsole();
   const shell = useShellData();
@@ -61,6 +84,34 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
     60_000,
   );
   const list = shared ? shell.approvals : own;
+  const today = status === 'pending' && offset === 0;
+  const recent = useResource(
+    manage && today ? () => client.get('GET /approvals', {}, { limit: PAGE_SIZE }) : null,
+    [manage, today],
+    60_000,
+  );
+  // A call that left the queue is history now.
+  const queue = useRef(shell.approvals.last);
+  useEffect(() => {
+    if (queue.current !== shell.approvals.last && queue.current) recent.reload();
+    queue.current = shell.approvals.last;
+  }, [shell.approvals.last]);
+  const wide = useWide();
+  // On a wide screen the first thing that can be answered here is open at once. It stays open after it
+  // left the queue, so that what the answer did remains in sight.
+  const [pinned, setPinned] = useState<Pick<WaitingItem, 'kind' | 'id'> | null>(null);
+  const explicit = Boolean(selected || request);
+  const first =
+    !explicit && wide && today && !shell.checking
+      ? [
+          ...startItems(shell.swarmApprovals.last?.data.approvals ?? [], now),
+          ...callItems(shell.approvals.last?.data.items ?? [], [], now),
+        ][0]
+      : undefined;
+  useEffect(() => {
+    if (explicit || !today) setPinned(null);
+    else if (!pinned && first) setPinned({ kind: first.kind, id: first.id });
+  }, [explicit, today, first?.id]);
 
   if (!manage) {
     return (
@@ -79,10 +130,17 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
     href('/approvals', { status: status === 'pending' ? undefined : status, ...extra });
   const swarmItems =
     offset === 0 ? [...runItems(shell.runs.last?.data.runs ?? [], now), ...startItems(requests, now)] : [];
-  const chosen = selected ?? request;
+  const auto = !explicit && wide && today ? (pinned ?? first) : undefined;
+  const call = selected ?? (auto?.kind === 'call' ? auto.id : null);
+  const start = request ?? (auto?.kind === 'start' ? auto.id : null);
+  const chosen = call ?? start;
+  const signIns = offset === 0 ? signInItems(connections) : [];
+  const settled = today ? settledToday(recent.last?.data.items ?? [], connections, now) : [];
   const reload = () => {
     list.reload();
     shell.approvals.reload();
+    shell.connections.reload();
+    if (today) recent.reload();
     if (shell.swarm) {
       shell.runs.reload();
       shell.swarmApprovals.reload();
@@ -110,28 +168,8 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
         <h1>Needs you</h1>
         <RefreshButton busy={list.loading} onClick={reload} />
       </div>
-      <div class={chosen ? 'inbox with-list has-selection' : 'inbox with-list'}>
+      <div class={explicit ? 'inbox with-list has-selection' : 'inbox with-list'}>
         <section class="inbox-list" aria-label="Waiting and earlier requests">
-          <label class="field inbox-filter">
-            Status
-            <select
-              value={status}
-              onChange={(event: InputEvent) =>
-                navigate(
-                  href('/approvals', {
-                    status: event.currentTarget.value === 'pending' ? undefined : event.currentTarget.value,
-                  }),
-                  true,
-                )
-              }
-            >
-              {APPROVAL_STATUSES.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
           {shell.runs.result && !shell.runs.result.ok ? (
             <FailureNotice failure={shell.runs.result} onRetry={shell.runs.reload} />
           ) : null}
@@ -140,7 +178,7 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
           ) : null}
           {status === 'pending' ? (
             <>
-              <Items items={swarmItems} now={now} selected={chosen} />
+              <Items items={[...swarmItems, ...signIns]} now={now} selected={chosen} />
               <Resource state={list} now={now} label="approvals">
                 {(data) => (
                   <>
@@ -161,7 +199,11 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
           ) : (
             <>
               <Items
-                items={[...swarmItems, ...callItems(shell.approvals.last?.data.items ?? [], connections, now)]}
+                items={[
+                  ...swarmItems,
+                  ...signIns,
+                  ...callItems(shell.approvals.last?.data.items ?? [], connections, now),
+                ]}
                 now={now}
                 selected={chosen}
               />
@@ -184,25 +226,55 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
               </Resource>
             </>
           )}
+          {settled.length > 0 ? (
+            <>
+              <h2 class="inbox-heading">Settled today</h2>
+              <Items
+                items={settled.map((item) => ({ ...item, href: keep({ approval: item.id }) }))}
+                now={now}
+                selected={chosen}
+              />
+            </>
+          ) : null}
+          <label class="field inbox-filter">
+            Status
+            <select
+              value={status}
+              onChange={(event: InputEvent) =>
+                navigate(
+                  href('/approvals', {
+                    status: event.currentTarget.value === 'pending' ? undefined : event.currentTarget.value,
+                  }),
+                  true,
+                )
+              }
+            >
+              {APPROVAL_STATUSES.map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
         </section>
         <div class="inbox-detail">
-          {chosen ? (
+          {explicit ? (
             <p class="inbox-close">
               <a href={keep({ offset: offset ? String(offset) : undefined })}>Close</a>
             </p>
           ) : null}
-          {selected ? (
+          {call ? (
             <section aria-label="Approval details">
-              <CallDetail key={selected} id={selected} />
+              <CallDetail key={call} id={call} />
             </section>
-          ) : request ? (
+          ) : start ? (
             <section aria-label="Request to start a run">
-              <RequestDetail key={request} id={request} />
+              <RequestDetail key={start} id={start} />
             </section>
           ) : (
             <About />
           )}
-          <PermissionModePanel connections={names} />
+          <PermissionModePanel connections={names} compact />
         </div>
       </div>
     </>

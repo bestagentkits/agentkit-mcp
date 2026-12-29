@@ -203,18 +203,31 @@ main > .panel-head > .crumbs + h1 {
   gap: var(--ak-space-1);
 }
 
-select.rule {
-  border-color: transparent;
-  background-color: transparent;
-}
-
-select.rule-approval_required {
+.rule-approval_required {
   font-weight: var(--ak-weight-medium);
 }
 
-select.rule:disabled {
-  color: var(--ak-color-text-muted);
-  opacity: 1;
+.rule-deny {
+  color: var(--ak-color-error);
+}
+
+.views-warning {
+  margin: var(--ak-space-2) 0;
+  color: var(--ak-color-warn);
+  font-size: var(--ak-text-sm);
+}
+
+/* The exposure profile stays folded so the gateway address is on screen. */
+.server-exposure > .panel {
+  margin-top: var(--ak-space-2);
+}
+
+.server-exposure .panel-head {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
 }
 
 .server-aside > section {
@@ -317,5 +330,11 @@ select.rule:disabled {
 
   .tool-controls {
     justify-content: flex-start;
+  }
+}
+
+@media (max-width: 37.5rem) {
+  .server-table .server-cell {
+    min-width: 0;
   }
 }

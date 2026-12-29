@@ -381,7 +381,7 @@ function ExportJob({
             ['Records', String(state.artifact.recordCount)],
             ['Size', `${artifact.size} bytes`],
             ['Left out', state.artifact.partial ? state.artifact.partialReasons.join(', ') : 'nothing'],
-            ['Kept until', <Time value={artifact.expiresAt} now={Date.now()} />],
+            ['Kept until', <Time value={artifact.expiresAt} now={Date.now()} exact />],
           ]}
         />
         <button type="button" class="primary" onClick={() => onDownload(artifact)} disabled={downloading}>
@@ -477,7 +477,7 @@ function SharePanel({ filters }: { filters: DiagnosticsFilters }) {
           success={(data) => (
             <>
               <Status tone="ok">shared</Status> {data.share.recordCount} records with{' '}
-              {data.share.recipients?.length ?? 0} people, until <Time value={data.share.expiresAt} now={now} />.
+              {data.share.recipients?.length ?? 0} people, until <Time value={data.share.expiresAt} now={now} exact />.
             </>
           )}
         />
@@ -525,7 +525,7 @@ function SharePanel({ filters }: { filters: DiagnosticsFilters }) {
                   </Status>
                 ),
               },
-              { header: 'Expires', render: (item) => <Time value={item.expiresAt} now={now} /> },
+              { header: 'Expires', render: (item) => <Time value={item.expiresAt} now={now} exact /> },
               {
                 header: 'Action',
                 render: (item) =>
@@ -564,7 +564,7 @@ function ReceivedShares({ shareId }: { shareId: string | null }) {
               { header: 'Shared by', render: (item) => <code>{item.sharedBy}</code> },
               { header: 'Source', render: (item) => item.source },
               { header: 'Records', numeric: true, render: (item) => String(item.recordCount) },
-              { header: 'Expires', render: (item) => <Time value={item.expiresAt} now={now} /> },
+              { header: 'Expires', render: (item) => <Time value={item.expiresAt} now={now} exact /> },
               {
                 header: 'Action',
                 render: (item) => <a href={href('/observability/diagnostics', { share: item.id })}>Open</a>,
@@ -580,8 +580,8 @@ function ReceivedShares({ shareId }: { shareId: string | null }) {
               <section aria-label="Shared snapshot">
                 <p class="meta">
                   A read-only snapshot shared by <code>{data.share.sharedBy}</code>, window{' '}
-                  <Time value={data.share.window.since} now={now} /> to{' '}
-                  <Time value={data.share.window.until} now={now} />.
+                  <Time value={data.share.window.since} now={now} exact /> to{' '}
+                  <Time value={data.share.window.until} now={now} exact />.
                   {data.share.partial ? ` Left out: ${data.share.partialReasons.join(', ')}.` : ''}
                 </p>
                 {data.snapshot.source === 'audit' ? (

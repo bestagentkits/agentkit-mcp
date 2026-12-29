@@ -89,7 +89,7 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
         {row.status}
       </Status>,
     ],
-    ['Expires', <Time key="expires" value={row.expiresAt} now={now} />],
+    ['Expires', <Time key="expires" value={row.expiresAt} now={now} exact />],
   ];
   const send = async (label: string, body: object) => {
     const result = await change.run(label, () =>

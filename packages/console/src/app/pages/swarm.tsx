@@ -1,10 +1,11 @@
-import { Locked, useNow } from '../components.js';
+import { ChangeOutcome, Locked, useNow } from '../components.js';
 import { holds } from '../format.js';
-import { href } from '../router.js';
 import { useShellData } from '../shell/data.js';
 import { useConsole } from '../state.js';
 import { CloudflarePanel } from './swarm-cloudflare.js';
+import { ControlsUnread, StopEverything, StoppedNotice, useSwarmControls } from './swarm-controls.js';
 import { GitHubPanel } from './swarm-github.js';
+import { GitHubRules } from './swarm-github-rules.js';
 import { MANAGE_SWARM } from './swarm-parts.js';
 import { ProvidersPanel } from './swarm-providers.js';
 import { SessionsPage } from './swarm-sessions.js';
@@ -35,27 +36,26 @@ function SwarmSettings({ section, back }: { section: Exclude<Section, 'sessions'
     limits.reload();
     runs.reload();
   };
+  const swarm = useSwarmControls(changed);
   return (
     <>
       <div class="panel-head">
         <h1>{TITLES[section]}</h1>
+        <StopEverything swarm={swarm} />
       </div>
       <div class="swarm-settings">
+        {swarm.change.last ? (
+          <ChangeOutcome label={swarm.change.last.label} result={swarm.change.last.result} success={(said) => said} />
+        ) : null}
+        <StoppedNotice swarm={swarm} now={now} />
+        <ControlsUnread swarm={swarm} now={now} />
         {section === 'providers' ? <ProvidersPanel now={now} onChanged={changed} /> : null}
         {section === 'cloudflare' ? <CloudflarePanel now={now} /> : null}
         {section === 'spending' ? <SpendingPanel limits={limits} now={now} onChanged={changed} /> : null}
         {section === 'github' ? (
           <>
             <GitHubPanel back={back} now={now} enabled={session.swarmGitHub === true} />
-            {session.swarmGitHubTriggers ? (
-              <section class="swarm-block">
-                <h2>Rules for GitHub issues</h2>
-                <p>Let a label or a comment on an issue start work, within limits you set.</p>
-                <a class="button" href={href('/swarm/triggers')}>
-                  Manage rules for GitHub issues
-                </a>
-              </section>
-            ) : null}
+            {session.swarmGitHubTriggers ? <GitHubRules now={now} /> : null}
           </>
         ) : null}
       </div>

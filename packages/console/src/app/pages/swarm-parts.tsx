@@ -3,6 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { InputEvent } from '../components.js';
 import { formatTime, relativeTime } from '../format.js';
+import { Icon, type IconName } from '../icons.js';
 import {
   boundText,
   budgetMoney,
@@ -35,7 +36,10 @@ export function ConfirmButton({
   busy,
   consequences,
   onConfirm,
+  icon,
 }: {
+  /** Where the header has no room for words, the icon stands for the label, which stays its name. */
+  icon?: IconName;
   label: string;
   keepLabel: string;
   busy: boolean;
@@ -54,7 +58,8 @@ export function ConfirmButton({
   if (!open) {
     return (
       <button type="button" class="danger" ref={opener} disabled={busy} onClick={() => setOpen(true)}>
-        {label}…
+        {icon ? <Icon name={icon} /> : null}
+        <span class={icon ? 'swarm-btn-text' : undefined}>{label}…</span>
       </button>
     );
   }

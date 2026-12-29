@@ -57,7 +57,13 @@ export function LibraryCards({
         onSubmit={(e) => {
           e.preventDefault();
           const form = new FormData(e.currentTarget);
-          navigate(href(LIBRARY, { q: String(form.get('q')).trim(), status: String(form.get('status')) }));
+          navigate(
+            href(LIBRARY, {
+              view: 'installed',
+              q: String(form.get('q')).trim(),
+              status: String(form.get('status')),
+            }),
+          );
         }}
       >
         <label class="field">
@@ -73,7 +79,7 @@ export function LibraryCards({
           </select>
         </label>
         <button type="submit">Filter</button>
-        {q || status ? <a href={href(LIBRARY)}>Clear filters</a> : null}
+        {q || status ? <a href={href(LIBRARY, { view: 'installed' })}>Clear filters</a> : null}
       </form>
       {change.last && <ChangeOutcome {...change.last} success={() => <>{change.last?.label} completed.</>} />}
       {!visible.length && (

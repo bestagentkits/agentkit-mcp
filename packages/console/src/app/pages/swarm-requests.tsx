@@ -98,14 +98,18 @@ export function StartRequest({
   busy,
   onDecide,
   onStopApp,
+  expanded = false,
 }: {
+  /** Terms and answers in sight at once, for a page that shows one request alone. */
+  expanded?: boolean;
   approval: SwarmApprovalView;
   now: number;
   busy: boolean;
   onDecide: (decision: 'approved' | 'denied') => void;
   onStopApp: () => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [toggled, setOpen] = useState(false);
+  const open = expanded || toggled;
   const { terms } = approval;
   const id = `swarm-terms-${approval.approvalId}`;
   return (
@@ -121,15 +125,17 @@ export function StartRequest({
             {terms.repository ? ` in ${terms.repository.repository}` : ''}
           </span>
         </div>
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={id}
-          aria-label={`Review: ${titleOf(terms.goal)}`}
-          onClick={() => setOpen(!open)}
-        >
-          Review
-        </button>
+        {expanded ? null : (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={id}
+            aria-label={`Review: ${titleOf(terms.goal)}`}
+            onClick={() => setOpen(!open)}
+          >
+            Review
+          </button>
+        )}
       </div>
       {open ? (
         <div class="swarm-terms" id={id}>

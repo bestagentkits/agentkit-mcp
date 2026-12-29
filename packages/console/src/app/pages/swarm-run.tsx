@@ -1,8 +1,9 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { type ComponentChildren, Fragment } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { ChangeOutcome, type InputEvent, KeyValues, Locked, Panel, Resource, Status, useNow } from '../components.js';
+import { ChangeOutcome, type InputEvent, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { holds } from '../format.js';
+import { Icon } from '../icons.js';
 import { href } from '../router.js';
 import { saveFile } from '../save-file.js';
 import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
@@ -16,7 +17,6 @@ import {
   isContentGone,
   lastActivity,
   lastCheckpointAt,
-  limitLabel,
   messagesSent,
   needsBudget,
   outputOf,
@@ -46,7 +46,6 @@ import { LiveOutputPanel } from './swarm-live.js';
 import {
   Ago,
   APP_STOPPED,
-  Budget,
   ConfirmButton,
   DiffView,
   MANAGE_SWARM,
@@ -54,10 +53,9 @@ import {
   Plan,
   RaiseCap,
   STOP_APP,
-  StopApp,
 } from './swarm-parts.js';
 import { PreviewPanel } from './swarm-preview.js';
-import { TaskSummary } from './swarm-run-aside.js';
+import { RunAside } from './swarm-run-aside.js';
 import { type Tab, TabList, TabPane } from './swarm-run-tabs.js';
 import { EffectLines, TaskLink, Tasks } from './swarm-tasks.js';
 
@@ -424,9 +422,12 @@ function RunDetail({ id, files }: RunPageProps) {
       { action: 'steer', text, requestId, ...(issue === undefined ? {} : { issue }) },
     )) !== null;
   const header = (title: string, extra?: ComponentChildren, actions?: ComponentChildren) => (
-    <div class="panel-head">
+    <div class="panel-head swarm-run-head">
       <div class="swarm-crumbs">
-        <a href={href('/swarm')}>Sessions</a>
+        <a href={href('/swarm')}>
+          <Icon name="back" />
+          <span>Sessions</span>
+        </a>
         <span aria-hidden="true">›</span>
         <h1>{title}</h1>
         {extra}
@@ -507,7 +508,8 @@ function RunDetail({ id, files }: RunPageProps) {
                 disabled={busy}
                 onClick={() => send('Resume', 'Resumed.', { action: 'resume' })}
               >
-                Resume
+                <Icon name="play" />
+                <span class="swarm-btn-text">Resume</span>
               </button>
             ) : (
               <button
@@ -517,10 +519,12 @@ function RunDetail({ id, files }: RunPageProps) {
                   send('Pause', 'Pausing. Work already under way finishes its step first.', { action: 'pause' })
                 }
               >
-                Pause
+                <Icon name="pause" />
+                <span class="swarm-btn-text">Pause</span>
               </button>
             )}
             <ConfirmButton
+              icon="stop"
               label="Stop this run"
               keepLabel="Keep it running"
               busy={busy}
@@ -536,6 +540,7 @@ function RunDetail({ id, files }: RunPageProps) {
       )}
       <div class="with-aside swarm-run">
         <div class="swarm-main">
+          <TabList tabs={tabs} active={active} onSelect={setChosen} />
           <ConnectionLine feed={feed} now={now} onRetry={refresh} />
           {changeNotice}
           {!locked && (requests.length > 0 || needsMoney) ? (
@@ -612,7 +617,6 @@ function RunDetail({ id, files }: RunPageProps) {
               ) : null}
             </Panel>
           ) : null}
-          <TabList tabs={tabs} active={active} onSelect={setChosen} />
           <TabPane id="chat" active={active}>
             {run.finished ? (
               <Panel title="Result" id="swarm-result">
@@ -761,21 +765,18 @@ function RunDetail({ id, files }: RunPageProps) {
             </Panel>
           </TabPane>
         </div>
-        <aside class="aside swarm-aside" aria-label="Session details">
-          {several && !gone ? <TaskSummary run={run} tasks={tasks} /> : null}
-          <Panel title="Budget" id="swarm-budget">
-            <Budget spend={spendNow(run, result.last?.data)} profile={run.profile} counts={run.counts} />
-            {run.reviewReserveMicros && !ending ? (
-              <p class="meta">{formatMoney(run.reviewReserveMicros)} of the limit is kept for the closing review.</p>
-            ) : null}
-            {run.reviewStartsAt !== undefined && !ending ? (
-              <p class="meta">
-                {run.reviewStartsAt > now
-                  ? `In ${limitLabel(run.reviewStartsAt - now)} at the latest, only the closing review works.`
-                  : 'Only the closing review works now.'}
-              </p>
-            ) : null}
-            {!ending && !locked && !needsMoney && canRaise && run.spend.capMicros !== null ? (
+        <RunAside
+          run={run}
+          tasks={tasks}
+          spend={spendNow(run, result.last?.data)}
+          now={now}
+          savedAt={savedAt}
+          busy={busy}
+          ending={ending}
+          locked={locked}
+          appStopped={appStopped === true}
+          raise={
+            !ending && !locked && !needsMoney && canRaise && run.spend.capMicros !== null ? (
               <details class="swarm-more">
                 <summary>Raise the limit</summary>
                 <RaiseCap
@@ -791,46 +792,10 @@ function RunDetail({ id, files }: RunPageProps) {
                   }
                 />
               </details>
-            ) : null}
-          </Panel>
-          <Panel title="About this run" id="swarm-about">
-            {gone || title === run.goal.trim() ? null : <p class="swarm-text">{run.goal}</p>}
-            <KeyValues
-              items={[
-                [
-                  'Repository',
-                  run.repository ? (
-                    <a href={`https://github.com/${run.repository}`} target="_blank" rel="noopener noreferrer">
-                      {run.repository}
-                    </a>
-                  ) : (
-                    'None'
-                  ),
-                ],
-                ['Started', <Ago key="started" value={run.createdAt} now={now} />],
-                ...(run.finished
-                  ? []
-                  : [
-                      [
-                        'Time left',
-                        run.deadlineAt > now ? limitLabel(run.deadlineAt - now) : 'None: it is about to stop',
-                      ] as [string, string],
-                      ['Files', 'Listed here once the run is over'] as [string, string],
-                    ]),
-                [
-                  'Last saved progress',
-                  savedAt === null ? 'Nothing saved yet' : <Ago key="saved" value={savedAt} now={now} />,
-                ],
-                ['Asked by', appStopped ? `${run.clientId} (stopped: it cannot start runs)` : run.clientId],
-              ]}
-            />
-            {appStopped || locked ? null : (
-              <div class="actions swarm-controls">
-                <StopApp busy={busy} onConfirm={() => stopApp(run.clientId)} />
-              </div>
-            )}
-          </Panel>
-        </aside>
+            ) : null
+          }
+          onStopApp={() => stopApp(run.clientId)}
+        />
       </div>
     </>
   );

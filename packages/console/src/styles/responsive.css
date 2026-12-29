@@ -118,7 +118,8 @@
     min-height: var(--ak-control-height-lg);
   }
 
-  .search-button kbd {
+  .search-button kbd,
+  .command-search kbd {
     display: none;
   }
 

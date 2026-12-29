@@ -923,6 +923,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     };
     await page.route(resultOf, (route) => route.fulfill({ json: settled }));
     await page.reload();
+    await page.getByText('Cost and run details').click();
     await page.locator('.swarm-amounts').getByText('$1.23', { exact: true }).waitFor();
     check(true, 'the budget of a finished run shows the cost that settled after its end');
     check(
@@ -935,6 +936,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     const unlimited = { ...ended.spend, capMicros: null, remainingMicros: null };
     await page.route(resultOf, (route) => route.fulfill({ json: { ...ended, spend: unlimited, spendSettled: false } }));
     await page.reload();
+    await page.getByText('Cost and run details').click();
     await page.locator('.swarm-amounts').getByText('No limit', { exact: true }).waitFor();
     check(
       (await page.locator('.swarm-meter').count()) === 0 &&
@@ -1439,6 +1441,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await part('Chat');
     const plan = await page.getByRole('region', { name: 'Plan' }).textContent();
     await part(/^Tasks/);
+    await page.getByText('Cost and run details').click();
     check(
       plan.includes(planned[1]) &&
         (await page.getByText('of the limit is kept for the closing review', { exact: false }).isVisible()),

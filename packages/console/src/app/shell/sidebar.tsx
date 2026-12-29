@@ -1,11 +1,9 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
 import { NAV, type NavArea, type NavItem, navListed, navLock, renewLink } from '../app.js';
-import { versionLabel } from '../format.js';
 import { BrandMark, Icon } from '../icons.js';
-import { href, type Route } from '../router.js';
+import { href, type Route, viewOf } from '../router.js';
 import { useConsole } from '../state.js';
 import { budgetMoney, runTitle } from '../swarm.js';
-import { applyTheme, readTheme, THEME_CHOICES, type ThemeChoice } from '../theme.js';
+import { AccountMenu, StopButton } from './account-menu.js';
 import { useShellData } from './data.js';
 
 export interface ShellProps {
@@ -19,12 +17,12 @@ export interface ShellProps {
   signOut: () => void;
 }
 
-const isCurrent = (item: NavItem, route: Route, query: URLSearchParams): boolean =>
-  item.pages.includes(route.page) && (route.page !== 'swarm' || (query.get('view') ?? undefined) === item.view);
+export const isCurrent = (item: NavItem, route: Route, query: URLSearchParams): boolean =>
+  item.pages.includes(route.page) && (route.page !== 'swarm' || viewOf(query) === item.view);
 
 /** The sidebar area the page belongs to. `/swarm?view=...` settings count as Settings, not Sessions. */
 export function currentArea(page: Route['page'], query: URLSearchParams): NavArea | null {
-  const view = page === 'swarm' ? (query.get('view') ?? undefined) : undefined;
+  const view = page === 'swarm' ? viewOf(query) : undefined;
   const settingsView = view !== undefined && NAV.some(({ items }) => items.some((item) => item.view === view));
   for (const { area, items } of NAV) {
     if (items.some((item) => item.pages.includes(page) && (page !== 'swarm' || (area === 'settings') === settingsView)))
@@ -33,7 +31,7 @@ export function currentArea(page: Route['page'], query: URLSearchParams): NavAre
   return null;
 }
 
-function useListed() {
+export function useListed() {
   const { session, capabilities } = useConsole();
   return (area: NavArea, supported: readonly string[] | undefined) =>
     (NAV.find((section) => section.area === area)?.items ?? [])
@@ -196,123 +194,18 @@ function SpendToday() {
   );
 }
 
-const THEME_LABELS: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
-
-function useTheme() {
-  const [theme, setTheme] = useState<ThemeChoice>(readTheme);
-  return {
-    theme,
-    choose(next: ThemeChoice) {
-      setTheme(next);
-      applyTheme(next);
-    },
-  };
-}
-
-function AccountMenu(props: ShellProps) {
-  const { identity, signOut } = props;
-  const { capabilities } = useConsole();
-  const listed = useListed();
-  const { theme, choose } = useTheme();
-  const menu = useRef<HTMLDetailsElement>(null);
-  const settings = listed('settings', props.supported).find(({ lock }) => !lock);
-
-  // A click elsewhere, Escape or a navigation closes the menu.
-  useEffect(() => {
-    const close = (event: Event) => {
-      const node = menu.current;
-      if (!node?.open) return;
-      if (event instanceof KeyboardEvent ? event.key === 'Escape' : !node.contains(event.target as Node)) {
-        node.open = false;
-        if (event instanceof KeyboardEvent) node.querySelector('summary')?.focus();
-      }
-    };
-    document.addEventListener('click', close);
-    document.addEventListener('keydown', close);
-    return () => {
-      document.removeEventListener('click', close);
-      document.removeEventListener('keydown', close);
-    };
-  }, []);
-  useEffect(() => {
-    if (menu.current) menu.current.open = false;
-  }, [props.route, props.query.toString()]);
-
+export function Sidebar(props: ShellProps & { onSearch: () => void; onNavigate: () => void }) {
   return (
-    <div class="account-row">
-      <details class="account" ref={menu}>
-        <summary title={identity}>
-          <span class="who-avatar" aria-hidden="true">
-            {identity.trim().charAt(0).toUpperCase() || '?'}
-          </span>
-          <span class="visually-hidden">Account: </span>
-          <span class="who-id" dir="auto">
-            {identity}
-          </span>
-        </summary>
-        <div class="account-menu">
-          <p class="account-name" dir="auto">
-            {identity}
-          </p>
-          <fieldset class="segmented">
-            <legend>Theme</legend>
-            {THEME_CHOICES.map((choice) => (
-              <label key={choice}>
-                <input type="radio" name="theme" checked={theme === choice} onChange={() => choose(choice)} />
-                <span>{THEME_LABELS[choice]}</span>
-              </label>
-            ))}
-          </fieldset>
-          {settings ? (
-            <a class="menu-item" href={href(settings.item.path)}>
-              <Icon name="settings" />
-              Settings
-            </a>
-          ) : null}
-          <button type="button" class="menu-item ghost sign-out" onClick={signOut}>
-            <Icon name="sign-out" />
-            Sign out
-          </button>
-          {capabilities ? (
-            <p class="account-env">
-              <span>{capabilities.server.environment} gateway</span>
-              <span class="mono">{versionLabel(capabilities.server.version)}</span>
-            </p>
-          ) : null}
-        </div>
-      </details>
-      <button
-        type="button"
-        class="ghost icon-button theme-toggle"
-        title={theme === 'dark' ? 'Use the light theme' : 'Use the dark theme'}
-        onClick={() => choose(theme === 'dark' ? 'light' : 'dark')}
-      >
-        <Icon name={theme === 'dark' ? 'sun' : 'moon'} />
-        <span class="visually-hidden">Toggle theme</span>
-      </button>
-      <StopButton {...props} />
-    </div>
-  );
-}
-
-function StopButton({ canStop, askStop, iconOnly }: ShellProps & { iconOnly?: boolean }) {
-  if (!canStop) return null;
-  return (
-    <button
-      type="button"
-      class={iconOnly ? 'ghost icon-button stop-button' : 'ghost stop-button'}
-      data-stop-agents
-      onClick={(event) => askStop(event.currentTarget)}
+    // biome-ignore lint/a11y/useKeyWithClickEvents: only links are listened for; Enter on a link clicks it.
+    <nav
+      id="sidenav"
+      class="sidenav"
+      aria-label="Console"
+      onClick={(event) => {
+        // Also the link of the page already open, which changes no address.
+        if ((event.target as Element).closest('a')) props.onNavigate();
+      }}
     >
-      <Icon name="stop" />
-      {iconOnly ? <span class="visually-hidden">Stop all agents</span> : <span>Stop all</span>}
-    </button>
-  );
-}
-
-export function Sidebar(props: ShellProps & { onSearch: () => void }) {
-  return (
-    <nav id="sidenav" class="sidenav" aria-label="Console">
       <a class="brand" href={href('')}>
         <BrandMark />
         <span class="brand-name">AgentKit</span>
@@ -322,9 +215,11 @@ export function Sidebar(props: ShellProps & { onSearch: () => void }) {
         <span>Search</span>
         <kbd>⌘K</kbd>
       </button>
-      <WorkLinks {...props} />
-      <AreaLinks {...props} areas={['skills', 'servers', 'vault', 'activity', 'settings']} />
-      <RecentSessions />
+      <div class="sidenav-scroll">
+        <WorkLinks {...props} />
+        <AreaLinks {...props} areas={['skills', 'servers', 'vault', 'activity', 'settings']} />
+        <RecentSessions />
+      </div>
       <div class="sidenav-foot">
         <SpendToday />
         <AccountMenu {...props} />
@@ -336,7 +231,7 @@ export function Sidebar(props: ShellProps & { onSearch: () => void }) {
 /** The phone's header: the logo, search and Stop all stay in reach on every page. */
 export function TopBar(props: ShellProps & { menuOpen: boolean; onMenu: () => void; onSearch: () => void }) {
   return (
-    <header class="topbar">
+    <header class="topbar" inert={props.menuOpen}>
       <a class="brand" href={href('')}>
         <BrandMark />
         <span class="brand-name">AgentKit</span>

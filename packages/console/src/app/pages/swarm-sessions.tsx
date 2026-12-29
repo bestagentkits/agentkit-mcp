@@ -1,15 +1,16 @@
 import type { SwarmApprovalView } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { ChangeOutcome, FailureNotice, RefreshButton, Resource, useNow } from '../components.js';
+import { ChangeOutcome, RefreshButton, Resource, useNow } from '../components.js';
 import { Icon } from '../icons.js';
 import { href } from '../router.js';
 import { useShellData } from '../shell/data.js';
-import { useChange, useConsole, useResource } from '../state.js';
-import { canStopAll, isContentGone, runStatus, runTitle, splitRequests, stoppingLabel } from '../swarm.js';
+import { useConsole, useResource } from '../state.js';
+import { isContentGone, runStatus, runTitle, splitRequests } from '../swarm.js';
 import { readRuns } from '../swarm-feed.js';
 import { type InboxItem, runInbox } from '../swarm-inbox.js';
-import { Ago, APP_STOPPED, ConfirmButton, STOP_APP } from './swarm-parts.js';
+import { ControlsUnread, StopEverything, StoppedNotice, useSwarmControls } from './swarm-controls.js';
+import { Ago, APP_STOPPED, STOP_APP } from './swarm-parts.js';
 import { ApprovedRequest, StartRequest } from './swarm-requests.js';
 import { RunRow } from './swarm-run-row.js';
 
@@ -97,17 +98,19 @@ export function SessionsPage() {
   }, [pages]);
   const runs = pages > 1 && older.result ? older : shell.runs;
   const approvals = shell.swarmApprovals;
-  const controls = useResource(() => client.get('GET /swarm/controls'), [], REFRESH_MS);
-  const change = useChange<string>();
-  const busy = change.busy !== null;
   const refreshShared = () => {
     shell.runs.reload();
     shell.swarmApprovals.reload();
     shell.limits.reload();
   };
-  const reload = () => {
+  const refreshLists = () => {
     refreshShared();
     if (pages > 1) older.reload();
+  };
+  const swarm = useSwarmControls(refreshLists);
+  const { controls, change, act, busy } = swarm;
+  const reload = () => {
+    refreshLists();
     controls.reload();
   };
   // This page is the list itself, so it reads more often than the shell does, and at once on arrival.
@@ -119,10 +122,6 @@ export function SessionsPage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  /** Send one change; the answer becomes the sentence shown, and the page reads itself again. */
-  const act = async (label: string, send: Parameters<typeof change.run>[1]) => {
-    if (await change.run(label, send)) reload();
-  };
   const decide = (approval: SwarmApprovalView, decision: 'approved' | 'denied') =>
     act(decision === 'approved' ? 'Approve' : 'Decline', async () => {
       const answer = await client.post(
@@ -136,18 +135,6 @@ export function SessionsPage() {
           : 'Declined. This request starts nothing. Your agent is told when it asks again.';
       return answer.ok ? { ...answer, data: said } : answer;
     });
-  const stopAll = () =>
-    act('Stop everything', async () => {
-      const answer = await client.post('POST /swarm/controls/stop');
-      return answer.ok ? { ...answer, data: stoppingLabel(answer.data.runs) } : answer;
-    });
-  const lift = () =>
-    act('Allow new runs', async () => {
-      const answer = await client.post('POST /swarm/controls/resume');
-      return answer.ok
-        ? { ...answer, data: 'Agents can start new runs again without asking you. Stopped runs stay stopped.' }
-        : answer;
-    });
   const stopApp = (clientId: string) =>
     act(STOP_APP, async () => {
       const answer = await client.post('POST /swarm/clients/{clientId}/revoke', { clientId });
@@ -160,12 +147,22 @@ export function SessionsPage() {
         ? { ...answer, data: 'This app can start runs again. The runs you stopped stay stopped.' }
         : answer;
     });
-  // Only the latest answer says that Swarm is stopped: an older one may be out of date, and must not hide the stop button.
-  const known = controls.result?.ok ? controls.result.data : undefined;
-  const stoppedAt = known?.stoppedAt ?? null;
   const stoppedApps = controls.last?.data.stoppedApps ?? [];
   const requests = approvals.last?.data.approvals ?? [];
   const { waiting, approved } = splitRequests(requests);
+  // The inbox must never fall back to an older list after its owner loses access.
+  const data = runs.result?.ok ? runs.result.data : undefined;
+  const term = search.trim().toLowerCase();
+  const matching = (data?.runs ?? []).filter(
+    (run) =>
+      !term ||
+      [runTitle(run, now), isContentGone(run, now) ? '' : run.repository, runStatus(run).label].some((t) =>
+        t?.toLowerCase().includes(term),
+      ),
+  );
+  const { needsYou, blocked, active, finished, history } = runInbox(session, matching, now);
+  const updates = needsYou.length + blocked.length + finished.length;
+  const listed = data !== undefined && (data.runs.length > 0 || data.more);
 
   return (
     <>
@@ -177,20 +174,41 @@ export function SessionsPage() {
             GitHub rules
           </a>
         ) : null}
+        <StopEverything swarm={swarm} />
       </div>
       {change.last ? (
         <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
       ) : null}
-      {stoppedAt !== null ? (
-        <div class="notice notice-warn" role="status">
-          <strong>Swarm is stopped: no new run can start.</strong>
-          <div>
-            You stopped Swarm <Ago value={stoppedAt} now={now} />. Runs that were going are told to stop; each one below
-            says when it has.
-          </div>
-          <button type="button" class="primary" disabled={busy} onClick={lift}>
-            Allow new runs again
-          </button>
+      <StoppedNotice swarm={swarm} now={now} />
+      <ControlsUnread swarm={swarm} now={now} />
+      {listed ? (
+        <div class="swarm-toolbar">
+          <fieldset class="pills">
+            <legend class="visually-hidden">Which sessions to show</legend>
+            <button type="button" aria-pressed={!onlyUpdates} onClick={() => setOnlyUpdates(false)}>
+              All sessions{' '}
+              <span>
+                {matching.length}
+                {data.more ? '+' : ''}
+              </span>
+            </button>
+            <button type="button" aria-pressed={onlyUpdates} onClick={() => setOnlyUpdates(true)}>
+              Updates only <span>{updates}</span>
+            </button>
+          </fieldset>
+          <p role="status" class="meta">
+            {updates === 0
+              ? 'No pending updates'
+              : `Decisions ${needsYou.length} · Problems ${blocked.length} · Outcomes ${finished.length}`}
+            {data.more ? ` across ${data.runs.length} loaded runs` : ''}
+          </p>
+          <input
+            type="search"
+            aria-label="Search sessions"
+            placeholder="Find a goal, repository or status"
+            value={search}
+            onInput={(e) => setSearch(e.currentTarget.value)}
+          />
         </div>
       ) : null}
       {waiting.length > 0 ? (
@@ -227,51 +245,11 @@ export function SessionsPage() {
           {() => null}
         </Resource>
       ) : null}
-      {/* The inbox must never fall back to an older list after its owner loses access. */}
       <Resource state={{ ...runs, last: undefined }} now={now} label="runs">
         {(data) => {
           if (data.runs.length === 0 && !data.more) return requests.length > 0 ? null : <EmptyState />;
-          const term = search.trim().toLowerCase();
-          const matching = data.runs.filter(
-            (run) =>
-              !term ||
-              [runTitle(run, now), isContentGone(run, now) ? '' : run.repository, runStatus(run).label].some((t) =>
-                t?.toLowerCase().includes(term),
-              ),
-          );
-          const { needsYou, blocked, active, finished, history } = runInbox(session, matching, now);
-          const updates = needsYou.length + blocked.length + finished.length;
-          const plus = data.more ? '+' : '';
           return (
             <section class="swarm-inbox" aria-label="Run inbox">
-              <div class="swarm-toolbar">
-                <fieldset class="pills">
-                  <legend class="visually-hidden">Which sessions to show</legend>
-                  <button type="button" aria-pressed={!onlyUpdates} onClick={() => setOnlyUpdates(false)}>
-                    All sessions{' '}
-                    <span>
-                      {matching.length}
-                      {plus}
-                    </span>
-                  </button>
-                  <button type="button" aria-pressed={onlyUpdates} onClick={() => setOnlyUpdates(true)}>
-                    Updates only <span>{updates}</span>
-                  </button>
-                </fieldset>
-                <p role="status" class="meta">
-                  {updates === 0
-                    ? 'No pending updates'
-                    : `Decisions ${needsYou.length} · Problems ${blocked.length} · Outcomes ${finished.length}`}
-                  {data.more ? ` across ${data.runs.length} loaded runs` : ''}
-                </p>
-                <input
-                  type="search"
-                  aria-label="Search sessions"
-                  placeholder="Find a goal, repository or status"
-                  value={search}
-                  onInput={(e) => setSearch(e.currentTarget.value)}
-                />
-              </div>
               {matching.length === 0 ? <p class="empty-state">No matching sessions in this list.</p> : null}
               <RunGroup title="Needs you" runs={needsYou} now={now} />
               <RunGroup title="Problems to review" runs={blocked} now={now} />
@@ -315,32 +293,6 @@ export function SessionsPage() {
             ))}
           </ul>
         </Group>
-      ) : null}
-      {controls.result && !controls.result.ok ? (
-        <>
-          <p>
-            The console could not check whether Swarm is stopped.
-            {controls.last?.data.stoppedAt ? (
-              <>
-                {' '}
-                It was stopped when last checked, <Ago value={controls.last.receivedAt} now={now} />.
-              </>
-            ) : null}{' '}
-            You can still stop everything.
-          </p>
-          <FailureNotice failure={controls.result} onRetry={controls.reload} />
-        </>
-      ) : null}
-      {canStopAll(known) ? (
-        <div class="swarm-stop-all">
-          <ConfirmButton
-            label="Stop everything"
-            keepLabel="Keep going"
-            busy={busy}
-            consequences="Every run stops, including ones waiting for you, approvals no agent used yet are taken back, and no new run can start until you allow it. Finished work is kept. Stopped runs cannot continue."
-            onConfirm={stopAll}
-          />
-        </div>
       ) : null}
     </>
   );

@@ -95,33 +95,37 @@ export function CommandPalette({ supported, canStop, askStop, onClose }: ShellPr
         if (event.target === dialog.current) onClose();
       }}
     >
-      <input
-        ref={input}
-        type="text"
-        role="combobox"
-        aria-expanded="true"
-        aria-controls="command-list"
-        aria-activedescendant={shown.length ? `command-${current}` : undefined}
-        aria-label="Search or type a command"
-        placeholder="Search or type a command"
-        value={text}
-        onInput={(event) => {
-          setText(event.currentTarget.value);
-          setPicked(0);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault();
-            const step = event.key === 'ArrowDown' ? 1 : -1;
-            const next = (current + step + shown.length) % Math.max(1, shown.length);
-            setPicked(next);
-            document.getElementById(`command-${next}`)?.scrollIntoView({ block: 'nearest' });
-          } else if (event.key === 'Enter') {
-            event.preventDefault();
-            choose(shown[current]);
-          }
-        }}
-      />
+      <div class="command-search">
+        <Icon name="search" />
+        <input
+          ref={input}
+          type="text"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="command-list"
+          aria-activedescendant={shown.length ? `command-${current}` : undefined}
+          aria-label="Search or type a command"
+          placeholder="Search or type a command"
+          value={text}
+          onInput={(event) => {
+            setText(event.currentTarget.value);
+            setPicked(0);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              const step = event.key === 'ArrowDown' ? 1 : -1;
+              const next = (current + step + shown.length) % Math.max(1, shown.length);
+              setPicked(next);
+              document.getElementById(`command-${next}`)?.scrollIntoView({ block: 'nearest' });
+            } else if (event.key === 'Enter') {
+              event.preventDefault();
+              choose(shown[current]);
+            }
+          }}
+        />
+        <kbd>Esc</kbd>
+      </div>
       <div id="command-list" role="listbox" aria-label="Results" class="command-list">
         {shown.map((command, index) => (
           <>

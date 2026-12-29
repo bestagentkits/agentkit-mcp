@@ -226,10 +226,6 @@ button.ghost.vault-danger {
   color: var(--ak-color-accent);
 }
 
-.vault-table time .meta {
-  display: none;
-}
-
 /* A centered reading column: credentials and a credential request. */
 .vault-column {
   width: 100%;
@@ -708,11 +704,6 @@ dialog.vault-editor {
 
   main > .panel-head button {
     padding: 0 var(--ak-space-3);
-  }
-
-  .vault-nav {
-    flex-wrap: nowrap;
-    overflow-x: auto;
   }
 
   .vault-nav > a {

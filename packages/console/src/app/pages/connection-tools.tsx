@@ -1,5 +1,5 @@
 import type { PermissionsView, ProfileView, ToolDetail } from '@agentkit-mcp/core/console-api';
-import type { InputEvent } from '../components.js';
+import { OverflowMenu } from '../components.js';
 import { policiesFor, ruleOutcome, toolRef } from '../exposure.js';
 import type { OwnerPolicies } from './exposure.js';
 import { holdReason, pinState, toolNeedsReview } from './tool-state.js';
@@ -14,7 +14,9 @@ const GROUPS = [
 
 type Rule = 'allow' | 'approval_required' | 'deny';
 const RULE_LABELS: Record<Rule, string> = { allow: 'Runs', approval_required: 'Asks first', deny: 'Blocked' };
-const STRICTER: Record<Rule, readonly Rule[]> = {
+type Stricter = 'approval_required' | 'deny';
+const TIGHTEN_LABELS: Record<Stricter, string> = { approval_required: 'Always ask', deny: 'Block' };
+const STRICTER: Record<Rule, readonly Stricter[]> = {
   allow: ['approval_required', 'deny'],
   approval_required: ['deny'],
   deny: [],
@@ -109,41 +111,47 @@ function ToolRow({
           </a>
         ) : null}
         {rule && tool.enabled && tool.state === 'active' ? (
-          <select
+          <span
             class={`rule rule-${rule}`}
-            aria-label={`Rule for ${tool.name}`}
             title={override ? `Your override: ${override.mode}` : 'From your permission mode and policies'}
-            value={rule}
-            disabled={busy || STRICTER[rule].length === 0}
-            onChange={(event: InputEvent) => onTighten(tool, event.currentTarget.value === 'deny' ? 'deny' : 'ask')}
           >
-            {[rule, ...STRICTER[rule]].map((value) => (
-              <option key={value} value={value}>
-                {RULE_LABELS[value]}
-              </option>
-            ))}
-          </select>
+            {RULE_LABELS[rule]}
+          </span>
         ) : null}
-        <button
-          type="button"
-          class="ghost"
-          onClick={() => onEnable(tool, !tool.enabled)}
-          disabled={busy}
-          aria-label={`${tool.enabled ? 'Disable' : 'Enable'} ${tool.name}`}
-        >
-          {tool.enabled ? 'Disable' : 'Enable'}
-        </button>
-        <button
-          type="button"
-          class="ghost"
-          onClick={() => onPin(tool, !pin.pinned)}
-          disabled={busy || pin.blocked !== null}
-          title={pin.blocked ?? undefined}
-          aria-label={`${pin.pinned ? 'Unpin' : 'Pin'} ${tool.name}`}
-          aria-pressed={pin.pinned}
-        >
-          {pin.pinned ? 'Unpin' : 'Pin'}
-        </button>
+        {pin.pinned ? <span class="meta">Pinned</span> : null}
+        <OverflowMenu label={`Actions for ${tool.name}`}>
+          {/* One-way changes are explicit choices, never a value that changes by arrowing through a list. */}
+          {rule && tool.enabled && tool.state === 'active'
+            ? STRICTER[rule].map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  disabled={busy}
+                  aria-label={`${TIGHTEN_LABELS[value]}: ${tool.name}`}
+                  onClick={() => onTighten(tool, value === 'deny' ? 'deny' : 'ask')}
+                >
+                  {TIGHTEN_LABELS[value]}
+                </button>
+              ))
+            : null}
+          <button
+            type="button"
+            onClick={() => onEnable(tool, !tool.enabled)}
+            disabled={busy}
+            aria-label={`${tool.enabled ? 'Disable' : 'Enable'} ${tool.name}`}
+          >
+            {tool.enabled ? 'Disable' : 'Enable'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onPin(tool, !pin.pinned)}
+            disabled={busy || pin.blocked !== null}
+            title={pin.blocked ?? undefined}
+            aria-label={`${pin.pinned ? 'Unpin' : 'Pin'} ${tool.name}`}
+          >
+            {pin.pinned ? 'Unpin' : 'Pin'}
+          </button>
+        </OverflowMenu>
       </span>
     </li>
   );

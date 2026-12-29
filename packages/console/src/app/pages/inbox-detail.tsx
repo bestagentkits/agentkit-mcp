@@ -1,4 +1,4 @@
-import { ChangeOutcome, KeyValues, Resource, Status, Time, useNow } from '../components.js';
+import { ChangeOutcome, FailureNotice, KeyValues, Resource, Status, Time, useNow } from '../components.js';
 import { holds, type Tone } from '../format.js';
 import { Icon } from '../icons.js';
 import { approvalLink } from '../links.js';
@@ -61,50 +61,64 @@ export function CallDetail({ id }: { id: string }) {
             </p>
             <KeyValues
               items={[
-                ['Status', <Status tone={statusTone(approval.status)}>{approval.status}</Status>],
+                ...(pending
+                  ? []
+                  : [
+                      ['Status', <Status tone={statusTone(approval.status)}>{approval.status}</Status>] as [
+                        string,
+                        preact.ComponentChildren,
+                      ],
+                    ]),
                 [
-                  'Connection',
-                  approval.connectionName ? (
-                    <a href={href(`/connections/${segment(approval.connectionId)}`)}>{approval.connectionName}</a>
-                  ) : (
-                    <span class="meta">deleted</span>
-                  ),
-                ],
-                ['Tool', <code>{approval.toolName}</code>],
-                ['Title', approval.tool?.title],
-                ['Description', approval.tool?.description],
-                [
-                  'Impact',
-                  approval.tool ? (
-                    `${riskImpact(approval.tool.risk)} (${approval.tool.risk})`
-                  ) : (
-                    <span class="meta">the tool is no longer catalogued</span>
-                  ),
-                ],
-                [
-                  'Definition',
+                  'Tool',
                   <>
-                    <code>{approval.fingerprint}</code>{' '}
-                    {approval.tool === null ? null : approval.tool.current ? (
-                      <Status tone="ok">current</Status>
+                    <code>{approval.toolName}</code> on{' '}
+                    {approval.connectionName ? (
+                      <a href={href(`/connections/${segment(approval.connectionId)}`)}>{approval.connectionName}</a>
                     ) : (
-                      <Status tone="warn">changed since the request</Status>
+                      <span class="meta">a deleted server</span>
                     )}
                   </>,
                 ],
-                ['Arguments digest', <code>{approval.argsDigest}</code>],
-                ['Requested by', <code>{approval.requesterClientId}</code>],
-                ['Requested', <Time value={approval.createdAt} now={now} />],
-                ['Expires', <Time value={approval.expiresAt} now={now} />],
-                ['Decided', approval.decidedAt ? <Time value={approval.decidedAt} now={now} /> : 'not yet'],
+                ['Asked by', approval.requesterClientId],
+                [
+                  'Asked at',
+                  <>
+                    <Time value={approval.createdAt} now={now} />, {pending ? 'ends' : 'expiry'}{' '}
+                    <Time value={approval.expiresAt} now={now} />
+                  </>,
+                ],
+                [
+                  'Definition',
+                  approval.tool === null ? (
+                    <span class="meta">the tool is no longer catalogued</span>
+                  ) : approval.tool.current ? (
+                    <Status tone="ok">current, unchanged since the request</Status>
+                  ) : (
+                    <Status tone="warn">changed since the request</Status>
+                  ),
+                ],
               ]}
             />
-            {approval.tool?.annotations ? (
-              <>
-                <h3>Annotations (as the upstream declares them)</h3>
-                <pre>{JSON.stringify(approval.tool.annotations, null, 2)}</pre>
-              </>
-            ) : null}
+            <details class="inbox-more">
+              <summary>More about this call</summary>
+              <KeyValues
+                items={[
+                  ['Title', approval.tool?.title],
+                  ['Description', approval.tool?.description],
+                  ['Impact', approval.tool ? `${riskImpact(approval.tool.risk)} (${approval.tool.risk})` : null],
+                  ['Fingerprint', <code>{approval.fingerprint}</code>],
+                  ['Arguments digest', <code>{approval.argsDigest}</code>],
+                  ['Decided', approval.decidedAt ? <Time value={approval.decidedAt} now={now} /> : 'not yet'],
+                ]}
+              />
+              {approval.tool?.annotations ? (
+                <>
+                  <h3>Annotations (as the upstream declares them)</h3>
+                  <pre>{JSON.stringify(approval.tool.annotations, null, 2)}</pre>
+                </>
+              ) : null}
+            </details>
             <h3>Arguments</h3>
             {approval.arguments ? (
               <>
@@ -177,12 +191,10 @@ export function RequestDetail({ id }: { id: string }) {
             <Icon name="swarm" />
           </span>
           <h2>{request.clientId} asks to start a run</h2>
-          <p class="inbox-lead">
-            A yes counts for this one run, and your limits stay as they are. Open the request to see all of its terms
-            and to answer.
-          </p>
+          <p class="inbox-lead">A yes counts for this one run, and your limits stay as they are.</p>
           <ul class="swarm-list swarm-rows">
             <StartRequest
+              expanded
               approval={request}
               now={now}
               busy={change.busy !== null}
@@ -191,8 +203,16 @@ export function RequestDetail({ id }: { id: string }) {
             />
           </ul>
         </>
-      ) : change.last ? null : (
-        <p class="meta">{swarmApprovals.loading ? 'Loading the request…' : 'This request is no longer waiting.'}</p>
+      ) : change.last ? null : !swarm ? (
+        <p class="meta">Swarm is off on this gateway, or this session may not manage it.</p>
+      ) : swarmApprovals.result === undefined ? (
+        <p class="meta" role="status">
+          Loading the request…
+        </p>
+      ) : !swarmApprovals.result.ok ? (
+        <FailureNotice failure={swarmApprovals.result} onRetry={swarmApprovals.reload} />
+      ) : (
+        <p class="meta">This request is no longer waiting.</p>
       )}
     </>
   );

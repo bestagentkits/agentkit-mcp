@@ -126,7 +126,7 @@ function IntentDecision({ review, now, onDecided }: { review: OwnerIntentReview;
         {status}
       </Status>,
     ],
-    ['Expires', <Time key="expires" value={intent.expiresAt} now={now} />],
+    ['Expires', <Time key="expires" value={intent.expiresAt} now={now} exact />],
   ];
 
   return (
@@ -421,7 +421,7 @@ function PairingDecision({ grant, now, onChanged }: { grant: DeviceGrantView; no
               {status}
             </Status>,
           ],
-          ['Expires', <Time key="expires" value={grant.expiresAt} now={now} />],
+          ['Expires', <Time key="expires" value={grant.expiresAt} now={now} exact />],
           ['Last seen', <Time key="seen" value={grant.lastSeenAt} now={now} />],
         ]}
       />

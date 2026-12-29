@@ -2,7 +2,16 @@ import { useState } from 'preact/hooks';
 import type { ApiResult } from '../api.js';
 import { type Draft, object, stringValue } from '../api-vault-draft.js';
 import { type DiffView, readDryRun, readEnvironments, readVersionDiff } from '../api-vault-views.js';
-import { ChangeOutcome, FailureNotice, Locked, RefreshButton, Resource, Status, useNow } from '../components.js';
+import {
+  ChangeOutcome,
+  FailureNotice,
+  Locked,
+  OverflowMenu,
+  RefreshButton,
+  Resource,
+  Status,
+  useNow,
+} from '../components.js';
 import { connectionTone, holds } from '../format.js';
 import { href, navigate } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
@@ -161,42 +170,21 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
         </nav>
         <h1>{data ? data.connection.name : 'REST collection'}</h1>
         {data ? (
-          <Status tone={connectionTone(data.connection.status, data.connection.enabled)}>
-            {connectionLabel(data.connection)}
-          </Status>
-        ) : null}
-        {active ? (
-          <a class="vault-active" href={collectionUrl(id, 'environments')} title={active.baseUrl}>
-            <Status tone="ok">{active.name} is active</Status>
+          <a class="vault-active" href={collectionUrl(id, 'environments')} title={active?.baseUrl}>
+            <Status tone={connectionTone(data.connection.status, data.connection.enabled)}>
+              {connectionLabel(data.connection)}
+              {active ? ` · ${active.name} is active` : ''}
+            </Status>
           </a>
         ) : null}
-        {data ? <RefreshButton busy={connection.loading} onClick={reloadAll} /> : null}
         {data && kind === 'rest' ? (
-          <span class="actions">
-            <button
-              type="button"
-              class="ghost"
-              disabled={busy}
-              onClick={() => open({ kind: 'toggle', id, name: data.connection.name, enabled: data.connection.enabled })}
-            >
-              {data.connection.enabled ? 'Disable' : 'Enable'}
-            </button>
-            <button
-              type="button"
-              class="ghost vault-danger"
-              disabled={busy}
-              onClick={() => open({ kind: 'remove', id, name: data.connection.name })}
-            >
-              Delete collection
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => open({ kind: 'import', id, name: data.connection.name })}
-            >
-              Import
-            </button>
-          </span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => open({ kind: 'import', id, name: data.connection.name })}
+          >
+            Import
+          </button>
         ) : null}
         {section === 'operations' && operations.result?.ok ? (
           <button type="button" class="primary" disabled={busy} onClick={() => open({ kind: 'operation', id })}>
@@ -207,6 +195,32 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
           <button type="button" class="primary" disabled={busy} onClick={() => open({ kind: 'environment', id })}>
             New environment
           </button>
+        ) : null}
+        {data ? (
+          <OverflowMenu label="More collection actions">
+            <RefreshButton busy={connection.loading} onClick={reloadAll} />
+            {kind === 'rest' ? (
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    open({ kind: 'toggle', id, name: data.connection.name, enabled: data.connection.enabled })
+                  }
+                >
+                  {data.connection.enabled ? 'Disable' : 'Enable'}
+                </button>
+                <button
+                  type="button"
+                  class="vault-danger"
+                  disabled={busy}
+                  onClick={() => open({ kind: 'remove', id, name: data.connection.name })}
+                >
+                  Delete collection
+                </button>
+              </>
+            ) : null}
+          </OverflowMenu>
         ) : null}
       </div>
       <nav class="pills vault-nav" aria-label="Collection sections">

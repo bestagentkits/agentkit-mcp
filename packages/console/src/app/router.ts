@@ -119,6 +119,12 @@ export function parseRoute(pathname: string): Route {
   return { page: 'not_found' };
 }
 
+/** The `?view=` of a page; `models` is the older address of the model providers, still in bookmarks. */
+export function viewOf(query: URLSearchParams): string | undefined {
+  const view = query.get('view') ?? undefined;
+  return view === 'models' ? 'providers' : view;
+}
+
 /** Build a console href; parameters become encoded segments or query values. */
 export function href(path: string, query: Readonly<Record<string, string | undefined>> = {}): string {
   const search = new URLSearchParams();

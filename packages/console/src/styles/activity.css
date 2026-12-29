@@ -120,12 +120,6 @@
   color: var(--ak-color-text-muted);
 }
 
-.flat td time .meta {
-  display: block;
-  font-size: var(--ak-text-xs);
-  white-space: nowrap;
-}
-
 /* The explorers' filter form stays closed until asked for. */
 form.filters[hidden] {
   display: none;
@@ -230,4 +224,16 @@ form.filters[hidden] {
   .audit-chart g:nth-of-type(even) text {
     display: none;
   }
+}
+
+/* Audit records: every column fits the page; a long tool name wraps. */
+.audit-table td code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.audit-error {
+  display: block;
+  font-size: var(--ak-text-xs);
+  overflow-wrap: anywhere;
 }

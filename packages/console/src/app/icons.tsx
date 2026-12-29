@@ -33,7 +33,11 @@ export type IconName =
   | 'moon'
   | 'monitor'
   | 'stop'
-  | 'more';
+  | 'pause'
+  | 'play'
+  | 'back'
+  | 'more'
+  | 'check-circle';
 
 const PATHS: Record<IconName, string> = {
   store: 'M3 10l2-7h14l2 7a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0M5 13v8h14v-8M10 21v-5h4v5',
@@ -66,7 +70,11 @@ const PATHS: Record<IconName, string> = {
   moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
   monitor: 'M3 5h18v11H3zM9 20h6M12 16v4',
   stop: 'M7 7h10v10H7z',
+  pause: 'M8 5v14M16 5v14',
+  play: 'M8 5l11 7-11 7z',
+  back: 'M15 6l-6 6 6 6',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
+  'check-circle': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
 };
 
 export function Icon({ name }: { name: IconName }) {

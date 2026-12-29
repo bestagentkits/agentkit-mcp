@@ -175,11 +175,14 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
             <summary>Use an access token</summary>
             {tokenForm}
           </details>
-          <p class="meta">
-            The console asks only for <ScopeList scopes={scopes} />, never <code>mcp:invoke</code>. The gateway keeps
-            your tokens sealed in an HttpOnly cookie and renews the access token as it expires, for at most eight hours.
-            Signing out revokes the renewal at AgentKit.
-          </p>
+          <details class="sign-in-more">
+            <summary>What the console may do</summary>
+            <p class="meta">
+              It asks only for <ScopeList scopes={scopes} />, never <code>mcp:invoke</code>. The gateway keeps your
+              tokens sealed in an HttpOnly cookie and renews the access token as it expires, for at most eight hours.
+              Signing out revokes the renewal at AgentKit.
+            </p>
+          </details>
         </>
       ) : (
         tokenForm

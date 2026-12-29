@@ -1,6 +1,6 @@
 import { type Draft, definition } from '../api-vault-draft.js';
 import { type EnvironmentRow, ownsCredential, readEnvironments } from '../api-vault-views.js';
-import { Status } from '../components.js';
+import { OverflowMenu, Status } from '../components.js';
 import { collectionUrl } from './api-vault-browser.js';
 
 export const policyLabels: Record<string, string> = {
@@ -75,49 +75,69 @@ export function VaultEnvironments({
                     <td>{row.variableNames.length ? <code>{row.variableNames.join(', ')}</code> : null}</td>
                     <td>
                       <div class="vault-actions">
-                        {row.needsCredential || (ownsCredential(row) && !row.hasCredential) ? (
-                          <a href={collectionUrl(id, 'credentials')} aria-label={`Set a credential for ${row.name}`}>
-                            Set credential
-                          </a>
-                        ) : null}
-                        {!row.active ? (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            aria-label={`Activate ${row.name}`}
-                            onClick={() => open({ kind: 'activate', id, original })}
-                          >
-                            Make active
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          disabled={busy}
-                          aria-label={`Edit environment ${row.name}`}
-                          onClick={() => open({ kind: 'environment', id, original })}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          class="ghost"
-                          disabled={busy}
-                          aria-label={`Duplicate environment ${row.name}`}
-                          onClick={() => open({ kind: 'duplicate', id, original })}
-                        >
-                          Duplicate
-                        </button>
-                        {!row.active ? (
-                          <button
-                            type="button"
-                            class="ghost vault-danger"
-                            disabled={busy}
-                            aria-label={`Delete environment ${row.name}`}
-                            onClick={() => open({ kind: 'environment', id, original, remove: true })}
-                          >
-                            Delete
-                          </button>
-                        ) : null}
+                        {(() => {
+                          const needsKey = row.needsCredential || (ownsCredential(row) && !row.hasCredential);
+                          const primary = needsKey ? 'credential' : row.active ? 'edit' : 'activate';
+                          const activate = !row.active ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`Activate ${row.name}`}
+                              onClick={() => open({ kind: 'activate', id, original })}
+                            >
+                              Make active
+                            </button>
+                          ) : null;
+                          const edit = (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`Edit environment ${row.name}`}
+                              onClick={() => open({ kind: 'environment', id, original })}
+                            >
+                              Edit
+                            </button>
+                          );
+                          return (
+                            <>
+                              {primary === 'credential' ? (
+                                <a
+                                  href={collectionUrl(id, 'credentials')}
+                                  aria-label={`Set a credential for ${row.name}`}
+                                >
+                                  Set credential
+                                </a>
+                              ) : primary === 'edit' ? (
+                                edit
+                              ) : (
+                                activate
+                              )}
+                              <OverflowMenu label={`More actions for ${row.name}`}>
+                                {primary !== 'activate' ? activate : null}
+                                {primary !== 'edit' ? edit : null}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  aria-label={`Duplicate environment ${row.name}`}
+                                  onClick={() => open({ kind: 'duplicate', id, original })}
+                                >
+                                  Duplicate
+                                </button>
+                                {!row.active ? (
+                                  <button
+                                    type="button"
+                                    class="vault-danger"
+                                    disabled={busy}
+                                    aria-label={`Delete environment ${row.name}`}
+                                    onClick={() => open({ kind: 'environment', id, original, remove: true })}
+                                  >
+                                    Delete
+                                  </button>
+                                ) : null}
+                              </OverflowMenu>
+                            </>
+                          );
+                        })()}
                       </div>
                     </td>
                   </tr>

@@ -233,6 +233,7 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
                 {!!visible.length && (
                   <div class="server-table tool-table">
                     <DataTable
+                      stack
                       caption={`Tools from ${offset + 1}`}
                       rows={visible}
                       rowKey={(item) => toolRef(item.connectionId, item.name)}

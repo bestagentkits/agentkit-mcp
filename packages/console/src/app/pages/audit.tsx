@@ -18,7 +18,7 @@ import { href, navigate, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { ExplorerHeader } from './activity-header.js';
 import { AuditChart, countLabel } from './audit-chart.js';
-import { AuditTable } from './overview.js';
+import { AuditRecords, useServerNames } from './audit-table.js';
 
 const READ = 'observability:read';
 const OUTCOMES = ['success', 'allowed', 'approval_required', 'denied', 'error'] as const;
@@ -64,6 +64,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
   const { client, session } = useConsole();
   const now = useNow();
   const read = holds(session.scopes, READ);
+  const names = useServerNames();
   const filters = readAuditFilters(query);
   const recordId = query.get('record');
   const filterKey = JSON.stringify(filters);
@@ -213,7 +214,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
             }
           >
             <Resource state={record} now={now} label="the audit record">
-              {(data) => <RecordDetail record={data.record} now={now} />}
+              {(data) => <RecordDetail record={data.record} names={names} now={now} />}
             </Resource>
           </Panel>
         ) : null}
@@ -241,7 +242,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
                       until={new Date(data.window.until).getTime()}
                     />
                   ) : null}
-                  <AuditTable rows={rows} now={now} caption={`${rows.length} records, newest first`} />
+                  <AuditRecords rows={rows} names={names} now={now} caption={`${rows.length} records, newest first`} />
                   {olderFailure ? <FailureNotice failure={olderFailure} onRetry={loadOlder} /> : null}
                   {lastPage?.nextCursor ? (
                     <button type="button" onClick={loadOlder} disabled={loadingOlder} aria-busy={loadingOlder}>
@@ -260,12 +261,21 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
   );
 }
 
-function RecordDetail({ record, now }: { record: DiagnosticRecord; now: number }) {
+function RecordDetail({
+  record,
+  names,
+  now,
+}: {
+  record: DiagnosticRecord;
+  names: ReadonlyMap<string, string>;
+  now: number;
+}) {
   const { correlation, principal } = record;
   return (
     <>
       <KeyValues
         items={[
+          ['Record', <code>{record.id}</code>],
           ['Action', <code>{record.action}</code>],
           ['Outcome', <Status tone={outcomeTone(record.outcome)}>{record.outcome}</Status>],
           ['Severity', record.severity],
@@ -287,7 +297,12 @@ function RecordDetail({ record, now }: { record: DiagnosticRecord; now: number }
           [
             'Connection',
             correlation.connectionId ? (
-              <a href={href(`/connections/${segment(correlation.connectionId)}`)}>{correlation.connectionId}</a>
+              <>
+                <a href={href(`/connections/${segment(correlation.connectionId)}`)}>
+                  {names.get(correlation.connectionId) ?? 'Server'}
+                </a>{' '}
+                <code>{correlation.connectionId}</code>
+              </>
             ) : null,
           ],
           ['Approval', correlation.approvalId ? <code>{correlation.approvalId}</code> : null],
