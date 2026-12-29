@@ -42,7 +42,13 @@ code,
 pre,
 .mono {
   font-family: var(--ak-font-mono);
-  font-size: 0.8125em;
+  /* Smaller than the text around it, never under 12px. */
+  font-size: max(var(--ak-text-xs), 0.8125em);
+}
+
+strong,
+b {
+  font-weight: var(--ak-weight-semibold);
 }
 
 code {

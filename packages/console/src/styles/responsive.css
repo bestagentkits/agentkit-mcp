@@ -1,5 +1,11 @@
 /* Phones: one column, a top bar and a bottom bar, 44px controls. Imported last so it wins. */
 @media (max-width: 48rem) {
+  /* What is scrolled to, or takes the focus, stops clear of the top bar and the tab bar. */
+  html {
+    scroll-padding-top: calc(var(--ak-topbar-height) + var(--ak-space-2));
+    scroll-padding-bottom: calc(var(--ak-tabbar-height) + var(--ak-space-2));
+  }
+
   .confirm-panel,
   .remaining meter {
     width: 100%;
@@ -43,6 +49,34 @@
   .topbar-end {
     display: flex;
     gap: var(--ak-space-1);
+  }
+
+  /* Links that stand alone are as easy to hit as buttons; links inside a sentence stay text. */
+  td > a,
+  dd > a,
+  details > a,
+  .panel-head > a,
+  .crumbs a,
+  .server-cell a,
+  .tool-name,
+  .vault-name,
+  .vault-crumbs a,
+  .swarm-crumbs a,
+  .swarm-row-main > a,
+  .swarm-issue-link,
+  .swarm-block-head > a,
+  .actions > a,
+  .filters > a,
+  .step-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--ak-control-height-lg);
+    min-width: var(--ak-control-height-lg);
+  }
+
+  /* A title cut with an ellipsis stays one box of text. */
+  .swarm-aside-link {
+    line-height: var(--ak-control-height-lg);
   }
 
   .icon-button {
@@ -114,7 +148,25 @@
   .nav-link,
   .nav-locked,
   .menu-item,
-  .account > summary {
+  summary,
+  .account > summary,
+  .brand,
+  .field-check,
+  .pills > a,
+  .pills > button,
+  .area-tabs a {
+    min-height: var(--ak-control-height-lg);
+  }
+
+  /* The switch keeps its size; the area around it takes the press. */
+  input[type="checkbox"].switch::before {
+    content: "";
+    position: absolute;
+    inset: -0.8125rem -0.4375rem;
+  }
+
+  /* The vault page loads its own styles after this file. */
+  main .vault-shortcuts a {
     min-height: var(--ak-control-height-lg);
   }
 
@@ -127,9 +179,68 @@
     padding: var(--ak-space-5) var(--ak-space-4);
   }
 
+  /* The title and its actions share one row. */
   main > .panel-head {
+    gap: var(--ak-space-1);
     margin: calc(-1 * var(--ak-space-5)) calc(-1 * var(--ak-space-4)) var(--ak-space-5);
     padding: var(--ak-space-2) var(--ak-space-4);
+  }
+
+  .panel-head > button,
+  .panel-head > .button,
+  .panel-head > .button-primary,
+  .panel-head > select,
+  .panel-head > details > summary,
+  .panel-head > fieldset > button {
+    padding-inline: var(--ak-space-2);
+  }
+
+  main > .panel-head > button,
+  main > .panel-head > .button,
+  main > .panel-head > .button-primary {
+    padding-inline: 0.375rem;
+    font-size: 0.8125rem;
+  }
+
+  .panel-head > select {
+    padding-right: 1.75rem;
+    background-position:
+      calc(100% - 0.875rem) 52%,
+      calc(100% - 0.5625rem) 52%;
+  }
+
+  /* A header link with an icon is the icon alone; its words still name it. */
+  main > .panel-head > a.button:has(> .icon) {
+    width: var(--ak-control-height-lg);
+    gap: 0;
+    padding: 0;
+    font-size: 0;
+  }
+
+  /* The way back up is a chevron, so the title has the room. */
+  main > .panel-head > .crumbs > [aria-hidden="true"] {
+    display: none;
+  }
+
+  main > .panel-head > .crumbs a {
+    justify-content: center;
+    font-size: 0;
+  }
+
+  main > .panel-head > .crumbs a::before {
+    content: "";
+    width: 0.625rem;
+    height: 0.625rem;
+    border: solid var(--ak-color-text-muted);
+    border-width: 0 0 2px 2px;
+    transform: rotate(45deg);
+  }
+
+  main > .panel-head > .crumbs + h1 {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .panel {

@@ -74,14 +74,36 @@
   color: var(--ak-color-error);
 }
 
+/* Behind a long title, the state and the repository move to the next line instead of being cut. */
 .home-session-title {
   grid-area: title;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--ak-space-2);
   min-width: 0;
 }
 
 .home-session-title strong {
+  min-width: 0;
+  max-width: 100%;
   font-weight: var(--ak-weight-medium);
-  margin-right: var(--ak-space-2);
+}
+
+.home-session-label {
+  flex: none;
+  color: var(--ak-color-text-muted);
+}
+
+.home-session-title .meta {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.home-session-progress,
+.home-session-spend,
+.home-session-when {
+  font-variant-numeric: tabular-nums;
 }
 
 .home-session-progress {
@@ -365,6 +387,11 @@
 
   .home-session-when {
     text-align: right;
+  }
+
+  /* The title has its own line; the state and the repository follow under it. */
+  .home-session-title strong {
+    flex-basis: 100%;
   }
 
   /* The shell's phone layout pads main less; the inbox reaches its edges. */

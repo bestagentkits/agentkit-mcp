@@ -30,6 +30,20 @@ type AppLimits = SwarmLimitsView['apps'][number];
 const limitRows = (limits: Pick<SwarmLimitsView, Form['field']>): [string, string][] =>
   FORMS.map(({ field, name }) => [name, limitAmount(limits[field])]);
 
+/** Why what was typed is no lower limit, in words that say what to type; null when it is one. */
+export function limitProblem(text: string, currentMicros: number | null): string | null {
+  if (parseLimit(text, currentMicros) !== null) return null;
+  if (!text.trim()) return 'Enter an amount in dollars.';
+  const amount = /^\s*\$?(\d+(?:\.\d{1,2})?)\s*$/.exec(text)?.[1];
+  if (amount === undefined) return 'Use digits, with at most two decimals, such as 5 or 7.50.';
+  const micros = Math.round(Number(amount) * 1_000_000);
+  if (micros < LIMIT_RANGE.smallest) return `The smallest limit is ${formatMoney(LIMIT_RANGE.smallest)}.`;
+  if (currentMicros !== null && micros >= currentMicros) {
+    return `Enter less than ${formatCap(currentMicros)}: here a limit can only be lowered.`;
+  }
+  return `The largest limit is ${formatCap(LIMIT_RANGE.largest)}.`;
+}
+
 /** Sets a limit where there is none, or a smaller one. The amount already filled in works as it is. */
 function LowerLimit({
   form,
@@ -57,6 +71,7 @@ function LowerLimit({
     );
   }
   const next = parseLimit(text, currentMicros);
+  const problem = limitProblem(text, currentMicros);
   const verb = currentMicros === null ? 'Set' : 'Lower';
   const hint = `swarm-limit-${form.kind}${app === undefined ? '' : `-${app}`}`;
   return (
@@ -83,10 +98,14 @@ function LowerLimit({
         {next === null ? `${verb} the limit` : `${verb} to ${formatMoney(next)} ${form.unit}`}
         {app === undefined ? null : <span class="visually-hidden"> for app {app}</span>}
       </button>
-      <p class="meta" id={hint}>
-        At least {formatMoney(LIMIT_RANGE.smallest)}
-        {currentMicros === null ? '' : `, less than ${formatCap(currentMicros)}`}.
-        {form.kind === 'perRun' ? ' It applies to each run. Set a limit for each day to bound the total.' : ''}
+      <p class={problem ? 'swarm-raise-problem' : 'meta'} id={hint} aria-live="polite">
+        {problem ?? (
+          <>
+            At least {formatMoney(LIMIT_RANGE.smallest)}
+            {currentMicros === null ? '' : `, less than ${formatCap(currentMicros)}`}.
+            {form.kind === 'perRun' ? ' It applies to each run. Set a limit for each day to bound the total.' : ''}
+          </>
+        )}
       </p>
     </form>
   );

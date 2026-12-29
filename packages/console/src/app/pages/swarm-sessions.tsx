@@ -171,6 +171,7 @@ export function SessionsPage() {
         <RefreshButton onClick={reload} busy={runs.loading || approvals.loading || controls.loading} />
         {session.swarmGitHubTriggers ? (
           <a class="button" href={href('/swarm/triggers')}>
+            <Icon name="branch" />
             GitHub rules
           </a>
         ) : null}
