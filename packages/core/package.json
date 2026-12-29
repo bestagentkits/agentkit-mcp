@@ -22,7 +22,7 @@
     "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
     "@modelcontextprotocol/client": "2.5.0",
     "@modelcontextprotocol/server": "2.5.0",
-    "hono": "4.13.23",
+    "hono": "4.13.28",
     "jose": "6.2.19",
     "quickjs-emscripten-core": "0.32.0",
     "sucrase": "3.35.1",
