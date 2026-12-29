@@ -395,8 +395,11 @@ it('reads patches of a workspace whose Git leaves out the space of empty lines',
   const wanted = request({ 'gaps.txt': 'a\n\nB\n\nc\n' }, (work) => {
     github.git(['-C', work, 'config', 'diff.suppressBlankEmpty', 'true']);
   });
-  expect(Buffer.from(wanted.patch).toString()).toContain('\n a\n\n-b\n');
-  expect(await delivery().deliver(deliverable(wanted))).toMatchObject({ ok: true });
+  // Not every Git applies that setting to the patch it is asked for here, so write its form directly.
+  const patch = new TextEncoder().encode(Buffer.from(wanted.patch).toString().replace(/^ $/gm, ''));
+  const patchSha256 = Buffer.from(await crypto.subtle.digest('SHA-256', patch)).toString('hex');
+  expect(Buffer.from(patch).toString()).toContain('\n a\n\n-b\n');
+  expect(await delivery().deliver({ ...deliverable(wanted), patch, patchSha256 })).toMatchObject({ ok: true });
   expect(github.tree(BRANCH)).toBe(wanted.tree);
 });
 
