@@ -1,4 +1,4 @@
-import { holdsSecret } from '@agentkit-mcp/swarm';
+import { holdsSecret, textRange } from '@agentkit-mcp/swarm';
 import { answer, checked } from './answer.js';
 import { decodeUtf8, hexDigest, toByteString } from './bytes.js';
 import { blobSha, changedTree, type TreeEntry } from './git-objects.js';
@@ -46,7 +46,13 @@ export class GitHubDelivery implements GitHubDeliveryRpc {
   constructor(private readonly github: GitHub) {}
 
   readPinned(input: ReadPinnedRequest) {
-    return answer(() => this.github.readPinned(checked(ReadPinnedRequestSchema, input)), false);
+    return answer(async () => {
+      const request = checked(ReadPinnedRequestSchema, input);
+      const file = await this.github.readPinned(request);
+      if (!request.range) return file;
+      const { text, ...page } = textRange(file.text, request.range.offset, request.range.items);
+      return { text, page };
+    }, false);
   }
 
   resolve(input: ResolveRequest) {

@@ -1,3 +1,5 @@
+import {LOCKED_NPM, registryRead, type RegistryCache} from './registry-cache.js';
+
 export const REPOSITORY_HOST = 'github.com';
 /** What the package managers in the image use by default. */
 export const PACKAGE_HOSTS: readonly string[] = [
@@ -13,6 +15,8 @@ export interface EgressPolicy {
   packages: boolean;
   /** Digest of the trusted partition, present only while installing immutable public archives. */
   cacheScope?: string;
+  /** Trusted broker props, installed only for one command. Old workers see packages=false. */
+  install?: {version:typeof LOCKED_NPM; attempt:string; expiresAt:number; pins:Record<string,string>};
 }
 
 /** Issues a read token for one repository of one installation, or throws. */
@@ -31,7 +35,26 @@ export async function forward(
   policy: EgressPolicy,
   credentials: RepositoryCredentials | undefined,
   send: (request: Request) => Promise<Response>,
+  registry?:{version:string|undefined; store:()=>Promise<RegistryCache>},
 ): Promise<Response> {
+  const grant=policy.install;
+  if(grant){
+    const denied=()=>new Response('This install is not permitted',{status:403});
+    if(!registry || grant.version!==LOCKED_NPM || registry.version!==LOCKED_NPM || !grant.attempt ||
+      !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt<=Date.now() ||
+      !Object.hasOwn(grant.pins,request.url) || !grant.pins[request.url]) return denied();
+    // Time covers the cache and the entire body. Neither credential headers nor redirects reach a guest.
+    const abort=new AbortController();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const expired=new Promise<Response>(resolve=>{
+      timer=setTimeout(()=>{abort.abort(); resolve(denied());},Math.min(15_000,grant.expiresAt-Date.now()));
+    });
+    try{
+      const safe=new Request(request,{signal:abort.signal});
+      return await Promise.race([registryRead(safe,policy.cacheScope,send,registry.store,grant.pins[request.url]),expired]);
+    }catch{return denied();}
+    finally{clearTimeout(timer);}
+  }
   const destination = classify(request, policy);
   if (!destination) return new Response('This workspace may not reach this address', { status: 403 });
   // Do not forward arbitrary package-manager configuration, cookies or custom auth headers.

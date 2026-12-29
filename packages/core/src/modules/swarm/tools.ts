@@ -164,10 +164,11 @@ export function registerSwarmTools(
     github: boolean;
     skills: boolean;
     tools: boolean;
+    extended?: boolean;
   },
 ): void {
   const { load, audit } = deps;
-  const inputs = inputsFor(deps.github, deps.skills, deps.tools);
+  const inputs = inputsFor(deps.github, deps.skills, deps.tools, deps.extended);
   /** Count a mutation or a bounded wait against the caller's tool call limit. */
   const change = (request: ServerContext, run: (context: SwarmContext) => Promise<CallToolResult>) =>
     guarded(async () => {

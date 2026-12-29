@@ -7,6 +7,7 @@ import {
   type RunSnapshot,
   reviewReserve,
   workspaceStartMicros,
+  WORKSPACE_RATES, WORKSPACE_START_SLICES,
 } from '@agentkit-mcp/swarm';
 import type { RequestProblem } from './failure.js';
 import { SWARM_LIMITS } from './limits.js';
@@ -177,11 +178,11 @@ export function fitting(pieces: readonly Piece[], most: number): { kept: Piece[]
 }
 
 /** What a run is priced by: only coding has a workspace. */
-export type PricedAs = Pick<SwarmTerms, 'profile' | 'priceVersion'>;
+export type PricedAs = Pick<SwarmTerms, 'profile' | 'priceVersion'> & Pick<WorkInput,'workspace'>;
 
 /** The least one agent needs to begin: a first model call and, where its time counts, its workspace. */
-export const leastMicros = ({ profile, priceVersion }: PricedAs): number =>
-  SWARM_LIMITS.smallestLimitMicros + (profile === 'coding' ? workspaceStartMicros(priceVersion) : 0);
+export const leastMicros = ({ profile, priceVersion, workspace }: PricedAs): number =>
+  SWARM_LIMITS.smallestLimitMicros + (profile === 'coding' ? workspace ? WORKSPACE_RATES[workspace].sliceMicros * WORKSPACE_START_SLICES : workspaceStartMicros(priceVersion) : 0);
 
 /**
  * A limit that would end a run before it begins. A closing review needs what is kept for it, and a

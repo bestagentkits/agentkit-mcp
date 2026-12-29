@@ -1,4 +1,4 @@
-import type { ArtifactRef, LiveOutput, OutputCursor, Result, SandboxProvider } from '@agentkit-mcp/swarm';
+import type { ArtifactRef, LiveOutput, OutputCursor, ReadRange, Result, SandboxProvider } from '@agentkit-mcp/swarm';
 import {
   type PreviewRequest,
   type PreviewState,
@@ -28,7 +28,7 @@ export interface MeteredSandboxProvider extends SandboxProvider {
    * Pays for running time up to `paidMs` in total and answers with the time used; 0 only reads. The first
    * payment comes before `open`: a workspace nobody ever paid for has no limit.
    */
-  fund(key: string, paidMs: number): Promise<WorkspaceMeter>;
+  fund(key: string, paidMs: number, priceVersion?: string): Promise<WorkspaceMeter>;
   /**
    * What the commands printed since `cursor`, or the latest of it without one. Null when there is no output or
    * it is gone.
@@ -63,10 +63,24 @@ export function createSandboxProvider(options: {
     return unwrap(answer).preview;
   };
   return {
-    async open({ key, target, installationId, capabilities }, checkpoint, { attachOnly = false } = {}) {
+    async open(
+      { key, target, installationId, capabilities, readRanges, priceVersion, deadlineAt },
+      checkpoint,
+      { attachOnly = false } = {},
+    ) {
       const patch = checkpoint?.patch && !attachOnly ? await loadPatch(checkpoint.patch) : null;
-      const { origin, imageDigest, verificationV1, offlineCheckout } = unwrap(
+      const {
+        origin,
+        imageDigest,
+        verificationV1,
+        readSession,
+        offlineCheckout,
+        priceVersion: actual,
+        jobsV1,
+      } = unwrap(
         await service.open(key, {
+          ...(readRanges && { readRanges }),
+          ...(priceVersion && { priceVersion, ...(deadlineAt !== undefined && { deadlineAt }) }),
           target,
           installationId,
           capabilities: [...capabilities],
@@ -75,6 +89,8 @@ export function createSandboxProvider(options: {
           attachOnly,
         }),
       );
+      if (actual !== priceVersion)
+        throw new SandboxError('sandbox_unavailable', 'The sandbox did not confirm the approved rate');
       if (capabilities.includes('tools.read') && offlineCheckout !== true) {
         throw new SandboxError('sandbox_unavailable', 'The sandbox did not confirm an offline checkout');
       }
@@ -82,6 +98,7 @@ export function createSandboxProvider(options: {
         origin,
         imageDigest,
         verificationV1,
+        ...(jobsV1 && priceVersion && service.job && service.jobLogs && { jobs: workspaceJobs(service, key) }),
         async exec({ signal, ...command }) {
           if (signal?.aborted) throw new SandboxError('cancelled', 'The command was not started');
           const commandId = crypto.randomUUID();
@@ -97,6 +114,13 @@ export function createSandboxProvider(options: {
             signal?.removeEventListener('abort', cancel);
           }
         },
+        ...(readSession &&
+          service.readRanges && {
+            readRanges: async (items: readonly ReadRange[], revision?: string) => {
+              const { pages, revision: seen } = unwrap(await service.readRanges!(key, readSession, items, revision));
+              return { pages, revision: seen };
+            },
+          }),
         readFile: async (path) => unwrap(await service.readFile(key, path)).content,
         writeFile: async (path, content) => {
           unwrap(await service.writeFile(key, path, content));
@@ -111,11 +135,17 @@ export function createSandboxProvider(options: {
     async destroy(key) {
       unwrap(await service.destroy(key));
     },
-    async fund(key, paidMs) {
+    async fund(key, paidMs, priceVersion) {
       // A binding to an earlier release offers every name, and the call then fails.
-      const answer = await service.fund?.(key, paidMs).catch(() => undefined);
+      const answer = await (priceVersion
+        ? service.fund?.(key, paidMs, priceVersion)
+        : service.fund?.(key, paidMs)
+      )?.catch(() => undefined);
       if (!answer) throw new SandboxError('sandbox_unavailable', 'This sandbox could not count the workspace time');
-      return unwrap(answer).meter;
+      const meter = unwrap(answer).meter;
+      if (priceVersion && meter.priceVersion !== priceVersion)
+        throw new SandboxError('sandbox_unavailable', 'The meter did not confirm the approved rate');
+      return meter;
     },
     async output(key, cursor = null) {
       const answer = await service.output?.(key, cursor).catch(() => undefined);
@@ -131,4 +161,14 @@ export function createSandboxProvider(options: {
 function unwrap<T>(result: Result<T>): T {
   if (!result.ok) throw new SandboxError(result.error.code, result.error.message);
   return result;
+}
+
+/** Status, log and cancel never allocate compute. */
+export function workspaceJobs(service: SandboxServiceRpc, key: string): import('@agentkit-mcp/swarm').WorkspaceJobs {
+  return {
+    start: async (id, command) => unwrap(await service.job!(key, { action: 'start', id, command })).job,
+    status: async (id) => unwrap(await service.job!(key, { action: 'status', id })).job,
+    cancel: async (id) => unwrap(await service.job!(key, { action: 'cancel', id })).job,
+    logs: async (id, cursor = null) => unwrap(await service.jobLogs!(key, id, cursor)).output,
+  };
 }

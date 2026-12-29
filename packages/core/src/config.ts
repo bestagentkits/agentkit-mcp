@@ -313,6 +313,7 @@ export interface GatewayConfig {
    * `SWARM_TOOLS_ENABLED`: research and patch-only coding runs can use read-only connected tools without web access
    * (ADRs 0074 and 0075). Off by default. Only with `SWARM_ENABLED`, on a gateway the runtime can call back.
    */
+  swarmToolsExtended?: boolean;
   swarmToolsEnabled: boolean;
   /**
    * `SWARM_GITHUB_TRIGGERS_ENABLED`: GitHub events may start work under a rule a person made (ADR
@@ -674,6 +675,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     swarmCiFixEnabled: parseBoolean(env, 'SWARM_CI_FIX_ENABLED'),
     swarmSkillsEnabled: parseBoolean(env, 'SWARM_SKILLS_ENABLED'),
     swarmToolsEnabled: parseBoolean(env, 'SWARM_TOOLS_ENABLED'),
+    swarmToolsExtended: parseBoolean(env, 'SWARM_TOOLS_EXTENDED_ENABLED'),
     swarmLiveOutputEnabled: parseBoolean(env, 'SWARM_LIVE_OUTPUT_ENABLED', true) && parseBoolean(env, 'SWARM_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',

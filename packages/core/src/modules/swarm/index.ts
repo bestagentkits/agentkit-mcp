@@ -26,6 +26,7 @@ import { registerSwarmTools, swarmScopeChallenge } from './tools.js';
 export interface SwarmModuleOptions {
   /** The runtime this deployment reaches; the adapter knows how. Without it the module cannot run. */
   runtime?: SwarmRuntime | undefined;
+  documentReader?: import('@agentkit-mcp/swarm').DocumentReader | undefined;
   now?: () => number;
   /** Longest a call waits for room in the rate limit; 0 refuses at once. */
   callWaitMs?: number;
@@ -137,6 +138,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
             : null,
       },
       artifacts: await artifactsOf(services),
+      documentReader: options.documentReader,
       ...(config.swarmGitHubEnabled ? { github: { connector: options.github ?? null, origin } } : {}),
       ...(config.swarmSkillsEnabled ? { skills: await runSkillSources(services.skillLibrary?.provider) } : {}),
       ...(config.swarmToolsEnabled && options.gatewayContext
@@ -209,6 +211,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
         github: services.config.swarmGitHubEnabled,
         skills: services.config.swarmSkillsEnabled,
         tools: services.config.swarmToolsEnabled,
+        extended: services.config.swarmToolsExtended,
       });
     },
     scopeChallenge: swarmScopeChallenge,
@@ -223,7 +226,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       }
       await ensureSchema(db);
       const gateway = await options.gatewayContext(services);
-      return callConnectedTool(gateway, createSwarmStore(db), gateway.audit, call);
+      return callConnectedTool(gateway, createSwarmStore(db), gateway.audit, call, config.swarmToolsExtended);
     },
     async runScheduled(services, { runBudget } = {}) {
       const { db, config } = services;

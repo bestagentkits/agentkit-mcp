@@ -29,7 +29,7 @@ const SEARCH_MICROS: ReadonlyMap<string, Micros> = new Map([[WEB_PRICE_VERSION, 
 
 /** The price of one paid web search, or null under a price list that does not count searches. */
 export function webSearchMicros(priceVersion: string): Micros | null {
-  return SEARCH_MICROS.get(priceVersion) ?? null;
+  return SEARCH_MICROS.get(workspaceProfile(priceVersion)?.base ?? priceVersion) ?? null;
 }
 
 /**
@@ -45,10 +45,35 @@ const SLICE_MICROS: ReadonlyMap<string, Micros> = new Map([
 
 /** The price of one slice, or null under a price list that does not count the workspace. */
 export function workspaceSliceMicros(priceVersion: string): Micros | null {
-  return SLICE_MICROS.get(priceVersion) ?? null;
+  return workspaceProfile(priceVersion)?.sliceMicros ?? SLICE_MICROS.get(priceVersion) ?? null;
 }
 
 /** What an agent pays before its workspace starts; 0 under a price list that does not count the workspace. */
 export function workspaceStartMicros(priceVersion: string): Micros {
   return WORKSPACE_START_SLICES * (workspaceSliceMicros(priceVersion) ?? 0);
+}
+
+/** Immutable full-CPU rates per 300s, in micro-USD. A change to any bound requires a new version. */
+export const WORKSPACE_RATES = {
+  'standard-1': { purpose: 'baseline', cpu: 0.5, memoryGiB: 4, diskGB: 8, sliceMicros: 6168 },
+  'standard-3': { purpose: 'build', cpu: 2, memoryGiB: 8, diskGB: 16, sliceMicros: 18336 },
+  'standard-4': { purpose: 'large-build', cpu: 4, memoryGiB: 12, diskGB: 20, sliceMicros: 33420 },
+} as const;
+export type WorkspaceSize = keyof typeof WORKSPACE_RATES;
+
+/** One opaque, signed budget field travels through legacy queues, retries and settlement. */
+export function workspaceVersion(base: string, size: WorkspaceSize, image: string): string {
+  if (!(base === WEB_PRICE_VERSION || base === WORKSPACE_PRICE_VERSION) ||
+      !Object.hasOwn(WORKSPACE_RATES, size) || !/^sha256:[a-f0-9]{64}$/.test(image))
+    throw new RangeError('Unknown workspace rate or image');
+  return `ws1.${base}.${size}.${image}`;
+}
+
+export function workspaceProfile(version?: string) {
+  if (!version?.startsWith('ws1.')) return null;
+  const [, base, size, image, ...tail] = version.split('.');
+  if (!base || !size || !image || tail.length || !Object.hasOwn(WORKSPACE_RATES, size) ||
+      !(base === WEB_PRICE_VERSION || base === WORKSPACE_PRICE_VERSION) || !/^sha256:[a-f0-9]{64}$/.test(image)) return null;
+  const instance = size as WorkspaceSize;
+  return { version, base, instance, image, ...WORKSPACE_RATES[instance] };
 }

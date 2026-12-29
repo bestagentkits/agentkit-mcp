@@ -304,6 +304,229 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+const reportTrial = console.info;
+describe('metered compaction', () => {
+  it.each([false, true])('compares a scripted long-session cohort with the pilot enabled=%s', async (enabled) => {
+    world.compact = enabled;
+    const durations: number[] = [];
+    let tokens = 0,
+      cacheHits = 0,
+      accepted = 0,
+      summaries = 0;
+    for (let i = 0; i < 5; i++) {
+      let commands = 0;
+      world.exec = async () => ({ exitCode: 0, output: 'x'.repeat(45000), truncated: false, timedOut: false });
+      world.model = (context) => {
+        if (transcript(context).includes('Summarize a coding session')) return say('Command history preserved');
+        return ++commands <= 4 ? use('shell', { command: 'test ' + commands, timeoutSeconds: 1 }) : say('Fixture done');
+      };
+      const run = coding();
+      const start = Date.now();
+      await submit(run);
+      const done = await ended(run.runId);
+      durations.push(Date.now() - start);
+      if (done.state === 'completed' && done.assignments[0]?.summary === 'Fixture done') accepted++;
+      const calls = await runInDurableObject(runStub(run.runId), (_agent, state) =>
+        state.storage.sql
+          .exec<{ usage: string; summary: number }>(
+            "SELECT usage,call_id LIKE 'compact:%' AS summary FROM swarm_call WHERE kind='model' AND state='settled'",
+          )
+          .toArray(),
+      );
+      for (const row of calls) {
+        const usage = JSON.parse(row.usage);
+        tokens += usage.inputUnits + usage.cachedInputUnits + usage.outputUnits;
+        cacheHits += usage.cachedInputUnits;
+        summaries += row.summary;
+      }
+    }
+    reportTrial(
+      'Compaction fixture',
+      JSON.stringify({
+        enabled,
+        samples: durations.length,
+        accepted,
+        tokens,
+        cacheHits,
+        summaries,
+        p95Ms: Math.max(...durations),
+      }),
+    );
+    expect(accepted).toBe(5);
+    expect(summaries > 0).toBe(enabled);
+    expect(tokens).toBeGreaterThan(0);
+  });
+
+  it('settles a separate summary and waits for an ordinary answer', async () => {
+    world.compact = true;
+    world.exec = async () => ({
+      exitCode: 1,
+      output: 'x'.repeat(45000) + 'failed check',
+      truncated: false,
+      timedOut: false,
+    });
+    let summaries = 0;
+    world.model = (context) => {
+      if (transcript(context).includes('Summarize a coding session')) {
+        summaries++;
+        return say('A private note, not the final answer');
+      }
+      if (summaries || world.requests.length > 5) return say('Actual answer');
+      return use('shell', { command: 'test ' + world.requests.length, timeoutSeconds: 1 });
+    };
+    const run = coding();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summaries).toBe(1);
+    expect(toolsOf(world.requests.find((c) => transcript(c).includes('Summarize a coding session')))).toEqual([]);
+    expect(done.assignments[0]?.summary).toBe('Actual answer');
+    expect(transcript(world.requests.at(-1))).toContain('A private note');
+    expect(transcript(world.requests.at(-1))).toContain('failed check');
+    expect(transcript(world.requests.at(-1))).toContain('Fix the reported issue');
+    const calls = await runInDurableObject(runStub(run.runId), (_agent, state) =>
+      state.storage.sql.exec("SELECT state FROM swarm_call WHERE call_id LIKE 'compact:%'").toArray(),
+    );
+    expect(calls).toEqual([{ state: 'settled' }]);
+  });
+  const paused = async (after = false) => {
+    const hold = gate();
+    world.heartbeatMs = SOON;
+    world.compact = true;
+    world.exec = async () => ({ exitCode: 0, output: 'x'.repeat(45000), truncated: false, timedOut: false });
+    let summary = false,
+      waiting = false;
+    world.model = async (context) => {
+      if (transcript(context).includes('Summarize a coding session')) {
+        if (!after) {
+          waiting = true;
+          await hold.wait();
+        }
+        summary = true;
+        return say('Summary only');
+      }
+      if (summary) {
+        if (after) {
+          waiting = true;
+          await hold.wait();
+        }
+        return say('Actual answer');
+      }
+      return use('shell', { command: 'test ' + world.requests.length, timeoutSeconds: 1 });
+    };
+    const run = coding();
+    await submit(run);
+    await until(() => waiting, Boolean, 'compaction boundary');
+    return { hold, run };
+  };
+  it('does not acknowledge a late owner update while the summary is pending', async () => {
+    const { hold, run } = await paused();
+    await command(run.runId, { kind: 'steer', text: 'Keep the test unchanged', assignmentId: 'issue-1' });
+    await told(run.runId);
+    hold.open();
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.summary).toBe('Actual answer');
+    expect(transcript(world.requests.at(-1))).toContain('Keep the test unchanged');
+  });
+  it('drops a cancelled summary without an answer', async () => {
+    const { hold, run } = await paused();
+    await command(run.runId, { kind: 'cancel' });
+    hold.open();
+    const done = await ended(run.runId);
+    expect(done.state).toBe('cancelled');
+    expect(done.assignments[0]?.summary).not.toBe('Summary only');
+  });
+  it.each([true, false])('does not duplicate a summary after interruption (committed=%s)', async (after) => {
+    const { hold, run } = await paused(after);
+    world.model = () => say('Actual answer');
+    await restartAll();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    hold.open();
+    const done = await ended(run.runId);
+    expect(world.requests.filter((c) => transcript(c).includes('Summarize a coding session'))).toHaveLength(1);
+    if (after) {
+      expect(done.assignments[0]?.summary).toBe('Actual answer');
+      expect(transcript(world.requests.at(-1))).toContain('Summary only');
+    } else {
+      expect(done.state).toBe('failed');
+      expect(done.spend.unknownMicros).toBeGreaterThan(0);
+    }
+  });
+  it('rejects a provider tool call during compaction without executing it or publishing its answer', async () => {
+    world.compact = true;
+    world.exec = async () => ({ exitCode: 0, output: 'x'.repeat(45000), truncated: false, timedOut: false });
+    world.model = (context) =>
+      transcript(context).includes('Summarize a coding session')
+        ? use('finish', { summary: 'forged', completed: 'yes' })
+        : use('shell', { command: 'test ' + world.requests.length, timeoutSeconds: 1 });
+    const run = coding();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.reason?.code).toBe('no_progress');
+    expect(done.assignments[0]?.summary).not.toBe('forged');
+  });
+});
+
+describe('bounded range reads', () => {
+  it('passes a source range per item with one Pi invocation and counts every returned file', async () => {
+    world.ranges = true;
+    world.github.connected = true;
+    world.github.onRead = async ({ path }) => ({ ok: true, text: 'file ' + path });
+    world.model = (context) =>
+      toolResult(context)
+        ? say('Done')
+        : use('read_file', {
+            path: 'first',
+            offset: 0,
+            additional: [
+              { path: 'second', offset: 0 },
+              { path: 'third', offset: 0 },
+            ],
+          });
+    const run = coding();
+    run.limits = { ...run.limits, maxToolCalls: 3 };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(done.counts?.toolCalls).toEqual({ max: 3, used: 3 });
+    expect(world.github.reads.map(({ path, range }) => [path, range])).toEqual(
+      ['first', 'second', 'third'].map((path) => [path, { offset: 0, items: 3 }]),
+    );
+    expect(transcript(world.requests.at(-1))).toMatch(
+      /revision=.*Item 1.*file first.*Item 2.*file second.*Item 3.*file third/,
+    );
+  });
+  it.each(['cancel', 'revoke'] as const)(
+    'discards a late first file after %s and issues no additional reads',
+    async (kind) => {
+      const hold = gate();
+      world.ranges = true;
+      world.github.connected = true;
+      world.github.onRead = async () => {
+        await hold.wait();
+        return { ok: true, text: 'stale private file' };
+      };
+      world.model = (context) =>
+        toolResult(context)
+          ? say('Done')
+          : use('read_file', { path: 'first', offset: 0, additional: [{ path: 'second', offset: 0 }] });
+      const run = coding();
+      await submit(run);
+      await until(
+        () => world.github.reads.length,
+        (n) => n === 1,
+        'first pinned request',
+      );
+      await command(run.runId, { kind });
+      hold.open();
+      const done = await ended(run.runId);
+      expect(done.state).not.toBe('completed');
+      expect(world.github.reads).toHaveLength(1);
+      expect(world.requests).toHaveLength(1);
+    },
+  );
+});
+
 describe('a run', () => {
   it('is admitted, worked on without an open request, and settled from provider usage', async () => {
     world.model = () => say('The answer is 42');
@@ -7031,6 +7254,91 @@ describe('files', () => {
     return Object.fromEntries(Object.entries(areas).map(([area, { state }]) => [area, state]));
   };
   const ALL_DELETED = { workspace: 'deleted', snapshots: 'deleted', files: 'deleted', history: 'deleted' };
+
+  describe('referenced documents', () => {
+    const document = async (run: RunRequest) => {
+      const file = await fileOf('in:example', '{"page":1,"text":"Build passed"}', 'brief.pdf');
+      const source = {
+        version: 'text-v1',
+        owner: principal.owner,
+        runId: run.runId,
+        artifactId: 'example',
+        sha256: 'a'.repeat(64),
+        mediaType: 'application/pdf',
+        bytes: 12345,
+        retention: 'run',
+        expiresAt: run.deadlineAt,
+        privacy: 'standard',
+        pages: 1,
+        method: 'pdf-text',
+        chargeMicros: 0,
+      } as const;
+      return { content: file.content, input: { ...file.input, source } };
+    };
+    it('checks the exact reference on a read and each dispatch, sends only cited text and purges it', async () => {
+      const run = coding();
+      const { content, input } = await document(run);
+      world.gateway.documents = vi.fn(async () => true);
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = (context) =>
+        toolResult(context) ? say('Build passed [brief.pdf p. 1]') : use('read_input', { name: input.name, offset: 0 });
+      await submit({ ...run, inputs: [input] });
+      const done = await ended(run.runId);
+      expect(done.assignments[0]?.summary).toBe('Build passed [brief.pdf p. 1]');
+      expect(world.gateway.documents).toHaveBeenCalledTimes(3);
+      expect(transcript(world.requests.at(-1))).toContain('Build passed');
+      expect(transcript(world.requests.at(-1))).not.toContain(input.source.sha256);
+      expect((await evidence(run.runId)).files).toBe('deleted');
+      expect(await held(run.runId)).toBe(0);
+    });
+    it('blocks cross-owner, expired and unsupported references before provider access', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      const put = (file = input) => files.putInput(principal, run.runId, file, content);
+      expect((await put()).ok).toBe(false);
+      world.gateway.documents = async () => true;
+      for (const override of [{ owner: 'other' }, { runId: 'other' }, { expiresAt: 1 }]) {
+        expect((await put({ ...input, source: { ...input.source, ...override } })).ok).toBe(false);
+      }
+      must(await put());
+      for (const override of [{ privacy: 'private' as const }, { model: { provider: 'other', model: 'unknown' } }])
+        expect((await client.submit({ ...run, ...override, inputs: [input] })).ok).toBe(false);
+      expect(world.requests).toHaveLength(0);
+      await files.purge(owner, run.runId);
+    });
+    it('releases the next reservation without sending the transcript after revocation', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      let calls = 0;
+      world.gateway.documents = async () => ++calls <= 2;
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = () => use('read_input', { name: input.name, offset: 0 });
+      await submit({ ...run, inputs: [input] });
+      const done = await ended(run.runId);
+      expect(done.assignments[0]?.reason?.code).toBe('access_revoked');
+      expect(world.requests).toHaveLength(1);
+      expect(done.spend.heldMicros).toBe(0);
+    });
+    it('discards a late approval for a cancelled dispatch', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      const hold = gate();
+      let started = false;
+      world.gateway.documents = async () => {
+        started = true;
+        await hold.wait();
+        return true;
+      };
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = () => say('Done');
+      await submit({ ...run, inputs: [input] });
+      await until(() => started, Boolean, 'document check');
+      await command(run.runId, { kind: 'cancel' });
+      hold.open();
+      expect((await ended(run.runId)).state).toBe('cancelled');
+      expect(world.requests).toHaveLength(0);
+    });
+  });
 
   it('takes an input once and refuses another content under its id', async () => {
     const run = request();

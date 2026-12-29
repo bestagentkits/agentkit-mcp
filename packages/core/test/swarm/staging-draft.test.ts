@@ -1,0 +1,75 @@
+import { expect, it } from 'vitest';
+import { previewInternalDraft, stagingDraftInbox } from '../../src/swarm/staging-draft.js';
+import { createSwarmHarness } from './swarm-harness.js';
+
+async function setup() {
+  const h = await createSwarmHarness([{ do: 'hang' }]);
+  const { runId } = await h.started();
+  const input = {
+    action: 'draft.create',
+    destination: 'owner.inbox',
+    resource: 'fixture',
+    runId,
+    body: 'private draft',
+  };
+  const preview = await previewInternalDraft(input);
+  const decision = {
+    policy: preview.policy,
+    owner: 'user-1',
+    clientId: 'agent-client',
+    grantId: 'grant-1',
+    requestId: crypto.randomUUID(),
+    digest: preview.digest,
+    issuedAt: h.clock.now,
+    expiresAt: h.clock.now + 300000,
+  };
+  const proof = Symbol('verified');
+  const seal = async () => 'opaque envelope';
+  const options = {
+    environment: 'staging' as const,
+    db: h.db,
+    now: () => h.clock.now,
+    verifyOwnerDecision: async (p: unknown) => (p === proof ? decision : null),
+    seal,
+  };
+  const inbox = await stagingDraftInbox(options);
+  return { h, input, decision, proof, options, inbox };
+}
+
+it('creates only an authorized private draft and reconciles a lost response with the same receipt', async () => {
+  const { inbox, input, decision, proof, h } = await setup();
+  expect((await inbox.create(proof, input)).ok).toBe(false);
+  expect((await inbox.approve(decision, input)).ok).toBe(false);
+  expect((await inbox.approve(proof, input)).ok).toBe(true);
+  for (const edit of [{ destination: 'outside' }, { body: 'changed' }, { action: 'send' }, { resource: 'different' }])
+    expect((await inbox.create(proof, { ...input, ...edit })).ok).toBe(false);
+  const [a, b] = await Promise.all([inbox.create(proof, input), inbox.create(proof, input)]);
+  expect(a).toMatchObject({ ok: true, draftId: expect.any(String) });
+  expect(a).toEqual(b);
+  const rows = await h.rows('SELECT * FROM swarm_trial_draft');
+  expect(rows).toHaveLength(1);
+  expect(JSON.stringify(rows)).not.toContain(input.body);
+  expect(await inbox.discard('other', decision.requestId)).toBe(false);
+  expect(await inbox.discard(decision.owner, decision.requestId)).toBe(true);
+  expect((await inbox.approve(proof, input)).ok).toBe(false);
+  expect((await inbox.create(proof, input)).ok).toBe(false);
+});
+it('fails closed for another owner, a concurrent run stop, and expiry', async () => {
+  const { inbox, input, decision, proof, h, options } = await setup();
+  decision.owner = 'other';
+  expect((await inbox.approve(proof, input)).ok).toBe(false);
+  decision.owner = 'user-1';
+  expect((await inbox.approve(proof, input)).ok).toBe(true);
+  const interrupted = await stagingDraftInbox({
+    ...options,
+    seal: async () => {
+      await h.db.prepare('UPDATE swarm_runs SET owner_paused=1 WHERE id=?').bind(input.runId).run();
+      return 'opaque';
+    },
+  });
+  expect((await interrupted.create(proof, input)).ok).toBe(false);
+  h.clock.now += 300000;
+  expect((await inbox.create(proof, input)).ok).toBe(false);
+  expect(await inbox.purge()).toBe(1);
+  expect((await h.rows('SELECT * FROM swarm_trial_draft')).length).toBe(0);
+});

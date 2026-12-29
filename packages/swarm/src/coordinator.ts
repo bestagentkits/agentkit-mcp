@@ -1,3 +1,4 @@
+import type { infer as Infer } from 'zod/v4';
 import {
   type ActivityTag,
   ActivityTagSchema,
@@ -13,6 +14,7 @@ import {
   CONTRACT_LIMITS,
   EffectKindSchema,
   type EVENT_TYPES,
+  EXTENDED_READS,
   IdSchema,
   isTerminalAssignmentState,
   isTerminalRunState,
@@ -37,6 +39,7 @@ import {
   type Usage,
   type WorkspaceState,
 } from './contracts.js';
+import { STAGE_SCHEMA, type StageSample, timing } from './diagnostics.js';
 import { describeIssues, type Result, refuse, type SwarmError, swarmError } from './errors.js';
 import { linkedGroup, Mailbox, MESSAGE_SCHEMA, type Member, type Question } from './messages.js';
 import { isMicros, type Micros } from './money.js';
@@ -53,8 +56,9 @@ import type {
   SyncSql,
   WorkResult,
 } from './ports.js';
-import { workspaceSliceMicros } from './prices.js';
+import { workspaceProfile, workspaceSliceMicros } from './prices.js';
 import { withoutJoinedSecrets } from './secrets.js';
+import { type TrialAuthority, TrialPool } from './trial.js';
 import { WORKSPACE_SLICE_MS, type WorkspaceMeter, WorkspaceMeterSchema, workspaceSliceId } from './workspace-meter.js';
 
 /**
@@ -94,6 +98,8 @@ const PUBLISH: Capability = 'repo.publish_draft';
 const UPDATE: Capability = 'repo.update_draft';
 
 const SCHEMA = [
+  STAGE_SCHEMA,
+  'CREATE TABLE IF NOT EXISTS swarm_tool_start(run_id TEXT,attempt TEXT,task INTEGER,at INTEGER,PRIMARY KEY(run_id,attempt,task))',
   `CREATE TABLE IF NOT EXISTS swarm_run (
      run_id TEXT PRIMARY KEY, owner TEXT NOT NULL, client_id TEXT NOT NULL, grant_id TEXT,
      request TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, revision INTEGER NOT NULL, last_seq INTEGER NOT NULL,
@@ -120,6 +126,7 @@ const SCHEMA = [
      kind TEXT NOT NULL, state TEXT NOT NULL, reserved INTEGER NOT NULL, actual INTEGER NOT NULL, usage TEXT,
      at INTEGER NOT NULL, PRIMARY KEY (run_id, call_id))`,
   'CREATE INDEX IF NOT EXISTS swarm_call_attempt ON swarm_call (attempt_id)',
+  'CREATE TABLE IF NOT EXISTS swarm_call_end(run_id TEXT NOT NULL,call_id TEXT NOT NULL,ended INTEGER NOT NULL,limited INTEGER NOT NULL,PRIMARY KEY(run_id,call_id))',
   `CREATE TABLE IF NOT EXISTS swarm_effect (
      run_id TEXT NOT NULL, effect_key TEXT NOT NULL, attempt_id TEXT NOT NULL, assignment_id TEXT NOT NULL,
      kind TEXT NOT NULL, target TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT,
@@ -344,12 +351,15 @@ export class SwarmCoordinator implements SwarmRuntime {
   private readonly newId: () => string;
   private readonly onWork: () => void;
   private readonly mailbox: Mailbox;
+  private readonly trial?: TrialPool;
   /** Attempts with a delivery under way in this process. */
   private readonly delivering = new Set<string>();
 
   constructor(options: {
     sql: SyncSql;
     executor: AttemptExecutor;
+    /** Isolated staging coordinator only. No request can opt itself into this mode. */
+    trial?: TrialAuthority;
     now?: () => number;
     newId?: () => string;
     /** Called after any change; arrange for `tick()` to run soon. */
@@ -362,6 +372,18 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.onWork = options.onWork ?? (() => {});
     for (const statement of SCHEMA) this.sql.all(statement);
     this.mailbox = new Mailbox(this.sql);
+    if (options.trial) this.trial = new TrialPool(this.sql, options.trial);
+    else if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name='trial_profile'").length)
+      throw new Error('Reopen a trial database with its pinned profile');
+  }
+
+  /** Revoke admission, dispatch and spending without discarding pending settlements. */
+  stopTrial(): void {
+    if (!this.trial) throw new Error('Not a staging trial');
+    this.change(() => {
+      this.trial?.stop();
+      this.advanceAll();
+    });
   }
 
   // ---------------------------------------------------------------- gateway side
@@ -371,6 +393,12 @@ export class SwarmCoordinator implements SwarmRuntime {
     if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
     const request = parsed.data;
     const body = JSON.stringify(request);
+    // A waiting ticket needs only a commitment to the request. Never persist the prompt twice.
+    const digest = this.trial
+      ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(body))), (b) =>
+          b.toString(16).padStart(2, '0'),
+        ).join('')
+      : '';
     return this.change(() => {
       const now = this.now();
       const found = this.run(request.runId);
@@ -382,6 +410,8 @@ export class SwarmCoordinator implements SwarmRuntime {
         return { ok: true, run: this.snapshot(found), created: false };
       }
       if (request.deadlineAt <= now) return refuse('deadline_exceeded', 'The run deadline has passed');
+      const admitted = this.trial?.admit(request, now, digest);
+      if (admitted && !admitted.ok) return admitted;
       this.sql.all(
         `INSERT INTO swarm_run VALUES (?, ?, ?, ?, ?, 'planning', NULL, 0, 0, 0, ?, 0, 0, NULL, ?, ?, ?, ?, ?, 0)`,
         request.runId,
@@ -528,6 +558,11 @@ export class SwarmCoordinator implements SwarmRuntime {
       return DONE;
     }
     if (over) return refuse('state_conflict', 'The run has ended or is ending');
+    if (
+      this.trial &&
+      (command.kind === 'raise_cap' || command.kind === 'renew_authority' || !this.trial.allowed(this.now()))
+    )
+      return refuse('capability_denied', 'Trial authority cannot be extended');
     if (command.kind === 'pause' || command.kind === 'resume') {
       this.sql.all('UPDATE swarm_run SET paused = ? WHERE run_id = ?', command.kind === 'pause' ? 1 : 0, run.run_id);
       return DONE;
@@ -805,6 +840,14 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
   }
 
+  recordStage(ref: AttemptRef, sample: Infer<typeof StageSample>): void {
+    this.sql.transaction(() => {
+      const attempt = this.attempt(ref.attemptId);
+      if (!attempt || attempt.fence !== ref.fence || GONE.includes(attempt.state)) return;
+      timing(this.sql, attempt.run_id, attempt.attempt_id, sample);
+    });
+  }
+
   /** Optional telemetry never renews a lease or books costs. False when the observer should detach. */
   observe(ref: AttemptRef, observation: PiObservation): boolean {
     const value = PiObservationSchema.safeParse(observation).data;
@@ -832,6 +875,21 @@ export class SwarmCoordinator implements SwarmRuntime {
       );
       if (seen.some((row) => row.stage === stage || (stage === 'start' && row.stage === 'end'))) return true;
       this.sql.all('INSERT INTO swarm_observation VALUES (?, ?, ?, ?)', ...keys, taskId, stage);
+      if (stage === 'start')
+        this.sql.all('INSERT OR IGNORE INTO swarm_tool_start VALUES(?,?,?,?)', ...keys, taskId, this.now());
+      if (stage === 'end') {
+        const [start] = this.sql.all<{ at: number }>(
+          'SELECT at FROM swarm_tool_start WHERE run_id=? AND attempt=? AND task=?',
+          ...keys,
+          taskId,
+        );
+        if (start)
+          timing(this.sql, run.run_id, attempt.attempt_id, {
+            stage: 'tool',
+            ms: this.now() - start.at,
+            key: String(taskId),
+          });
+      }
       if (value.status === 'generating') {
         this.emit(run.run_id, 'activity', { attempt, text: 'Generating a response', data: { phase: 'model', status } });
       } else {
@@ -971,6 +1029,8 @@ export class SwarmCoordinator implements SwarmRuntime {
         const message = 'Restarts cut off too many model requests, and each repeat may be paid twice';
         return refuse('outcome_unknown', message);
       }
+      const authorized = this.trial?.reserve(this.now(), call.worstMicros);
+      if (authorized && !authorized.ok) return authorized;
       const isSave = call.kind === 'compute' && call.ended === true;
       if (!isSave && this.isReviewTime(run, attempt.assignment_id)) return refuse('deadline_exceeded', REVIEW_TIME);
       const maxTokens = call.kind === 'model' ? limits.maxTokens : undefined;
@@ -1020,6 +1080,25 @@ export class SwarmCoordinator implements SwarmRuntime {
     });
   }
 
+  /** A separate run-wide limit. All aliases share the same counter, including retries. */
+  countConnectedRead(ref: AttemptRef): Result<object> {
+    return this.asWorker(ref, 'tools.read', (run) => {
+      const limit = this.request(run).toolPolicy ? EXTENDED_READS.toolCalls : CONTRACT_LIMITS.toolCalls;
+      const seen =
+        this.sql.all<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM swarm_tool_call WHERE run_id=? AND assignment_id='@connected'",
+          run.run_id,
+        )[0]?.n ?? 0;
+      if (seen >= limit) return refuse('tool_call_limit_reached', 'The run reached its connected read limit');
+      this.sql.all(
+        "INSERT INTO swarm_tool_call (run_id,assignment_id,call_id) VALUES (?, '@connected',?)",
+        run.run_id,
+        String(seen),
+      );
+      return DONE;
+    });
+  }
+
   /**
    * Count one tool call before it runs. Run the tool only after this returns ok. The same call id is
    * counted once, so a call that is repeated after a restart is let through again.
@@ -1055,7 +1134,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     callId: string,
     outcome:
       | { status: 'settled'; actualMicros: Micros; usage?: Usage }
-      | { status: 'unsent' }
+      | { status: 'unsent'; http429?: true }
       | { status: 'unknown'; cutOff?: true },
   ): Result<object> {
     return this.change(() => {
@@ -1081,6 +1160,13 @@ export class SwarmCoordinator implements SwarmRuntime {
         outcome.status === 'settled' && outcome.usage ? JSON.stringify(outcome.usage) : null,
         attempt.run_id,
         callId,
+      );
+      this.sql.all(
+        `INSERT OR REPLACE INTO swarm_call_end VALUES (?,?,?,?)`,
+        attempt.run_id,
+        callId,
+        this.now(),
+        outcome.status === 'unsent' && outcome.http429 ? 1 : 0,
       );
       if (state === 'released' && call.kind === 'model') {
         this.sql.all(
@@ -1121,6 +1207,13 @@ export class SwarmCoordinator implements SwarmRuntime {
       const attempt = this.attempt(ref.attemptId);
       if (attempt && attempt.fence !== ref.fence) return refuse('not_found', 'No such attempt');
       const slices = this.slices(ref.attemptId);
+      if (attempt && slices.length) {
+        const run = this.run(attempt.run_id);
+        if (!run) return refuse('not_found', 'No such run');
+        const profile = workspaceProfile(this.request(run).budget.priceVersion);
+        if (parsed.data.priceVersion !== profile?.version && (usedMs > 0 || !final || !complete))
+          return refuse('state_conflict', 'The meter is not for the approved workspace');
+      }
       const overruns: { call: CallRow; actual: number }[] = [];
       let runId: string | null = null;
       for (const [index, slice] of slices.entries()) {
@@ -1549,6 +1642,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   /** Whether the attempt's next message may follow. */
   private async deliver(row: OutboxRow): Promise<boolean> {
     const ref = { attemptId: row.attempt_id, fence: row.fence };
+    const started = this.now();
     try {
       if (row.kind === 'terminate') await this.executor.terminate(ref);
       else {
@@ -1557,7 +1651,9 @@ export class SwarmCoordinator implements SwarmRuntime {
         // Also to an agent that has to stop by now: only one that has its latest wake can answer the
         // stop by parking. Nothing is lost when it got the wake before, as it knows the dispatch id.
         if (row.kind === 'dispatch' && (attempt?.state === 'running' || attempt?.state === 'stopping')) {
-          await this.executor.dispatch(this.dispatchFor(attempt, row));
+          if (!this.trial || this.trial.allowed(this.now())) {
+            await this.executor.dispatch(this.dispatchFor(attempt, row));
+          }
         } else if (row.kind === 'stop' && attempt?.state === 'stopping') {
           await this.executor.stop(ref);
         } else if (row.kind === 'steer') {
@@ -1578,6 +1674,12 @@ export class SwarmCoordinator implements SwarmRuntime {
     }
     this.sql.transaction(() => {
       const attempt = this.attempt(row.attempt_id);
+      if (attempt && (row.kind === 'terminate' || row.kind === 'dispatch'))
+        timing(this.sql, row.run_id, attempt.attempt_id, {
+          stage: row.kind === 'terminate' ? 'cleanup' : 'dispatch',
+          key: row.id,
+          ms: this.now() - started,
+        });
       // The agent was lost while it received the message, so the next attempt gets it too.
       if (row.kind === 'steer' && attempt && GONE.includes(attempt.state)) return;
       this.sql.all('DELETE FROM swarm_outbox WHERE id = ? AND attempt_id = ?', row.id, row.attempt_id);
@@ -1643,6 +1745,10 @@ export class SwarmCoordinator implements SwarmRuntime {
       return;
     }
     if (isTerminalRunState(run.state)) return;
+    if (this.trial && !run.ending && !this.trial.allowed(now)) {
+      this.sql.all("UPDATE swarm_run SET ending = 'revoke' WHERE run_id = ?", runId);
+      run = this.mustRun(runId);
+    }
     if (run.ending === null && run.deadline_at <= now) {
       this.sql.all(`UPDATE swarm_run SET ending = 'deadline' WHERE run_id = ?`, runId);
       run = this.mustRun(runId);
@@ -2039,6 +2145,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       this.dropMessage(steer);
       this.post(attempt, 'steer', { id: steer.id });
     }
+    timing(this.sql, run.run_id, attemptId, { stage: 'queue', key: 'initial', ms: this.now() - run.created_at });
     this.emit(run.run_id, 'attempt.started', { attempt });
     this.setAssignment(run.run_id, request.id, 'running', null);
   }
@@ -2383,6 +2490,9 @@ export class SwarmCoordinator implements SwarmRuntime {
       'attempt',
       'event',
       'observation',
+      'stage',
+      'tool_start',
+      'call_end',
       'effect',
       'artifact',
       'approval',
@@ -2427,6 +2537,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   private mayWork(run: RunRow, attempt: AttemptRow): Result<object> {
+    if (this.trial && !this.trial.allowed(this.now())) return refuse('access_revoked', 'Trial authority expired');
     if (run.ending === 'revoke') return refuse('access_revoked', 'Access to this run was revoked');
     if (run.ending === 'deadline' || run.deadline_at <= this.now()) {
       return refuse('deadline_exceeded', 'The run reached its time limit');
@@ -2786,7 +2897,10 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   private toolCalls(runId: string): number {
-    const [row] = this.sql.all<{ n: number }>('SELECT COUNT(*) AS n FROM swarm_tool_call WHERE run_id = ?', runId);
+    const [row] = this.sql.all<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM swarm_tool_call WHERE run_id = ? AND assignment_id<>'@connected'",
+      runId,
+    );
     return row?.n ?? 0;
   }
 
@@ -2931,7 +3045,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       assignment: request.assignments.find((a) => a.id === attempt.assignment_id) as AssignmentRequest,
       owner: request.principal.owner,
       installationId: request.github?.installationId ?? null,
-      ...(request.tools ? { tools: request.tools } : {}),
+      ...(request.tools ? { tools: request.tools, ...(request.toolPolicy && { toolPolicy: request.toolPolicy }) } : {}),
       ...(request.agentkitMcp ? { agentkitMcp: true as const } : {}),
       inputs: request.inputs ?? [],
       ...(sources.length > 0 && { results: this.results(run, sources) }),

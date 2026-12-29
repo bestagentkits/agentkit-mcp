@@ -319,3 +319,34 @@ describe('private runs and the model', () => {
     expect(value(replay)).toMatchObject({ status: 'started', replayed: true });
   });
 });
+
+describe('priced workspace consent',()=>{
+  const repository={provider:'github',repositoryId:7,repository:'acme/shop',issue:null,baseBranch:'main',baseSha:'a'.repeat(40)};
+  it('quotes the image and rate, binds approval and requires a replacement after a change',async()=>{
+    const h=await createSwarmHarness();
+    let image='sha256:'+'a'.repeat(64);
+    Object.assign(h.link.runtime,{web:async()=>({ok:true,search:null,workspaceImage:image})});
+    const service=h.serviceOver(h.db,SWARM_MODEL_PRESET);
+    const build=task('ws-priced',{profile:'coding',repository,workspace:'standard-4'});
+    const quote=value(await service.preview(agent(),build));
+    expect(quote.terms.priceVersion).toBe('ws1.'+WORKSPACE_PRICE_VERSION+'.standard-4.'+image);
+    expect(JSON.stringify(quote)).toContain('0.03342 USD per 5 minutes');
+    const approved=await ask(service,build);
+    expect(approved.terms.priceVersion).toBe(quote.terms.priceVersion);
+    value(await service.decideApproval(owner(),approved.approvalId,'approved'));
+    image='sha256:'+'b'.repeat(64);
+    expect(code(await service.start(agent(),build,'mcp'))).toBe('approval_expired');
+    expect(h.link.state.submitted).toEqual([]);
+    image='sha256:'+'a'.repeat(64);
+    expect(value(await service.start(agent(),build,'mcp')).status).toBe('started');
+    expect(h.link.state.submitted[0]?.budget.priceVersion).toBe(quote.terms.priceVersion);
+  });
+  it('keeps an old runtime and research out of priced workspaces',async()=>{
+    const h=await createSwarmHarness();
+    const service=h.serviceOver(h.db,SWARM_MODEL_PRESET);
+    expect(code(await service.preview(agent(),task('old',{profile:'coding',repository,workspace:'standard-3'})))).toBe('coding_unavailable');
+    Object.assign(h.link.runtime,{web:async()=>({ok:true,search:null,workspaceImage:'sha256:'+'a'.repeat(64)})});
+    expect(code(await service.preview(agent(),task('research',{workspace:'standard-3'})))).toBe('coding_unavailable');
+    expect(value(await service.preview(agent(),task())).terms.priceVersion).toBe(WORKSPACE_PRICE_VERSION);
+  });
+});
