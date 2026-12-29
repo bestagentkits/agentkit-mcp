@@ -2,7 +2,7 @@ import { RunIdSchema } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { canonicalJson } from '../policy/canonical-json.js';
 import type { SqlDatabase } from '../store/sql.js';
-import { LIVE_CHANNEL_RUN } from './store.js';
+import { LIVE_STANDARD_RUN } from './store.js';
 
 const item = z.strictObject({
   runId: RunIdSchema,
@@ -21,7 +21,7 @@ const grant = z.strictObject({
   issuedAt: z.number().int().positive(),
   expiresAt: z.number().int().positive(),
 });
-const live = `EXISTS (SELECT 1 FROM swarm_runs WHERE ${LIVE_CHANNEL_RUN} AND id=?2 AND client_id=?4 AND grant_id=?5
+const live = `EXISTS (SELECT 1 FROM swarm_runs WHERE ${LIVE_STANDARD_RUN} AND id=?2 AND client_id=?4 AND grant_id=?5
   AND json_extract(request,'$.profile')='research')`;
 const ttl = 300_000;
 

@@ -1,6 +1,6 @@
 /** The runtime binding supplies identity separately. A model cannot select the sender or change membership. */
 export type SwarmChannelInput =
-  | { action: 'read'; channelId?: string; after?: number }
+  | { action: 'read'; channelId?: string; after?: number; incoming?: true; replyTo?: string }
   | {
       action: 'send';
       channelId: string;
@@ -19,6 +19,8 @@ export interface SwarmChannelMessage {
   kind: string;
   text: string;
   replyTo: string | null;
+  /** Whether this reader may reply to this message in the current membership. */
+  replyAllowed?: boolean;
   at: number;
 }
 

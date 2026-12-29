@@ -144,6 +144,85 @@ describe('Swarm Channels', () => {
     expect(await h.ask(h.b, { action: 'read', channelId })).toMatchObject({ ok: false });
     expect(await h.rows('SELECT id FROM swarm_channel_messages')).toEqual([]);
   });
+  it('filters incoming replies before the five-message runtime page limit', async () => {
+    const h = await running();
+    const channelId = await h.linkChannel();
+    const ask = { action: 'send', channelId, kind: 'question', to: h.b, requestId: 'q', text: 'Which build?' };
+    const sent = await h.ask(h.a, ask);
+    if (!sent.ok || !sent.messageId) throw new Error('Expected question');
+    for (let i = 0; i < 5; i++) {
+      expect(
+        await h.ask(h.b, { action: 'send', channelId, requestId: `m${i}`, text: 'Progress', to: h.a }),
+      ).toMatchObject({ ok: true });
+    }
+    const reply = { action: 'send', channelId, requestId: 'r', replyTo: sent.messageId, text: 'Build seven' };
+    expect(await h.ask(h.b, reply)).toMatchObject({ ok: true });
+    const read = { action: 'read', channelId, incoming: true };
+    expect(await h.ask(h.a, { ...read, replyTo: sent.messageId })).toMatchObject({
+      messages: [{ seq: 7, text: reply.text }],
+    });
+    expect(await h.ask(h.b, read)).toMatchObject({ messages: [{ id: sent.messageId, replyAllowed: false }] });
+    expect(await h.ask(h.a, { ...read, after: 7 })).toMatchObject({ messages: [] });
+  });
+
+  it('keeps app history but refuses new replies after the owner withdraws app access', async () => {
+    const h = await running();
+    const channelId = value(await h.live.channel(agent(), h.create)).channels?.[0]?.channelId;
+    if (!channelId) throw new Error('Expected channel');
+    const send = { action: 'send' as const, channelId, runId: h.a, text: 'Notes?', requestId: 'question' };
+    const { messageId } = value(await h.live.channel(agent(), send));
+    const reply = { ...send, replyTo: messageId, text: 'No changes', requestId: 'reply' };
+    const read = { action: 'read' as const, runId: h.a, channelId };
+    expect(value(await h.live.channel(owner(), read)).messages).toMatchObject([{ replyAllowed: true }]);
+    value(await h.live.channel(owner(), { action: 'link', runId: h.b, channelId, unlink: true }));
+    expect(code(await h.live.channel(agent(), read))).toBe('not_found');
+    expect(code(await h.live.channel(owner(), reply))).toBe('not_found');
+    const { runId: _, ...runtimeReply } = reply;
+    expect(await h.ask(h.a, runtimeReply)).toMatchObject({ ok: false });
+    expect(value(await h.live.channel(owner(), read)).messages).toMatchObject([{ replyAllowed: false }]);
+  });
+
+  it('rejects stale replies to a rejoined sender, without losing legitimate retry receipts', async () => {
+    const h = await running();
+    const channelId = await h.linkChannel();
+    const q = { action: 'send', channelId, text: 'Question', requestId: 'q', to: h.b };
+    const first = await h.ask(h.a, q);
+    if (!first.ok || !first.messageId) throw new Error('Expected question');
+    const read = { action: 'read', channelId };
+    expect(await h.ask(h.b, read)).toMatchObject({ messages: [{ replyAllowed: true }] });
+    value(await h.live.control(agent(), h.a, { action: 'pause' }));
+    expect(await h.ask(h.b, read)).toMatchObject({ messages: [{ replyAllowed: false }] });
+    value(await h.live.control(agent(), h.a, { action: 'resume' }));
+    const link = { action: 'link' as const, channelId, runId: h.a };
+    const direct = { action: 'send', channelId, text: 'Update', requestId: 'd', to: h.a };
+    const receipt = await h.ask(h.b, direct);
+    expect(receipt.ok).toBe(true);
+    value(await h.live.channel(owner(), { ...link, unlink: true }));
+    expect(await h.ask(h.b, direct)).toEqual(receipt);
+    value(await h.live.channel(owner(), link));
+    expect(await h.ask(h.b, { action: 'read', channelId })).toMatchObject({
+      messages: [{ id: first.messageId, replyAllowed: false }, { text: 'Update' }],
+    });
+    const reply = { action: 'send', channelId, replyTo: first.messageId, text: 'Too late', requestId: 'r' };
+    expect(await h.ask(h.b, reply)).toMatchObject({ ok: false });
+    expect(await h.ask(h.a, { action: 'read', channelId })).toMatchObject({ messages: [] });
+  });
+
+  it('reports the owner channel limit only for eligible sessions and preserves retries at the limit', async () => {
+    const h = await running();
+    const channelId = await h.linkChannel();
+    await h.db
+      .prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 99)
+      INSERT INTO swarm_channels (owner,id,name,members,initial,created_at)
+      SELECT owner,'sch_' || printf('%032x',i),name,members,initial,created_at FROM swarm_channels,n WHERE id=?`)
+      .bind(channelId)
+      .run();
+    expect(await h.linkChannel()).toBe(channelId);
+    const extra = { ...h.create, requestId: 'over' };
+    expect(code(await h.live.channel(owner(), extra))).toBe('limit_reached');
+    expect(code(await h.live.channel(agent({ grantId: 'other' }), extra))).toBe('not_found');
+  });
+
   it('bounds broadcasts even across retries', async () => {
     const h = await running();
     const channelId = await h.linkChannel();

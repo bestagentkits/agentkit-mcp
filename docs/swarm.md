@@ -167,11 +167,19 @@ For REST include the action below. For MCP omit `action`.
 | `swarm_message_wait`   | `wait`   | `runId` and `channelId`, optionally `after`, `replyTo` and `timeoutMs`. Default 5 seconds, maximum 10. A timeout means no matching message was seen.                                                     |
 
 The owner or app can inspect the channel, including direct messages. A public send is labeled
-`owner` or `client`. Only the runtime speaks as an agent. For a lost response, repeat the same
+`owner` or `client`. Only the runtime speaks as an agent. To broadcast, omit both `to` and
+`replyTo`. Empty addresses are rejected. For a lost response, repeat the same
 request ID and content. Each sender in each channel can send 20 messages including 5 questions
 and 5 broadcasts, at most 2,000 characters each. A channel has up to 8 members and 32 distinct
 sessions over its lifetime. Each owner can retain 100 channels. A new membership sees future
 messages only. The first participant's content purge deletes the entire channel, even after unlink.
+
+Check `replyAllowed` on each message before offering a reply. The gateway checks again when
+you send. A reply cannot reach a previous membership after the sender leaves and rejoins.
+Changing membership in the Console disconnects the originating app, so new replies to that app
+are refused. A retry with the same request ID can still recover an existing receipt while the
+sender retains access. Pausing a session from the app or the Console suspends live messaging
+for that session. The owner can still read retained history.
 
 Use standard hosted runs on the same gateway without connected tools. Private runs and dedicated
 Cloudflare deployments remain isolated. The hosted gateways allow two concurrent sessions per

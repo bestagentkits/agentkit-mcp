@@ -304,10 +304,12 @@ const LIVE_RUN = `owner = ?1 AND ${WORKING} AND submitted_at IS NOT NULL
   AND ending IS NULL AND owner_paused = 0 AND withheld = 0 AND deadline_at > ?3
     AND ${allowed('?1', 'swarm_runs.client_id')}`;
 const ACTIVE_CALL = `id = ?2 AND ${LIVE_RUN}`;
-/** Recheck every addressed member in the same statement that links, delivers or reads. */
-export const LIVE_CHANNEL_RUN = `${LIVE_RUN} AND cloud_id IS NULL AND content_state = 'open'
+/** Hosted standard runs without connected tools. */
+export const LIVE_STANDARD_RUN = `${LIVE_RUN} AND cloud_id IS NULL AND content_state = 'open'
   AND connected_tools IS NULL AND COALESCE(json_array_length(request, '$.tools'),0)=0
   AND json_extract(request, '$.privacy') = 'standard'`;
+/** Client pauses change state without setting owner_paused. Recheck each member on live channel operations. */
+export const LIVE_CHANNEL_RUN = `${LIVE_STANDARD_RUN} AND state <> 'paused'`;
 const CALLABLE = `${ACTIVE_CALL} AND connected_tools IS NOT NULL`;
 const MCP_READ = `${ACTIVE_CALL} AND cloud_id IS NULL AND json_extract(request, '$.agentkitMcp.expiresAt') > ?3`;
 

@@ -84,10 +84,15 @@ export async function callChannel(
   signal: AbortSignal,
 ): Promise<ToolAnswer | 'stopped'> {
   const channelId = args.channelId ? String(args.channelId) : undefined;
-  const replyTo = args.replyTo ? String(args.replyTo) : undefined;
+  const { to, replyTo } = args;
+  if (replyTo !== undefined && (typeof replyTo !== 'string' || !replyTo.trim()))
+    return failure('Use a message ID for replyTo or omit it.');
   if (!channelId && name !== 'swarm_message_read') return failure('Choose a channel with swarm_message_read first.');
   if (name === 'swarm_message_send' && channelId) {
-    const kind = args.kind || (replyTo ? 'reply' : 'finding');
+    // Only omission means broadcast. Never widen a malformed direct message or reply.
+    if (to !== undefined && (typeof to !== 'string' || !to.trim()))
+      return failure('Use a session ID for to or omit it for a broadcast.');
+    const kind = args.kind ?? (replyTo ? 'reply' : 'finding');
     if (kind !== 'finding' && kind !== 'question' && kind !== 'reply')
       return failure('Use finding, question or reply.');
     if ((kind === 'reply') !== Boolean(replyTo)) return failure('Use replyTo only with a reply, and include it then.');
@@ -99,7 +104,7 @@ export async function callChannel(
         requestId: callId,
         text: String(args.text ?? ''),
         kind,
-        ...(args.to ? { to: String(args.to) } : {}),
+        ...(to && { to }),
         ...(replyTo && { replyTo }),
       },
       signal,
@@ -116,7 +121,15 @@ export async function callChannel(
   if (!Number.isSafeInteger(after) || after < 0) return failure('Use a nonnegative sequence number.');
   for (;;) {
     if (signal.aborted) return 'stopped';
-    const read = (stop: AbortSignal) => access.call({ action: 'read', ...(channelId && { channelId, after }) }, stop);
+    const read = (stop: AbortSignal) =>
+      access.call(
+        {
+          action: 'read',
+          ...(channelId && { channelId, after }),
+          ...(wait && { incoming: true as const, ...(replyTo && { replyTo }) }),
+        },
+        stop,
+      );
     // A zero timeout means one immediate lookup. Positive waits include the time of the RPCs.
     const page = wait
       ? await cutOff(timeout ? Math.max(0, until - Date.now()) : 2_000, signal, read)
@@ -134,7 +147,12 @@ export async function callChannel(
     const left = until - Date.now();
     if (left <= 0) return data({ timedOut: true, after });
     // Catch up on older pages before sleeping for new traffic.
-    if (after === previous) await scheduler.wait(Math.min(left, 1_000), { signal });
+    if (after === previous) {
+      // Reserve time for the lease and RPC. A fast lookup can check once more near the
+      // deadline. Sleep out the final few milliseconds instead of spinning or expiring early.
+      const reserve = left > 20 ? Math.min(100, Math.ceil(left / 5)) : 0;
+      await scheduler.wait(Math.min(1_000, left - reserve), { signal });
+    }
     if (Date.now() >= until) return data({ timedOut: true, after });
   }
 }

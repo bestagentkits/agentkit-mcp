@@ -76,8 +76,13 @@ const describe = (row: Row) => ({
   latest: row.latest,
 });
 const secret = (text: string) => holdsSecret(text) || holdsObviousSecret(text);
-const RuntimeInput = z.discriminatedUnion('action', [
+const RuntimeInput = z.union([
   ReadChannel.omit({ runId: true }),
+  // The runtime owns the deadline and checks its lease between polls. Reuse the incoming
+  // message query so a page of unrelated traffic cannot hide a reply from a single poll.
+  WaitChannel.omit({ runId: true, timeoutMs: true })
+    .extend({ action: z.literal('read'), incoming: z.literal(true) })
+    .transform(({ incoming: _, ...poll }) => ({ ...poll, action: 'wait' as const, timeoutMs: 0 })),
   SendChannel.omit({ runId: true }),
 ]);
 
@@ -95,6 +100,20 @@ const fields =
   'm.id,m.seq,m.sender AS "from",m.recipient AS "to",m.kind,m.body AS text,m.reply_to AS replyTo,m.sent_at AS at';
 const privateAudience = `json_extract(m.audience,'$.' || ?7) = json_extract(c.members,'$.' || ?7)`;
 const source = `swarm_channel_messages m JOIN swarm_channels c ON c.owner=m.owner AND c.id=m.channel_id`;
+// A membership change by the owner disconnects the app. A rejoined session is a new
+// recipient even if it has the same run ID. Neither may receive replies to the old inbox.
+const appInbox = `c.creator IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM json_each(c.members) j JOIN swarm_runs r ON r.id=j.key AND r.owner=c.owner WHERE r.withheld<>0)`;
+const originalInbox = `CASE m.sender
+  WHEN 'owner' THEN 1
+  WHEN 'client' THEN (${appInbox})
+  ELSE json_extract(m.audience,'$.' || m.sender) = json_extract(c.members,'$.' || m.sender)
+  END`;
+const canReply = `m.kind<>'reply' AND m.sender<>?13 AND (m.recipient IS NULL OR m.recipient=?13)
+  AND (${originalInbox})
+  AND (m.sender IN ('owner','client') OR EXISTS (SELECT 1 FROM swarm_runs WHERE id=m.sender AND ${LIVE_CHANNEL_RUN}))
+  AND NOT EXISTS (SELECT 1 FROM swarm_channel_messages answer
+    WHERE answer.owner=m.owner AND answer.channel_id=m.channel_id AND answer.reply_to=m.id AND answer.sender=?13)`;
 
 /** Public callers act as themselves. Only the private Worker binding can supply a runtime identity. */
 export async function channelOperation(
@@ -144,7 +163,17 @@ export async function channelOperation(
       .bind(...params(ids), id, input.name, JSON.stringify(members), initial)
       .run();
     const row = await find(id, ids);
-    if (!row) return missing();
+    if (!row) {
+      // Never report another grant's runs or a revoked channel via a capacity error.
+      const full = await db
+        .prepare(`SELECT 1 FROM swarm_channels WHERE owner=?1 AND ${active}
+        AND NOT EXISTS (SELECT 1 FROM swarm_channels WHERE owner=?1 AND id=?6) LIMIT 1 OFFSET 99`)
+        .bind(...params(ids).slice(0, 5), id)
+        .first();
+      return full
+        ? fail('limit_reached', 'This account already has 100 channels. Use an existing channel.')
+        : missing();
+    }
     return row.initial === initial ? success({ channels: [describe(row)] }) : conflict();
   }
 
@@ -193,7 +222,8 @@ export async function channelOperation(
       const [access, page] = await db.batch([
         db.prepare(`SELECT c.id FROM swarm_channels c WHERE ${current} AND c.id=?8`).bind(...args),
         db
-          .prepare(`SELECT ${fields} FROM ${source} WHERE ${current} AND c.id=?8 AND ${visible} AND m.seq>?9
+          .prepare(`SELECT ${fields}, CASE WHEN ${canReply} THEN 1 ELSE 0 END AS replyAllowed
+          FROM ${source} WHERE ${current} AND c.id=?8 AND ${visible} AND m.seq>?9
           AND (?10 IS NULL OR m.reply_to=?10) AND (?11 IS NULL OR m.sender<>?11)
           ORDER BY m.seq LIMIT ?12`)
           .bind(
@@ -202,10 +232,13 @@ export async function channelOperation(
             wait ? (input.replyTo ?? null) : null,
             wait ? sender : null,
             runtime ? 5 : 100,
+            sender,
           ),
       ]);
       if (!batchRows(access).length) return missing();
-      const messages = batchRows<SwarmChannelMessage>(page);
+      const messages = batchRows<Omit<SwarmChannelMessage, 'replyAllowed'> & { replyAllowed: number }>(page).map(
+        ({ replyAllowed, ...message }) => ({ ...message, replyAllowed: Boolean(replyAllowed) }),
+      );
       if (!wait || messages.length) return success({ messages });
       const ms = until - Date.now();
       if (ms <= 0) return success({ messages: [], timedOut: true });
@@ -222,29 +255,47 @@ export async function channelOperation(
   const members: Members = JSON.parse(row.members);
   if (!members[runId]) return missing();
   let to = input.to ?? null;
+  let reachable = true;
   if (input.replyTo) {
     const previous = await db
-      .prepare(`SELECT m.sender,m.kind FROM ${source}
+      .prepare(`SELECT m.sender,m.kind,(${originalInbox}) AS reachable FROM ${source}
       WHERE ${current} AND ${visible} AND c.id=?8 AND m.id=?9 AND (m.recipient IS NULL OR m.recipient=?10)`)
       .bind(...params([runId]), runId, row.id, input.replyTo, sender)
-      .first<{ sender: string; kind: string }>();
+      .first<{ sender: string; kind: string; reachable: number | null }>();
     if (!previous || previous.sender === sender || previous.kind === 'reply' || (to && to !== previous.sender))
       return missing();
     to = previous.sender;
+    reachable = Boolean(previous.reachable);
   }
+  const id = `scm_${(await digest(owner, row.id, sender, input.requestId)).slice(0, 32)}`;
+  // A lost receipt can be replayed by the original sender even after the recipient left.
+  // Check the sender's current membership and generation before returning a receipt.
+  const receipt = async (otherwise: Answer): Promise<Answer> => {
+    const prior = await db
+      .prepare(`SELECT ${fields} FROM ${source} WHERE ${current} AND ${visible} AND c.id=?8 AND m.id=?9`)
+      .bind(...params([runId]), runId, row.id, id)
+      .first<SwarmChannelMessage>();
+    if (!prior) return otherwise;
+    return prior.text === input.text &&
+      prior.to === to &&
+      prior.kind === kind &&
+      prior.replyTo === (input.replyTo ?? null)
+      ? success({ messageId: id })
+      : conflict();
+  };
   const targets = to ? [to] : participantIds(members).filter((id) => id !== sender);
-  if (!targets.length || targets.includes(sender)) return invalid('Choose another linked session');
+  if (!targets.length || targets.includes(sender)) return receipt(invalid('Choose another linked session'));
   const recipients = targets.filter((id) => id !== 'owner' && id !== 'client');
-  if (recipients.some((id) => !members[id])) return missing();
+  if (!reachable || recipients.some((id) => !members[id])) return receipt(missing());
   const ids = [...new Set([runId, ...recipients])];
   const audience = Object.fromEntries([...recipients, ...(runtime ? [runId] : [])].map((id) => [id, members[id]]));
-  const id = `scm_${(await digest(owner, row.id, sender, input.requestId)).slice(0, 32)}`;
   const result = await db
     .prepare(`INSERT INTO swarm_channel_messages
     (owner,channel_id,seq,id,sender,recipient,kind,body,reply_to,sent_at,audience)
     SELECT ?1, c.id, (SELECT COALESCE(MAX(seq),0)+1 FROM swarm_channel_messages WHERE owner=?1 AND channel_id=c.id),
       ?9,?10,?11,?12,?13,?14,?3,?15 FROM swarm_channels c
     WHERE ${scope} AND ${active} AND c.id=?7 AND c.members=?8
+      AND (?11 IS NOT 'client' OR (${appInbox}))
       AND (SELECT COUNT(*) FROM swarm_channel_messages WHERE owner=?1 AND channel_id=?7 AND sender=?10)<20
       AND (?12<>'question' OR (SELECT COUNT(*) FROM swarm_channel_messages
         WHERE owner=?1 AND channel_id=?7 AND sender=?10 AND kind='question')<5)
@@ -265,18 +316,9 @@ export async function channelOperation(
     )
     .run();
   if (result.meta.changes) return success({ messageId: id });
-  const prior = await db
-    .prepare(`SELECT ${fields} FROM ${source} WHERE ${current} AND ${visible} AND c.id=?8 AND m.id=?9`)
-    .bind(...params([runId]), runId, row.id, id)
-    .first<SwarmChannelMessage>();
-  if (!prior)
-    return fail('state_conflict', 'Check active recipients, existing replies and message limits before sending again');
-  return prior.text === input.text &&
-    prior.to === to &&
-    prior.kind === kind &&
-    prior.replyTo === (input.replyTo ?? null)
-    ? success({ messageId: id })
-    : conflict();
+  return receipt(
+    fail('state_conflict', 'Check active recipients, existing replies and message limits before sending again'),
+  );
 }
 
 /** No HTTP route exposes this function. Only the runtime binding can act as a session. */

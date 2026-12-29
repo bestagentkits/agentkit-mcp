@@ -617,6 +617,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             !isFinished(run) &&
             !run.ending &&
             !run.ownerPaused &&
+            run.state !== 'paused' &&
             run.deadlineAt > now(),
         }
       : {}),

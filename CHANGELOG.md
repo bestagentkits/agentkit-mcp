@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Swarm Channels respects client pauses, checks the original recipient before delivering a reply
+  and finds replies beyond the first page of messages. The Console keeps drafts through temporary
+  refresh failures. See [#508](https://github.com/bestagentkits/agentkit-mcp/issues/508).
+
 - Swarm adds opt-in Pi compaction and bounded reads, scoped document inputs, priced workspace
   profiles, cancellable build jobs and negotiated connected reads. A zero-spend trial checks pool
   limits, recovery and costs. See the [trial guide](docs/swarm-pi-trial.md) for gate decisions.

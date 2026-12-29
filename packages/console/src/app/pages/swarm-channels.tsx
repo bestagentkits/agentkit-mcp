@@ -2,24 +2,23 @@ import type { SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { SwarmChannelData } from '../api.js';
 import { ChangeOutcome, FailureNotice } from '../components.js';
-import { useChange, useConsole, useResource } from '../state.js';
+import { failureOf, useChange, useConsole, useResource } from '../state.js';
 import { runTitle, titleOf } from '../swarm.js';
 import {
   type Channel,
-  type ChannelMessage,
   canReply,
   channelDelivery,
   channelName,
+  channelRecipients,
   liveSession,
+  readChannelPeers,
 } from '../swarm-channels.js';
 import { Ago } from './swarm-parts.js';
 
 const endpoint = 'POST /swarm/channels';
 interface Props {
   run: SwarmRunView;
-  sessions: SwarmRunView[];
   now: number;
-  refreshPeers(): void;
 }
 
 type Change = (label: string, body: { action: 'create' | 'link' | 'send'; [key: string]: unknown }) => Promise<boolean>;
@@ -31,40 +30,52 @@ function ChannelThread({
   sessions,
   update,
   busy,
-}: Omit<Props, 'refreshPeers'> & {
+  suspended,
+  refresh,
+}: Props & {
   channel: Channel;
+  sessions: SwarmRunView[];
   update: Change;
   busy: boolean;
+  suspended: boolean;
+  refresh: number;
 }) {
   const { client } = useConsole();
   const { channelId, latest, runIds } = channel;
+  const members = [...runIds].sort().join(',');
   const [end, setEnd] = useState<number | null>(null);
   const after = Math.max(0, (end ?? latest) - 100);
   const page = useResource(
-    () => client.post(endpoint, {}, { action: 'read', runId: run.runId, channelId, after }),
-    [after, latest],
+    suspended ? null : () => client.post(endpoint, {}, { action: 'read', runId: run.runId, channelId, after }),
+    [after, latest, members, refresh, suspended],
+    // Reply permission can change on pause, resume or rejoin without a new message.
+    30_000,
   );
   const messages = page.result?.ok ? (page.result.data.messages ?? []).filter((m) => end === null || m.seq <= end) : [];
   const answered = new Set(messages.filter((m) => m.from === 'owner').map((m) => m.replyTo));
   const [draft, setDraft] = useState('');
   const [to, setTo] = useState('');
-  const [reply, setReply] = useState<ChannelMessage | null>(null);
+  const [replyId, setReplyId] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const follows = useRef(true);
   const name = (id: string) => channelName(id, run, sessions, now);
   const active = liveSession(run, now);
-  const recipients = runIds.filter(
-    (id) => id === run.runId || sessions.some((s) => s.runId === id && liveSession(s, now)),
-  );
+  const { recipients, unknown } = channelRecipients(runIds, run, sessions, now);
   const canBroadcast = recipients.length === runIds.length;
-  const route = channelDelivery(recipients, to, reply, canBroadcast);
+  const reply = messages.find((m) => m.id === replyId);
+  const route =
+    replyId && (!reply || answered.has(replyId)) ? null : channelDelivery(recipients, to, reply ?? null, canBroadcast);
+  // A direct message can survive unrelated joins. A broadcast needs consent for the new audience.
+  useLayoutEffect(() => {
+    setTo((previous) => (runIds.includes(previous) ? previous : ''));
+  }, [members]);
   const send = async () => {
     const text = draft.trim();
     if (!text || !route || !active || busy) return;
     if (await update('Message sent.', { action: 'send', channelId, runId: run.runId, text, ...route })) {
       setDraft('');
-      setReply(null);
+      setReplyId('');
       setEnd(null);
       follows.current = true;
     }
@@ -72,6 +83,7 @@ function ChannelThread({
   useLayoutEffect(() => {
     if (log.current && follows.current && end === null) log.current.scrollTop = log.current.scrollHeight;
   }, [page.result, end]);
+  if (suspended) return null;
   return (
     <>
       <details>
@@ -80,7 +92,7 @@ function ChannelThread({
           <div key={id} class="panel-head">
             <span>
               {name(id)}
-              {!recipients.includes(id) && <small> · Unavailable</small>}
+              {!recipients.includes(id) && <small> · {unknown.includes(id) ? 'Status unknown' : 'Unavailable'}</small>}
             </span>
             <button
               type="button"
@@ -143,7 +155,8 @@ function ChannelThread({
                       type="button"
                       disabled={busy}
                       onClick={() => {
-                        setReply(m);
+                        setTo('');
+                        setReplyId(m.id);
                         input.current?.focus();
                       }}
                     >
@@ -162,19 +175,27 @@ function ChannelThread({
                 void send();
               }}
             >
-              {reply ? (
+              {replyId ? (
                 <div class="panel-head">
                   <small>
-                    Reply to {name(reply.from)} · {titleOf(reply.text)}
+                    {reply && route
+                      ? `Reply to ${name(reply.from)} · ${titleOf(reply.text)}`
+                      : page.loading
+                        ? 'Checking reply…'
+                        : 'Reply unavailable. Cancel to choose a recipient.'}
                   </small>
-                  <button type="button" disabled={busy} onClick={() => setReply(null)}>
+                  <button type="button" disabled={busy} onClick={() => setReplyId('')}>
                     Cancel reply
                   </button>
                 </div>
               ) : (
                 <label class="field">
                   Send to
-                  <select value={to} disabled={busy} onChange={(event) => setTo(event.currentTarget.value)}>
+                  <select
+                    value={to === 'all' || recipients.includes(to) ? to : ''}
+                    disabled={busy}
+                    onChange={(event) => setTo(event.currentTarget.value)}
+                  >
                     <option value="">Choose a recipient</option>
                     <option value="all" disabled={!canBroadcast}>
                       All linked sessions
@@ -201,7 +222,7 @@ function ChannelThread({
                 <small>
                   {canBroadcast
                     ? 'Sent as you. Keep secrets out of messages.'
-                    : 'To reach everyone, unlink unavailable sessions first.'}
+                    : 'All linked sessions must be active to send to everyone.'}
                 </small>
                 <button type="submit" class="primary" disabled={busy || !route || !draft.trim()}>
                   Send message
@@ -217,7 +238,7 @@ function ChannelThread({
   );
 }
 
-export function SessionChannels({ run, now, sessions, refreshPeers }: Props) {
+export function SessionChannels({ run, now }: Props) {
   const { client } = useConsole();
   const { runId } = run;
   const list = useResource(() => client.post(endpoint, {}, { action: 'read', runId }), [runId], 30_000);
@@ -226,10 +247,24 @@ export function SessionChannels({ run, now, sessions, refreshPeers }: Props) {
   const [selection, setSelection] = useState('');
   const [name, setName] = useState('Shared updates');
   const [peer, setPeer] = useState('');
-  const channels = list.result?.ok ? (list.result.data.channels ?? []) : [];
+  const [pages, setPages] = useState(1);
+  const [refresh, setRefresh] = useState(0);
+  const failure = failureOf(list.result);
+  // Keep the keyed thread mounted, but hide it, across temporary failures. Drop it on loss of access.
+  const suspended = failure?.kind === 'offline' || failure?.kind === 'rate_limited' || (failure?.status ?? 0) >= 500;
+  const channels = list.result?.ok || suspended ? (list.last?.data.channels ?? []) : [];
   const active = liveSession(run, now);
   const channel =
     selection === 'new' && active ? undefined : (channels.find((c) => c.channelId === selection) ?? channels[0]);
+  const linked = channel?.runIds.filter((id) => id !== runId).sort() ?? [];
+  const peers = useResource(
+    list.result?.ok ? () => readChannelPeers(client, pages, linked) : null,
+    [pages, linked.join(','), list.result?.ok],
+    30_000,
+  );
+  const sessions = peers.result?.ok ? peers.result.data.runs : [];
+  const more = peers.result?.ok && peers.result.data.more;
+  const stale = sessions.some((s) => s.stale);
   const choices = sessions.filter(
     (s) => s.runId !== runId && !channel?.runIds.includes(s.runId) && liveSession(s, now),
   );
@@ -259,8 +294,9 @@ export function SessionChannels({ run, now, sessions, refreshPeers }: Props) {
           type="button"
           disabled={busy || list.loading}
           onClick={() => {
-            refreshPeers();
+            peers.reload();
             list.reload();
+            setRefresh((version) => version + 1);
           }}
         >
           Refresh channels
@@ -293,6 +329,18 @@ export function SessionChannels({ run, now, sessions, refreshPeers }: Props) {
                 {active && <option value="new">Create a new channel</option>}
               </select>
             </label>
+          )}
+          {!peers.result ? (
+            <p role="status">Checking sessions…</p>
+          ) : !peers.result.ok ? (
+            <FailureNotice failure={peers.result} onRetry={peers.reload} />
+          ) : stale ? (
+            <p role="status">Some sessions could not be checked. Refresh channels to try again.</p>
+          ) : null}
+          {active && more && (
+            <button type="button" disabled={busy || peers.loading} onClick={() => setPages(pages + 1)}>
+              Show older sessions
+            </button>
           )}
           {active && choices.length > 0 && (!channel || channel.runIds.length < 8) ? (
             <form
@@ -342,24 +390,27 @@ export function SessionChannels({ run, now, sessions, refreshPeers }: Props) {
               </button>
             </form>
           ) : (
-            !channel && (
+            !channel &&
+            (!active || (peers.result?.ok && !stale && !more)) && (
               <p class="meta">
                 {active ? 'Start another standard session to link it here.' : 'No channels for this session.'}
               </p>
             )
           )}
-          {channel && (
-            <ChannelThread
-              key={channel.channelId}
-              channel={channel}
-              run={run}
-              now={now}
-              sessions={sessions}
-              busy={busy}
-              update={update}
-            />
-          )}
         </>
+      )}
+      {channel && (
+        <ChannelThread
+          key={channel.channelId}
+          channel={channel}
+          run={run}
+          now={now}
+          sessions={sessions}
+          busy={busy}
+          update={update}
+          suspended={suspended}
+          refresh={refresh}
+        />
       )}
     </section>
   );
