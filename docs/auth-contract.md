@@ -1784,6 +1784,11 @@ not installed: the library still refuses `@agentkit/*` installs with 403 `entitl
   manifest and the derived skill entry of each bound release, and the lease ID with its owner and
   kit; never file bytes. A sync builds at most 24 new skills per run and waits at most 3 s inside a
   listing; the rest continues in the background and on the next listing.
+- **Quarantine**: a SkillX `403 release_quarantined` on a manifest or file blocks that release
+  digest. Other skills in the kit continue syncing. Each Worker isolate omits known quarantined
+  digests for one sync period. A fresh isolate may still list a name advertised by SkillX until it
+  encounters the refusal. SkillX checks access on every file read. Other access refusals still
+  apply to the kit.
 - **Freshness**: a sync is confirmed again with a new lease (a new entitlement check) once it is 15
   minutes old. A read whose lease is refused drops that kit at once. The scheduled run polls the
   revocation list from a stored cursor (three pages at most), before the catalog refresh, records
