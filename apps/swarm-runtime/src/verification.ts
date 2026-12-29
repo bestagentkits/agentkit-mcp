@@ -11,6 +11,7 @@ import { PREPARE, RUN_CHECK, UNCHANGED } from './verification-scripts.js';
 
 export interface VerificationInput {
   sandbox: Sandbox;
+  extended?: boolean;
   phase: 'base' | 'patch';
   base: string;
   cwd?: string;
@@ -25,6 +26,7 @@ export interface VerificationInput {
 
 interface Scan {
   files: Record<string, string>;
+  npmLocks?: Record<string, Record<string, string>>;
   versions: Record<string, string>;
   platform: string;
   inputs: string;
@@ -42,6 +44,8 @@ export async function dependencyPartition(scope: VerificationInput['partition'],
     !scope?.owner ||
     !scope.workspace ||
     !scope.repository ||
+    !scope.policy ||
+    !/^[a-f0-9]{40}$/.test(p.base) ||
     !p.image ||
     !p.inputs ||
     !p.plan?.reproducible ||
@@ -51,7 +55,7 @@ export async function dependencyPartition(scope: VerificationInput['partition'],
     return;
   return digest(
     JSON.stringify([
-      'public-registry-v1',
+      'npm-ci-v1',
       scope.owner,
       scope.workspace,
       scope.repository,
@@ -78,7 +82,7 @@ export function skip(phase: Phase['phase'], base: string, reason: string): Phase
 export async function verifyPhase(input: VerificationInput): Promise<Phase> {
   const { sandbox, phase, base, signal, prior } = input;
   const started = Date.now(),
-    until = Math.min(input.deadlineAt, started + VERIFY_MS);
+    until = Math.min(input.deadlineAt, started + (input.extended ? 900_000 : VERIFY_MS));
   const dir = '/tmp/ak-test-' + crypto.randomUUID();
   const report = skip(phase, base, UNAVAILABLE);
   report.image = sandbox.imageDigest;
@@ -93,11 +97,18 @@ export async function verifyPhase(input: VerificationInput): Promise<Phase> {
     bytes = 8192,
     packages = false,
     cacheScope?: string,
+    npmPins?: Record<string, string>,
   ): Promise<SandboxCommandResult> => {
     if (!(await ready()) || (packages && !(await input.allowed('sandbox.packages')))) throw new Error(UNAVAILABLE);
     const timeoutMs = Math.min(ms, until - Date.now() - (argv[0] === 'rm' ? 0 : 6500));
     if (timeoutMs < 200 || signal.aborted) throw new Error(UNAVAILABLE);
-    return sandbox.exec({ argv, timeoutMs, signal, maxOutputBytes: bytes, verification: { packages, cacheScope } });
+    return sandbox.exec({
+      argv,
+      timeoutMs,
+      signal,
+      maxOutputBytes: bytes,
+      verification: { packages, cacheScope, ...(npmPins && { npmPins }) },
+    });
   };
   const expected = async () => {
     const bytes = await sandbox.diff();
@@ -108,7 +119,11 @@ export async function verifyPhase(input: VerificationInput): Promise<Phase> {
     const source = await expected();
     if (phase === 'patch') report.patch = source;
     created = true;
-    const result = await exec(['node', '-e', PREPARE, dir, base, phase], 25_000, 640_000);
+    const result = await exec(
+      ['node', '-e', PREPARE, dir, base, phase, ...(input.extended ? ['npm-ci-v1'] : [])],
+      25_000,
+      640_000,
+    );
     if (result.exitCode === 127) return end('RUNTIME_MISSING', 'The image needs Node for repository inspection.');
     if (result.timedOut || result.truncated || result.exitCode !== 0)
       return end('NOT_VERIFIED', 'Cannot safely inspect the checkout within the scan limits.');
@@ -142,6 +157,10 @@ export async function verifyPhase(input: VerificationInput): Promise<Phase> {
     )
       return end(prior.status, 'Skipped identical failed setup. Resolve the recorded prerequisite first.');
     const cacheScope = await dependencyPartition(input.partition, report);
+    const root = plan.root === '.' ? '' : plan.root + '/';
+    const shrinkwrap = root + 'npm-shrinkwrap.json';
+    const lock = Object.hasOwn(scan.files, shrinkwrap) ? shrinkwrap : root + 'package-lock.json';
+    const npmPins = input.extended && plan.manager === 'npm' ? scan.npmLocks?.[lock] : undefined;
     const clean = async () => {
       const proof = await exec(['sh', '-c', UNCHANGED, 'sh', dir, scan.tree, plan.root], 10_000);
       if ((await expected()) !== source) report.sourceChanged = true;
@@ -155,10 +174,11 @@ export async function verifyPhase(input: VerificationInput): Promise<Phase> {
         const begin = Date.now();
         const res = await exec(
           ['sh', '-c', RUN_CHECK, 'sh', dir, plan.root, ...command],
-          kind === 'install' ? 45_000 : 30_000,
+          input.extended ? (kind === 'install' ? 300_000 : 600_000) : kind === 'install' ? 45_000 : 30_000,
           96000,
           packages,
           packages ? cacheScope : undefined,
+          packages && command[0] === 'npm' && command[1] === 'ci' ? npmPins : undefined,
         );
         const step = await observe(kind, command, res, Date.now() - begin, retry + 1);
         report.steps.push(step);

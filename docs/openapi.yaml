@@ -51480,6 +51480,13 @@ components:
           enum:
             - research
             - coding
+        workspace:
+          description: "Coding size. Preview the rate."
+          type: string
+          enum:
+            - standard-1
+            - standard-3
+            - standard-4
         repository:
           description: "Coding only."
           anyOf:
@@ -51585,6 +51592,10 @@ components:
             required:
               - task
             additionalProperties: false
+        fileReading:
+          description: "Coding. Send extracted PDF or image text to the model."
+          type: string
+          const: text-v1
         files:
           default: []
           description: "Ids of your uploads."
@@ -51670,6 +51681,13 @@ components:
           enum:
             - research
             - coding
+        workspace:
+          description: "Coding size. Preview the rate."
+          type: string
+          enum:
+            - standard-1
+            - standard-3
+            - standard-4
         repository:
           description: "Coding only."
           anyOf:
@@ -51775,6 +51793,10 @@ components:
             required:
               - task
             additionalProperties: false
+        fileReading:
+          description: "Coding. Send extracted PDF or image text to the model."
+          type: string
+          const: text-v1
         files:
           default: []
           description: "Ids of your uploads."

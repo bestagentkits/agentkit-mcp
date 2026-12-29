@@ -241,9 +241,9 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
     const cap = await capFor(repository);
     if (!cap.ok) return cap;
     const capMicros = cap.value;
-    const tooLow = limitFinding(1, capMicros, { profile: input.profile, priceVersion });
+    const tooLow = limitFinding(1, capMicros, { profile: input.profile, priceVersion, workspace: input.workspace });
     if (tooLow.length > 0) return refusal(tooLow, null);
-    const files = await attach(principal, input.files, savedFor);
+    const files = await attach(principal, input.files, savedFor, input.fileReading);
     return files.ok
       ? ok({ capMicros, work: { ...work.value, ...(drafts.length > 0 ? { drafts } : {}) }, files: files.value })
       : files;
@@ -254,8 +254,9 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
     principal: JobPrincipal,
     own: readonly string[],
     savedFor: ReadonlyMap<string, string>,
+    fileReading?: WorkInput['fileReading'],
   ): Promise<SwarmResult<TermsFile[]>> {
-    const files = await content.attach(principal, [...own, ...savedFor.keys()]);
+    const files = await content.attach(principal, [...own, ...savedFor.keys()], fileReading);
     if (!files.ok) return files;
     return ok(
       files.value.map((file) => {
@@ -377,7 +378,7 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
     if (max !== undefined) {
       places = Math.min(issuesPerRun, max, usable.length);
       // The list is only what may be worked on, so a limit that cannot pay them all takes fewer.
-      const pricedAs = { profile: input.profile, priceVersion };
+      const pricedAs = { profile: input.profile, priceVersion, workspace: input.workspace };
       while (places > 1 && limitFinding(fitting(usable, places).kept.length, capMicros, pricedAs).length > 0)
         places -= 1;
     }
@@ -435,11 +436,13 @@ export function createHandover({ store, content, github, current, issuesPerRun, 
         fix: null,
       });
     } else {
-      const attached = await attach(principal, input.files, savedFor);
+      const attached = await attach(principal, input.files, savedFor, input.fileReading);
       if (attached.ok) files = attached.value;
       else findings.push({ code: attached.error.code, message: attached.error.message, fix: null });
     }
-    findings.push(...limitFinding(kept.length, capMicros, { profile: input.profile, priceVersion }));
+    findings.push(
+      ...limitFinding(kept.length, capMicros, { profile: input.profile, priceVersion, workspace: input.workspace }),
+    );
     if (findings.length > 0) return refusal(findings, { input, kept: max === undefined ? kept : usable });
     return ok({
       capMicros,

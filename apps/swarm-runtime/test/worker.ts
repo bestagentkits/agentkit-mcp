@@ -62,6 +62,8 @@ export interface World {
   /** What each model request was shown. */
   requests: TranscriptContext[];
   verify: boolean;
+  compact: boolean;
+  ranges: boolean;
   providerKey: boolean;
   /** The subscription of one person: their key, and the owner id the operator named. */
   openCode: { key: string | undefined; owner: string | undefined };
@@ -117,6 +119,7 @@ export interface World {
   /** The gateway that calls connected tools; `bound` false is a runtime without the binding. */
   modelCredential: NonNullable<NonNullable<Env['GATEWAY']>['swarmModelCredential']>;
   gateway: {
+    documents?: NonNullable<Env['GATEWAY']>['swarmDocuments'];
     bound: boolean;
     calls: ToolCall[];
     answer: (call: ToolCall) => ToolAnswer;
@@ -240,6 +243,8 @@ export function freshWorld(): World {
     heartbeatMs: 10_000,
     requests: [],
     verify: false,
+    compact: false,
+    ranges: false,
     providerKey: true,
     openCode: { key: ['synthetic', 'subscription', 'key'].join('-'), owner: undefined },
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
@@ -323,6 +328,9 @@ export const world: World = shared.swarmWorld;
 
 function testEnv(env: Env): Env {
   return Object.create(env, {
+    SWARM_DOCUMENTS: { get: () => (world.gateway.documents ? 'on' : undefined) },
+    SWARM_COMPACTION: { get: () => (world.compact ? 'on' : undefined) },
+    SWARM_READ_RANGES: { get: () => (world.ranges ? 'on' : undefined) },
     SWARM_VERIFY: { get: () => (world.verify ? 'on' : undefined) },
     DEEPSEEK_API_KEY: { get: () => (world.providerKey ? env.DEEPSEEK_API_KEY : undefined) },
     OPENCODE_API_KEY: { get: () => world.openCode.key },
@@ -618,6 +626,9 @@ export class FakeSandbox
 
 /** The gateway's side of connected tools. */
 export class FakeGateway extends WorkerEntrypoint {
+  swarmDocuments(grant: import('@agentkit-mcp/swarm').DocumentGrant) {
+    return world.gateway.documents?.(grant) ?? false;
+  }
   async swarmChannel(...args: Parameters<NonNullable<NonNullable<Env['GATEWAY']>['swarmChannel']>>) {
     return world.gateway.channel?.(...args) ?? { ok: true, channels: [] };
   }

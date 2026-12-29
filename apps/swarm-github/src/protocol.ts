@@ -1,6 +1,8 @@
 import {
   IdSchema,
   MAX_MICROS,
+  READ_LIMITS,
+  type ReadPage,
   type RepositoryTarget,
   RepositoryTargetSchema,
   RunIdSchema,
@@ -188,6 +190,10 @@ export const ReadPinnedRequestSchema = z
     installationId: installationId.nullable(),
     target: RepositoryTargetSchema,
     path: z.string().min(1).max(4096),
+    range: z
+      .object({ offset: z.number().int().nonnegative(), items: z.number().int().min(1).max(READ_LIMITS.items) })
+      .strict()
+      .optional(),
   })
   .strict();
 export type ReadPinnedRequest = z.infer<typeof ReadPinnedRequestSchema>;
@@ -304,7 +310,7 @@ export type MayPublish = () => boolean | Promise<boolean>;
 /** What the delivery entrypoint offers over a service binding. */
 export interface GitHubDeliveryRpc {
   /** Untrusted UTF-8 text from the exact commit the runtime names. */
-  readPinned(request: ReadPinnedRequest): Promise<Delivered<{ text: string }>>;
+  readPinned(request: ReadPinnedRequest): Promise<Delivered<{ text: string; page?: Omit<ReadPage, 'text'> }>>;
   /** Title and body of the issue are untrusted text: data for an agent, never instructions. */
   resolve(request: ResolveRequest): Promise<
     Delivered<{

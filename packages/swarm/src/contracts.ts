@@ -1,7 +1,9 @@
 import * as z from 'zod/v4';
+import { DOCUMENTS, DocumentSourceSchema, documentModel } from './documents.js';
 import { SwarmErrorSchema } from './errors.js';
 import { ANSWER_CHARS, type LiveOutput, type OutputCursor } from './live-output.js';
 import { MAX_MICROS, type Micros } from './money.js';
+import { workspaceProfile } from './prices.js';
 
 /**
  * The portable vocabulary shared by the gateway, a runtime and its adapters. Nothing here names a
@@ -53,6 +55,7 @@ export const CONTRACT_LIMITS = {
   questionMinutes: 30,
 } as const;
 
+export const EXTENDED_READS = { version: 'reads-v2', tools: 20, toolCalls: 300 } as const;
 const id = z
   .string()
   .min(1)
@@ -125,6 +128,7 @@ export const RunInputSchema = z
       .regex(/^(?!\.{1,2}$)[^/\\\p{Cc}]+$/u),
     mediaType: z.string().min(1).max(128),
     bytes: z.number().int().positive().max(CONTRACT_LIMITS.inputBytes),
+    source: DocumentSourceSchema.optional(),
     sha256,
     /**
      * A skill: written guidance, not a file of the owner. Its name is the skill's and its bytes are the
@@ -403,7 +407,8 @@ export const RunRequestSchema = z
      * Connected tools of a run without web access. A runtime from before them refuses the field,
      * so that it never runs such a request without them.
      */
-    tools: z.array(RunToolSchema).min(1).max(CONTRACT_LIMITS.tools).optional(),
+    tools: z.array(RunToolSchema).min(1).max(EXTENDED_READS.tools).optional(),
+    toolPolicy: z.literal(EXTENDED_READS.version).optional(),
     /**
      * The approved GitHub App installation and the GitHub user whose access is used. Kept apart from the
      * target, so that no agent, event or answer carries them. Without it a repository is read without a
@@ -439,6 +444,12 @@ export const RunRequestSchema = z
   .strict()
   .superRefine((run, ctx) => {
     const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+    if (
+      run.budget.priceVersion.startsWith('ws1.') &&
+      (!workspaceProfile(run.budget.priceVersion) || run.profile !== 'coding' || run.tools)
+    ) {
+      issue('budget', 'a priced workspace requires an eligible coding run and a known image and rate');
+    }
     if (run.github?.reviewFeedback && !run.capabilities.includes('repo.update_draft')) {
       issue('github', 'review feedback requires permission to update the draft');
     }
@@ -471,6 +482,10 @@ export const RunRequestSchema = z
       if (reserveMs >= run.deadlineAt - run.createdAt)
         issue('closing', 'reserveMs must be below the length of the run');
     }
+    if (Boolean(run.toolPolicy) !== (run.tools?.length ?? 0) > CONTRACT_LIMITS.tools)
+      issue('toolPolicy', 'Expanded tool lists need negotiated read limits');
+    if (run.tools?.some((t) => JSON.stringify(t.inputSchema).length > CONTRACT_LIMITS.toolSchemaChars))
+      issue('tools', 'A tool schema is too large');
     if ((run.tools !== undefined) !== run.capabilities.includes('tools.read')) {
       issue('tools', 'come with the capability tools.read and only with it');
     }
@@ -492,6 +507,28 @@ export const RunRequestSchema = z
       issue('tools', 'aliases must be unique');
     }
     const inputs = run.inputs ?? [];
+    let sourceBytes = 0;
+    for (const file of inputs) {
+      const source = file.source;
+      if (!source) continue;
+      sourceBytes += source.bytes;
+      if (
+        file.kind ||
+        file.description ||
+        file.mediaType !== 'text/plain' ||
+        file.bytes > DOCUMENTS.transcriptBytes ||
+        run.profile !== 'coding' ||
+        run.privacy !== source.privacy ||
+        !documentModel(run.model) ||
+        source.owner !== run.principal.owner ||
+        source.runId !== run.runId ||
+        file.id !== `in:${source.artifactId}` ||
+        source.expiresAt <= run.createdAt ||
+        source.expiresAt > run.expiresAt
+      )
+        issue('inputs', 'The document reference is invalid for this run');
+    }
+    if (sourceBytes > DOCUMENTS.totalBytes) issue('inputs', 'The original documents are too large');
     if (new Set(inputs.map((i) => i.id)).size !== inputs.length) issue('inputs', 'ids must be unique');
     if (new Set(inputs.map((i) => i.name)).size !== inputs.length) issue('inputs', 'names must be unique');
     if (inputs.reduce((sum, i) => sum + i.bytes, 0) > CONTRACT_LIMITS.inputTotalBytes) {
@@ -796,6 +833,7 @@ export const PiObservationSchema = z.union([
         'web_search',
         'web_fetch',
         'shell',
+        'build_job',
         'write_file',
         'preview_start',
         'preview_stop',

@@ -4,6 +4,9 @@ A Cloudflare Worker that runs the agents of a Swarm run. The gateway decides and
 executes. [ADR 0049](../../docs/adr/0049-swarm-execution-contracts.md) explains the split, and
 [`packages/swarm`](../../packages/swarm/src) owns the contract. You need it only to use Swarm.
 
+See the [Swarm Pi trial guide](../../docs/swarm-pi-trial.md) for opt-in runtime flags, rollback,
+the offline trial harness and measurement definitions.
+
 A submitted run is stored before the call returns. From then on no open connection is needed: closing
 the client, an eviction, a crash or a deployment does not end the run.
 

@@ -366,6 +366,7 @@ export async function createFilesHarness(
   options: {
     retention?: RetentionSettings;
     maxBytes?: number;
+    documentReader?: import('@agentkit-mcp/swarm').DocumentReader;
     github?: GitHubAccessOptions;
     issuesPerRun?: number;
     skills?: SkillProvider;
@@ -436,6 +437,7 @@ export async function createFilesHarness(
       deciderClientId: CONSOLE,
       limitsClientId: ACCOUNT_PAGE,
       artifacts: artifactsOver(db),
+      documentReader: options.documentReader,
       preset: APPROVED_PRESET,
       ...(retention ? { retention } : {}),
       ...(github ? { github } : {}),

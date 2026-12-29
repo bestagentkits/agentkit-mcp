@@ -1,4 +1,10 @@
-import { CONTRACT_LIMITS, isTerminalRunState, type ToolAnswer, ToolCallSchema } from '@agentkit-mcp/swarm';
+import {
+  CONTRACT_LIMITS,
+  EXTENDED_READS,
+  isTerminalRunState,
+  type ToolAnswer,
+  ToolCallSchema,
+} from '@agentkit-mcp/swarm';
 import { routeOf, routeStatement } from '../apivault/device/device-store.js';
 import { parseSharedServerName } from '../apivault/sharing-model.js';
 import { createApiVaultStore } from '../apivault/store.js';
@@ -261,6 +267,7 @@ export async function callConnectedTool(
   store: SwarmStore,
   audit: AuditSink,
   raw: unknown,
+  extended = false,
 ): Promise<ToolAnswer> {
   const parsed = ToolCallSchema.safeParse(raw);
   if (!parsed.success) return refusal('The call was not understood');
@@ -269,6 +276,8 @@ export async function callConnectedTool(
   try {
     const run = await store.runForTools(runId);
     if (!run?.connectedTools) return refusal('This run has no connected tools');
+    if (run.request.toolPolicy && !extended) return refusal('Expanded connected reads are unavailable');
+    const limit = run.request.toolPolicy ? EXTENDED_READS.toolCalls : CONTRACT_LIMITS.toolCalls;
     const { owner } = run;
     const kept = JSON.parse(run.connectedTools) as Kept;
     const { requester, tools } =
@@ -327,9 +336,9 @@ export async function callConnectedTool(
     const connection = await ctx.connections.get(owner, pin.connectionId);
     if (!connection) return deny('server_not_found', 'The server of this tool is no longer connected');
     const mayDispatch = () => store.mayDispatchTool(owner, runId, ctx.now());
-    if (!(await store.countToolCall(owner, runId, CONTRACT_LIMITS.toolCalls, ctx.now()))) {
+    if (!(await store.countToolCall(owner, runId, limit, ctx.now()))) {
       if (!(await mayDispatch())) return deny('run_stopped', 'This run no longer accepts tool calls. Do not retry');
-      return deny('limit_reached', `This run used all its ${CONTRACT_LIMITS.toolCalls} tool calls`);
+      return deny('limit_reached', `This run used all its ${limit} tool calls`);
     }
     const secrets: string[] = [];
     const result = await invokeTool(

@@ -13,10 +13,11 @@ interface Container {
   readonly running: boolean;
   readonly images: Record<string, string>;
   start(
-    options: { entrypoint: string[]; enableInternet: boolean; instance?: 'standard-1' } & (
-      | { image: string }
-      | { containerSnapshot: { id: string } }
-    ),
+    options: {
+      entrypoint: string[];
+      enableInternet: boolean;
+      instance?: 'standard-1' | 'standard-3' | 'standard-4';
+    } & ({ image: string } | { containerSnapshot: { id: string } }),
   ): void;
   destroy(reason?: string): Promise<void>;
   /** Reaches a port in the container also without a public address or internet access. */
@@ -60,6 +61,7 @@ interface DurableObjectState {
     OutboundGateway(options: { props: import('./egress.js').EgressPolicy }): Fetcher;
   };
   readonly id: { readonly name?: string; toString(): string };
+  waitUntil?(work: Promise<unknown>): void;
   blockConcurrencyWhile<T>(work: () => Promise<T>): Promise<T>;
   /** Ends this object and every call to it. The next call starts it again. */
   abort(reason?: string): void;

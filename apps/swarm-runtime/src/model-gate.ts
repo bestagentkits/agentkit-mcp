@@ -48,6 +48,9 @@ export function meteredProvider(
   options: {
     entry: CatalogModel;
     meter: Meter;
+    /** A summary never sees live tools or enters the answer/acknowledgment path. */
+    compact?: boolean;
+    canSend?: () => boolean | Promise<boolean>;
     personalKey?: () => Promise<string | null>;
     /** Resolve tools that may change mid-session before reserving their input tokens. */
     prepare?: (context: TranscriptContext, signal?: AbortSignal) => Promise<TranscriptContext>;
@@ -79,11 +82,11 @@ export function meteredProvider(
           return end('error');
         }
         const headers = { ...own?.headers, ...(await options.headers?.()) };
-        const context = options.prepare ? await options.prepare(original, own?.signal) : original;
+        const context = options.prepare && !options.compact ? await options.prepare(original, own?.signal) : original;
         if (own?.signal?.aborted) return end('aborted');
         const callId = await meter.begin(worstCase(entry, context), own?.signal);
         if (!callId) return end('error');
-        if (own?.signal?.aborted) {
+        if ((await options.canSend?.()) === false || own?.signal?.aborted) {
           await meter.settle(callId, { status: 'unsent' });
           return end('aborted');
         }
@@ -131,7 +134,7 @@ export function meteredProvider(
                 }
               : { status: 'unknown' },
           );
-          await meter.answered(context, answer.message);
+          if (!options.compact) await meter.answered(context, answer.message);
           out.push(answer);
           out.end(answer.message);
           return;
@@ -139,7 +142,10 @@ export function meteredProvider(
         // Only a request the provider refused is known to cost nothing.
         const { status } = reply;
         const isFree = status !== null && status >= 400 && status < 500 && status !== 408;
-        await meter.settle(callId, { status: isFree ? 'unsent' : 'unknown' });
+        await meter.settle(
+          callId,
+          isFree ? { status: 'unsent', ...(status === 429 && { http429: true as const }) } : { status: 'unknown' },
+        );
         if (own?.signal?.aborted) return end('aborted');
         const error = failure(reply, sent?.aborted === true);
         // Too many requests or an empty account: both can pass without a change to the request.

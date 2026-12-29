@@ -104,6 +104,12 @@ const RESPONSES = {
     z.object({
       ok: z.literal(true),
       search: z.string().min(1).max(64).nullable(),
+      documentReader: z.literal('text-v1').optional(),
+      extendedReads: z.literal(true).optional(),
+      workspaceImage: z
+        .string()
+        .regex(/^sha256:[a-f0-9]{64}$/)
+        .optional(),
       directModelConfigured: z.boolean().optional(),
       personalModels: z.boolean().optional(),
       agentkitMcp: z.literal(true).optional(),

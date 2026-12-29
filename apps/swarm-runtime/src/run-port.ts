@@ -9,8 +9,10 @@ type AgentSide =
   | 'authorize'
   | 'activity'
   | 'observe'
+  | 'recordStage'
   | 'beginCall'
   | 'countToolCall'
+  | 'countConnectedRead'
   | 'settleCall'
   | 'settleWorkspace'
   | 'heard'
@@ -56,7 +58,14 @@ export function runPort(env: Env, runId: string): RunPort {
         return await stub[name]?.(...args);
       } catch (error) {
         const delay = RETRY_DELAYS_MS[tries];
-        if (name === 'beginCall' || name === 'observe' || delay === undefined) throw error;
+        if (
+          name === 'beginCall' ||
+          name === 'countConnectedRead' ||
+          name === 'observe' ||
+          name === 'recordStage' ||
+          delay === undefined
+        )
+          throw error;
         await scheduler.wait(delay);
       }
     }

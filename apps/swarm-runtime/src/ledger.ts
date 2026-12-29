@@ -26,9 +26,11 @@ export class CallLedger {
     run: RunPort,
     ref: AttemptRef,
     call: PaidCall,
+    /** A Pi task owns one stable operation even when the selection phase is recovered. */
+    operation?: `compact:${string}`,
   ): Promise<Result<{ callId: string }> | { ok: false; error: SwarmError; needTokens: number }> {
     for (let tries = 0; tries < 3; tries += 1) {
-      const callId = crypto.randomUUID();
+      const callId = operation ? `${operation}:${tries}` : crypto.randomUUID();
       this.rows();
       this.live.add(callId);
       this.sql.exec(`INSERT INTO swarm_call_log VALUES (?, 'held', NULL)`, callId);

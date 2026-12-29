@@ -423,6 +423,29 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; o
       return row ? toRun(row) : null;
     },
 
+    /** One read fences all referenced uploads and every stop against the same live run. */
+    async activeDocumentRun(owner: string, id: string, now: number) {
+      const row = await db
+        .prepare(`SELECT * FROM swarm_runs WHERE ${ACTIVE_CALL}
+        AND content_state='open' AND cloud_id IS NULL AND json_extract(request,'$.privacy')='standard'
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(swarm_runs.request,'$.inputs') f
+          WHERE json_extract(f.value,'$.source') IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM artifacts a WHERE a.id=json_extract(f.value,'$.source.artifactId')
+            AND a.owner=swarm_runs.owner AND a.client_id=swarm_runs.client_id
+            AND a.grant_id IS json_extract(swarm_runs.request,'$.principal.grantId')
+            AND a.status='ready' AND a.origin='upload'
+            AND a.sha256=json_extract(f.value,'$.source.sha256') AND a.size=json_extract(f.value,'$.source.bytes')
+            AND a.mime_type=json_extract(f.value,'$.source.mediaType')
+            AND a.expires_at>=json_extract(f.value,'$.source.expiresAt')
+            AND json_extract(f.value,'$.source.expiresAt')>?3
+          )
+        )`)
+        .bind(owner, id, now)
+        .first<RunRow>();
+      return row ? toRun(row) : null;
+    },
+
     async allowSkillMcp(owner: string, id: string, at: number, count: boolean) {
       const query = count
         ? `UPDATE swarm_runs SET tool_calls = tool_calls + 1 WHERE ${MCP_READ} AND tool_calls < ?4 RETURNING tool_calls`
@@ -684,9 +707,9 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; o
                 request.runId,
                 input.id,
                 input.name,
-                input.mediaType,
-                input.bytes,
-                input.sha256,
+                input.source?.mediaType ?? input.mediaType,
+                input.source?.bytes ?? input.bytes,
+                input.source?.sha256 ?? input.sha256,
                 artifactIdOf(input),
                 now,
                 run.files.find(({ id }) => id === artifactIdOf(input))?.assignmentId ?? null,

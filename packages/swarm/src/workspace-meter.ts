@@ -16,6 +16,8 @@ export function workspaceSliceId(attemptId: string, n: number): string {
 const ms = z.number().int().nonnegative();
 /** How long the containers of one attempt's workspace ran in total, as the sandbox counted it. */
 export const WorkspaceMeterSchema = z.object({
+  /** The signed profile, on workspaces with a pinned image. */
+  priceVersion: z.string().max(128).optional(),
   /** A container that still runs is included. */
   usedMs: ms,
   /** The part of `usedMs` that was certainly the platform's failure. */

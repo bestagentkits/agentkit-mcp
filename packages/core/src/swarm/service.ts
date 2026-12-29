@@ -15,8 +15,12 @@ import {
   swarmError,
   WEB_PRICE_VERSION,
   type WebAccess,
+  WORKSPACE_PRICE_VERSION,
+  type WorkspaceSize,
   webSearchMicros,
+  workspaceProfile,
   workspaceSliceMicros,
+  workspaceVersion,
 } from '@agentkit-mcp/swarm';
 import type { ArtifactService } from '../artifacts/artifact-service.js';
 import { type AuditEvent, type AuditSink, durableCommit, recordDurably } from '../audit/audit.js';
@@ -162,6 +166,7 @@ export interface SwarmServiceDeps {
   billing?: RunBilling;
   /** Where files of runs go. Without it runs work on text alone. */
   artifacts?: ArtifactService | undefined;
+  documentReader?: import('@agentkit-mcp/swarm').DocumentReader | undefined;
   retention?: RetentionSettings;
   /** Set with MCP_EVENTS_ENABLED: the owner's webhooks hear when a run ends or waits for them. */
   events?: boolean;
@@ -511,7 +516,35 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return personal ? { ...(web ?? { ok: true as const, search: null }), personal } : web;
   };
   // The runtime advertises review feedback only when GitHubDelivery is bound.
-  function dedicatedRefusal(web: WebNow, input: WorkInput) {
+  function dedicatedRefusal(web: WebNow, input: WorkInput, owner: string) {
+    if (
+      input.fileReading &&
+      (!input.files.length ||
+        input.profile !== 'coding' ||
+        input.privacy !== 'standard' ||
+        !deps.documentReader ||
+        !web?.ok ||
+        web.documentReader !== input.fileReading ||
+        web.cloudId)
+    ) {
+      return fail(
+        'files_unavailable',
+        'Document text extraction requires approved files on a supported standard coding run.',
+      );
+    }
+    if ((input.tools?.length ?? 0) > CONTRACT_LIMITS.tools && (!web?.ok || !web.extendedReads))
+      return fail('tools_unavailable', 'This runtime supports up to ten connected tools.');
+    if (
+      input.workspace &&
+      (input.profile !== 'coding' ||
+        input.tools ||
+        !web?.ok ||
+        !web.workspaceImage ||
+        web.cloudId ||
+        !presetsNow(owner, web, input.workspace).length)
+    ) {
+      return fail('coding_unavailable', 'That workspace requires an enabled hosted coding run without connected data.');
+    }
     if (!web?.cloudId) return;
     if (!web.ok) return failWith(web.error);
     if (github && input.repository && !web.reviewFeedback)
@@ -526,11 +559,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
    * The presets as a new run would get them now. The price list that counts paid searches only where
    * search is configured: a runtime from before it refuses every run under a list it does not know.
    */
-  const presetsNow = (owner: string, web: WebNow): ModelPreset[] => {
+  const presetsNow = (owner: string, web: WebNow, size?: WorkspaceSize): ModelPreset[] => {
     const presets = web?.personal ? [web.personal] : presetsOf(owner);
-    return web?.ok && web.search !== null
-      ? presets.map((one) => ({ ...one, priceVersion: WEB_PRICE_VERSION }))
-      : presets;
+    const current =
+      web?.ok && web.search !== null ? presets.map((one) => ({ ...one, priceVersion: WEB_PRICE_VERSION })) : presets;
+    const image = web?.ok && web.workspaceImage;
+    if (!size) return current;
+    if (!image || !/^sha256:[a-f0-9]{64}$/.test(image)) return [];
+    return current.flatMap((p) =>
+      p.priceVersion === WEB_PRICE_VERSION || p.priceVersion === WORKSPACE_PRICE_VERSION
+        ? [{ ...p, priceVersion: workspaceVersion(p.priceVersion, size, image) }]
+        : [],
+    );
   };
   // A subscription is never a fallback for the public provider. Require a signed, positive
   // capability response before asking for consent, recording a run or reserving any budget.
@@ -557,6 +597,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     runtime,
     now,
     artifacts: deps.artifacts,
+    documentReader: deps.documentReader,
     retention,
     ownerClientId: deps.deciderClientId,
   });
@@ -766,7 +807,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return ok({ terms: { ...terms, repository }, github: { installationId, userId } });
   }
 
-  const leastOf = ({ profile }: WorkInput) => leastMicros({ profile, priceVersion: preset.priceVersion });
+  const leastOf = ({ profile, workspace }: WorkInput) =>
+    leastMicros({ profile, workspace, priceVersion: preset.priceVersion });
   const goalOf = (goal: string) => (goal.length > MESSAGE_GOAL_CHARS ? `${goal.slice(0, MESSAGE_GOAL_CHARS)}…` : goal);
 
   /** The answer for a run that exists: what started, what it may cost and how to end it. */
@@ -999,7 +1041,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         work,
         files,
         retention,
-        presetsNow(viewer.owner, web)[0] ?? preset,
+        presetsNow(viewer.owner, web, input.workspace)[0] ?? preset,
         found.value.capMicros,
         allowed,
         pins.value,
@@ -1211,7 +1253,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     // The runtime would refuse the run, and the approval would be used up for nothing.
     if (
       (approval.terms.reviewFeedback && (!web?.ok || !web.reviewFeedback)) ||
-      !presetsNow(approval.owner, web).some((preset) => stillRunnable(approval.terms, preset, issuesPerRun, offered))
+      !presetsNow(approval.owner, web, workspaceProfile(approval.terms.priceVersion)?.instance).some((preset) =>
+        stillRunnable(approval.terms, preset, issuesPerRun, offered),
+      )
     ) {
       return fail(
         'approval_expired',
@@ -1277,7 +1321,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const plan = planStart(allowance, input.capMicros, leastOf(input));
       if (!plan.ok) return stopped ?? plan;
       const web = await webNow(viewer.owner);
-      const blocked = dedicatedRefusal(web, input);
+      const blocked = dedicatedRefusal(web, input, viewer.owner);
       if (blocked) return blocked;
       const found = await handover.gather(
         viewer.filter,
@@ -1289,7 +1333,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const pins = await pinsOf(principal, input, found.value.work.repository, found.value.work.installationId, true);
       if (!pins.ok) return stopped ?? pins;
       const { work, files } = found.value;
-      const today = presetsNow(viewer.owner, web)[0] ?? preset;
+      const today = presetsNow(viewer.owner, web, input.workspace)[0] ?? preset;
       const allowed =
         forRule || !input.repository ? offered : await forConnection(viewer.owner, web, !!plan.value.asks);
       const chosen = await withSkills(
@@ -1427,7 +1471,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             return fail('approval_mismatch', 'AgentKit MCP access changed. Request a new run.');
           if (asked && asked.terms.cloudId !== web?.cloudId)
             return fail('approval_mismatch', 'The runtime changed. Request a new run.');
-          const blocked = dedicatedRefusal(web, input);
+          const blocked = dedicatedRefusal(web, input, owner);
           if (blocked) return blocked;
           if (web?.cloudId && (asked?.terms.tools?.length || asked?.terms.files.some((file) => file.kind === 'skill')))
             return fail('runtime_unavailable', 'Connected tools and gateway skills require the gateway runtime.');
@@ -2438,6 +2482,11 @@ function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'ter
           'Pi can use AgentKit MCP to read built-in, installed and verified public Store skills. Search keywords go to SkillX. Guidance goes to the model.',
         ]
       : [];
+  const allocation = workspaceProfile(terms.priceVersion);
+  if (allocation)
+    runtime.push(
+      `${allocation.instance} for ${allocation.purpose} with ${allocation.cpu} vCPU, ${allocation.memoryGiB} GiB RAM and ${allocation.diskGB} GB disk per agent. Maximum ${allocation.sliceMicros / 1e6} USD per 5 minutes. Verification up to 15 minutes per phase, 5 per install and 10 per check, within time and budget. Package downloads are limited to approved npm verification installs when enabled. Image ${allocation.image}.`,
+    );
   const rest = {
     ...plain,
     model: { provider: model.provider, model: model.model },

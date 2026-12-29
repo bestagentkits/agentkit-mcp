@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { dependencyPartition, type VerificationInput, verifyPhase } from '../src/verification.js';
 import { PREPARE, RUN_CHECK, UNCHANGED } from '../src/verification-scripts.js';
 
+const pins = { 'https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz': 'sha512-' + 'A'.repeat(86) + '==' };
 const partition = { owner: 'first', workspace: 'work', repository: 1, policy: 'policy' };
 const response = (output = '', exitCode = 0): SandboxCommandResult => ({
   output,
@@ -13,6 +14,7 @@ const response = (output = '', exitCode = 0): SandboxCommandResult => ({
 const fail = response('EAI_AGAIN', 1);
 function fake(
   options: {
+    limits?: number[];
     install?: SandboxCommandResult[];
     denied?: boolean;
     timeout?: boolean;
@@ -35,12 +37,14 @@ function fake(
     snapshot: async () => null,
     stop: async () => {},
     exec: async ({ argv, verification, timeoutMs, maxOutputBytes }) => {
-      expect(timeoutMs).toBeLessThanOrEqual(45000);
+      if (options.limits && argv.includes(RUN_CHECK)) options.limits.push(timeoutMs);
+      else expect(timeoutMs).toBeLessThanOrEqual(45000);
       if (argv.includes(PREPARE)) {
         return response(
           JSON.stringify({
             files: { 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }), 'package-lock.json': '{}' },
             versions: SETUP_VERSIONS,
+            npmLocks: { 'package-lock.json': pins },
             inputs: 'd'.repeat(64),
             tests: 'e'.repeat(64),
             tree: 'a'.repeat(40),
@@ -54,11 +58,13 @@ function fake(
         expect(maxOutputBytes).toBeLessThanOrEqual(96000);
         if (argv.includes('ci')) {
           expect(verification?.packages).toBe(true);
+          expect(verification?.npmPins).toEqual(options.limits ? pins : undefined);
           calls.push('ci');
           if (options.abort) controller.abort();
           return pending.shift() ?? response();
         }
         expect(verification?.packages).toBe(false);
+        expect(verification?.npmPins).toBeUndefined();
         calls.push('test');
         return { ...response('# tests 1\n# pass 1\n# fail 0'), timedOut: !!options.timeout };
       }
@@ -118,4 +124,17 @@ it('isolates and invalidates dependency archives on every change of trust or inp
   ])
     expect(await dependencyPartition(partition, { ...phase, ...changed })).not.toBe(key);
   expect(await dependencyPartition(undefined, phase)).toBeUndefined();
+});
+
+it('gives the priced pilot separate install and check deadlines within the remaining run', async () => {
+  const limits: number[] = [];
+  const { input } = fake({ limits });
+  input.extended = true;
+  input.deadlineAt = Date.now() + 1000_000;
+  expect((await verifyPhase(input)).status).toBe('TEST_PASSED');
+  expect(limits).toEqual([300_000, 600_000]);
+  const limited = fake({ limits });
+  expect((await verifyPhase({ ...limited.input, extended: true })).status).toBe('TEST_PASSED');
+  expect(limits[2]).toBeLessThanOrEqual(93500);
+  expect(limits[3]).toBeLessThanOrEqual(93500);
 });

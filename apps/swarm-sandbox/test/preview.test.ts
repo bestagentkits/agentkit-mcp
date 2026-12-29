@@ -617,8 +617,18 @@ describe.skipIf(process.platform !== 'linux')('a workspace with a preview server
   test('is continued by a new object by itself, before any operation asks for something', async () => {
     await withServer();
     storage.data.set('preview', { ...(storage.data.get('preview') as object), paused: true });
+    // The command can be observed before its receipt is durable. Wait for the receipt itself
+    // without calling an operation on the replacement object or relying on real-time polling.
+    const save = storage.put.bind(storage);
+    const resumed = new Promise<void>((resolve) => {
+      vi.spyOn(storage, 'put').mockImplementation(async (key, value) => {
+        await save(key, value);
+        if (key === 'preview' && (value as { paused: boolean }).paused === false) resolve();
+      });
+    });
     start();
-    await vi.waitFor(() => expect(container.programs).toContain('resume'));
+    await resumed;
+    expect(container.programs).toContain('resume');
     expect(storage.data.get('preview')).toMatchObject({ paused: false });
   });
 

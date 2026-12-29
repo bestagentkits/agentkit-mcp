@@ -5,6 +5,7 @@ import {
   type SwarmError,
   WORKSPACE_SLICE_MS,
   WORKSPACE_START_SLICES,
+  workspaceProfile,
   workspaceSliceId,
 } from '@agentkit-mcp/swarm';
 import { SandboxError, type WorkspaceMeter } from '@agentkit-mcp/swarm-sandbox/client';
@@ -45,6 +46,7 @@ export async function buyTime(purchase: {
   ref: AttemptRef;
   /** What one slice costs. */
   price: Micros;
+  priceVersion?: string | undefined;
   aheadMs: number;
   /** Whether the agent ended the work, so that the time only serves to save it. */
   ended: boolean;
@@ -54,6 +56,10 @@ export async function buyTime(purchase: {
   const { env, run, ref, price, aheadMs, ended, asking } = purchase;
   // Asked before anything is reserved: a sandbox that cannot count must be neither paid for nor used.
   let meter = (await meterOf(env, ref)) ?? NOTHING_PAID;
+  const profile = workspaceProfile(purchase.priceVersion);
+  if ((profile && profile.sliceMicros !== price) || (meter.paidMs && meter.priceVersion !== profile?.version)) {
+    throw new SandboxError('state_conflict', 'The approved rate and workspace meter disagree');
+  }
   const { usedMs } = meter;
   const slicesFor = (ms: number) => Math.ceil((usedMs + ms) / WORKSPACE_SLICE_MS);
   const wanted = slicesFor(aheadMs);
@@ -68,7 +74,7 @@ export async function buyTime(purchase: {
   }
   const paidMs = held * WORKSPACE_SLICE_MS;
   if (paidMs > meter.paidMs) {
-    const pay = () => fundWorkspace(env, ref.attemptId, paidMs);
+    const pay = () => fundWorkspace(env, ref.attemptId, paidMs, profile?.version);
     meter = await pay().catch(pay);
   }
   if (paidMs > 0) await settleTime(run, ref, meter);

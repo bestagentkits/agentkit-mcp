@@ -70,6 +70,8 @@ to grant Swarm access. New work requires a configured model. The hosted console 
 Self-hosted operators can [configure their own App](apps/swarm-github/README.md).
 [Swarm Channels](docs/swarm.md#swarm-channels) lets you link active hosted sessions. Their agents
 can send questions, replies and findings without restarting either session.
+[Swarm trial controls](docs/swarm-pi-trial.md) cover experimental features, resource bounds and
+offline cost and recovery checks. New pilot permissions are off by default.
 The [console](docs/console.md) also manages Swarm conversations, personal models and
 Cloudflare deployments, API Vault environments and imports, and purchased kit skills. Check [production readiness](docs/release-and-deploy.md#swarm-on-production) before starting.
 AgentKit simulates charges. Providers can bill the operator.

@@ -206,6 +206,17 @@ jobs:
             [ "$status" -eq 1 ] || exit "$status"
             node scripts/deploy-swarm.mjs --env staging --github-only
           fi
+          if git diff --quiet "$BEFORE" HEAD -- apps/swarm-sandbox/src/ packages/swarm/src/; then
+            echo "Swarm sandbox Worker unchanged."
+          else
+            status=$?
+            [ "$status" -eq 1 ] || exit "$status"
+            git diff --quiet "$BEFORE" HEAD -- apps/swarm-sandbox/{Dockerfile,Dockerfile.dockerignore,.dockerignore,wrangler.jsonc,image/browser-check.cjs} || {
+              echo "Workspace image or configuration changed. Use the full staging Swarm deploy."
+              exit 1
+            }
+            node scripts/deploy-swarm.mjs --env staging --sandbox-only
+          fi
           if git diff --quiet "$BEFORE" HEAD -- apps/swarm-runtime/ packages/swarm/; then
             echo "Swarm runtime unchanged."
           else

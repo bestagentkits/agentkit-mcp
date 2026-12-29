@@ -6,9 +6,19 @@ const { createServer } = require('node:http');
 const { mkdirSync } = require('node:fs');
 mkdirSync(process.env.HOME, { recursive: true });
 let answer = 'private-example';
+let forbidden = 0;
+const trap = createServer((_req, res) => {
+  forbidden++;
+  res.end('private-example');
+});
+trap.listen(3001, '127.0.0.1');
 const server = createServer((_req, res) => {
+  if (answer === 'redirect') {
+    res.writeHead(302, { location: 'http://127.0.0.1:3001/' });
+    return res.end();
+  }
   res.setHeader('content-type', 'text/html');
-  res.end(`<main>${answer}</main>`);
+  res.end(`<main>${answer}</main><img src="http://127.0.0.1:3001/">`);
 });
 server.listen(3000, '127.0.0.1', async () => {
   try {
@@ -23,9 +33,23 @@ server.listen(3000, '127.0.0.1', async () => {
     const { stdout } = await check();
     assert.match(stdout, /^ok 1 - preview text$/m);
     assert.match(stdout, /# pass 1/);
+    answer = 'redirect';
+    const unavailable = (error) => {
+      assert.equal(error.code, 2);
+      assert.match(error.stderr, /NOT_VERIFIED/);
+      assert.doesNotMatch(error.stdout + error.stderr, /private-example|Fixed|<main>/);
+      return true;
+    };
+    await assert.rejects(check(), unavailable);
+    assert.equal(forbidden, 0);
+    server.close();
+    server.closeAllConnections();
+    await assert.rejects(check(), unavailable);
     console.log('assertions verified');
   } finally {
-    server.close();
+    trap.close();
+    trap.closeAllConnections();
+    if (server.listening) server.close();
     server.closeAllConnections();
   }
 });
