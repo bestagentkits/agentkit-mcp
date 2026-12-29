@@ -1,5 +1,5 @@
 import { type ComponentChildren, Fragment } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { type ApiResult, type Failure, outcomeUnknown } from './api.js';
 import { formatTime, freshness, relativeTime, type Tone } from './format.js';
 import { BrandMark } from './icons.js';
@@ -20,14 +20,26 @@ export function useNow(): number {
   return now;
 }
 
-/** A timestamp in UTC with its relative age; `unknown` when the value is missing. */
-export function Time({ value, now }: { value: string | number | null | undefined; now: number }) {
+/**
+ * A timestamp as its relative age, with the UTC time on hover; `exact` also writes it out, for places
+ * where the exact moment is the point (an expiry, an export window). `unknown` when the value is missing.
+ */
+export function Time({
+  value,
+  now,
+  exact,
+}: {
+  value: string | number | null | undefined;
+  now: number;
+  exact?: boolean;
+}) {
   const formatted = formatTime(value);
   if (!formatted) return <span class="meta">unknown</span>;
   const iso = new Date(value as string | number).toISOString();
   return (
     <time dateTime={iso} title={formatted}>
-      {relativeTime(value, now)} <span class="meta">({formatted})</span>
+      {relativeTime(value, now)}
+      {exact ? <span class="meta"> ({formatted})</span> : null}
     </time>
   );
 }
@@ -166,7 +178,10 @@ export function DataTable<Row>({
   rows,
   rowKey,
   empty,
+  stack,
 }: {
+  /** On a phone each row becomes a labelled block instead of scrolling sideways. */
+  stack?: boolean;
   caption: string;
   columns: readonly Column<Row>[];
   rows: readonly Row[];
@@ -178,7 +193,7 @@ export function DataTable<Row>({
     // A scrolling region must take keyboard focus so it can be scrolled without a pointer.
     // biome-ignore lint/a11y/noNoninteractiveTabindex: the wrapper scrolls; focus is how keyboards scroll it.
     <section class="table-wrap" aria-label={caption} tabIndex={0}>
-      <table>
+      <table class={stack ? 'table-stack' : undefined}>
         <caption>{caption}</caption>
         <thead>
           <tr>
@@ -193,7 +208,7 @@ export function DataTable<Row>({
           {rows.map((row) => (
             <tr key={rowKey(row)}>
               {columns.map((column) => (
-                <td key={column.header} class={column.numeric ? 'num' : undefined}>
+                <td key={column.header} class={column.numeric ? 'num' : undefined} data-label={column.header}>
                   {column.render(row)}
                 </td>
               ))}
@@ -202,6 +217,54 @@ export function DataTable<Row>({
         </tbody>
       </table>
     </section>
+  );
+}
+
+/**
+ * The "…" menu for a row's or a header's secondary actions. It closes after a choice, on Escape and on
+ * a press outside; its items are ordinary buttons and links, so the keyboard needs nothing special.
+ */
+export function OverflowMenu({ label, children }: { label: string; children: ComponentChildren }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const close = (refocus: boolean) => {
+    if (!menu.current?.open) return;
+    menu.current.open = false;
+    if (refocus) menu.current.querySelector('summary')?.focus();
+  };
+  useEffect(() => {
+    const outside = (event: Event) => {
+      if (!menu.current?.contains(event.target as Node)) close(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
+  }, []);
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: closes the menu; the controls inside take the input.
+    <details
+      class="overflow-menu"
+      ref={menu}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') close(true);
+      }}
+      onFocusOut={(event) => {
+        const next = event.relatedTarget as Node | null;
+        if (next && !menu.current?.contains(next)) close(false);
+      }}
+    >
+      <summary aria-label={label} title={label}>
+        …
+      </summary>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: a key press on an item clicks it, which lands here. */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the items are buttons and links with their own keys. */}
+      <div
+        class="overflow-items"
+        onClick={(event) => {
+          if ((event.target as Element).closest('button, a')) close(true);
+        }}
+      >
+        {children}
+      </div>
+    </details>
   );
 }
 

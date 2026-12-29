@@ -70,6 +70,7 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
   });
 
   await page.goto(`${origin}/console/swarm/${RUN}`);
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
   const graph = page.getByRole('region', { name: 'Task graph' }).locator('section.swarm-graph');
   const nodes = graph.locator('.swarm-graph-node');
   await nodes.first().waitFor();

@@ -1,9 +1,10 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
-import { Fragment } from 'preact';
+import { type ComponentChildren, Fragment } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { ChangeOutcome, type InputEvent, KeyValues, Locked, Panel, Resource, Status, useNow } from '../components.js';
+import { ChangeOutcome, type InputEvent, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { holds } from '../format.js';
-import { href, segment } from '../router.js';
+import { Icon } from '../icons.js';
+import { href } from '../router.js';
 import { saveFile } from '../save-file.js';
 import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
 import {
@@ -16,7 +17,6 @@ import {
   isContentGone,
   lastActivity,
   lastCheckpointAt,
-  limitLabel,
   messagesSent,
   needsBudget,
   outputOf,
@@ -35,6 +35,7 @@ import {
 import { type RunFeed, useRunFeed } from '../swarm-feed.js';
 import { hasGraph } from '../swarm-graph.js';
 import { viewedResult } from '../swarm-inbox.js';
+import { isPreviewOpen, previewedAgents } from '../swarm-preview.js';
 import { canReport, readReport } from '../swarm-report.js';
 import { checksNote, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
 import { SwarmChat } from './swarm-chat.js';
@@ -45,7 +46,6 @@ import { LiveOutputPanel } from './swarm-live.js';
 import {
   Ago,
   APP_STOPPED,
-  Budget,
   ConfirmButton,
   DiffView,
   MANAGE_SWARM,
@@ -53,9 +53,10 @@ import {
   Plan,
   RaiseCap,
   STOP_APP,
-  StopApp,
 } from './swarm-parts.js';
 import { PreviewPanel } from './swarm-preview.js';
+import { RunAside } from './swarm-run-aside.js';
+import { type Tab, TabList, TabPane } from './swarm-run-tabs.js';
 import { EffectLines, TaskLink, Tasks } from './swarm-tasks.js';
 
 const TIMELINE_ROWS = 50;
@@ -314,8 +315,10 @@ function ReportDownload({ run }: { run: SwarmRunView }) {
 
 function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmRunView; tasks: Task[] }) {
   const several = result.assignments.length > 1;
-  // With several tasks the list above has their state, reason and links, so only what they wrote is left.
-  const shown = several ? result.assignments.filter(({ summary }) => summary) : result.assignments;
+  // With several tasks the Tasks tab has their state and reason, so what they wrote and their links are left.
+  const shown = several
+    ? result.assignments.filter(({ summary, effects }) => summary || effects.length > 0)
+    : result.assignments;
   if (shown.length === 0) return <p class="empty-state">No task wrote a result.</p>;
   return (
     <ul class="swarm-list">
@@ -330,12 +333,8 @@ function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmR
               {several ? null : <Status tone={tone}>{label}</Status>}
             </div>
             {agent.summary ? <p class="swarm-text">{proseOf(agent.summary)}</p> : null}
-            {several ? null : (
-              <>
-                {agent.reason ? <p class="meta">{reasonLabel(agent.reason)}</p> : null}
-                <EffectLines effects={agent.effects} repository={run.repository} />
-              </>
-            )}
+            {several || !agent.reason ? null : <p class="meta">{reasonLabel(agent.reason)}</p>}
+            <EffectLines effects={agent.effects} repository={run.repository} />
             {diffs.map((diff, index) => (
               <DiffView key={index} label={`Code changes of ${title}`} diff={diff} />
             ))}
@@ -367,6 +366,31 @@ function RunDetail({ id, files }: RunPageProps) {
   const controls = useResource(() => client.get('GET /swarm/controls'), []);
   const change = useChange<unknown>();
   const [done, setDone] = useState('');
+  const [chosen, setChosen] = useState(files ? 'files' : 'chat');
+  /** The task a link led to, shown once its tab is. */
+  const [target, setTarget] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (target === null) return;
+    const card = document.getElementById(target);
+    card?.focus();
+    card?.scrollIntoView({ block: 'start' });
+    setTarget(null);
+  }, [target]);
+  // A link to a task, from anywhere on the page, shows the tab its card is in. A card already shown
+  // keeps the browser's own way there.
+  useEffect(() => {
+    const followTask = (event: MouseEvent) => {
+      const to = (event.target as Element).closest('a')?.getAttribute('href');
+      if (!to?.startsWith('#task-')) return;
+      const card = decodeURIComponent(to.slice(1));
+      if (!document.getElementById(card)?.closest('[hidden]')) return;
+      event.preventDefault();
+      setChosen('tasks');
+      setTarget(card);
+    };
+    document.addEventListener('click', followTask);
+    return () => document.removeEventListener('click', followTask);
+  }, []);
   const gone = run !== null && isContentGone(run, now);
   const readable = run?.finished === true && !gone;
   const result = useResource(
@@ -397,16 +421,24 @@ function RunDetail({ id, files }: RunPageProps) {
       'Sent. The agent reads it at its next step; the timeline shows if it could not be delivered.',
       { action: 'steer', text, requestId, ...(issue === undefined ? {} : { issue }) },
     )) !== null;
-  const back = (
-    <p>
-      <a href={href('/swarm')}>All runs</a>
-    </p>
+  const header = (title: string, extra?: ComponentChildren, actions?: ComponentChildren) => (
+    <div class="panel-head swarm-run-head">
+      <div class="swarm-crumbs">
+        <a href={href('/swarm')}>
+          <Icon name="back" />
+          <span>Sessions</span>
+        </a>
+        <span aria-hidden="true">›</span>
+        <h1>{title}</h1>
+        {extra}
+      </div>
+      {actions}
+    </div>
   );
   if (!run) {
     return (
       <>
-        {back}
-        <h1>Swarm run</h1>
+        {header('Session')}
         <ConnectionLine feed={feed} now={now} onRetry={refresh} />
       </>
     );
@@ -440,288 +472,35 @@ function RunDetail({ id, files }: RunPageProps) {
       }
     />
   ) : null;
-  if (files && filePanel) {
-    return (
-      <>
-        <a href={href(`/swarm/${segment(id)}`)}>Back to the run</a>
-        <h1>{title}</h1>
-        <ConnectionLine feed={feed} now={now} onRetry={refresh} />
-        {changeNotice}
-        {filePanel}
-      </>
-    );
-  }
   const ending = run.finished || run.cancelRequested;
   const requests = requestsOf(run, events);
   const savedAt = lastCheckpointAt(events);
   const reason = reasonLabel(run.reason);
   const diffs = run.finished ? [] : latestDiffs(events);
+  const agentsShown = !(several && !gone);
+  const previewed =
+    session.swarmPreview === true &&
+    run.profile === 'coding' &&
+    !gone &&
+    !locked &&
+    (previewedAgents(run).length > 0 || run.mayPreview === true);
+  const tabs: Tab[] = [
+    { id: 'chat', label: 'Chat' },
+    { id: 'tasks', label: several ? 'Tasks' : 'Agents', note: several ? tasks.length : undefined },
+    ...(previewed ? [{ id: 'preview', label: 'Preview', note: isPreviewOpen(run) ? 'open' : undefined }] : []),
+    ...(diffs.length > 0 ? [{ id: 'changes', label: 'Changes', note: diffs.length }] : []),
+    ...(run.finished ? [{ id: 'files', label: 'Files' }] : []),
+    { id: 'timeline', label: 'Timeline' },
+  ];
+  const active = tabs.some(({ id }) => id === chosen) ? chosen : 'chat';
 
   return (
     <>
-      {back}
-      <div class="panel-head">
-        <h1>{title}</h1>
-        <Status tone={tone}>{label}</Status>
-      </div>
-      <ConnectionLine feed={feed} now={now} onRetry={refresh} />
-      {changeNotice}
-      {!locked && (requests.length > 0 || needsMoney) ? (
-        <Panel title="What it needs from you" id="swarm-needs">
-          {requests.map((request) => {
-            const asking = several ? tasks.find(({ id }) => id === request.assignmentId) : undefined;
-            const answers = { approved: 'Approve', denied: 'Decline' };
-            return (
-              <div key={request.requestId} class="swarm-card">
-                {asking ? (
-                  <h3>
-                    <TaskLink task={asking} />
-                  </h3>
-                ) : null}
-                <p class="swarm-text">{request.action}</p>
-                <p class="meta">
-                  Asked <Ago value={request.at} now={now} />
-                </p>
-                <div class="actions">
-                  {(['approved', 'denied'] as const).map((decision) => (
-                    <button
-                      key={decision}
-                      type="button"
-                      class={decision === 'approved' ? 'primary' : undefined}
-                      disabled={busy}
-                      aria-label={asking ? `${answers[decision]}: ${titleOf(asking.title)}` : undefined}
-                      onClick={() =>
-                        send(
-                          answers[decision],
-                          decision === 'approved'
-                            ? 'Approved. The agent continues.'
-                            : 'Declined. The agent will not do it.',
-                          { action: 'resolve_approval', requestId: request.requestId, decision },
-                        )
-                      }
-                    >
-                      {answers[decision]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            );
-          })}
-          {needsMoney && run.spend.capMicros !== null ? (
-            <div class={several ? 'swarm-card' : undefined}>
-              {several
-                ? tasks
-                    .filter(({ state }) => state === 'waiting_budget')
-                    .map((task) => (
-                      <h3 key={task.id}>
-                        <TaskLink task={task} />
-                      </h3>
-                    ))
-                : null}
-              <p>
-                The next step could cost more than what is left of the limit.{' '}
-                {canRaise
-                  ? 'Raise it to continue, or stop the run.'
-                  : 'You cannot raise this limit. You can stop the run.'}
-              </p>
-              <RaiseCap
-                key={run.spend.capMicros}
-                capMicros={run.spend.capMicros}
-                maxMicros={raiseBound(run)}
-                busy={busy}
-                onRaise={(capMicros) =>
-                  send('Raise the limit', `The limit is now ${formatMoney(capMicros)}.`, {
-                    action: 'raise_cap',
-                    capMicros,
-                  })
-                }
-              />
-            </div>
-          ) : null}
-        </Panel>
-      ) : null}
-      {!locked && !gone && run.content.runtimeDeletion === null && (
-        <SwarmChat
-          key={id}
-          run={run}
-          tasks={tasks}
-          now={now}
-          busy={busy}
-          events={feed.historyExpired ? [] : events}
-          expired={feed.historyExpired === true}
-          steer={steer}
-          result={result.result?.ok ? result.result.data : undefined}
-        />
-      )}
-      {session.swarmPreview && run.profile === 'coding' && !gone && !locked ? (
-        <PreviewPanel run={run} onChanged={refresh} />
-      ) : null}
-      {run.plan && !run.finished && !gone ? (
-        <Panel title="Plan" id="swarm-plan">
-          <Plan lines={run.plan} />
-        </Panel>
-      ) : null}
-      {hasGraph(tasks) && !gone ? (
-        <Panel title="Task graph" id="swarm-graph">
-          <TaskGraph key={run.runId} run={run} tasks={tasks} />
-        </Panel>
-      ) : null}
-      {several && !gone ? (
-        <Panel title="Tasks" id="swarm-tasks">
-          <Tasks
-            run={run}
-            tasks={tasks}
-            events={events}
-            result={result}
-            now={now}
-            busy={busy}
-            onStop={
-              locked
-                ? null
-                : (what, issue) =>
-                    send(`Stop ${what}`, 'Stopping it. The others go on.', { action: 'stop_issue', issue })
-            }
-            onSteer={locked ? null : (issue, text, requestId) => steer(text, requestId, issue)}
-            onMove={
-              locked
-                ? null
-                : async (task, before) => {
-                    if (task.number === undefined) return null;
-                    const what = nameOf(task, run);
-                    const name = `${what[0]?.toUpperCase()}${what.slice(1)}`;
-                    const after = await send(
-                      `${before ? 'Move up' : 'Move to the end'} ${what}`,
-                      `${name} ${before ? `now comes before ${nameOf(before, run)}` : 'is now last'}. Nothing was started by this.`,
-                      { action: 'move_issue', issue: task.number, ...(before ? { before: before.number } : {}) },
-                    );
-                    return after?.lastSeq ?? null;
-                  }
-            }
-          />
-        </Panel>
-      ) : null}
-      {run.finished ? (
-        <Panel title="Result" id="swarm-result">
-          {reason ? <p>{reason}</p> : null}
-          {gone ? (
-            <p class="meta">
-              {contentStateOf(run, now) === 'deleted'
-                ? 'What the agents wrote was deleted.'
-                : 'What the agents wrote is being deleted.'}
-            </p>
-          ) : null}
-          {readable ? (
-            <Resource state={result} now={now} label="result">
-              {(data) => (
-                <>
-                  {data.outcome ? <Outcome outcome={data.outcome} tasks={tasks} /> : null}
-                  <ResultOf result={data} run={run} tasks={tasks} />
-                  {data.spendSettled ? null : <p class="meta">{unsettledNote(data.spend)}</p>}
-                  {!busy &&
-                  feed.connection === 'ended' &&
-                  run.runId === id &&
-                  result.result?.ok &&
-                  canReport(run, data, now) ? (
-                    <ReportDownload key={id} run={run} />
-                  ) : null}
-                </>
-              )}
-            </Resource>
-          ) : null}
-        </Panel>
-      ) : null}
-      {filePanel}
-      {session.swarmLiveOutput && run.profile === 'coding' && !gone && !locked ? <LiveOutputPanel run={run} /> : null}
-      <div class="grid">
-        {several && !gone ? null : (
-          <Panel title="Agents" id="swarm-agents">
-            {gone ? (
-              <p class="meta">What the agents did is no longer available.</p>
-            ) : (
-              <>
-                <p class="meta">{progressLabel(run.assignments)}</p>
-                <Agents run={run} events={events} result={result} now={now} />
-              </>
-            )}
-          </Panel>
-        )}
-        <Panel title="Budget" id="swarm-budget">
-          <Budget spend={spendNow(run, result.last?.data)} profile={run.profile} counts={run.counts} />
-          {run.reviewReserveMicros && !ending ? (
-            <p class="meta">{formatMoney(run.reviewReserveMicros)} of the limit is kept for the closing review.</p>
-          ) : null}
-          {run.reviewStartsAt !== undefined && !ending ? (
-            <p class="meta">
-              {run.reviewStartsAt > now
-                ? `In ${limitLabel(run.reviewStartsAt - now)} at the latest, only the closing review works.`
-                : 'Only the closing review works now.'}
-            </p>
-          ) : null}
-          {!ending && !locked && !needsMoney && canRaise && run.spend.capMicros !== null ? (
-            <details class="swarm-more">
-              <summary>Raise the limit</summary>
-              <RaiseCap
-                key={run.spend.capMicros}
-                capMicros={run.spend.capMicros}
-                maxMicros={raiseBound(run)}
-                busy={busy}
-                onRaise={(capMicros) =>
-                  send('Raise the limit', `The limit is now ${formatMoney(capMicros)}.`, {
-                    action: 'raise_cap',
-                    capMicros,
-                  })
-                }
-              />
-            </details>
-          ) : null}
-        </Panel>
-      </div>
-      {diffs.length > 0 ? (
-        <Panel title="Code changes so far" id="swarm-diff">
-          {(several ? diffs : diffs.slice(-1)).map(([id, diff]) => {
-            const title = several && titleOf(tasks.find((task) => task.id === id)?.title ?? '');
-            return (
-              <Fragment key={id}>
-                {title ? <h3>{title}</h3> : null}
-                <DiffView label={title ? `Code changes so far: ${title}` : 'Code changes so far'} diff={diff} />
-              </Fragment>
-            );
-          })}
-        </Panel>
-      ) : null}
-      <Panel title="About this run" id="swarm-about">
-        {gone || title === run.goal.trim() ? null : <p class="swarm-text">{run.goal}</p>}
-        <KeyValues
-          items={[
-            [
-              'Repository',
-              run.repository ? (
-                <a href={`https://github.com/${run.repository}`} target="_blank" rel="noopener noreferrer">
-                  {run.repository}
-                </a>
-              ) : (
-                'None'
-              ),
-            ],
-            ['Started', <Ago key="started" value={run.createdAt} now={now} />],
-            ...(run.finished
-              ? []
-              : [
-                  [
-                    'Time left',
-                    run.deadlineAt > now ? limitLabel(run.deadlineAt - now) : 'None: it is about to stop',
-                  ] as [string, string],
-                  ['Files', 'Listed here once the run is over'] as [string, string],
-                ]),
-            [
-              'Last saved progress',
-              savedAt === null ? 'Nothing saved yet' : <Ago key="saved" value={savedAt} now={now} />,
-            ],
-            ['Asked by', appStopped ? `${run.clientId} (stopped: it cannot start runs)` : run.clientId],
-          ]}
-        />
-        {ending || locked ? null : (
-          <div class="actions swarm-controls">
+      {header(
+        title,
+        <Status tone={tone}>{label}</Status>,
+        ending || locked ? null : (
+          <div class="actions">
             {canResume(run) ? (
               <button
                 type="button"
@@ -729,7 +508,8 @@ function RunDetail({ id, files }: RunPageProps) {
                 disabled={busy}
                 onClick={() => send('Resume', 'Resumed.', { action: 'resume' })}
               >
-                Resume
+                <Icon name="play" />
+                <span class="swarm-btn-text">Resume</span>
               </button>
             ) : (
               <button
@@ -739,10 +519,12 @@ function RunDetail({ id, files }: RunPageProps) {
                   send('Pause', 'Pausing. Work already under way finishes its step first.', { action: 'pause' })
                 }
               >
-                Pause
+                <Icon name="pause" />
+                <span class="swarm-btn-text">Pause</span>
               </button>
             )}
             <ConfirmButton
+              icon="stop"
               label="Stop this run"
               keepLabel="Keep it running"
               busy={busy}
@@ -754,20 +536,267 @@ function RunDetail({ id, files }: RunPageProps) {
               onConfirm={() => send('Stop this run', 'Stopping. Its agents are being told now.', { action: 'cancel' })}
             />
           </div>
-        )}
-        {appStopped || locked ? null : (
-          <div class="actions swarm-controls">
-            <StopApp busy={busy} onConfirm={() => stopApp(run.clientId)} />
-          </div>
-        )}
-      </Panel>
-      <Panel title="Timeline" id="swarm-timeline">
-        {feed.historyExpired && !gone ? (
-          <p class="empty-state">The activity log has expired. You can still review the run summary.</p>
-        ) : (
-          <Timeline events={events} tasks={tasks} now={now} deleted={gone || run.content.runtimeDeletion !== null} />
-        )}
-      </Panel>
+        ),
+      )}
+      <div class="with-aside swarm-run">
+        <div class="swarm-main">
+          <TabList tabs={tabs} active={active} onSelect={setChosen} />
+          <ConnectionLine feed={feed} now={now} onRetry={refresh} />
+          {changeNotice}
+          {!locked && (requests.length > 0 || needsMoney) ? (
+            <Panel title="What it needs from you" id="swarm-needs">
+              {requests.map((request) => {
+                const asking = several ? tasks.find(({ id }) => id === request.assignmentId) : undefined;
+                const answers = { approved: 'Approve', denied: 'Decline' };
+                return (
+                  <div key={request.requestId} class="swarm-card">
+                    {asking ? (
+                      <h3>
+                        <TaskLink task={asking} />
+                      </h3>
+                    ) : null}
+                    <p class="swarm-text">{request.action}</p>
+                    <p class="meta">
+                      Asked <Ago value={request.at} now={now} />
+                    </p>
+                    <div class="actions">
+                      {(['approved', 'denied'] as const).map((decision) => (
+                        <button
+                          key={decision}
+                          type="button"
+                          class={decision === 'approved' ? 'primary' : undefined}
+                          disabled={busy}
+                          aria-label={asking ? `${answers[decision]}: ${titleOf(asking.title)}` : undefined}
+                          onClick={() =>
+                            send(
+                              answers[decision],
+                              decision === 'approved'
+                                ? 'Approved. The agent continues.'
+                                : 'Declined. The agent will not do it.',
+                              { action: 'resolve_approval', requestId: request.requestId, decision },
+                            )
+                          }
+                        >
+                          {answers[decision]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+              {needsMoney && run.spend.capMicros !== null ? (
+                <div class={several ? 'swarm-card' : undefined}>
+                  {several
+                    ? tasks
+                        .filter(({ state }) => state === 'waiting_budget')
+                        .map((task) => (
+                          <h3 key={task.id}>
+                            <TaskLink task={task} />
+                          </h3>
+                        ))
+                    : null}
+                  <p>
+                    The next step could cost more than what is left of the limit.{' '}
+                    {canRaise
+                      ? 'Raise it to continue, or stop the run.'
+                      : 'You cannot raise this limit. You can stop the run.'}
+                  </p>
+                  <RaiseCap
+                    key={run.spend.capMicros}
+                    capMicros={run.spend.capMicros}
+                    maxMicros={raiseBound(run)}
+                    busy={busy}
+                    onRaise={(capMicros) =>
+                      send('Raise the limit', `The limit is now ${formatMoney(capMicros)}.`, {
+                        action: 'raise_cap',
+                        capMicros,
+                      })
+                    }
+                  />
+                </div>
+              ) : null}
+            </Panel>
+          ) : null}
+          <TabPane id="chat" active={active}>
+            {run.finished ? (
+              <Panel title="Result" id="swarm-result">
+                {reason ? <p>{reason}</p> : null}
+                {gone ? (
+                  <p class="meta">
+                    {contentStateOf(run, now) === 'deleted'
+                      ? 'What the agents wrote was deleted.'
+                      : 'What the agents wrote is being deleted.'}
+                  </p>
+                ) : null}
+                {readable ? (
+                  <Resource state={result} now={now} label="result">
+                    {(data) => (
+                      <>
+                        {data.outcome ? <Outcome outcome={data.outcome} tasks={tasks} /> : null}
+                        <ResultOf result={data} run={run} tasks={tasks} />
+                        {data.spendSettled ? null : <p class="meta">{unsettledNote(data.spend)}</p>}
+                        {!busy &&
+                        feed.connection === 'ended' &&
+                        run.runId === id &&
+                        result.result?.ok &&
+                        canReport(run, data, now) ? (
+                          <ReportDownload key={id} run={run} />
+                        ) : null}
+                      </>
+                    )}
+                  </Resource>
+                ) : null}
+              </Panel>
+            ) : null}
+            {run.plan && !run.finished && !gone ? (
+              <Panel title="Plan" id="swarm-plan">
+                <Plan lines={run.plan} />
+              </Panel>
+            ) : null}
+            {!locked && !gone && run.content.runtimeDeletion === null && (
+              <SwarmChat
+                key={id}
+                run={run}
+                tasks={tasks}
+                now={now}
+                busy={busy}
+                events={feed.historyExpired ? [] : events}
+                expired={feed.historyExpired === true}
+                steer={steer}
+                result={result.result?.ok ? result.result.data : undefined}
+              />
+            )}
+          </TabPane>
+          <TabPane id="tasks" active={active}>
+            {hasGraph(tasks) && !gone ? (
+              <Panel title="Task graph" id="swarm-graph">
+                <TaskGraph key={run.runId} run={run} tasks={tasks} />
+              </Panel>
+            ) : null}
+            {several && !gone ? (
+              <Panel title="Tasks" id="swarm-tasks">
+                <Tasks
+                  run={run}
+                  tasks={tasks}
+                  events={events}
+                  result={result}
+                  now={now}
+                  busy={busy}
+                  onStop={
+                    locked
+                      ? null
+                      : (what, issue) =>
+                          send(`Stop ${what}`, 'Stopping it. The others go on.', { action: 'stop_issue', issue })
+                  }
+                  onSteer={locked ? null : (issue, text, requestId) => steer(text, requestId, issue)}
+                  onMove={
+                    locked
+                      ? null
+                      : async (task, before) => {
+                          if (task.number === undefined) return null;
+                          const what = nameOf(task, run);
+                          const name = `${what[0]?.toUpperCase()}${what.slice(1)}`;
+                          const after = await send(
+                            `${before ? 'Move up' : 'Move to the end'} ${what}`,
+                            `${name} ${before ? `now comes before ${nameOf(before, run)}` : 'is now last'}. Nothing was started by this.`,
+                            { action: 'move_issue', issue: task.number, ...(before ? { before: before.number } : {}) },
+                          );
+                          return after?.lastSeq ?? null;
+                        }
+                  }
+                />
+              </Panel>
+            ) : null}
+            {agentsShown ? (
+              <Panel title="Agents" id="swarm-agents">
+                {gone ? (
+                  <p class="meta">What the agents did is no longer available.</p>
+                ) : (
+                  <>
+                    <p class="meta">{progressLabel(run.assignments)}</p>
+                    <Agents run={run} events={events} result={result} now={now} />
+                  </>
+                )}
+              </Panel>
+            ) : null}
+          </TabPane>
+          {previewed ? (
+            <TabPane id="preview" active={active}>
+              <PreviewPanel run={run} onChanged={refresh} />
+            </TabPane>
+          ) : null}
+          {diffs.length > 0 ? (
+            <TabPane id="changes" active={active}>
+              {diffs.length > 0 ? (
+                <Panel title="Code changes so far" id="swarm-diff">
+                  {(several ? diffs : diffs.slice(-1)).map(([id, diff]) => {
+                    const title = several && titleOf(tasks.find((task) => task.id === id)?.title ?? '');
+                    return (
+                      <Fragment key={id}>
+                        {title ? <h3>{title}</h3> : null}
+                        <DiffView label={title ? `Code changes so far: ${title}` : 'Code changes so far'} diff={diff} />
+                      </Fragment>
+                    );
+                  })}
+                </Panel>
+              ) : null}
+            </TabPane>
+          ) : null}
+          {filePanel ? (
+            <TabPane id="files" active={active}>
+              {filePanel}
+            </TabPane>
+          ) : null}
+          <TabPane id="timeline" active={active}>
+            {session.swarmLiveOutput && run.profile === 'coding' && !gone && !locked ? (
+              <LiveOutputPanel run={run} />
+            ) : null}
+            <Panel title="Timeline" id="swarm-timeline">
+              {feed.historyExpired && !gone ? (
+                <p class="empty-state">The activity log has expired. You can still review the run summary.</p>
+              ) : (
+                <Timeline
+                  events={events}
+                  tasks={tasks}
+                  now={now}
+                  deleted={gone || run.content.runtimeDeletion !== null}
+                />
+              )}
+            </Panel>
+          </TabPane>
+        </div>
+        <RunAside
+          run={run}
+          tasks={tasks}
+          spend={spendNow(run, result.last?.data)}
+          now={now}
+          savedAt={savedAt}
+          busy={busy}
+          ending={ending}
+          locked={locked}
+          appStopped={appStopped === true}
+          raise={
+            !ending && !locked && !needsMoney && canRaise && run.spend.capMicros !== null ? (
+              <details class="swarm-more">
+                <summary>Raise the limit</summary>
+                <RaiseCap
+                  key={run.spend.capMicros}
+                  capMicros={run.spend.capMicros}
+                  maxMicros={raiseBound(run)}
+                  busy={busy}
+                  onRaise={(capMicros) =>
+                    send('Raise the limit', `The limit is now ${formatMoney(capMicros)}.`, {
+                      action: 'raise_cap',
+                      capMicros,
+                    })
+                  }
+                />
+              </details>
+            ) : null
+          }
+          onStopApp={() => stopApp(run.clientId)}
+        />
+      </div>
     </>
   );
 }
@@ -777,7 +806,9 @@ export function SwarmRunPage(props: RunPageProps) {
   if (holds(session.scopes, MANAGE_SWARM)) return <RunDetail {...props} />;
   return (
     <>
-      <h1>Swarm run</h1>
+      <div class="panel-head">
+        <h1>Session</h1>
+      </div>
       <Locked scope={MANAGE_SWARM} what="Swarm" />
     </>
   );

@@ -1,0 +1,374 @@
+/* Home: what waits for the person first, then sessions, then the quieter gateway facts. */
+.home {
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
+}
+
+.home-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ak-space-2);
+  margin: var(--ak-space-6) 0 var(--ak-space-5);
+}
+
+.home-hero h1 {
+  margin: 0;
+  font-size: 2rem;
+  overflow-wrap: anywhere;
+}
+
+.home-hero p {
+  margin: 0;
+  color: var(--ak-color-text-muted);
+}
+
+.home-waiting {
+  border-top: 1px solid var(--ak-color-border);
+  margin-bottom: var(--ak-space-4);
+}
+
+.home-sessions {
+  margin-top: var(--ak-space-8);
+}
+
+.home-sessions ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-session {
+  display: grid;
+  grid-template-columns: 1.5rem minmax(0, 1fr) 6.5rem 5rem 6rem;
+  grid-template-areas: "state title progress spend when";
+  align-items: center;
+  gap: var(--ak-space-2) var(--ak-space-3);
+  min-height: var(--ak-control-height-lg);
+  padding: var(--ak-space-2);
+  border-radius: var(--ak-radius-md);
+  color: var(--ak-color-text);
+  font-size: var(--ak-text-sm);
+  text-decoration: none;
+}
+
+.home-session:hover {
+  background: var(--ak-color-surface-muted);
+}
+
+.home-session-state {
+  grid-area: state;
+  display: grid;
+  color: var(--ak-color-text-subtle);
+}
+
+.home-session-state.tone-ok {
+  color: var(--ak-color-signal);
+}
+
+.home-session-state.tone-warn {
+  color: var(--ak-color-warn);
+}
+
+.home-session-state.tone-error {
+  color: var(--ak-color-error);
+}
+
+.home-session-title {
+  grid-area: title;
+  min-width: 0;
+}
+
+.home-session-title strong {
+  font-weight: var(--ak-weight-medium);
+  margin-right: var(--ak-space-2);
+}
+
+.home-session-progress {
+  grid-area: progress;
+  text-align: right;
+}
+
+.home-session-spend {
+  grid-area: spend;
+  text-align: right;
+}
+
+.home-session-when {
+  grid-area: when;
+  text-align: right;
+}
+
+.home-prices {
+  margin: var(--ak-space-2) var(--ak-space-2) 0;
+}
+
+.home-start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-3);
+  margin-top: var(--ak-space-6);
+  padding: var(--ak-space-4);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-lg);
+  background: var(--ak-color-bg);
+  font-size: var(--ak-text-sm);
+}
+
+.home-start p {
+  flex: 1 1 18rem;
+  margin: 0;
+  color: var(--ak-color-text-muted);
+}
+
+.home-start strong {
+  color: var(--ak-color-text);
+  font-weight: var(--ak-weight-medium);
+}
+
+.home-more {
+  margin-top: var(--ak-space-10);
+}
+
+.home-more .panel {
+  padding: var(--ak-space-5) 0 0;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--ak-color-border);
+  border-radius: 0;
+}
+
+.home-more .grid {
+  gap: var(--ak-space-4);
+}
+
+.home-details[open] > summary {
+  margin-bottom: var(--ak-space-4);
+}
+
+.home-details > summary {
+  padding: var(--ak-space-3) 0;
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
+}
+
+.home-more .setup-guide {
+  margin-bottom: var(--ak-space-4);
+  background: none;
+}
+
+/* Needs you: the waiting list on the left, the chosen item on the right. */
+.inbox.with-list {
+  flex: 1;
+  grid-template-columns: 20rem minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0;
+  margin: calc(-1 * var(--ak-space-6)) calc(-1 * var(--ak-space-6)) 0;
+}
+
+.inbox-list {
+  min-width: 0;
+  padding: var(--ak-space-3);
+  border-right: 1px solid var(--ak-color-border);
+}
+
+.inbox-filter {
+  margin: var(--ak-space-5) var(--ak-space-3) 0;
+}
+
+.inbox-heading {
+  margin: var(--ak-space-5) var(--ak-space-3) var(--ak-space-2);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-xs);
+}
+
+.inbox-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inbox-item {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+  gap: var(--ak-space-1) var(--ak-space-3);
+  padding: var(--ak-space-3);
+  border-radius: var(--ak-radius-md);
+  color: var(--ak-color-text);
+  text-decoration: none;
+}
+
+.inbox-item:hover {
+  background: var(--ak-color-surface-muted);
+}
+
+.inbox-item[aria-current="true"] {
+  background: var(--ak-color-accent-soft);
+}
+
+.inbox-item[aria-current="true"] .meta {
+  color: var(--ak-color-text-muted);
+}
+
+.inbox-icon {
+  padding-top: 0.2rem;
+  color: var(--ak-color-warn);
+}
+
+.inbox-text {
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+  font-size: var(--ak-text-sm);
+}
+
+.inbox-text strong {
+  font-weight: var(--ak-weight-medium);
+}
+
+.inbox-when {
+  font-size: var(--ak-text-xs);
+  white-space: nowrap;
+}
+
+.inbox-decide {
+  display: block;
+  padding: 0 0 var(--ak-space-2) 2.5rem;
+}
+
+.inbox-detail {
+  min-width: 0;
+  width: 100%;
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: var(--ak-space-8) var(--ak-space-6);
+  overflow-wrap: anywhere;
+}
+
+.inbox-detail h2 {
+  margin: var(--ak-space-4) 0 var(--ak-space-2);
+  font-size: var(--ak-text-xl);
+}
+
+.inbox-detail .panel h2 {
+  margin: 0 auto 0 0;
+  font-size: var(--ak-text-md);
+}
+
+.inbox-detail .panel {
+  margin-top: var(--ak-space-8);
+  padding: var(--ak-space-4) 0 0;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--ak-color-border);
+  border-radius: 0;
+}
+
+.inbox-more {
+  margin: var(--ak-space-3) 0;
+}
+
+.permission-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-2) var(--ak-space-3);
+  font-size: var(--ak-text-sm);
+}
+
+.permission-line p {
+  flex: 1 1 18rem;
+  margin: 0;
+  color: var(--ak-color-text-muted);
+}
+
+.inbox-lead {
+  color: var(--ak-color-text-muted);
+}
+
+.inbox-goal {
+  padding: var(--ak-space-4);
+  border-radius: var(--ak-radius-md);
+  background: var(--ak-color-accent-soft);
+}
+
+.inbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-3);
+  margin-top: var(--ak-space-5);
+}
+
+/* The product introduction keeps its two doors, said quietly: what waits comes first on this page. */
+.home-more .gateway-intro section {
+  padding: var(--ak-space-4);
+  background: var(--ak-color-surface);
+}
+
+.home-more .gateway-intro h2 {
+  margin: var(--ak-space-2) 0 var(--ak-space-1);
+  font-size: var(--ak-text-md);
+}
+
+.home-more .gateway-intro p {
+  margin-bottom: var(--ak-space-3);
+  font-size: var(--ak-text-sm);
+}
+
+@media (max-width: 64rem) {
+  .inbox.with-list {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+  }
+
+  .inbox-list {
+    border-right: 0;
+  }
+
+  .inbox.has-selection .inbox-list {
+    display: none;
+  }
+
+  .inbox-detail {
+    padding: var(--ak-space-5) var(--ak-space-4);
+  }
+}
+
+@media (max-width: 48rem) {
+  .home-hero {
+    margin-top: 0;
+  }
+
+  .home-hero h1 {
+    font-size: var(--ak-text-xl);
+  }
+
+  /* A wrapped action lines up under its title. */
+  .home-waiting > li > a {
+    margin-left: calc(2.25rem + var(--ak-space-4));
+  }
+
+  .home-session {
+    grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+    grid-template-areas:
+      "state title spend"
+      "state progress when";
+  }
+
+  .home-session-progress,
+  .home-session-when {
+    text-align: left;
+  }
+
+  .home-session-when {
+    text-align: right;
+  }
+
+  /* The shell's phone layout pads main less; the inbox reaches its edges. */
+  .inbox.with-list {
+    margin-inline: calc(-1 * var(--ak-space-4));
+  }
+}

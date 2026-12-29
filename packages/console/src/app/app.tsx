@@ -2,9 +2,9 @@ import type { Capabilities } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { createClient, type Failure, type SessionView } from './api.js';
-import { AuthFrame, FailureNotice, type InputEvent } from './components.js';
-import { holds, versionLabel } from './format.js';
-import { BrandMark, Icon, type IconName } from './icons.js';
+import { AuthFrame, FailureNotice } from './components.js';
+import { holds } from './format.js';
+import type { IconName } from './icons.js';
 import { ApiCollectionPage, ApiVaultPage } from './pages/api-vault.js';
 import { ApprovalsPage } from './pages/approvals.js';
 import { AuditPage } from './pages/audit.js';
@@ -16,6 +16,7 @@ import { DiagnosticsPage } from './pages/diagnostics.js';
 import { DiscoverPage } from './pages/discover.js';
 import { HealthPage } from './pages/health.js';
 import { OverviewPage } from './pages/overview.js';
+import { PermissionPage } from './pages/permission.js';
 import { SetupPage } from './pages/setup.js';
 import { MySkillsPage, SkillStorePage } from './pages/skills.js';
 import { StopAgents } from './pages/stop-agents.js';
@@ -29,17 +30,28 @@ import { SwarmTriggersPage } from './pages/swarm-triggers.js';
 import { TelemetryPage } from './pages/telemetry.js';
 import { ToolExplorerPage } from './pages/tools.js';
 import { TracePage, TracesPage } from './pages/traces.js';
-import { href, onLinkClick, type Route, useLocation } from './router.js';
+import { href, onLinkClick, type Route, useLocation, viewOf } from './router.js';
+import { CommandPalette } from './shell/command.js';
+import {
+  type AgentsState,
+  type CapabilitiesState,
+  type DataPage,
+  ShellDataContext,
+  useLoadShellData,
+} from './shell/data.js';
+import { SettingsNav } from './shell/settings-nav.js';
+import { AreaTabs, currentArea, Sidebar, TabBar, TopBar } from './shell/sidebar.js';
 import { loginHref, SignIn } from './sign-in.js';
-import { ConsoleContext, type ConsoleContextValue } from './state.js';
-import { applyTheme, readTheme, THEME_CHOICES, type ThemeChoice } from './theme.js';
+import { ConsoleContext, type ConsoleContextValue, useConsole } from './state.js';
 
 const MANAGE = 'mcp:manage';
 const MANAGE_SUBSCRIPTIONS = 'subscriptions:manage';
 
-const THEME_LABELS: Record<ThemeChoice, string> = { system: 'System', light: 'Light', dark: 'Dark' };
 const READ = 'observability:read';
 const MANAGE_SWARM = 'swarm:manage';
+
+/** Where an entry belongs: its own sidebar link, or a tab inside one of the sidebar's areas. */
+export type NavArea = 'main' | 'skills' | 'servers' | 'vault' | 'activity' | 'settings';
 
 /** One navigation entry and the authority it needs. */
 export interface NavItem {
@@ -50,54 +62,98 @@ export interface NavItem {
   icon: IconName;
   /** Leave the entry out, rather than show it locked, unless the instance runs this module. */
   module?: string;
+  /** For swarm settings, which share the `/swarm` path: the `?view=` that selects the entry. */
+  view?: string;
 }
 
-export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
+const SWARM = { scope: MANAGE_SWARM, module: 'swarm' } as const;
+
+export const NAV: readonly { area: NavArea; label: string; icon: IconName; items: readonly NavItem[] }[] = [
   {
+    area: 'main',
+    label: 'Work',
+    icon: 'home',
     items: [
-      { label: 'Overview', path: '', pages: ['overview'], icon: 'overview' },
+      { label: 'Home', path: '', pages: ['overview'], icon: 'home' },
+      { label: 'Needs you', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'inbox' },
       {
-        label: 'Swarm',
+        label: 'Sessions',
         path: '/swarm',
-        pages: ['swarm', 'swarm_cloudflare', 'swarm_run', 'swarm_preview', 'swarm_github', 'swarm_triggers'],
-        scope: MANAGE_SWARM,
+        pages: ['swarm', 'swarm_run', 'swarm_preview', 'swarm_triggers'],
         icon: 'swarm',
-        module: 'swarm',
+        ...SWARM,
       },
     ],
   },
   {
-    group: 'Skills',
+    area: 'skills',
+    label: 'Skills',
+    icon: 'library',
     items: [
+      { label: 'Your skills', path: '/skills/library', pages: ['library'], scope: MANAGE, icon: 'library' },
       { label: 'Skill Store', path: '/skills/store', pages: ['store'], scope: MANAGE, icon: 'store' },
-      { label: 'My Skills', path: '/skills/library', pages: ['library'], scope: MANAGE, icon: 'library' },
     ],
   },
   {
-    group: 'MCP Servers',
+    area: 'servers',
+    label: 'Servers',
+    icon: 'server',
     items: [
-      { label: 'Discover', path: '/discover', pages: ['discover'], scope: MANAGE, icon: 'discover' },
       {
-        label: 'My Servers',
+        label: 'Your servers',
         path: '/connections',
         pages: ['connections', 'connection', 'connection_new', 'setup'],
         scope: MANAGE,
-        icon: 'connections',
+        icon: 'server',
       },
-      { label: 'Tool Explorer', path: '/tools', pages: ['tools'], scope: MANAGE, icon: 'tools' },
+      { label: 'All tools', path: '/tools', pages: ['tools'], scope: MANAGE, icon: 'tools' },
+      { label: 'Discover', path: '/discover', pages: ['discover'], scope: MANAGE, icon: 'discover' },
+    ],
+  },
+  {
+    area: 'vault',
+    label: 'API Vault',
+    icon: 'key',
+    items: [
       {
         label: 'API Vault',
         path: '/api-vault',
         pages: ['api_vault', 'api_collection', 'api_credential_request'],
         scope: MANAGE,
-        icon: 'connections',
+        icon: 'key',
       },
-      { label: 'Access & Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
     ],
   },
   {
-    group: 'Subscriptions',
+    area: 'activity',
+    label: 'Activity',
+    icon: 'activity',
     items: [
+      { label: 'Audit', path: '/observability/audit', pages: ['audit'], scope: READ, icon: 'audit' },
+      { label: 'Traces', path: '/observability/traces', pages: ['traces', 'trace'], scope: READ, icon: 'traces' },
+      { label: 'Telemetry', path: '/observability/telemetry', pages: ['telemetry'], scope: READ, icon: 'telemetry' },
+      { label: 'Health', path: '/observability/health', pages: ['health'], scope: READ, icon: 'health' },
+      {
+        label: 'Export and share',
+        path: '/observability/diagnostics',
+        pages: ['diagnostics'],
+        scope: READ,
+        icon: 'export',
+      },
+    ],
+  },
+  {
+    area: 'settings',
+    label: 'Settings',
+    icon: 'settings',
+    items: [
+      {
+        label: 'Permission mode',
+        path: '/settings/permission',
+        pages: ['permission'],
+        scope: MANAGE,
+        icon: 'approvals',
+      },
       {
         label: 'Accounts',
         path: '/subscriptions',
@@ -112,22 +168,17 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         scope: MANAGE_SUBSCRIPTIONS,
         icon: 'devices',
       },
-    ],
-  },
-  {
-    group: 'Observability',
-    items: [
-      { label: 'Audit Explorer', path: '/observability/audit', pages: ['audit'], scope: READ, icon: 'audit' },
-      { label: 'Traces', path: '/observability/traces', pages: ['traces', 'trace'], scope: READ, icon: 'traces' },
-      { label: 'Telemetry', path: '/observability/telemetry', pages: ['telemetry'], scope: READ, icon: 'telemetry' },
-      { label: 'Health', path: '/observability/health', pages: ['health'], scope: READ, icon: 'health' },
       {
-        label: 'Export and share',
-        path: '/observability/diagnostics',
-        pages: ['diagnostics'],
-        scope: READ,
-        icon: 'export',
+        label: 'Model providers',
+        path: '/swarm?view=providers',
+        pages: ['swarm'],
+        view: 'providers',
+        icon: 'swarm',
+        ...SWARM,
       },
+      { label: 'GitHub App', path: '/swarm/github', pages: ['swarm_github'], icon: 'swarm', ...SWARM },
+      { label: 'Cloudflare', path: '/swarm/cloudflare', pages: ['swarm_cloudflare'], icon: 'swarm', ...SWARM },
+      { label: 'Spending', path: '/swarm?view=spending', pages: ['swarm'], view: 'spending', icon: 'swarm', ...SWARM },
     ],
   },
 ];
@@ -150,36 +201,37 @@ export function navListed(item: NavItem, modules: Capabilities['modules'] | unde
 }
 
 export const TITLES: Record<Route['page'], string> = {
-  tools: 'Tool Explorer',
+  tools: 'All tools',
   discover: 'Discover',
   store: 'Skill Store',
-  library: 'My Skills',
-  overview: 'Overview',
-  audit: 'Audit Explorer',
+  library: 'Skills',
+  overview: 'Home',
+  audit: 'Audit',
   traces: 'Traces',
   trace: 'Trace',
   telemetry: 'Telemetry',
   health: 'Health',
   diagnostics: 'Export and share',
-  connections: 'My Servers',
-  connection: 'Connection',
+  connections: 'Servers',
+  connection: 'Server',
   connection_new: 'Add a connection',
   setup: 'Finish setup',
-  swarm_cloudflare: 'Swarm · Cloudflare',
+  swarm_cloudflare: 'Cloudflare',
   api_vault: 'API Vault',
   api_collection: 'REST collection',
   api_credential_request: 'Credential request',
-  approvals: 'Access & Approvals',
+  approvals: 'Needs you',
   devices: 'Devices',
-  subscriptions: 'Subscriptions',
+  subscriptions: 'Accounts',
   subscription_account: 'Subscription account',
   subscription_intent: 'Subscription access request',
   subscription_pairing: 'Device pairing',
-  swarm: 'Swarm',
-  swarm_run: 'Swarm run',
+  swarm: 'Sessions',
+  swarm_run: 'Session',
   swarm_preview: 'Preview',
-  swarm_github: 'Swarm',
+  swarm_github: 'GitHub App',
   swarm_triggers: 'Work from GitHub',
+  permission: 'Permission mode',
   not_found: 'Not found',
 };
 
@@ -247,42 +299,121 @@ function Shell({
   session: SessionView;
   onSignedOut: () => void;
 }) {
-  const { route, query, key } = useLocation();
-  const identity =
-    session.accountLabel ?? (/^[a-f0-9-]{32,36}$/i.test(session.subject) ? 'AgentKit account' : session.subject);
   const [capabilities, setCapabilities] = useState<Capabilities | undefined>(undefined);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [theme, setTheme] = useState<ThemeChoice>(readTheme);
-  const [signOutFailure, setSignOutFailure] = useState<Failure | null>(null);
-  const [agents, setAgents] = useState<'working' | 'stopped' | 'unknown'>('unknown');
-  const [askingToStop, setAskingToStop] = useState(false);
-  const stopButton = useRef<HTMLButtonElement>(null);
-  const main = useRef<HTMLElement>(null);
-  const firstRender = useRef(true);
-
-  useEffect(() => {
+  const [capabilitiesState, setCapabilitiesState] = useState<CapabilitiesState>('loading');
+  const readCapabilities = useCallback(() => {
     client.get('GET /capabilities').then((answer) => {
       if (answer.ok) setCapabilities(answer.data);
       else if (answer.kind === 'signed_out') onSignedOut();
+      setCapabilitiesState(answer.ok ? 'read' : 'failed');
     });
   }, [client, onSignedOut]);
+  useEffect(readCapabilities, [readCapabilities]);
+  // A document that could not be read is asked for again, on the same rhythm as the rest of the shell.
+  useEffect(() => {
+    if (capabilitiesState !== 'failed') return;
+    const again = () => {
+      if (document.visibilityState === 'visible') readCapabilities();
+    };
+    const timer = window.setInterval(again, 60_000);
+    document.addEventListener('visibilitychange', again);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', again);
+    };
+  }, [capabilitiesState, readCapabilities]);
+  const context = useMemo<ConsoleContextValue>(
+    () => ({ client, session, capabilities, onSignedOut }),
+    [client, session, capabilities, onSignedOut],
+  );
+  return (
+    <ConsoleContext.Provider value={context}>
+      <Frame capabilitiesState={capabilitiesState} />
+    </ConsoleContext.Provider>
+  );
+}
+
+/** The page whose arrival re-reads shell data. */
+function dataPage(route: Route, query: URLSearchParams): DataPage {
+  if (route.page === 'overview') return 'home';
+  if (route.page === 'approvals') return 'needs';
+  return route.page === 'swarm' && viewOf(query) === 'spending' ? 'spending' : null;
+}
+
+function Frame({ capabilitiesState }: { capabilitiesState: CapabilitiesState }) {
+  const { client, session, capabilities, onSignedOut } = useConsole();
+  const { route, query, key } = useLocation();
+  const identity =
+    session.accountLabel ?? (/^[a-f0-9-]{32,36}$/i.test(session.subject) ? 'AgentKit account' : session.subject);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [signOutFailure, setSignOutFailure] = useState<Failure | null>(null);
+  const [agents, setAgents] = useState<AgentsState>('unknown');
+  const [askingToStop, setAskingToStop] = useState(false);
+  const stopButton = useRef<HTMLButtonElement | null>(null);
+  const main = useRef<HTMLElement>(null);
+  const firstRender = useRef(true);
+  const data = useLoadShellData(capabilitiesState, dataPage(route, query));
+  /** Give the content back to the keyboard before focusing into it; the next render agrees. */
+  const release = () => {
+    if (main.current) main.current.inert = false;
+  };
+  const closeMenu = () => {
+    if (!menuOpen) return;
+    release();
+    setMenuOpen(false);
+    main.current?.focus();
+  };
+
+  // The phone menu covers the page: focus goes into it, Escape leaves it, and a wider window drops it.
+  useEffect(() => {
+    if (!menuOpen) return;
+    document.querySelector<HTMLElement>('#sidenav a, #sidenav button')?.focus();
+    const onEscape = (event: KeyboardEvent) => {
+      // An open account menu or dialog takes Escape first.
+      if (event.key !== 'Escape' || document.querySelector('.account[open], dialog[open]')) return;
+      release();
+      setMenuOpen(false);
+      document.querySelector<HTMLElement>('.tabbar > button')?.focus();
+    };
+    const narrow = window.matchMedia('(max-width: 48rem)');
+    const widened = () => {
+      if (!narrow.matches) setMenuOpen(false);
+    };
+    document.addEventListener('keydown', onEscape, true);
+    narrow.addEventListener('change', widened);
+    return () => {
+      document.removeEventListener('keydown', onEscape, true);
+      narrow.removeEventListener('change', widened);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setSearching((open) => !open);
+      }
+    };
+    document.addEventListener('keydown', keys);
+    return () => document.removeEventListener('keydown', keys);
+  }, []);
 
   // On each navigation: name the page, close the mobile menu and move focus to the content.
   useEffect(() => {
-    document.title = `${TITLES[route.page]} · AgentKit MCP console`;
+    const named = namedByView(route, query);
+    document.title = `${named?.label ?? TITLES[route.page]} · AgentKit MCP console`;
     if (firstRender.current) {
       // Nothing to close yet, and a menu opened this early must stay open.
       firstRender.current = false;
       return;
     }
+    release();
     setMenuOpen(false);
+    setSearching(false);
     main.current?.focus();
   }, [key]);
 
-  const context = useMemo<ConsoleContextValue>(
-    () => ({ client, session, capabilities, onSignedOut }),
-    [client, session, capabilities, onSignedOut],
-  );
   const supported = capabilities?.auth.scopesSupported;
   const [renewable, setRenewable] = useState<readonly string[]>([]);
   useEffect(() => {
@@ -305,123 +436,70 @@ function Shell({
     if (answer.ok || answer.kind === 'signed_out') onSignedOut();
     else setSignOutFailure(answer);
   };
+  const askStop = (button: HTMLButtonElement | null) => {
+    stopButton.current = button;
+    release();
+    setMenuOpen(false);
+    setAskingToStop(true);
+  };
+  const canStop = holds(session.scopes, 'mcp:manage') && agents !== 'stopped';
+  const where = currentArea(route.page, query);
+  const shell = { route, query, identity, renewable, supported, canStop, askStop, signOut };
 
   return (
-    <ConsoleContext.Provider value={context}>
+    <ShellDataContext.Provider value={{ ...data, agents }}>
       <a class="skip-link" href="#main">
         Skip to content
       </a>
-      <div class="shell">
-        <header class="topbar">
-          <button
-            type="button"
-            class="menu-toggle ghost icon-button"
-            aria-expanded={menuOpen}
-            aria-controls="sidenav"
-            onClick={() => setMenuOpen(!menuOpen)}
-          >
-            <Icon name="menu" />
-            <span class="visually-hidden">Menu</span>
-          </button>
-          <a class="brand" href={href('')}>
-            <BrandMark />
-            <span class="brand-name">
-              AgentKit MCP <span class="brand-product">Console</span>
-            </span>
-          </a>
-          {capabilities ? (
-            <span class="env-chip" title="Environment and gateway version">
-              <span class="env-name">{capabilities.server.environment}</span>
-              <span class="env-version">{versionLabel(capabilities.server.version)}</span>
-            </span>
-          ) : null}
-          <div class="topbar-end">
-            {holds(session.scopes, 'mcp:manage') && agents !== 'stopped' ? (
-              <button
-                type="button"
-                class="danger"
-                data-stop-agents
-                ref={stopButton}
-                onClick={() => setAskingToStop(true)}
-              >
-                <span>
-                  Stop<span class="stop-rest"> all agents</span>
-                </span>
-              </button>
-            ) : null}
-            <label class="theme-field">
-              <span class="visually-hidden">Theme</span>
-              <select
-                value={theme}
-                onChange={(event: InputEvent) => {
-                  const choice = THEME_CHOICES.find((value) => value === event.currentTarget.value) ?? 'system';
-                  setTheme(choice);
-                  applyTheme(choice);
-                }}
-              >
-                {THEME_CHOICES.map((choice) => (
-                  <option key={choice} value={choice}>
-                    {THEME_LABELS[choice]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <span class="who" title={`${identity}\nScopes: ${session.scopes.join(' ')}`}>
-              <span class="who-avatar" aria-hidden="true">
-                {identity.trim().charAt(0).toUpperCase() || '?'}
-              </span>
-              <span class="visually-hidden">Signed in as </span>
-              <span class="who-id" dir="auto">
-                {identity}
-              </span>
-            </span>
-            <button type="button" class="ghost sign-out" title="Sign out" onClick={signOut}>
-              <Icon name="sign-out" />
-              <span>Sign out</span>
-            </button>
-          </div>
-        </header>
-        <nav id="sidenav" class={menuOpen ? 'sidenav open' : 'sidenav'} aria-label="Console">
-          <ul>
-            {NAV.map((section) => {
-              const links = section.items
-                .filter((item) => navListed(item, capabilities?.modules))
-                .map((item) => (
-                  <li key={item.path}>
-                    <NavLink
-                      item={item}
-                      route={route}
-                      renewable={renewable}
-                      lock={navLock(item, session.scopes, supported)}
-                    />
-                  </li>
-                ));
-              return section.group ? (
-                <li key={section.group}>
-                  <span class="nav-group">{section.group}</span>
-                  <ul>{links}</ul>
-                </li>
-              ) : (
-                links
-              );
-            })}
-          </ul>
-        </nav>
-        <main id="main" ref={main} tabIndex={-1}>
-          <StopAgents
-            asking={askingToStop}
-            onClose={() => {
-              setAskingToStop(false);
-              stopButton.current?.focus();
-            }}
-            onKnown={setAgents}
-          />
-          {signOutFailure ? <FailureNotice failure={signOutFailure} onRetry={signOut} /> : null}
-          <Page route={swarmOff ? { page: 'not_found' } : route} query={query} />
-        </main>
+      <div class={menuOpen ? 'shell menu-open' : 'shell'}>
+        <TopBar
+          {...shell}
+          menuOpen={menuOpen}
+          onMenu={() => setMenuOpen(!menuOpen)}
+          onSearch={() => setSearching(true)}
+        />
+        <Sidebar {...shell} onSearch={() => setSearching(true)} onNavigate={closeMenu} />
+        <div class="workspace">
+          <main id="main" ref={main} tabIndex={-1} inert={menuOpen}>
+            <StopAgents
+              asking={askingToStop}
+              onClose={() => {
+                setAskingToStop(false);
+                stopButton.current?.focus();
+              }}
+              onKnown={setAgents}
+            />
+            {signOutFailure ? <FailureNotice failure={signOutFailure} onRetry={signOut} /> : null}
+            {where === 'settings' && !swarmOff ? (
+              <div class="settings-layout">
+                <p class="settings-path">
+                  Settings <span aria-hidden="true">›</span>{' '}
+                  <strong>{namedByView(route, query)?.label ?? TITLES[route.page]}</strong>
+                </p>
+                <SettingsNav {...shell} />
+                <div class="settings-content">
+                  <Page route={route} query={query} />
+                </div>
+              </div>
+            ) : (
+              <>
+                <AreaTabs {...shell} area={where} />
+                <Page route={swarmOff ? { page: 'not_found' } : route} query={query} />
+              </>
+            )}
+          </main>
+        </div>
+        <TabBar {...shell} menuOpen={menuOpen} onMenu={() => setMenuOpen(!menuOpen)} />
       </div>
-    </ConsoleContext.Provider>
+      {searching ? <CommandPalette {...shell} onClose={() => setSearching(false)} /> : null}
+    </ShellDataContext.Provider>
   );
+}
+
+/** The navigation entry a `?view=` selects, such as a settings page that shares `/swarm`. */
+function namedByView(route: Route, query: URLSearchParams): NavItem | undefined {
+  const view = route.page === 'swarm' ? viewOf(query) : undefined;
+  return view === undefined ? undefined : NAV.flatMap((section) => section.items).find((item) => item.view === view);
 }
 
 export function renewLink(item: NavItem, lock: string | null, renewable: readonly string[]) {
@@ -432,48 +510,6 @@ export function renewLink(item: NavItem, lock: string | null, renewable: readonl
   )
     return null;
   return loginHref(href(item.path), '');
-}
-
-function NavLink({
-  item,
-  route,
-  lock,
-  renewable,
-}: {
-  item: NavItem;
-  route: Route;
-  lock: string | null;
-  renewable: readonly string[];
-}) {
-  const renew = renewLink(item, lock, renewable);
-  if (renew)
-    return (
-      <a class="nav-link" href={renew} data-native="true">
-        <Icon name={item.icon} />
-        <span class="nav-label">
-          {item.label}
-          <small>Sign in again to enable</small>
-        </span>
-      </a>
-    );
-  if (lock) {
-    return (
-      <span class="nav-locked" aria-disabled="true">
-        <Icon name={item.icon} />
-        <span class="nav-label">
-          {item.label}
-          <small>{lock}</small>
-        </span>
-      </span>
-    );
-  }
-  const current = item.pages.includes(route.page);
-  return (
-    <a class="nav-link" href={href(item.path)} aria-current={current ? 'page' : undefined}>
-      <Icon name={item.icon} />
-      <span class="nav-label">{item.label}</span>
-    </a>
-  );
 }
 
 function Page({ route, query }: { route: Route; query: URLSearchParams }): ComponentChildren {
@@ -518,6 +554,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <CredentialRequestPage id={route.id} />;
     case 'approvals':
       return <ApprovalsPage query={query} />;
+    case 'permission':
+      return <PermissionPage />;
     case 'devices':
       return <SubscriptionsPage query={query} devicesOnly />;
     case 'subscriptions':
@@ -549,7 +587,7 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
         <>
           <h1>Not found</h1>
           <p>
-            The console has no page at this address. <a href={href('')}>Go to the overview</a>.
+            The console has no page at this address. <a href={href('')}>Go home</a>.
           </p>
         </>
       );

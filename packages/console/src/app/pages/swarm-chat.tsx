@@ -1,8 +1,7 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { href, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
-import { describeEvent, proseOf, runStatus, runTitle, type SwarmEvent, timelineRows, titleOf } from '../swarm.js';
+import { describeEvent, proseOf, type SwarmEvent, timelineRows, titleOf } from '../swarm.js';
 import { readRuns } from '../swarm-feed.js';
 import { canSteer, type Task } from '../swarm-tasks.js';
 import { SessionChannels } from './swarm-channels.js';
@@ -53,26 +52,9 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
   };
   return (
     <section class="swarm-workspace" aria-label="Session workspace">
-      <nav aria-label="Recent sessions">
-        <strong>Recent sessions</strong>
-        {sessions.result?.ok &&
-          sessions.result.data.runs.map((item) => (
-            <a
-              key={item.runId}
-              aria-current={item.runId === run.runId ? 'page' : undefined}
-              href={href(`/swarm/${segment(item.runId)}`)}
-            >
-              <span>{runTitle(item, now)}</span>
-              <small>
-                {runStatus(item).label} · <Ago value={item.updatedAt} now={now} />
-              </small>
-            </a>
-          ))}
-        <a href={href('/swarm')}>Browse sessions</a>
-      </nav>
       <div class="swarm-thread">
         <div class="panel-head">
-          <h2>{channels ? 'Session channels' : 'Conversation'}</h2>
+          <h2 class={channels ? undefined : 'visually-hidden'}>{channels ? 'Session channels' : 'Conversation'}</h2>
           {run.privacy !== 'private' && (
             <button type="button" onClick={() => setChannels(!channels)}>
               {channels ? 'Back to conversation' : 'Session channels'}
@@ -142,19 +124,6 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
               void send();
             }}
           >
-            {tasks.length > 1 && (
-              <label>
-                Send to{' '}
-                <select disabled={busy} value={selected} onChange={(e) => setSelected(e.currentTarget.value)}>
-                  <option value="">Choose an active task</option>
-                  {choices.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {titleOf(t.title)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
             <textarea
               rows={2}
               aria-label="Message the agent"
@@ -170,7 +139,20 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
                 }
               }}
             />
-            <div class="panel-head">
+            <div class="swarm-compose-bar">
+              {tasks.length > 1 && (
+                <label>
+                  Send to{' '}
+                  <select disabled={busy} value={selected} onChange={(e) => setSelected(e.currentTarget.value)}>
+                    <option value="">Choose an active task</option>
+                    {choices.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {titleOf(t.title)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               <small>Read at the next step · Ctrl / ⌘ + Enter</small>
               <button type="submit" class="primary" disabled={busy || !draft.trim() || !target}>
                 Send

@@ -14,7 +14,7 @@ export function definition(page: unknown, field: 'id' | 'name', key: string) {
 
 export type Draft =
   | { kind: 'create' }
-  | { kind: 'import'; id?: string }
+  | { kind: 'import'; id?: string; name?: string }
   | { kind: 'activate'; id: string; original: Definition }
   | { kind: 'duplicate'; id: string; original: Definition }
   | { kind: 'toggle'; id: string; name: string; enabled: boolean }
@@ -26,7 +26,7 @@ export function title(draft: Draft) {
     case 'create':
       return 'New collection';
     case 'import':
-      return draft.id ? 'Import into collection' : 'Import collection';
+      return draft.id ? `Import into ${draft.name ?? 'collection'}` : 'Import collection';
     case 'activate':
       return `Activate ${stringValue(draft.original.name)}`;
     case 'duplicate':

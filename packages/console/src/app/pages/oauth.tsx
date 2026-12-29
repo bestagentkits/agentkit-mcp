@@ -98,13 +98,13 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
                 data.renewed ? (
                   <>
                     <Status tone="ok">renewed</Status> The gateway holds a fresh access token, valid until{' '}
-                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} />.
+                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} exact />.
                   </>
                 ) : (
                   <>
                     <Status tone="ok">current</Status> Another request renewed the grant at the same moment, so this one
                     sent no second renewal. The grant is valid until{' '}
-                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} />.
+                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} exact />.
                   </>
                 )
               }
@@ -165,7 +165,7 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
             items={[
               ['Authorization server', <code>{started.issuer}</code>],
               ['Requested scope', started.scope ?? 'the server’s default'],
-              ['Link expires', <Time value={started.expiresAt} now={now} />],
+              ['Link expires', <Time value={started.expiresAt} now={now} exact />],
             ]}
           />
           <ol>

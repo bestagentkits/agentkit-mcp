@@ -1,0 +1,175 @@
+/* Tables */
+.table-wrap {
+  overflow-x: auto;
+  margin: 0 calc(-1 * var(--ak-space-6));
+  border-radius: 0;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--ak-text-sm);
+}
+
+caption {
+  padding: 0 var(--ak-space-6) var(--ak-space-3);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-xs);
+  text-align: left;
+}
+
+th,
+td {
+  padding: var(--ak-space-3) var(--ak-space-4);
+  border-bottom: 1px solid var(--ak-color-border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+thead th {
+  border-bottom: 1px solid var(--ak-color-border);
+  color: var(--ak-color-text-subtle);
+  font-size: var(--ak-text-xs);
+  font-weight: var(--ak-weight-medium);
+  white-space: nowrap;
+}
+
+th:first-child,
+td:first-child {
+  padding-left: var(--ak-space-6);
+}
+
+th:last-child,
+td:last-child {
+  padding-right: var(--ak-space-6);
+}
+
+tbody tr {
+  transition: background-color var(--ak-duration-fast) var(--ak-ease-out);
+}
+
+tbody tr:hover {
+  background: var(--ak-color-surface-muted);
+}
+
+tbody tr:last-child td {
+  border-bottom: none;
+}
+
+td code {
+  white-space: nowrap;
+}
+
+td.num,
+th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A table outside a panel keeps the panel's frame. */
+main > .table-wrap,
+main > div > .table-wrap {
+  margin: 0 0 var(--ak-space-6);
+  background: var(--ak-color-surface);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-lg);
+}
+
+.table-wrap:focus-visible {
+  outline-offset: -2px;
+}
+
+dl.kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0;
+  margin: 0;
+  font-size: var(--ak-text-sm);
+}
+
+dl.kv dt,
+dl.kv dd {
+  padding: var(--ak-space-2) 0;
+  border-bottom: 1px solid var(--ak-color-border);
+}
+
+dl.kv dt {
+  padding-right: var(--ak-space-6);
+  color: var(--ak-color-text-muted);
+}
+
+dl.kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+dl.kv dt:last-of-type,
+dl.kv dd:last-of-type {
+  border-bottom: none;
+}
+
+/* Phones: a table marked to stack shows each row as a block, every value under its column's name. */
+@media (max-width: 37.5rem) {
+  .table-wrap > table.table-stack,
+  .table-stack tbody,
+  .table-stack tr,
+  .table-stack td {
+    display: block;
+    min-width: 0;
+  }
+
+  .table-wrap > table.table-stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+
+  .table-wrap > table.table-stack caption {
+    display: block;
+  }
+
+  .table-stack tr {
+    padding: var(--ak-space-2) 0;
+    border-bottom: 1px solid var(--ak-color-border);
+  }
+
+  .table-wrap > table.table-stack td {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--ak-space-3);
+    padding: var(--ak-space-1) var(--ak-space-4);
+    border: 0;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  .table-wrap > table.table-stack td::before {
+    content: attr(data-label);
+    flex: none;
+    color: var(--ak-color-text-subtle);
+    font-size: var(--ak-text-xs);
+    text-align: left;
+  }
+
+  .table-wrap > table.table-stack td:first-child {
+    display: block;
+    text-align: left;
+  }
+
+  .table-wrap > table.table-stack td:first-child::before {
+    content: none;
+  }
+
+  .table-wrap > table.table-stack td:empty {
+    display: none;
+  }
+
+  .flat .table-wrap > table.table-stack td {
+    padding-inline: 0;
+  }
+}

@@ -31,8 +31,7 @@ export async function smokeSwarmTriggers({ page, context, origin, secret, check,
 
   await context.clearCookies();
   await signIn('smoke-rules');
-  await page.goto(`${origin}/console/swarm`);
-  await page.getByRole('link', { name: 'GitHub App', exact: true }).click();
+  await page.goto(`${origin}/console/swarm/github`);
   await page.getByRole('link', { name: 'Manage rules for GitHub issues' }).click();
   await page.getByText('No rule yet.').waitFor();
   await page.getByText('Connect your GitHub account first.', { exact: false }).waitFor();

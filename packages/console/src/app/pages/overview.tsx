@@ -1,284 +1,180 @@
-import type { ApprovalView, ConnectionView, DiagnosticRecord } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
-import { DataTable, KeyValues, Locked, Panel, RefreshButton, Resource, Status, Time, useNow } from '../components.js';
-import { connectionTone, holds, outcomeTone } from '../format.js';
-import { href, segment } from '../router.js';
+import type { DiagnosticRecord } from '@agentkit-mcp/core/console-api';
+import { useEffect, useState } from 'preact/hooks';
+import { DataTable, FailureNotice, Locked, Panel, Resource, Status, Time, useNow } from '../components.js';
+import { holds, outcomeTone } from '../format.js';
+import { Icon } from '../icons.js';
+import { href } from '../router.js';
+import { useShellData } from '../shell/data.js';
 import { useConsole, useResource } from '../state.js';
 import { IncidentList } from './health.js';
-import { GettingStarted } from './onboarding.js';
+import { HomeHealth } from './home-health.js';
+import { HomeSessions, StartFromChat } from './home-sessions.js';
+import { SetupChecklist, useOnboarding } from './onboarding.js';
 import { RunSummaryPanel } from './run-summary.js';
+import {
+  callItems,
+  homeHeadline,
+  homeLead,
+  runItems,
+  signInItems,
+  startItems,
+  type WaitingItem,
+} from './waiting-items.js';
+import { WorkspaceSummary } from './workspace-summary.js';
 
 const MANAGE = 'mcp:manage';
 const READ = 'observability:read';
 /** The overview re-reads itself once a minute while visible. */
 const REFRESH_MS = 60_000;
+/** Waiting items Home lists; Needs you has all of them. */
+const LISTED = 5;
+
+function Waiting({ items }: { items: readonly WaitingItem[] }) {
+  return (
+    <ul class="rows home-waiting">
+      {items.slice(0, LISTED).map((item, index) => (
+        <li key={item.key}>
+          <span class="row-icon warn" aria-hidden="true">
+            <Icon name={item.icon} />
+          </span>
+          <div class="row-main">
+            <p class="row-title">{item.title}</p>
+            <p class="row-sub">{item.sub}</p>
+          </div>
+          <a
+            class={index === 0 ? 'button-primary' : 'button'}
+            href={item.href}
+            aria-label={`${item.action}: ${item.title}`}
+          >
+            {item.action}
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function OverviewPage() {
-  const { client, session, capabilities } = useConsole();
+  const { client, session } = useConsole();
+  const shell = useShellData();
   const now = useNow();
   const manage = holds(session.scopes, MANAGE);
   const read = holds(session.scopes, READ);
-  const observabilityOn = capabilities?.auth.scopesSupported.includes(READ);
 
   const healthz = useResource(() => client.healthz(), [], REFRESH_MS);
   const overview = useResource(read ? () => client.get('GET /observability/overview') : null, [read], REFRESH_MS);
   const health = useResource(read ? () => client.get('GET /observability/health') : null, [read], REFRESH_MS);
-  const connections = useResource(
-    manage && !read ? () => client.get('GET /connections', {}, { limit: 50 }) : null,
-    [manage, read],
+  const audit = useResource(
+    read ? () => client.get('GET /observability/audit', {}, { limit: 10 }) : null,
+    [read],
     REFRESH_MS,
   );
-  const approvals = useResource(
-    manage ? () => client.get('GET /approvals', {}, { status: 'pending', limit: 10 }) : null,
-    [manage],
-    REFRESH_MS,
-  );
-  const audit = useResource(read ? () => client.get('GET /observability/audit', {}, { limit: 10 }) : null, [read]);
-  const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read]);
+  const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read], REFRESH_MS);
+  const { approvals, swarmApprovals, runs, connections } = shell;
 
-  const busy = healthz.loading || overview.loading || health.loading || approvals.loading;
-  const [generation, refresh] = useState(0);
-  const refreshAll = () => {
-    refresh((n) => n + 1);
-    for (const state of [healthz, overview, health, connections, approvals, audit, incidents]) state.reload();
-  };
+  // Coming back to the tab reads the summaries of this page again; the shell re-reads what waits.
+  const [generation, setGeneration] = useState(0);
+  useEffect(() => {
+    const wake = () => {
+      if (document.visibilityState === 'visible') setGeneration((n) => n + 1);
+    };
+    document.addEventListener('visibilitychange', wake);
+    return () => document.removeEventListener('visibilitychange', wake);
+  }, []);
+  const onboarding = useOnboarding(generation);
+
+  const sources = [...(shell.manage ? [approvals, connections] : []), ...(shell.swarm ? [swarmApprovals, runs] : [])];
+  const failures = sources.flatMap((state, source) =>
+    state.result && !state.result.ok ? [{ source, failure: state.result, retry: state.reload }] : [],
+  );
+
+  const items = [
+    ...runItems(runs.last?.data.runs ?? [], now),
+    ...signInItems(connections.last?.data.items ?? []),
+    ...startItems(swarmApprovals.last?.data.approvals ?? [], now),
+    ...callItems(approvals.last?.data.items ?? [], connections.last?.data.items ?? [], now),
+  ];
+  const headline = homeHeadline(shell.waiting, { loading: shell.checking, failed: shell.unchecked });
+  const pending = overview.result?.ok
+    ? String(overview.result.data.approvals.pending)
+    : approvals.result?.ok
+      ? String(approvals.result.data.items.length) + (approvals.result.data.nextOffset !== null ? '+' : '')
+      : approvals.loading
+        ? undefined
+        : 'Unavailable';
 
   return (
-    <>
-      <div class="panel-head">
-        <h1>Overview</h1>
-        <RefreshButton onClick={refreshAll} busy={busy} />
-      </div>
-      <RunSummaryPanel generation={generation} />
-      <GettingStarted
-        generation={generation}
-        pending={
-          overview.result?.ok
-            ? String(overview.result.data.approvals.pending)
-            : approvals.result?.ok
-              ? String(approvals.result.data.items.length) + (approvals.result.data.nextOffset !== null ? '+' : '')
-              : approvals.loading
-                ? undefined
-                : 'Unavailable'
-        }
-      />
-      <details class="setup-guide">
-        <summary>Gateway and capabilities</summary>{' '}
-        <div class="grid">
-          <Panel title="Gateway" id="gateway">
-            <Resource state={healthz} now={now} label="gateway status">
-              {(data, checkedAt) => (
-                <KeyValues
-                  items={[
-                    ['Status', <Status tone={data.status === 'ok' ? 'ok' : 'error'}>{data.status}</Status>],
-                    ['Version', data.version],
-                    ['Environment', data.environment],
-                    ['Commit', data.commit ? <code>{data.commit.slice(0, 12)}</code> : null],
-                    ['Auth mode', capabilities?.auth.mode],
-                    ['Owner pinned', capabilities ? (capabilities.auth.ownerPinned ? 'yes' : 'no') : null],
-                    ['Last checked', <Time value={checkedAt} now={now} />],
-                  ]}
-                />
-              )}
-            </Resource>
-          </Panel>
+    <div class="home">
+      <header class="home-hero">
+        <h1>
+          {headline === 'Home' ? null : <span class="visually-hidden">Home: </span>}
+          {headline}
+        </h1>
+        <p>
+          {homeLead({
+            items: items.length,
+            reads: shell.manage || shell.swarm,
+            settled: !shell.checking && !shell.unchecked && shell.waiting?.count === 0 && !shell.waiting.more,
+            agents: shell.agents,
+          })}
+        </p>
+      </header>
+      {failures.map(({ source, failure, retry }) => (
+        <FailureNotice key={source} failure={failure} onRetry={retry} />
+      ))}
+      {!manage ? <Locked scope={MANAGE} what="The approval queue" /> : null}
+      {items.length > 0 ? <Waiting items={items} /> : null}
+      {items.length > LISTED ? (
+        <p>
+          <a href={href('/approvals')}>See all in Needs you</a>
+        </p>
+      ) : null}
+      {shell.swarm ? (
+        <>
+          <HomeSessions runs={runs} now={now} />
+          <StartFromChat />
+        </>
+      ) : null}
+      {onboarding.incomplete ? <SetupChecklist onboarding={onboarding} /> : null}
 
-          <Panel title="Capabilities" id="capabilities">
-            {capabilities ? (
-              <DataTable
-                caption="Modules on this gateway"
-                rows={capabilities.modules}
-                rowKey={(module) => module.id}
-                empty="No modules are known."
-                columns={[
-                  { header: 'Module', render: (module) => <code>{module.id}</code> },
-                  {
-                    header: 'State',
-                    render: (module) => (
-                      <Status tone={module.enabled ? 'ok' : 'unknown'}>{module.enabled ? 'enabled' : 'off'}</Status>
-                    ),
-                  },
-                  { header: 'Detail', render: (module) => module.status },
-                ]}
-              />
-            ) : (
-              <p class="meta">The capability document could not be read; module state is unknown.</p>
-            )}
-            {capabilities ? (
-              <p class="meta">
-                Observability: {observabilityOn ? 'served' : 'not enabled on this gateway'}. Extensions served:{' '}
-                {capabilities.extensions.filter((extension) => extension.enabled).length} of{' '}
-                {capabilities.extensions.length}.
-              </p>
-            ) : null}
-          </Panel>
-        </div>
-      </details>
-      <Panel
-        title="Connections health"
-        id="connections-health"
-        actions={<a href={href('/connections')}>All connections</a>}
-      >
-        {read ? (
-          <Resource state={health} now={now} label="connection health">
-            {(data) => (
-              <>
-                <p class="meta">
-                  {data.connections.total} connections: {data.connections.healthy} healthy, {data.connections.unhealthy}{' '}
-                  unhealthy, {data.connections.disabled} disabled. Checked <Time value={data.checkedAt} now={now} />.
-                  The gateway never contacts an upstream for this view; states come from the last test or refresh.
-                </p>
-                <DataTable
-                  caption="Connection health"
-                  rows={data.connections.items}
-                  rowKey={(item) => item.id}
-                  empty="No connections yet."
-                  columns={[
-                    {
-                      header: 'Connection',
-                      render: (item) => <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>,
-                    },
-                    {
-                      header: 'Health',
-                      render: (item) =>
-                        !item.enabled ? (
-                          <Status tone="unknown">disabled</Status>
-                        ) : item.healthy ? (
-                          <Status tone="ok">healthy</Status>
-                        ) : (
-                          <Status tone={connectionTone(item.status, item.enabled)}>{item.status}</Status>
-                        ),
-                    },
-                    { header: 'Last success', render: (item) => <Time value={item.lastSuccessAt} now={now} /> },
-                    { header: 'Last error', render: (item) => item.lastErrorCode ?? <span class="meta">none</span> },
-                    {
-                      header: 'Stale since',
-                      render: (item) =>
-                        item.staleSince ? (
-                          <Time value={item.staleSince} now={now} />
-                        ) : (
-                          <span class="meta">not stale</span>
-                        ),
-                    },
-                  ]}
-                />
-              </>
-            )}
-          </Resource>
-        ) : manage ? (
-          <Resource state={connections} now={now} label="connections">
-            {(data) => (
-              <DataTable
-                caption="Connections (status from the last test or refresh)"
-                rows={data.items}
-                rowKey={(item: ConnectionView) => item.id}
-                empty="No connections yet."
-                columns={[
-                  {
-                    header: 'Connection',
-                    render: (item) => <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>,
-                  },
-                  {
-                    header: 'Status',
-                    render: (item) => (
-                      <Status tone={connectionTone(item.status, item.enabled)}>
-                        {item.enabled ? item.status : 'disabled'}
-                      </Status>
-                    ),
-                  },
-                  { header: 'Last refreshed', render: (item) => <Time value={item.lastRefreshedAt} now={now} /> },
-                ]}
-              />
-            )}
-          </Resource>
-        ) : (
-          <Locked scope={`${MANAGE} or ${READ}`} what="Connection health" />
-        )}
-      </Panel>
-
-      <div class="grid">
-        <Panel title="Activity (24 hours)" id="activity">
+      <details class="home-more home-details">
+        <summary>
+          Gateway details
+          {shell.troubled.length > 0
+            ? ` · ${shell.troubled.length === 1 ? '1 server needs' : `${shell.troubled.length} servers need`} a look`
+            : ''}
+        </summary>
+        <RunSummaryPanel
+          generation={generation}
+          listed={[
+            ...(shell.manage ? ['approval', 'sign_in'] : []),
+            ...(shell.swarm ? ['swarm_approval', 'swarm_budget'] : []),
+          ]}
+        />
+        <Panel title="Attention inbox" id="incidents" actions={<a href={href('/observability/health')}>Health</a>}>
           {!read ? (
-            <Locked scope={READ} what="Request and error summaries" />
+            <Locked scope={READ} what="The attention inbox" />
           ) : (
-            <Resource state={overview} now={now} label="activity">
-              {(data) => (
-                <>
-                  <KeyValues
-                    items={[
-                      ['Audit records', String(data.outcomes.total)],
-                      ['Succeeded or allowed', String(data.outcomes.success + data.outcomes.allowed)],
-                      ['Held for approval', String(data.outcomes.approval_required)],
-                      ['Denied', String(data.outcomes.denied)],
-                      ['Failed', String(data.outcomes.error)],
-                      ['Failed jobs', String(data.jobs.failed)],
-                      ['Pending approvals', String(data.approvals.pending)],
-                    ]}
-                  />
-                  {data.partial ? <p class="meta">Partial answer: {data.partialReasons.join(', ')}.</p> : null}
-                </>
-              )}
+            <Resource state={incidents} now={now} label="incidents">
+              {(data) => <IncidentList data={data} now={now} />}
             </Resource>
           )}
         </Panel>
-
-        <Panel
-          title="Pending approvals"
-          id="approvals"
-          actions={manage ? <a href={href('/approvals')}>Review approvals</a> : undefined}
-        >
-          {!manage ? (
-            <Locked scope={MANAGE} what="The approval queue" />
-          ) : (
-            <Resource state={approvals} now={now} label="pending approvals">
-              {(data) => (
-                <DataTable
-                  caption="Calls waiting for a person's decision"
-                  rows={data.items}
-                  rowKey={(item: ApprovalView) => item.id}
-                  empty="No call is waiting for approval."
-                  columns={[
-                    { header: 'Tool', render: (item) => <code>{item.toolName}</code> },
-                    {
-                      header: 'Connection',
-                      render: (item) => (
-                        <a href={href(`/connections/${segment(item.connectionId)}`)}>{item.connectionId}</a>
-                      ),
-                    },
-                    { header: 'Requested by', render: (item) => <code>{item.requesterClientId}</code> },
-                    { header: 'Expires', render: (item) => <Time value={item.expiresAt} now={now} /> },
-                  ]}
-                />
-              )}
-            </Resource>
-          )}
-        </Panel>
-      </div>
-
-      <Panel title="Attention inbox" id="incidents" actions={<a href={href('/observability/health')}>Health</a>}>
-        {!read ? (
-          <Locked scope={READ} what="The attention inbox" />
-        ) : (
-          <Resource state={incidents} now={now} label="incidents">
-            {(data) => <IncidentList data={data} now={now} />}
-          </Resource>
+        <WorkspaceSummary
+          generation={generation}
+          pending={pending}
+          verified={onboarding.complete}
+          connected={onboarding.connected}
+        />
+        {onboarding.incomplete ? null : (
+          <details class="setup-guide">
+            <summary>Server setup checklist</summary>
+            <SetupChecklist onboarding={onboarding} />
+          </details>
         )}
-      </Panel>
-
-      <Panel
-        title="Recent audit"
-        id="recent-audit"
-        actions={<a href={href('/observability/audit')}>Open the Audit Explorer</a>}
-      >
-        {!read ? (
-          <Locked scope={READ} what="Recent activity" />
-        ) : (
-          <Resource state={audit} now={now} label="recent audit records">
-            {(data) => <AuditTable rows={data.items} now={now} caption="The 10 most recent audit records" />}
-          </Resource>
-        )}
-      </Panel>
-    </>
+        <HomeHealth now={now} reads={{ healthz, health, overview, audit }} />
+      </details>
+    </div>
   );
 }
 

@@ -31,7 +31,12 @@ full scope registry is in the
 1. Open `/console` on the gateway origin.
 2. Choose **Sign in with AgentKit** when the operator has configured the public client, or paste
    your own user access token as the fallback.
-3. After sign-in, check the subject and scopes shown in the top bar. Sign out from the same menu.
+3. After sign-in, open the account menu at the foot of the sidebar (on a phone, **More**) to see who
+   you are signed in as, change the theme or sign out.
+
+The sidebar lists **Home**, **Needs you**, **Sessions** (with Swarm on), **Skills**, **Servers**,
+**API Vault**, **Activity** and **Settings**; the sections of an area are tabs above the page, and
+**Ctrl/⌘ K** searches them. A phone shows the main entries in a bottom bar, and **More** opens the rest.
 
 The gateway seals the access token (and, for SSO, the refresh token) in an HttpOnly cookie. The
 page keeps the CSRF value in memory and does not use browser storage for bearer tokens. An SSO
@@ -41,14 +46,14 @@ when possible, but a copied access token remains valid until its normal expiry.
 
 ## First-run onboarding
 
-In **Overview**, open **Connect your AI client**, select the host and copy the configuration.
+In **Home**, open **Connect your AI client**, select the host and copy the configuration.
 Sign in to that host with the same account. Choose **Browse Skills** to install a verified public
 release and **Connect MCP Server** to add a remote server. Ask your client to list skills and
 servers after refreshing it. The gateway cannot confirm that a particular host finished sign-in.
 Category and sorting controls apply to the current SkillX search results. The shared inventory in
-**My Skills** is read-only. Only personal installations can be changed.
+**Skills** is read-only. Only personal installations can be changed.
 
-The **Overview** page contains a **Server setup checklist**. It is a status read, not a promise:
+The **Home** page contains a **Server setup checklist**. It is a status read, not a promise:
 each item is derived from the gateway's current answer, and a failed read is shown as unknown.
 The normal order is:
 
@@ -66,7 +71,7 @@ surface.
 
 ## See what your agents did
 
-**What your agents did**, at the top of the **Overview**, answers what happened while you were away. It first lists
+**What your agents did**, at the top of the **Home**, answers what happened while you were away. It first lists
 what **needs you**, such as a call to approve or a server to sign in to again, each with a link to the
 page for it. Below stands one line per run, the latest first. Open a run to see what it changed, what
 failed and which saved workflows it ran. Choose the last 24 hours or the last 7 days.
@@ -102,7 +107,7 @@ local development only).
 
 ### Add one server
 
-From **My Servers → Add a connection**, enter a unique lowercase name and the server's endpoint.
+From **Servers → Add a connection**, enter a unique lowercase name and the server's endpoint.
 Use no credentials or add one API-key/token header. For an OAuth server, add it without a header,
 then use the connection's OAuth panel. For several headers, import a client configuration.
 
@@ -121,7 +126,7 @@ connections before retrying an interrupted import.
 
 ## Manage a server and its catalog
 
-Open **My Servers**, then a server. The page is the owner-facing control plane:
+Open **Servers**, then a server. The page is the owner-facing control plane:
 
 - **Test** checks the existing connection; **Refresh catalog** re-reads its tools, resources and
   prompts. **Enable/Disable** is reversible. OAuth can be started, completed with the one-time
@@ -144,7 +149,7 @@ Open **My Servers**, then a server. The page is the owner-facing control plane:
   and connection capability; turning it on can change tool fingerprints and require another
   review.
 
-Use **Tool Explorer** for a cross-server view and a schema/example preview. The generated example
+Use **Servers → All tools** for a cross-server view and a schema/example preview. The generated example
 is only a shape guide: it does not run a tool and may omit optional or nested values.
 
 ## Control agent access
@@ -160,23 +165,23 @@ instance rules, token scopes, connection/tool state and approval checks still ru
 request. The console does not add or remove policies, trust upstream annotations, change a
 connection's tool allow list, or grant `mcp:invoke` to the browser session.
 
-**Stop all agents** is in the top bar of every page (**Stop** on a phone). After one confirmation every
+**Stop all agents** is **Stop all** at the foot of the sidebar (on a phone, the stop button in the header). After one confirmation every
 new call of your agents is refused, and background tasks and Swarm runs end. A call already sent to a
 server may still finish there. Your permission settings stay as they are. While agents are stopped,
-every page shows a banner with **Let agents work again**; what was stopped does not continue, so ask an
+every page shows a notice with **Let agents work again**; what was stopped does not continue, so ask an
 agent to start it anew. You can also tell an agent in chat to stop everything, but only you, in the
 console, can let agents work again.
 
-**Access & Approvals** lists pending and historical call approvals with their target, impact,
+**Needs you** lists pending and historical call approvals with their target, impact,
 expiry, bound definition and redacted arguments. It links to the trusted approval page. Decisions
 are deliberately made there, not in the console. To withdraw access, disable or quarantine the
 connection/tool, or revoke the client grant with the authorization provider.
 
-In **Tool Explorer**, use **Refine this page** to narrow the current results by owner approval rules, profile exposure, pins or MCP App views. Copy the tool name or example arguments to your client. This preview never authorizes a call.
+In **Servers → All tools**, use **Refine this page** to narrow the current results by owner approval rules, profile exposure, pins or MCP App views. Copy the tool name or example arguments to your client. This preview never authorizes a call.
 
-## Skill Store and My Skills
+## Skill Store and Skills
 
-The **Skill Store** and **My Skills** pages require `SKILL_LIBRARY_ENABLED=true`, a database and a
+The **Skill Store** and **Skills** pages require `SKILL_LIBRARY_ENABLED=true`, a database and a
 session with `mcp:manage` without `mcp:invoke` for changes. A session that also has `mcp:invoke`
 is read-only. The store searches public SkillX metadata. Search
 by keywords or inspect an exact `@publisher/skill` and optional version. The default browse view and

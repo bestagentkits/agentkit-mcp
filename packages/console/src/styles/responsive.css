@@ -1,0 +1,182 @@
+/* Phones: one column, a top bar and a bottom bar, 44px controls. Imported last so it wins. */
+@media (max-width: 48rem) {
+  .confirm-panel,
+  .remaining meter {
+    width: 100%;
+    max-width: none;
+  }
+
+  /* 16px inputs keep mobile browsers from zooming on focus. */
+  input,
+  select,
+  textarea {
+    font-size: var(--ak-text-md);
+  }
+
+  button,
+  .button,
+  .button-primary,
+  select,
+  input:not([type="checkbox"]):not([type="radio"]) {
+    min-height: var(--ak-control-height-lg);
+  }
+
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    padding-bottom: var(--ak-tabbar-height);
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: var(--ak-topbar-height);
+    padding: 0 var(--ak-space-2);
+    background: var(--ak-color-surface);
+    border-bottom: 1px solid var(--ak-color-border);
+  }
+
+  .topbar-end {
+    display: flex;
+    gap: var(--ak-space-1);
+  }
+
+  .icon-button {
+    width: var(--ak-control-height-lg);
+  }
+
+  .workspace {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .tabbar {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 7;
+    display: flex;
+    height: var(--ak-tabbar-height);
+    background: var(--ak-color-surface);
+    border-top: 1px solid var(--ak-color-border);
+  }
+
+  .tabbar > a,
+  .tabbar > button {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: var(--ak-color-text-muted);
+    font-size: var(--ak-text-xs);
+    font-weight: var(--ak-weight-medium);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+
+  .tabbar > [aria-current="page"],
+  .tabbar > [aria-expanded="true"] {
+    color: var(--ak-color-accent);
+  }
+
+  .tabbar .nav-badge {
+    position: absolute;
+    top: 0.25rem;
+    left: 55%;
+  }
+
+  .sidenav {
+    display: none;
+  }
+
+  .menu-open .sidenav {
+    position: fixed;
+    inset: 0 0 var(--ak-tabbar-height);
+    z-index: 6;
+    display: flex;
+    height: auto;
+    background: var(--ak-color-bg);
+  }
+
+  .nav-link,
+  .nav-locked,
+  .menu-item,
+  .account > summary {
+    min-height: var(--ak-control-height-lg);
+  }
+
+  .search-button kbd,
+  .command-search kbd {
+    display: none;
+  }
+
+  main {
+    padding: var(--ak-space-5) var(--ak-space-4);
+  }
+
+  main > .panel-head {
+    margin: calc(-1 * var(--ak-space-5)) calc(-1 * var(--ak-space-4)) var(--ak-space-5);
+    padding: var(--ak-space-2) var(--ak-space-4);
+  }
+
+  .panel {
+    padding: var(--ak-space-4);
+  }
+
+  .table-wrap {
+    margin: 0 calc(-1 * var(--ak-space-4));
+  }
+
+  /* Narrow screens scroll a table sideways instead of crushing its columns. */
+  .table-wrap > table {
+    min-width: 40rem;
+  }
+
+  caption {
+    padding: 0 var(--ak-space-4) var(--ak-space-3);
+  }
+
+  th:first-child,
+  td:first-child {
+    padding-left: var(--ak-space-4);
+  }
+
+  th:last-child,
+  td:last-child {
+    padding-right: var(--ak-space-4);
+  }
+
+  .waterfall li {
+    grid-template-columns: 1fr;
+  }
+
+  .sign-in {
+    padding: var(--ak-space-6);
+  }
+
+  .auth {
+    padding-top: var(--ak-space-10);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    /* biome-ignore lint/complexity/noImportantStyles: a reduced-motion preference must win over every rule. */
+    transition: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: a reduced-motion preference must win over every rule. */
+    animation: none !important;
+  }
+}

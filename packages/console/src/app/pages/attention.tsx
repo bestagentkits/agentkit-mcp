@@ -101,6 +101,7 @@ export function AttentionRules() {
       <Resource state={rules} now={now} label="attention rules">
         {(data) => (
           <DataTable
+            stack
             caption="Rules and their effective settings"
             rows={data.items}
             rowKey={(rule) => rule.rule}

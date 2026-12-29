@@ -85,7 +85,13 @@ export function SetupPage({ servers }: { servers: readonly string[] }) {
   }
   return (
     <>
-      <h1>Finish setup</h1>
+      <div class="panel-head">
+        <p class="crumbs">
+          <a href={href('/connections')}>Servers</a>
+          <span aria-hidden="true">›</span>
+        </p>
+        <h1>Finish setup</h1>
+      </div>
       <p class="meta">
         An agent asked for this link before a run, so it does not have to stop in the middle. What you enter goes to
         this gateway, never to the agent.
@@ -353,7 +359,7 @@ function SignInStep(props: StepProps) {
         )}
         <p class="meta">
           It opens in a new tab. Approve there, then come back: this page checks again by itself. The link ends{' '}
-          <Time value={started.expiresAt} now={now} />.
+          <Time value={started.expiresAt} now={now} exact />.
         </p>
         <p>
           <button type="button" disabled={starting.busy !== null} onClick={start}>

@@ -1,0 +1,379 @@
+/* Content */
+main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--ak-space-6) var(--ak-space-6) var(--ak-space-10);
+}
+
+main:focus,
+.swarm-github:focus {
+  outline: none;
+}
+
+h1,
+h2,
+h3 {
+  color: var(--ak-color-text);
+  letter-spacing: var(--ak-tracking-tight);
+  line-height: var(--ak-leading-tight);
+}
+
+h1 {
+  font-size: var(--ak-text-xl);
+  font-weight: var(--ak-weight-semibold);
+  margin: 0 0 var(--ak-space-4);
+}
+
+h2 {
+  font-size: var(--ak-text-md);
+  font-weight: var(--ak-weight-semibold);
+  margin: 0;
+}
+
+h3 {
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-semibold);
+  margin: var(--ak-space-4) 0 var(--ak-space-2);
+}
+
+/* The page header: the title, then the page's actions on the right. */
+.panel {
+  min-width: 0;
+  margin-bottom: var(--ak-space-6);
+  padding: var(--ak-space-5) var(--ak-space-5);
+  background: var(--ak-color-surface);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-lg);
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-2) var(--ak-space-3);
+  margin-bottom: var(--ak-space-4);
+}
+
+.panel-head > h1,
+.panel-head > h2 {
+  margin: 0 auto 0 0;
+}
+
+main > .panel-head {
+  order: -2;
+  min-height: 3.25rem;
+  margin: calc(-1 * var(--ak-space-6)) calc(-1 * var(--ak-space-6)) var(--ak-space-6);
+  padding: var(--ak-space-2) var(--ak-space-6);
+  border-bottom: 1px solid var(--ak-color-border);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--ak-space-6);
+  margin-bottom: var(--ak-space-6);
+}
+
+.grid > .panel {
+  margin-bottom: 0;
+}
+
+.panel-head > a {
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
+  text-decoration: none;
+}
+
+.panel-head > a:hover {
+  text-decoration: underline;
+}
+
+.meta {
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+}
+
+.empty-state + .panel,
+.empty-state + .swarm-github {
+  margin-top: var(--ak-space-6);
+}
+
+.empty-state {
+  margin: 0;
+  padding: var(--ak-space-6) var(--ak-space-4);
+  border: 1px dashed var(--ak-color-border-strong);
+  border-radius: var(--ak-radius-md);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+  text-align: center;
+}
+
+/* Status: a dot plus the word, so color is never the only signal. */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.0625rem var(--ak-space-2);
+  border-radius: var(--ak-radius-full);
+  font-size: var(--ak-text-xs);
+  font-weight: var(--ak-weight-semibold);
+  line-height: 1.5;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.status::before {
+  content: "";
+  flex: none;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: var(--ak-radius-full);
+  background: currentColor;
+}
+
+.status-ok {
+  color: var(--ak-color-ok);
+  background: var(--ak-color-ok-bg);
+}
+
+.status-warn {
+  color: var(--ak-color-warn);
+  background: var(--ak-color-warn-bg);
+}
+
+.status-error {
+  color: var(--ak-color-error);
+  background: var(--ak-color-error-bg);
+}
+
+.status-unknown {
+  color: var(--ak-color-unknown);
+  background: var(--ak-color-unknown-bg);
+}
+
+/* Notices: a tinted callout; failures keep their own title line. */
+.notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ak-space-1);
+  margin-bottom: var(--ak-space-4);
+  padding: var(--ak-space-3) var(--ak-space-4);
+  border: 1px solid var(--ak-color-border);
+  border-left: 3px solid var(--ak-color-info);
+  border-radius: var(--ak-radius-md);
+  background: var(--ak-color-info-bg);
+  font-size: var(--ak-text-sm);
+}
+
+.notice-error {
+  border-color: var(--ak-color-error-bg);
+  border-left-color: var(--ak-color-error);
+  background: var(--ak-color-error-bg);
+}
+
+.notice-warn {
+  border-color: var(--ak-color-warn-bg);
+  border-left-color: var(--ak-color-warn);
+  background: var(--ak-color-warn-bg);
+}
+
+main > .panel-head > h1 {
+  font-size: var(--ak-text-md);
+  letter-spacing: -0.01em;
+}
+
+/* Shared page patterns. A page header comes first, then the area's tabs, then the content. */
+.stop-question,
+.stopped-banner {
+  order: -3;
+}
+
+.area-tabs {
+  order: -1;
+}
+
+/* A list of things to act on: icon tile, title with one line under it, then the action. */
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rows > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-3) var(--ak-space-4);
+  padding: var(--ak-space-4) 0;
+  border-bottom: 1px solid var(--ak-color-border);
+}
+
+.row-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: var(--ak-radius-md);
+  background: var(--ak-color-surface-muted);
+  color: var(--ak-color-text-muted);
+}
+
+.row-icon.warn {
+  background: var(--ak-color-warn-bg);
+  color: var(--ak-color-warn);
+}
+
+.row-icon.error {
+  background: var(--ak-color-error-bg);
+  color: var(--ak-color-error);
+}
+
+.row-icon.accent {
+  background: var(--ak-color-accent-soft);
+  color: var(--ak-color-accent);
+}
+
+.row-main {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.row-title {
+  margin: 0;
+  font-weight: var(--ak-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.row-sub {
+  margin: 0;
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* Content with a facts column on the right, or a list on the left of its detail. */
+.with-aside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 17rem;
+  gap: var(--ak-space-6);
+  align-items: start;
+}
+
+.with-list {
+  display: grid;
+  grid-template-columns: 18rem minmax(0, 1fr);
+  gap: var(--ak-space-6);
+  align-items: start;
+}
+
+.aside {
+  min-width: 0;
+  padding-left: var(--ak-space-5);
+  border-left: 1px solid var(--ak-color-border);
+  font-size: var(--ak-text-sm);
+}
+
+@media (max-width: 64rem) {
+  .with-aside,
+  .with-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .aside {
+    padding: var(--ak-space-4) 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--ak-color-border);
+  }
+}
+
+/* A first-use or nothing-here screen: what this is, how to start, one or two actions. */
+.empty-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ak-space-3);
+  max-width: 28rem;
+  margin: var(--ak-space-12) auto;
+}
+
+.empty-hero p {
+  margin: 0;
+  color: var(--ak-color-text-muted);
+}
+
+/* Filter pills, as links or buttons with aria-current / aria-pressed. */
+.pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ak-space-1);
+  margin-bottom: var(--ak-space-4);
+}
+
+.pills > a,
+.pills > button,
+.area-tabs a {
+  min-height: var(--ak-control-height);
+  border: 0;
+  background: none;
+  font-weight: var(--ak-weight-medium);
+}
+
+.pills > a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ak-space-2);
+  padding: 0 var(--ak-space-3);
+  border-radius: var(--ak-radius-sm);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+  text-decoration: none;
+}
+
+.pills > [aria-current="page"],
+.pills > [aria-pressed="true"] {
+  background: var(--ak-color-accent-soft);
+  color: var(--ak-color-accent-soft-text);
+}
+
+/* An on/off setting: a real checkbox drawn as a switch. */
+input[type="checkbox"].switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 1.875rem;
+  height: 1.125rem;
+  margin: 0;
+  border: 0;
+  border-radius: var(--ak-radius-full);
+  background: var(--ak-color-border-input);
+  cursor: pointer;
+}
+
+input[type="checkbox"].switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: 50%;
+  background: var(--ak-color-surface);
+  transition: left var(--ak-duration-fast) var(--ak-ease-out);
+}
+
+input[type="checkbox"].switch:checked {
+  background: var(--ak-color-signal);
+}
+
+input[type="checkbox"].switch:checked::after {
+  left: calc(100% - 1rem);
+}
+
+input[type="checkbox"].switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

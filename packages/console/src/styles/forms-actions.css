@@ -1,0 +1,92 @@
+/* Management workflows */
+.actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-2);
+}
+
+details {
+  margin-bottom: var(--ak-space-3);
+}
+
+summary {
+  min-height: var(--ak-control-height);
+  display: flex;
+  align-items: center;
+  border-radius: var(--ak-radius-sm);
+  cursor: pointer;
+}
+
+summary:hover {
+  color: var(--ak-color-text);
+}
+
+/* The "…" menu of secondary actions. */
+details.overflow-menu {
+  position: relative;
+  margin: 0;
+}
+
+.overflow-menu > summary {
+  justify-content: center;
+  min-width: var(--ak-control-height);
+  list-style: none;
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+  font-weight: var(--ak-weight-bold);
+}
+
+.overflow-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.overflow-items {
+  position: absolute;
+  top: calc(100% + var(--ak-space-1));
+  right: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  min-width: 11rem;
+  padding: var(--ak-space-1);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+  background: var(--ak-color-surface);
+  box-shadow: var(--ak-shadow-md);
+  text-align: left;
+}
+
+.overflow-items > button {
+  justify-content: flex-start;
+  width: 100%;
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+
+.overflow-items > button:hover:not(:disabled) {
+  background: var(--ak-color-surface-muted);
+}
+
+@media (max-width: 48rem) {
+  .overflow-menu > summary {
+    min-width: var(--ak-control-height-lg);
+    min-height: var(--ak-control-height-lg);
+  }
+}
+
+/* Where row actions wrap to the left edge, their menu opens rightwards so it stays on screen. */
+@media (max-width: 56rem) {
+  .vault-actions .overflow-items {
+    right: auto;
+    left: 0;
+  }
+}
+
+@media (max-width: 48rem) {
+  .tool-controls .overflow-items {
+    right: auto;
+    left: 0;
+  }
+}

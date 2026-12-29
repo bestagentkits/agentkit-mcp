@@ -1148,7 +1148,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   one versioned `diagnostics/v1` envelope, from the audit log, connection health, approvals, jobs
   and MCP Events deliveries the gateway already keeps.
   - What your agents did ([ADR 0062](adr/0062-what-agents-did.md)): `observability_get_run_summary`,
-    `GET /api/v1/observability/runs` and the console's Overview answer with one entry per run of an app
+    `GET /api/v1/observability/runs` and the console's Home page (under Gateway details) answer with one entry per run of an app
     (no pause longer than 30 minutes), its changes, problems and saved workflows, the Swarm runs the
     caller may see, and what still waits for the person, each with a link. On the console it includes the
     person's own service clients ([ADR 0068](adr/0068-a-person-sees-their-service-clients-work.md)). Never
@@ -1256,16 +1256,17 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   it): a management console for the people who run the gateway, built with Preact into static,
   content-hashed files that both adapters embed and serve under a strict CSP (no inline script or
   style, no CDN, framing refused).
-  - Pages: Overview (server status, version and environment, connection health with when it was
-    last checked, enabled capabilities, pending approvals, recent audit records, open incidents),
-    Audit Explorer, Traces with a waterfall, Telemetry exporter health, Health (snapshot and
-    Attention Inbox, read through the console's typed API contract; with observability off they answer
-    503 and the page shows them as unavailable), Export and share for diagnostics, Skill Store and
-    My Skills (when the skill library is enabled), MCP server discovery, Connections with their
-    tools, Tool Explorer and Access & Approvals.
+  - Pages: Home (what waits for you, recent Swarm sessions, and a collapsed Gateway details section
+    with server status, connection health, what your agents did, open incidents and recent audit
+    records), Needs you (held calls, requests to start a run and server sign-ins), Sessions (Swarm,
+    when that module is on), Skills (Your skills and Skill Store, when the skill library is enabled),
+    Servers (your servers, all tools, Discover), API Vault, Activity (Audit, Traces with a waterfall,
+    Telemetry exporter health, Health with the Attention Inbox, and Export and share for diagnostics;
+    with observability off the gateway answers 503 and the page shows it as unavailable) and Settings
+    (permission mode, Swarm settings, accounts and devices).
     Unknown, offline, stale and denied states are shown as such, never filled in; every view is a
     deep link.
-  - Management: first-run onboarding on the Overview (each step read from the gateway, never
+  - Management: first-run onboarding on Home while setup is incomplete (each step read from the gateway, never
     assumed); add a connection with a review step or import a client configuration with the
     server's preview; enable or disable, test, refresh, quarantine and authorize with OAuth (the
     existing confirmation-code flow), renew a grant on request or reconnect; review new or changed

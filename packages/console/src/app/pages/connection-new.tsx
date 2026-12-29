@@ -204,7 +204,7 @@ export function AddOne({
           </p>
         ) : null}
         {connections.result && !connections.result.ok ? (
-          <p class="meta">Could not check for existing connections. Check My Servers before adding.</p>
+          <p class="meta">Could not check for existing connections. Check Servers before adding.</p>
         ) : null}
         {problem && (form.name || form.url) ? <p class="meta">{problem}</p> : null}
         <button type="submit" disabled={problem !== null || change.busy !== null || connections.loading}>
@@ -490,12 +490,20 @@ export function ConnectionNewPage() {
   }
   return (
     <>
-      <p>
-        <a href={href('/connections')}>← My Servers</a>
-      </p>
-      <h1>Add a connection</h1>
-      <AddOne connections={connections} />
-      <ImportConfig />
+      <div class="panel-head">
+        <p class="crumbs">
+          <a href={href('/connections')}>Servers</a>
+          <span aria-hidden="true">›</span>
+        </p>
+        <h1>Add a connection</h1>
+        <a class="button" href={href('/discover')}>
+          Browse the registry
+        </a>
+      </div>
+      <div class="narrow-page">
+        <AddOne connections={connections} />
+        <ImportConfig />
+      </div>
     </>
   );
 }

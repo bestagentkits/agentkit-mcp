@@ -6,6 +6,8 @@
 export interface ConsoleAsset {
   contentType: string;
   body: string;
+  /** `base64` for binary files (fonts, images); absent for text. */
+  encoding?: 'base64';
 }
 
 export interface ConsoleAssets {
@@ -32,6 +34,7 @@ export function isConsoleAssets(value: unknown): value is ConsoleAssets {
       typeof file === 'object' &&
       file !== null &&
       typeof (file as ConsoleAsset).contentType === 'string' &&
-      typeof (file as ConsoleAsset).body === 'string',
+      typeof (file as ConsoleAsset).body === 'string' &&
+      ((file as ConsoleAsset).encoding === undefined || (file as ConsoleAsset).encoding === 'base64'),
   );
 }
