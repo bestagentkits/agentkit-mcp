@@ -55,7 +55,7 @@ import {
   STOP_APP,
 } from './swarm-parts.js';
 import { PreviewPanel } from './swarm-preview.js';
-import { RunAside } from './swarm-run-aside.js';
+import { RunAside, RunGlance } from './swarm-run-aside.js';
 import { type Tab, TabList, TabPane } from './swarm-run-tabs.js';
 import { EffectLines, TaskLink, Tasks } from './swarm-tasks.js';
 
@@ -539,6 +539,7 @@ function RunDetail({ id, files }: RunPageProps) {
           </div>
         ),
       )}
+      <RunGlance run={run} tasks={tasks} spend={spendNow(run, result.last?.data)} />
       <div class="with-aside swarm-run">
         <div class="swarm-main">
           <TabList tabs={tabs} active={active} onSelect={(next) => next !== active && setChosen(next)} />

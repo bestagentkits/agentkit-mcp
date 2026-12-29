@@ -51,7 +51,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             : 'Use a header for secrets. Include the Bearer prefix when your server requires it.'}
         </p>
         <form
-          class="filters"
+          class="filters replace-credential"
           onSubmit={(event) => {
             event.preventDefault();
             if (valid && !busy) setConfirm('replace');
@@ -93,7 +93,12 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             tag="section"
             class="notice notice-warn"
             aria-label="Confirm credential replacement"
-            onDismiss={() => setConfirm(null)}
+            // Correcting a field keeps what was typed; closing the question forgets the secret.
+            inside=".replace-credential"
+            onDismiss={() => {
+              setConfirm(null);
+              setValue('');
+            }}
             returnTo={() => review.current}
           >
             <p>

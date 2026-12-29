@@ -26,6 +26,9 @@ export function NameInput({
   placeholder?: string;
 }) {
   const [typed, setTyped] = useState(defaultValue);
+  // Stays true once the field takes the saved form on blur: a line that vanished then would move the
+  // buttons under a press already on its way.
+  const [renamed, setRenamed] = useState(false);
   const saved = slugName(typed);
   return (
     <label class="field">
@@ -39,10 +42,14 @@ export function NameInput({
         // A name already stored is shown as it is.
         pattern={attributes.readOnly ? undefined : '[a-z][a-z0-9_\\-]*'}
         title="Start with a letter. Spaces and capitals are turned into a valid name."
-        onInput={(event) => setTyped(event.currentTarget.value)}
+        onInput={(event) => {
+          const { value } = event.currentTarget;
+          setTyped(value);
+          setRenamed(slugName(value) !== value);
+        }}
         onChange={(event) => setTyped(slugName(event.currentTarget.value))}
       />
-      {saved && saved !== typed && !attributes.readOnly ? (
+      {saved && renamed && !attributes.readOnly ? (
         <span class="meta">
           Saved as <code>{saved}</code>
         </span>

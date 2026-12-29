@@ -400,3 +400,8 @@ input[type="checkbox"].switch:disabled {
   opacity: 0.5;
   cursor: default;
 }
+
+/* A long state wraps inside a narrow detail list instead of widening the page. */
+.kv dd .status {
+  white-space: normal;
+}

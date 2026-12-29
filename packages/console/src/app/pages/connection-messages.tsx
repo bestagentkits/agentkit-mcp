@@ -58,7 +58,7 @@ export function connectionMessage(label: string, data: unknown): ComponentChildr
     <>
       <Status tone="ok">{body.connection?.enabled ? 'enabled' : 'disabled'}</Status>{' '}
       {body.connection?.enabled
-        ? 'Agents can reach this connection again; test it to confirm it answers.'
+        ? 'Agents can reach this server again; test it to confirm it answers.'
         : 'Agents no longer see or call its tools. Nothing was deleted.'}
     </>
   );

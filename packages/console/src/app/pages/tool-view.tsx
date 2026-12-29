@@ -128,11 +128,11 @@ export function ToolView({
             {tool.hold === 'tool'
               ? 'A manager quarantined this tool, so agents can neither find nor call it until a person approves its current definition. '
               : tool.hold === 'connection'
-                ? 'This tool is quarantined with its connection, so agents can neither find nor call it until a person approves its current definition. '
+                ? 'This tool is quarantined with its server, so agents can neither find nor call it until a person approves its current definition. '
                 : tool.viewLinkChanged
                   ? tool.view?.resourceUri
-                    ? 'Only the MCP Apps view link changed: MCP Apps views are on for this connection, so the link joined the fingerprint and agents cannot call the tool until a person approves it once. The rest of the definition is the one you approved. '
-                    : 'Only the MCP Apps visibility changed: MCP Apps views are on for this connection, so this model-only tool (it links no view) has its visibility in the fingerprint, and agents cannot call it until a person approves it once. The rest of the definition is the one you approved. '
+                    ? 'Only the MCP Apps view link changed: MCP Apps views are on for this server, so the link joined the fingerprint and agents cannot call the tool until a person approves it once. The rest of the definition is the one you approved. '
+                    : 'Only the MCP Apps visibility changed: MCP Apps views are on for this server, so this model-only tool (it links no view) has its visibility in the fingerprint, and agents cannot call it until a person approves it once. The rest of the definition is the one you approved. '
                   : tool.approvedFingerprint
                     ? `The upstream changed this tool since it was approved, so agents cannot call it until a person approves the new definition. ${changeSummary(tool)}`
                     : 'This definition was never approved. '}

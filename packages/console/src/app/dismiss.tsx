@@ -199,6 +199,7 @@ export function Dismissable({
   tag,
   onDismiss,
   busy,
+  inside,
   returnTo,
   children,
   ...attributes
@@ -206,10 +207,11 @@ export function Dismissable({
   tag: 'div' | 'section' | 'fieldset';
   onDismiss: () => void;
   busy?: boolean;
+  inside?: string;
   returnTo?: () => HTMLElement | null;
   children: ComponentChildren;
 } & HTMLAttributes<HTMLElement>) {
-  const node = useDismiss(true, onDismiss, { busy, returnTo });
+  const node = useDismiss(true, onDismiss, { busy, inside, returnTo });
   return createElement(tag, { ...attributes, ref: node }, children);
 }
 

@@ -398,6 +398,18 @@ html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
   border-color: var(--ak-color-focus);
 }
 
+/* On a short screen a composer that stays put would cover the request waiting above it. */
+@media (max-height: 36rem) {
+  .swarm-compose {
+    position: static;
+    box-shadow: none;
+  }
+
+  html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
+    scroll-padding-bottom: 0;
+  }
+}
+
 .swarm-compose textarea {
   display: block;
   width: 100%;
@@ -506,6 +518,10 @@ html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
 
 .swarm-facts > .swarm-facts-wide {
   display: block;
+}
+
+.swarm-glance {
+  display: none;
 }
 
 .swarm-aside-tasks {
@@ -944,6 +960,24 @@ html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
     padding-top: var(--ak-space-3);
   }
 
+  .swarm-glance {
+    display: block;
+    flex: none;
+    margin-bottom: var(--ak-space-3);
+  }
+
+  .swarm-glance .swarm-bar {
+    margin-bottom: 0;
+  }
+
+  .swarm-glance p {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--ak-space-3);
+    margin: var(--ak-space-2) 0 0;
+    font-variant-numeric: tabular-nums;
+  }
+
   /* Back, title and state in one row with the controls as icons. */
   .swarm-run-head .swarm-crumbs {
     display: grid;
@@ -1045,7 +1079,10 @@ html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
     flex: 1 1 10rem;
     width: auto;
     min-height: var(--ak-control-height-lg);
+    max-height: 8rem;
     resize: none;
+    /* One line until more is typed, where the browser can size a field by its content. */
+    field-sizing: content;
   }
 
   .swarm-compose-bar {

@@ -51,8 +51,10 @@ holds the permission mode.
 
 Anything that lies over a page (a dialog, a menu, the phone's **More** sheet, search and a question
 asked in place) closes on a press outside it, on Escape and on a navigation, and gives the focus back.
-Only a write in flight holds it open. [`dismiss.tsx`](../packages/console/src/app/dismiss.tsx) owns
-that behaviour; use it for anything new that lies over a page. A session's open tab is part of its
+Only a write in flight holds it open, and closing a question about a credential forgets the typed
+secret. [`dismiss.tsx`](../packages/console/src/app/dismiss.tsx) owns that behaviour; use it for
+anything new that lies over a page. The answer to a change takes the focus when the pressed button
+lost it, and a refusal is brought into view ([`reveal.ts`](../packages/console/src/app/reveal.ts)). A session's open tab is part of its
 address (`?tab=`), and `/console/settings`, `/console/observability` and `/console/skills` open the
 first page of their area.
 

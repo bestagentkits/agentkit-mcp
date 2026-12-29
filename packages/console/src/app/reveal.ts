@@ -26,6 +26,33 @@ export function useReveal(
   }, [open]);
 }
 
+/**
+ * What a press answered with. A button that is disabled or gone drops the focus, so the answer takes
+ * it; a refusal is also brought on screen, where a press far down a page would otherwise seem to do
+ * nothing. It waits long enough for a dialog that just closed to hand the focus back first.
+ */
+export function useOutcome<T extends HTMLElement = HTMLDivElement>(answer: unknown, refused: boolean) {
+  const notice = useRef<T>(null);
+  useEffect(() => {
+    if (!answer) return;
+    const timer = window.setTimeout(() => {
+      const element = notice.current;
+      if (!element) return;
+      const { top, bottom } = element.getBoundingClientRect();
+      // The top bar and the phone's tab bar cover the edges.
+      const seen = top >= 64 && bottom <= window.innerHeight - 64;
+      if (!seen && !refused) return;
+      if (!seen) element.scrollIntoView({ block: 'center' });
+      const active = document.activeElement;
+      if (active && active !== document.body) return;
+      element.tabIndex = -1;
+      element.focus({ preventScroll: true });
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [answer]);
+  return notice;
+}
+
 /** Focus without the browser's own jump, then scroll; `scroll-margin-top` allows for the top bar. */
 export function show(element: HTMLElement | null, block: ScrollLogicalPosition) {
   if (!element) return;

@@ -256,7 +256,9 @@ export function OperationList({
             </div>
             {/* Who edited it is not reported, so the rule is said here rather than found out by a refusal. */}
             {row.fingerprint ? (
-              <p class="meta">This console cannot approve a change that only it made. Another sign-in of yours can.</p>
+              <p class="meta vault-rule-line">
+                This console cannot approve a change that only it made. Another sign-in of yours can.
+              </p>
             ) : null}
             {stringValue(original.description) ? <p>{stringValue(original.description)}</p> : null}
             <KeyValues

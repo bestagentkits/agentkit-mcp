@@ -14,6 +14,7 @@ import {
   useNow,
 } from '../components.js';
 import { connectionTone, holds } from '../format.js';
+import { useOutcome } from '../reveal.js';
 import { href, navigate } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { collectionUrl, connectionLabel, PlusIcon, type Section, sections } from './api-vault-browser.js';
@@ -66,6 +67,16 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
   const [pending, setPending] = useState<Pending | null>(null);
   const [diff, setDiff] = useState<{ version: number; view: DiffView | null } | null>(null);
   const [approving, setApproving] = useState<OperationRow | null>(null);
+
+  // Refused because this sign-in made the change itself: the gateway's words speak of "this client".
+  const last = change.last;
+  const ownChange =
+    approving && last?.label === `Approve ${approving.name}` && !last.result.ok
+      ? last.result.code === 'separation_of_duties'
+        ? { row: approving, failure: last.result }
+        : null
+      : null;
+  const refusal = useOutcome(ownChange ? last : null, true);
 
   if (!manage) {
     return (
@@ -162,14 +173,6 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
 
   const data = connection.result?.ok ? connection.result.data : connection.last?.data;
   const kind = object(data?.connection)?.kind;
-  // Refused because this sign-in made the change itself: the gateway's words speak of "this client".
-  const last = change.last;
-  const ownChange =
-    approving && last?.label === `Approve ${approving.name}` && !last.result.ok
-      ? last.result.code === 'separation_of_duties'
-        ? { row: approving, failure: last.result }
-        : null
-      : null;
 
   return (
     <>
@@ -261,7 +264,7 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
         <OffNotice />
       ) : null}
       {ownChange ? (
-        <div class="notice notice-warn" role="alert">
+        <div ref={refusal} class="notice notice-warn" role="alert">
           <strong>Not approved: this sign-in made the change.</strong>
           <div>
             Whoever changes an operation cannot approve it with the same sign-in, so that one token can never do both.

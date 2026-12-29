@@ -49,7 +49,7 @@ export function TightenedNote({ label, data }: { label: string; data: Permission
           Undo it on your account page
         </a>
       ) : (
-        <a href={href('/settings/permission')}>Undo it under Permission</a>
+        <a href={href('/settings/permission')}>How to undo it</a>
       )}
     </>
   );

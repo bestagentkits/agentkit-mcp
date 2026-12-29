@@ -166,7 +166,8 @@ dl.kv dd:last-of-type {
     gap: var(--ak-space-3);
     padding: var(--ak-space-1) var(--ak-space-4);
     border: 0;
-    text-align: right;
+    /* A short value still sits at the right edge; prose that wraps reads from the left. */
+    text-align: left;
     overflow-wrap: anywhere;
   }
 

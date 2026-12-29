@@ -1,9 +1,10 @@
-import { type ComponentChildren, createContext, Fragment } from 'preact';
+import { type ComponentChildren, createContext, Fragment, type Ref } from 'preact';
 import { useContext, useEffect, useState } from 'preact/hooks';
 import { type ApiResult, type Failure, outcomeUnknown } from './api.js';
 import { useDismiss } from './dismiss.js';
 import { formatTime, freshness, relativeTime, type Tone } from './format.js';
 import { BrandMark } from './icons.js';
+import { useOutcome } from './reveal.js';
 import type { ResourceState } from './state.js';
 
 /** A labelled status pill. The text always names the state; color is never the only signal. */
@@ -99,10 +100,22 @@ export function FailureCode({ status, code }: { status: number; code: string }) 
 }
 
 /** Explains a failed request: what happened, the gateway's own message, and what to do next. */
-export function FailureNotice({ failure, onRetry }: { failure: Failure; onRetry?: () => void }) {
+export function FailureNotice({
+  failure,
+  onRetry,
+  elementRef,
+}: {
+  failure: Failure;
+  onRetry?: () => void;
+  elementRef?: Ref<HTMLDivElement>;
+}) {
   const remedy = failureRemedy(failure);
   return (
-    <div class={`notice ${FAILURE_TONES[failure.kind]}`} role={failure.kind === 'error' ? 'alert' : 'status'}>
+    <div
+      ref={elementRef}
+      class={`notice ${FAILURE_TONES[failure.kind]}`}
+      role={failure.kind === 'error' ? 'alert' : 'status'}
+    >
       <strong>{FAILURE_TITLES[failure.kind]}</strong>
       <div>{failure.message}</div>
       {remedy ? <div class="meta">{remedy}</div> : null}
@@ -368,16 +381,18 @@ export function ChangeOutcome<T>({
   result: ApiResult<T>;
   success: (data: T) => ComponentChildren;
 }) {
+  // A refusal must be seen, however far the press was from where it is written.
+  const notice = useOutcome(result, !result.ok);
   if (result.ok) {
     return (
-      <div class="notice" role="status">
+      <div ref={notice} class="notice" role="status">
         {success(result.data)}
       </div>
     );
   }
   return (
     <>
-      <FailureNotice failure={result} />
+      <FailureNotice failure={result} elementRef={notice} />
       {outcomeUnknown(result) ? (
         <div class="notice notice-warn" role="alert">
           <strong>Outcome unknown.</strong> The gateway may have applied “{label}”. Reload this page to see the current
