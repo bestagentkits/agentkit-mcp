@@ -35,6 +35,10 @@ ENV NODE_ENV=production \
     PORT=8787 \
     DATABASE_PATH=/data/agentkit-mcp.db
 WORKDIR /app
+# Alpine's security updates since the base image was made, and none of npm, corepack and yarn, which nothing
+# here runs. Docker caches this step: build with --no-cache to take newer updates.
+RUN apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx \
+  /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 # The bundle is self-contained: no node_modules and no package manager. Only the JavaScript ships;
 # the build's sourcemaps stay out of the image. Files stay owned by root, so the runtime user can
 # write only to /data, which is owner-only because it holds sealed credentials and audit.
