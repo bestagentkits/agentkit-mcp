@@ -1806,7 +1806,9 @@ not installed: the library still refuses `@agentkit/*` installs with 403 `entitl
   sync is due. An authorization server without the listing (404) counts as no kit.
 - **Failed steps**: a kit left without skills names the step (`entitlement`, `lease`, `release` or
   `skills`) and a reason in the listing tools' `notices` and the management API's `problems`, and is
-  logged the same way. Messages hold a kit ID and fixed text only. Failure details are kept per
+  logged the same way. A kit with no selected skill, or whose skills another kit serves, is not
+  reported, and an old sync is not a failure by itself. A refused delegation is shown only to a person
+  who had a kit. Messages hold a kit ID and fixed text only. Failure details are kept per
   isolate; only what the stored sync shows (such as no published skills) is known to every isolate.
 
 - **Lease audience** is this gateway's `MCP_RESOURCE_URL`: `https://mcp.agentkit.best/mcp` in

@@ -323,6 +323,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     }
     const skippedBefore = budget.skipped;
     let skippedPublished = 0;
+    let unbuildableWanted = 0;
     const wanted = (identity: string) =>
       !selection.claimed.has(identity) &&
       (!selection.selected || selection.selected.has(`${candidate.id}/${identity}`));
@@ -337,6 +338,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
         (identity, digest, state) => {
           if (state !== 'published') return true;
           if (wanted(identity) && !unbuildable.has(`${identity}@${digest}`)) return false;
+          if (wanted(identity)) unbuildableWanted++;
           skippedPublished++;
           return true;
         },
@@ -402,6 +404,12 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
       { keep, add },
       selection.revision,
     );
+    // Only skills this kit was expected to serve count: not ones switched off or served by another kit.
+    const expected = unbuildableWanted + bound.filter(({ manifest }) => wanted(manifest.identity)).length;
+    const unread = budget.skipped > skippedBefore;
+    if ((expected > 0 || unread) && add.length === 0 && !keep.some(wanted)) {
+      report(owner, kitProblem('skills', unread ? 'loading' : 'unavailable', candidate.id));
+    }
     for (const identity of keep) if (wanted(identity)) selection.claimed.add(identity);
     for (const entry of add) selection.claimed.add(entry.identity);
     return true;
@@ -420,7 +428,14 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
       if (refusesAccess(error) || missing(error)) {
         // A server without the listing counts as no kit, so only a refusal is shown to the person.
         if (missing(error)) logProblem({ step: 'entitlement', reason: 'not_found' });
-        else report(owner, kitProblem('entitlement', 'refused'));
+        else {
+          // The server also refuses an account that owns no kit, so that refusal is only logged
+          // unless this person had a kit.
+          const denied = error instanceof TokenExchangeError && error.code === 'access_denied';
+          const hadKit = (await listKitSyncs(db, owner)).some((s) => s.kitId !== NO_KIT_MARKER);
+          if (denied && !hadKit) logProblem({ step: 'entitlement', reason: 'refused' });
+          else report(owner, kitProblem('entitlement', 'refused'));
+        }
         await markNoKits(db, owner, now());
         return;
       }
@@ -594,15 +609,21 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     const served = new Set(
       syncs.filter((s) => holding.has(s.kitId) && now() - s.syncedAt < KIT_SERVE_LIMIT_MS).map((s) => s.kitId),
     );
-    const out = (reported.get(owner) ?? []).filter((p) => (p.kit ? !served.has(p.kit) : served.size === 0));
+    // A kit with nothing selected is expected to serve nothing.
+    const { selected } = await readKitSelection(db, owner);
+    const wants = (kit?: string) =>
+      !selected || [...selected].some((key) => kit === undefined || key.startsWith(`${kit}/`));
+    const out = (reported.get(owner) ?? []).filter(
+      (p) => wants(p.kit) && (p.kit ? !served.has(p.kit) : served.size === 0),
+    );
+    // Only a recorded fact is a failure: a sync that is merely old has not been checked again yet.
     for (const { kitId, kitDigest } of syncs) {
-      if (served.has(kitId) || out.some((p) => p.kit === kitId)) continue;
-      if (!kitDigest) out.push(kitProblem('release', 'unpublished', kitId));
-      // Entries too old to serve mean the entitlement was not confirmed again in time.
-      else if (holding.has(kitId)) out.push(kitProblem('entitlement', 'unreachable', kitId));
-      else out.push(kitProblem('skills', inflight.has(owner) ? 'loading' : 'unavailable', kitId));
+      if (kitDigest || served.has(kitId) || !wants(kitId) || out.some((p) => p.kit === kitId)) continue;
+      out.push(kitProblem('release', 'unpublished', kitId));
     }
-    if (out.length === 0 && served.size === 0 && inflight.has(owner)) out.push(kitProblem('entitlement', 'loading'));
+    if (out.length === 0 && served.size === 0 && wants() && inflight.has(owner)) {
+      out.push(kitProblem('entitlement', 'loading'));
+    }
     return out;
   }
 

@@ -55,10 +55,17 @@ export function kitProblem(step: KitStep, reason: KitProblemReason, kit?: string
   const name = kit
     ? `${kit.replaceAll('-', ' ').replace(/\b[a-z]/g, (letter) => letter.toUpperCase())} Kit`
     : 'AgentKit kit';
+  // Before any kit is known the person may own none, so these do not claim that skills are missing.
+  const unknown =
+    kit === undefined && reason === 'refused'
+      ? 'AgentKit refused to check for kit purchases with this sign-in. If you own a kit, sign in again with the AgentKit account that owns it.'
+      : kit === undefined && reason === 'loading'
+        ? 'AgentKit kit purchases are still being checked. List your skills again in a moment.'
+        : undefined;
   return {
     ...(kit ? { kit } : {}),
     step,
     reason,
-    message: `${name} skills are missing. While ${STEP_TEXT[step]}, ${REASON_TEXT[reason]}`,
+    message: unknown ?? `${name} skills are missing. While ${STEP_TEXT[step]}, ${REASON_TEXT[reason]}`,
   };
 }
