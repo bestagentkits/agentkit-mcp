@@ -881,7 +881,7 @@ describe('kit skills, why a kit is empty', () => {
   });
 
   it('reports a refused purchase check only to someone who may own a kit', async () => {
-    const denied = () => new TokenExchangeError('access_denied', 'refused');
+    const denied = () => new TokenExchangeError('access_denied', 'refused', 'none');
     const never = await setup({ exchangeError: denied });
     await never.kits.provider.list(person());
     expect(await never.kits.problems(person())).toEqual([]);
