@@ -419,7 +419,7 @@ async function exercise(profile) {
     check(listing?.status === 'queued', 'directory listing not queued');
     check((await call(owner, 'ssh_cancel_job', { jobId: listing.jobId })).status === 'cancelled', 'listing cancel');
     check(!(await runner('poll', {})).jobId, 'cancelled listing returned');
-    const change = await call(owner, 'ssh_run_action', { ...action, idempotencyKey: 'qa-cancel-test-1234' });
+    const change = await call(owner, 'ssh_run_action', { ...action, idempotencyKey: randomBytes(16).toString('hex') });
     await manage(admin, '/decide', { jobId: change.jobId, decision: 'approve' });
     const cc = await runner('poll', {});
     await runner('confirm', cc);
