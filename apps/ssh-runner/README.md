@@ -128,3 +128,21 @@ refuses a dispatch and then authorizes one. The test verifies that probing and t
 refusal leave the original process intact, and that approval changes its PID with a
 verified before/after receipt. The fixture removes its service, policy, account and
 temporary data on exit. See [the Ubuntu run](https://github.com/bestagentkits/agentkit-mcp/actions/runs/52557942730/job/162617276426).
+
+On a **disposable Windows Server VM** with PowerShell 7, Go and OpenSSH, run
+`pwsh -File testdata/windows.ps1 -DisposableVM` from this directory. The fixture uses the
+current temporary VM user, ACL-protected test keys and a loopback-only OpenSSH process with
+a fixed read-only helper. Never use that account model on a managed target. Deploy the
+helper to a restricted SSH account with explicit service-control permissions.
+[Windows Server 2025 evidence](https://github.com/bestagentkits/agentkit-mcp/actions/runs/52558383188/job/162618825707)
+covers the pin check, summary, disk, service status and denied restart. Windows SFTP stays
+disabled. SFTP v3 cannot enforce Windows reparse-point or ACL boundaries by itself.
+
+| Target fixture                                      | System and disk         | Service status              | Restart                        | File operations                  |
+| --------------------------------------------------- | ----------------------- | --------------------------- | ------------------------------ | -------------------------------- |
+| Debian 12, Ubuntu 24.04, CentOS Stream 9 containers | Verified                | Unavailable without systemd | Denied                         | Jailed SFTP read, export, create |
+| Ubuntu 24.04 VM                                     | Separate container test | Verified with systemd       | Verified on disposable service | Separate container test          |
+| Windows Server 2025 VM                              | Verified                | Verified with SCM           | Read-only policy denied it     | Disabled                         |
+
+The positive restart test covers Linux. Verify the target service's own dependencies,
+health signal and delegated rights before enabling restart on any additional platform.

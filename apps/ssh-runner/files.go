@@ -51,6 +51,10 @@ func validPath(p string, listing bool) bool {
 }
 
 func (t *target) fileAllowed(j job) bool {
+	// SFTP v3 cannot establish a Windows reparse point or ACL boundary.
+	if strings.EqualFold(t.OS, "Windows") {
+		return false
+	}
 	a := j.Args
 	if !validPath(a.Path, j.Tool == "ssh_list_files") {
 		return false

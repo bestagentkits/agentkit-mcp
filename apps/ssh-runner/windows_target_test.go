@@ -32,7 +32,7 @@ func TestWindowsOpenSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal("bad host pin")
 	}
-	dst := target{manifest: manifest{TargetID: "win", OS: "Windows", HostKey: "mismatch", Actions: []action{{"system.summary", nil}, {"disk.usage", nil}, {"service.status", []string{"events"}}, {"service.restart", []string{"events"}}}}, Address: "127.0.0.1:23172", Helper: &credential{User: "aksshfixture", signer: signer}}
+	dst := target{manifest: manifest{TargetID: "win", OS: "Windows", HostKey: "mismatch", Actions: []action{{"system.summary", nil}, {"disk.usage", nil}, {"service.status", []string{"events"}}, {"service.restart", []string{"events"}}}}, Address: "127.0.0.1:23172", Helper: &credential{User: os.Getenv("USERNAME"), signer: signer}}
 	call := func(action string) outcome {
 		ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 		defer cancel()
@@ -53,6 +53,15 @@ func TestWindowsOpenSSH(t *testing.T) {
 		}
 		if id == "system.summary" && v.Result["os"] != "windows" {
 			t.Fatal("wrong target platform")
+		}
+	}
+	if _, err := os.Lstat("redirect"); err != nil {
+		t.Fatal("missing fixture junction")
+	}
+	dst.Roots = []root{{RootID: "test", Read: true, Export: true, Write: true}}
+	for _, tool := range []string{"ssh_read_file", "ssh_list_files", "ssh_upload_file", "ssh_download_file"} {
+		if got := dst.dispatch(t.Context(), job{Tool: tool, Args: arguments{RootID: "test", Path: "redirect"}}); got.Code != "policy_denied" {
+			t.Fatal(tool, "must reject Windows roots before SSH")
 		}
 	}
 	if got := call("service.restart"); got.Code != "policy_denied" {
