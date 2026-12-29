@@ -27162,6 +27162,7 @@ paths:
       tags:
         - swarm-owner
       summary: "Verify, connect or remove a Swarm Durable Objects and Containers deployment"
+      description: "On save, omit runtime for a single deployment. If a choice is needed, 400 invalid_request returns details.runtimes. Repeat save with the selected Worker name. Verification failures report details.applied=false."
       security:
         - bearerAuth:
             - "swarm:manage"
@@ -33617,6 +33618,19 @@ components:
               - code
               - message
             additionalProperties: false
+        details:
+          type: object
+          properties:
+            applied:
+              description: "False when the gateway confirms the change was refused before saving"
+              type: boolean
+            runtimes:
+              description: "Worker names the owner can choose on Cloudflare verification"
+              minItems: 1
+              type: array
+              items:
+                type: string
+          additionalProperties: {}
         correctedCall:
           description: "With `request_not_usable`: the same request without what cannot be used, when that is enough"
           type: object
@@ -52267,6 +52281,9 @@ components:
             action:
               type: string
               const: save
+            runtime:
+              type: string
+              pattern: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
           required:
             - accountId
             - apiToken

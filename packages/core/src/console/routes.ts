@@ -376,7 +376,11 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     path: /^\/api\/v1\/swarm\/limits\/lower$/,
     fields: ['perRunMicros', 'perDayMicros', 'perMonthMicros', 'clientId', 'repositoryId', 'projectRepositoryIds'],
   },
-  { method: 'POST', path: /^\/api\/v1\/swarm\/cloudflare$/, fields: ['action', 'accountId', 'apiToken', 'runtimeKey'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/swarm\/cloudflare$/,
+    fields: ['action', 'accountId', 'apiToken', 'runtimeKey', 'runtime'],
+  },
   { method: 'POST', path: /^\/api\/v1\/swarm\/providers$/, fields: ['action', 'provider', 'apiKey', 'loginId'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/connect$/, fields: ['updatesDraft', 'reviewFeedback'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/disconnect$/, fields: [] },

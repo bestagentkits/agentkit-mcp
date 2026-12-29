@@ -91,8 +91,10 @@ for Pi. See [Swarm model providers](swarm.md#choose-a-model-provider).
 **Swarm → Cloudflare** (`/console/swarm/cloudflare`) checks an existing deployment with
 an account ID and an API token that can read Workers scripts, Durable Objects, and Containers.
 It verifies the run and agent namespaces, the runtime's sandbox service binding and its
-linked Container. Use one Swarm deployment per connected account. A check alone keeps the
-gateway runtime selected. No infrastructure is provisioned or removed.
+linked Container. If the account has multiple deployments, choose the runtime Worker and
+verify again. The first check saves nothing until you choose. **Test connection** checks
+the saved deployment even if others have since appeared. With the signing key blank, new
+sessions still use the gateway runtime. No infrastructure is provisioned or removed.
 
 To send sessions to that deployment, expand **Run sessions on my infrastructure** and supply
 its dedicated `SWARM_RUNTIME_KEY`. The runtime needs a workers.dev endpoint and a direct
@@ -135,9 +137,11 @@ step and checks every route against [`openapi.yaml`](openapi.yaml).
 | Subscriptions              | Decides consent intents and pairings, links, unlinks and reconnects devices, revokes a grant or a client, asks devices for a reading, deletes an account, turns quota history and alerts on or off, sets an account's cost and deletes history; disconnect, delete, unlink, revoke-client and revoke-pairing need the typed word `delete`; after a decision returns only to a checked loopback or same-origin target                                                                                                                          | Using quota: never; the console session holds no quota scope                                                                                                                                       |
 
 Every change carries the session's CSRF token and is sent once. When no answer arrives, or any 5xx
-answer other than one that says nothing was applied (`audit_unavailable`, `gateway_unavailable`)
-comes back, the page says the outcome is unknown and asks for a reload instead of resending. Credential and client-secret fields are cleared
-as soon as their request leaves.
+answer other than one that says nothing was applied (`audit_unavailable`, `gateway_unavailable`
+or Cloudflare verification with `details.applied=false`) comes back, the page says the outcome
+is unknown and asks for a reload instead of resending. Credential and client-secret fields
+clear on submission. When Cloudflare needs a runtime choice, the masked fields stay available
+for that choice only. Cancelling or changing the account clears both secrets.
 
 ## Building
 

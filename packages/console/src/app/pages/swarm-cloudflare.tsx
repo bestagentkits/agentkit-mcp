@@ -1,6 +1,6 @@
-import { useRef } from 'preact/hooks';
+import { useEffect, useRef } from 'preact/hooks';
 import { ChangeOutcome, Panel, Resource } from '../components.js';
-import { useChange, useConsole, useResource } from '../state.js';
+import { failureOf, useChange, useConsole, useResource } from '../state.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
 
 export function CloudflarePanel({ now }: { now: number }) {
@@ -8,8 +8,19 @@ export function CloudflarePanel({ now }: { now: number }) {
   const state = useResource(() => client.get('GET /swarm/cloudflare'), []);
   const change = useChange<string>();
   const form = useRef<HTMLFormElement>(null);
+  const picker = useRef<HTMLSelectElement>(null);
+  const failure = failureOf(change.last?.result);
+  const runtimes = failure?.details?.runtimes;
   const busy = change.busy !== null || state.loading;
-  async function update(action: 'save' | 'test' | 'remove', fields = {}) {
+  useEffect(() => {
+    if (runtimes) picker.current?.focus();
+  }, [runtimes]);
+  function setSecrets(fields: Record<string, string> = {}) {
+    for (const el of form.current?.querySelectorAll<HTMLInputElement>('input[type=password]') ?? [])
+      el.value = fields[el.name] ?? '';
+  }
+  async function update(action: 'save' | 'test' | 'remove', fields: Record<string, string> = {}) {
+    if (action === 'save' || runtimes) setSecrets();
     const result = await change.run('Cloudflare', async () => {
       const answer = await client.post('POST /swarm/cloudflare', {}, { action, ...fields });
       if (!answer.ok) return answer;
@@ -23,9 +34,13 @@ export function CloudflarePanel({ now }: { now: number }) {
               : 'Verified the Durable Objects and sandbox Container. New sessions use the gateway runtime.',
       };
     });
-    if (result?.ok) {
+    if (!result) return;
+    if (result.ok) {
       form.current?.reset();
       state.reload();
+    } else if (result.details?.runtimes) {
+      // Only an unfinished choice gets its masked inputs back. Keep secrets out of component state.
+      setSecrets(fields);
     }
   }
   return (
@@ -66,12 +81,12 @@ export function CloudflarePanel({ now }: { now: number }) {
                 event.preventDefault();
                 if (busy) return;
                 const input = new FormData(event.currentTarget);
+                const runtime = String(input.get('runtime') ?? '');
                 const runtimeKey = String(input.get('runtimeKey') ?? '').trim();
-                for (const el of event.currentTarget.querySelectorAll<HTMLInputElement>('input[type=password]'))
-                  el.value = '';
                 void update('save', {
                   accountId: String(input.get('accountId')).trim(),
                   apiToken: String(input.get('apiToken')).trim(),
+                  ...(runtime && { runtime }),
                   ...(runtimeKey && { runtimeKey }),
                 });
               }}
@@ -81,6 +96,12 @@ export function CloudflarePanel({ now }: { now: number }) {
                   Cloudflare Account ID
                   <input
                     name="accountId"
+                    disabled={busy}
+                    onInput={() => {
+                      if (!runtimes) return;
+                      setSecrets();
+                      change.clear();
+                    }}
                     autoComplete="off"
                     spellcheck={false}
                     required
@@ -90,7 +111,15 @@ export function CloudflarePanel({ now }: { now: number }) {
                 </label>
                 <label class="field">
                   Cloudflare API Token
-                  <input name="apiToken" type="password" autoComplete="off" required minLength={8} maxLength={2048} />
+                  <input
+                    name="apiToken"
+                    type="password"
+                    autoComplete="off"
+                    required
+                    minLength={8}
+                    maxLength={2048}
+                    disabled={busy}
+                  />
                 </label>
               </div>
               <p class="meta">
@@ -106,14 +135,50 @@ export function CloudflarePanel({ now }: { now: number }) {
                 </p>
                 <label class="field">
                   Runtime signing key
-                  <input type="password" name="runtimeKey" minLength={32} maxLength={512} autoComplete="off" />
+                  <input
+                    type="password"
+                    name="runtimeKey"
+                    minLength={32}
+                    maxLength={512}
+                    autoComplete="off"
+                    disabled={busy}
+                  />
                 </label>
                 <p class="meta">Use that runtime’s SWARM_RUNTIME_KEY. Leave blank for resource checks only.</p>
               </details>
+              {runtimes && (
+                <>
+                  <p id="runtime-help" role="status">
+                    {failure.message}
+                  </p>
+                  <label class="field">
+                    Swarm runtime
+                    <select name="runtime" ref={picker} required aria-describedby="runtime-help">
+                      <option value="">Choose a Worker</option>
+                      {runtimes.map((name) => (
+                        <option key={name} value={name}>
+                          {name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              )}
               <div class="actions">
                 <button type="submit" disabled={busy} class="primary">
                   {data.connected ? 'Verify and replace' : 'Verify and connect'}
                 </button>
+                {runtimes && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      form.current?.reset();
+                      change.clear();
+                    }}
+                  >
+                    Cancel
+                  </button>
+                )}
                 <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">
                   Create a token
                 </a>
@@ -122,7 +187,9 @@ export function CloudflarePanel({ now }: { now: number }) {
           </>
         )}
       </Resource>
-      {change.last && <ChangeOutcome label={change.last.label} result={change.last.result} success={(text) => text} />}
+      {change.last && !runtimes && (
+        <ChangeOutcome label={change.last.label} result={change.last.result} success={(text) => text} />
+      )}
     </Panel>
   );
 }

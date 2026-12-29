@@ -423,7 +423,8 @@ export class KitLeaseClient {
         accept: 'application/json',
       },
       body: JSON.stringify({
-        packages: [pkg],
+        // Release candidates also carry local ranking metadata. The issuer accepts only this pair.
+        packages: [{ id: pkg.id, digest: pkg.digest }],
         audience: this.config.audience,
         ttlSeconds: SKILLX_LEASE_WINDOW_SECONDS,
       }),

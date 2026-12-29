@@ -194,10 +194,11 @@ function harness(options: { leaseToken?: () => Promise<string>; revoked?: string
 describe('KitLeaseClient', () => {
   it('requests a lease naming the kit release and this audience, then reads only verified bound releases', async () => {
     const { client, calls } = harness();
-    const held = await client.lease('person-token', principal, PKG);
+    const candidate = { ...PKG, channel: 'stable', version: '1.0.0' };
+    const held = await client.lease('person-token', principal, candidate);
     const request = calls.find((c) => c.url === leaseApiResource(ISSUER));
     expect(request?.auth).toBe('Bearer delegated');
-    expect(JSON.parse(request?.body ?? '{}')).toMatchObject({ packages: [PKG], audience: AUDIENCE });
+    expect(JSON.parse(request?.body ?? '{}')).toEqual({ packages: [PKG], audience: AUDIENCE, ttlSeconds: 900 });
     const releases = await client.boundReleases(held, PKG);
     expect(releases).toHaveLength(1);
     expect(releases[0]?.binding.kit).toBe(KIT);

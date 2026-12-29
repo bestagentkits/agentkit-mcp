@@ -1178,7 +1178,7 @@ The changes the console replays (`CONSOLE_CHANGES` in
 | `POST /subscriptions/owner/accounts/{id}/cost`                       | `cost`                                                                |
 | `PATCH /skills/kits`                                                 | `revision`, `enabled`, optional `kit` and `identity`                  |
 | `POST /swarm/providers`                                              | `action`, `provider`, `apiKey`, `loginId`                             |
-| `POST /swarm/cloudflare`                                             | `action`, `accountId`, `apiToken`, `runtimeKey`                       |
+| `POST /swarm/cloudflare`                                             | `action`, `accountId`, `apiToken`, `runtimeKey`, `runtime`            |
 | `POST /swarm/limits/lower`                                           | `perRunMicros`, `perDayMicros`                                        |
 | `POST /swarm/clients/{id}/revoke` and `/allow`                       | none                                                                  |
 | `POST /subscriptions/devices/pairings/{id}/decision`                 | `approve`, `accountId`                                                |

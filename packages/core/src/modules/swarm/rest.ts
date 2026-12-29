@@ -171,7 +171,11 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
       const body = await change(c, CloudflareBody);
       if (body instanceof Response) return body;
       const problem = await changeCloudflare(db, config, audit, principal, body);
-      if (problem) return apiError(c, 502, 'provider_unavailable', problem);
+      if (problem) {
+        const { message, runtimes } = problem;
+        const error = runtimes ? 'invalid_request' : 'provider_unavailable';
+        return c.json({ error, message, details: { applied: false, runtimes } }, runtimes ? 400 : 502);
+      }
     }
     try {
       return c.json(await cloudflareSettings(db, config, principal.subject));
