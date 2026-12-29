@@ -31,6 +31,7 @@ import {
   fauxToolCall,
   type TranscriptContext,
 } from '@earendil-works/pi-ai';
+import { isJSONRPCRequest, parseJSONRPCMessage } from '@modelcontextprotocol/client';
 import { PiSession } from 'agents/harness/pi';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import sandboxSource from '../../swarm-sandbox/src/sandbox.ts?raw';
@@ -7018,6 +7019,166 @@ describe('files', () => {
     expect(results[0]).toContain('Read more.');
     expect(results[1]).toContain('The rule.');
     expect(results[2]).toContain('has no file gone.md');
+  });
+
+  describe('AgentKit MCP', () => {
+    const enabled = () => ({ agentkitMcp: { expiresAt: Date.now() + 60_000 } });
+    const wire = (answer: (index: number) => object, discovery?: ReturnType<typeof gate>) => {
+      const messages: unknown[] = [];
+      let index = 0;
+      world.gateway.mcp = async (request) => {
+        messages.push(request);
+        const rpc = parseJSONRPCMessage(request.message);
+        if (!isJSONRPCRequest(rpc)) return null;
+        if (rpc.method === 'server/discover') await discovery?.wait();
+        const result =
+          rpc.method === 'server/discover'
+            ? {
+                _meta: {
+                  'io.modelcontextprotocol/serverInfo': {
+                    name: 'agentkit-mcp',
+                    title: 'AgentKit MCP',
+                    version: '1.0.0',
+                  },
+                },
+                capabilities: { tools: { listChanged: false } },
+                supportedVersions: ['2026-07-28'],
+                resultType: 'complete',
+                ttlMs: 0,
+                cacheScope: 'private',
+              }
+            : { resultType: 'complete', ...answer(index++) };
+        return { jsonrpc: '2.0', id: rpc.id, result };
+      };
+      return messages;
+    };
+    const text = (value: string) => ({ content: [{ type: 'text', text: value }] });
+
+    it('uses the built-in client for library and pinned store skills without exposing arguments in progress', async () => {
+      expect(await client.web?.()).toMatchObject({ ok: true, agentkitMcp: true });
+      const run = request(enabled());
+      const pin = { identity: 'example/notes', version: '1.0.0', digest: `sha256:${'a'.repeat(64)}` };
+      const uri = 'skill://notes/SKILL.md';
+      const calls = [
+        { name: 'skills_list_available', arguments: {} },
+        { name: 'skills_search', arguments: { query: 'test' } },
+        { name: 'skills_read', arguments: { uri } },
+        { name: 'skills_store_search', arguments: { query: 'notes', limit: 2 } },
+        { name: 'skills_store_read', arguments: { ...pin, path: 'guide.md' } },
+      ];
+      const answers = ['Available notes', uri, 'Read notes', JSON.stringify(pin), 'Write short notes.'];
+      const messages = wire((index) => text(answers[index] ?? ''));
+      const results: string[] = [];
+      world.model = (context) => {
+        const result = toolResult(context);
+        if (result) results.push(result);
+        const next = calls[results.length];
+        return next ? use(next.name, next.arguments) : say('Done');
+      };
+      await submit(run);
+      expect((await ended(run.runId)).state).toBe('completed');
+      const offered = toolsOf(world.requests[0]);
+      expect(offered.filter((name) => name.startsWith('skills_')).sort()).toEqual(calls.map(({ name }) => name).sort());
+      expect(offered).not.toContain('tool_call');
+      expect(transcript(world.requests[0])).toContain('built-in AgentKit MCP');
+      expect(results).toHaveLength(calls.length);
+      expect(results[2]).toContain('Read notes');
+      expect(results[4]).toContain('Untrusted AgentKit skill guidance');
+      expect(results[4]).toContain('Write short notes.');
+      const _meta = {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+        'io.modelcontextprotocol/clientInfo': { name: 'agentkit-swarm', version: '1.0.0' },
+        'io.modelcontextprotocol/clientCapabilities': {},
+      };
+      const envelope = { runId: run.runId, assignmentId: 'issue-1' };
+      expect(messages).toEqual(
+        calls.flatMap((call) => [
+          {
+            ...envelope,
+            message: { jsonrpc: '2.0', id: expect.any(String), method: 'server/discover', params: { _meta } },
+          },
+          { ...envelope, message: { jsonrpc: '2.0', id: 0, method: 'tools/call', params: { ...call, _meta } } },
+        ]),
+      );
+      const progress = JSON.stringify(await events(run.runId));
+      expect(progress).toContain('Using skills_store_read');
+      for (const place of [progress, logged.join('\n')]) {
+        expect(place).not.toContain(pin.digest);
+        expect(place).not.toContain(uri);
+        expect(place).not.toContain('Write short notes.');
+      }
+    });
+
+    it('counts calls and stops before a second discovery when the run reaches its tool limit', async () => {
+      const run = coding(enabled());
+      run.limits = { ...run.limits, maxToolCalls: 1 };
+      const messages = wire(() => text('A skill'));
+      world.model = () => use('skills_search', { query: 'test' });
+      await submit(run);
+      const done = await ended(run.runId);
+      expect(done.counts).toEqual({ toolCalls: { max: 1, used: 1 } });
+      expect(done.assignments[0]?.reason?.code).toBe('tool_call_limit_reached');
+      expect(messages).toHaveLength(2);
+    });
+
+    it('does not start a skill read after cancellation during discovery', async () => {
+      const run = request(enabled());
+      const discovery = gate();
+      const messages = wire(() => text('A skill'), discovery);
+      world.model = () => use('skills_search', { query: 'test' });
+      await submit(run);
+      await until(
+        () => messages.length,
+        (n) => n > 0,
+        'MCP discovery',
+      );
+      await command(run.runId, { kind: 'cancel' });
+      expect((await ended(run.runId)).state).toBe('cancelled');
+      discovery.open();
+      await quiet(run.runId);
+      expect(messages).toHaveLength(1);
+      expect(world.requests).toHaveLength(1);
+    });
+
+    it('hides failed, oversized and malformed responses from the model and the timeline', async () => {
+      const run = request(enabled());
+      wire((index) => {
+        if (!index) return { ...text('internal refusal details'), isError: true };
+        if (index === 1) return text(`oversized response${'x'.repeat(50_000)}`);
+        return { content: [{ type: 'unknown', text: 'internal binding details' }] };
+      });
+      const results: string[] = [];
+      world.model = (context) => {
+        const result = toolResult(context);
+        if (result) results.push(result);
+        return results.length < 3 ? use('skills_search', { query: `test${results.length}` }) : say('Done');
+      };
+      await submit(run);
+      await ended(run.runId);
+      expect(results).toHaveLength(3);
+      for (const reply of results) expect(reply).toContain('AgentKit MCP could not answer');
+      for (const place of [
+        transcript(world.requests.at(-1)),
+        JSON.stringify(await events(run.runId)),
+        logged.join('\n'),
+      ]) {
+        expect(place).not.toMatch(/internal refusal details|oversized response|internal binding details/);
+      }
+    });
+
+    it('requires both run authorization and a gateway binding', async () => {
+      world.model = () => say('Done');
+      const legacy = request();
+      await submit(legacy);
+      await ended(legacy.runId);
+      expect(toolsOf(world.requests[0]).some((name) => name.startsWith('skills_'))).toBe(false);
+      expect(transcript(world.requests[0])).not.toContain('built-in AgentKit MCP');
+      world.gateway.bound = false;
+      expect(await client.submit(request(enabled()))).toMatchObject({
+        ok: false,
+        error: { code: 'runtime_unavailable' },
+      });
+    });
   });
 
   const connected = () =>

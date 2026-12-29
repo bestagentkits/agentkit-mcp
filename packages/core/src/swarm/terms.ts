@@ -79,7 +79,9 @@ const skillsField = z
   .max(CONTRACT_LIMITS.skills)
   .refine((uris) => new Set(uris).size === uris.length, 'Each skill once')
   .optional()
-  .describe('Skill URIs, sent to the model. Left out: named ones. []: none.');
+  .describe(
+    'Skill URIs for the model. Omit for named snapshots and read-only AgentKit MCP access on supported runs. Use [] to disable both.',
+  );
 const toolsField = ConnectedToolsInput.optional().describe(
   'Reads. Coding needs preview grantRef and returns patches only.',
 );
@@ -255,6 +257,8 @@ export const CODING_CHECKS =
 export interface SwarmTerms {
   /** Bind consent to the selected runtime without disclosing its internal id. */
   cloudId?: string;
+  /** The trusted runtime can query the scoped skills server while the grant is valid. */
+  agentkitMcp?: true;
   goal: string;
   instructions: string;
   /** Requested checks, not results. Absent for research and earlier approvals. */

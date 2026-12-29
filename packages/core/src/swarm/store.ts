@@ -1,5 +1,6 @@
 import {
   type AssignmentView,
+  CONTRACT_LIMITS,
   type PurgeEvidence,
   type RunRequest,
   type RunSnapshot,
@@ -294,10 +295,12 @@ const allowed = (owner: string, client: string) =>
 
 // The same live run must authorize both reservation and dispatch. Releasing a stop never clears
 // ending on an already revoked run, even if the runtime has not been notified yet.
-const CALLABLE = `owner = ?1 AND id = ?2 AND ${WORKING} AND submitted_at IS NOT NULL
+const ACTIVE_CALL = `owner = ?1 AND id = ?2 AND ${WORKING} AND submitted_at IS NOT NULL
   AND state NOT IN (${TERMINAL_RUN_STATES.map((state) => `'${state}'`).join(', ')})
   AND ending IS NULL AND owner_paused = 0 AND withheld = 0 AND deadline_at > ?3
-  AND connected_tools IS NOT NULL AND ${allowed('?1', 'swarm_runs.client_id')}`;
+    AND ${allowed('?1', 'swarm_runs.client_id')}`;
+const CALLABLE = `${ACTIVE_CALL} AND connected_tools IS NOT NULL`;
+const MCP_READ = `${ACTIVE_CALL} AND cloud_id IS NULL AND json_extract(request, '$.agentkitMcp.expiresAt') > ?3`;
 
 /** The version of the limits of an owner, given as an SQL expression. 0 before the first limit. */
 const limitsVersion = (owner: string) =>
@@ -409,6 +412,16 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; g
     async runForTools(id: string): Promise<StoredRun | null> {
       const row = await db.prepare('SELECT * FROM swarm_runs WHERE id = ?').bind(id).first<RunRow>();
       return row ? toRun(row) : null;
+    },
+
+    async allowSkillMcp(owner: string, id: string, at: number, count: boolean) {
+      const query = count
+        ? `UPDATE swarm_runs SET tool_calls = tool_calls + 1 WHERE ${MCP_READ} AND tool_calls < ?4 RETURNING tool_calls`
+        : `SELECT 1 FROM swarm_runs WHERE ${MCP_READ}`;
+      return !!(await db
+        .prepare(query)
+        .bind(owner, id, at, ...(count ? [CONTRACT_LIMITS.toolCalls] : []))
+        .first());
     },
 
     /** Reserve a call only if both the run and the owner's controls still allow it. */

@@ -811,6 +811,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     input: WorkInput,
     terms: SwarmTerms,
     auto: boolean,
+    web: WebNow,
   ): Promise<SwarmResult<{ terms: SwarmTerms; bundles: SkillBundle[] }>> {
     const asked = input.skills;
     const without = ok({ terms, bundles: [] });
@@ -828,6 +829,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         found.push(bundle.value);
       }
     } else if (auto) {
+      // A trigger, a delegated grant or explicit snapshot selection cannot opt an owner into live reads.
+      if (
+        web?.ok &&
+        web.agentkitMcp &&
+        !terms.tools &&
+        principal.kind === 'user' &&
+        hasScope(principal, SCOPES.skillsRead) &&
+        principal.expiresAt * 1000 > now()
+      )
+        terms = { ...terms, agentkitMcp: true };
       const { config } = await readDecisionConfig(db, principal.subject);
       found = await pickSkills(skills, principal, `${input.goal}\n\n${input.instructions ?? ''}`, config);
     }
@@ -1000,6 +1011,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       { runId, principal: jobPrincipal(principal), approvalId: approval?.id ?? null, github: ready.github },
       at,
     );
+    if (terms.agentkitMcp)
+      request.agentkitMcp = { expiresAt: Math.min(principal.expiresAt * 1000, request.deadlineAt) };
     return store.insertRun(
       {
         request,
@@ -1253,6 +1266,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         termsOf(input, work, files, retention, today, found.value.capMicros, allowed, pins.value),
         // A rule runs on text of other people, which must not choose what an agent reads.
         !forRule && !web?.cloudId,
+        web,
       );
       if (!chosen.ok) return stopped ?? chosen;
       const { terms } = chosen.value;
@@ -1369,6 +1383,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             asked = (await store.approvalByKey(self, key)) ?? asked;
           }
           const web = await webNow(owner);
+          if (
+            asked?.terms.agentkitMcp &&
+            (!deps.skills ||
+              !web?.ok ||
+              !web.agentkitMcp ||
+              principal.kind !== 'user' ||
+              !hasScope(principal, SCOPES.skillsRead) ||
+              principal.expiresAt * 1000 <= now())
+          )
+            return fail('approval_mismatch', 'AgentKit MCP access changed. Request a new run.');
           if (asked && asked.terms.cloudId !== web?.cloudId)
             return fail('approval_mismatch', 'The runtime changed. Request a new run.');
           const blocked = dedicatedRefusal(web, input);
@@ -1450,7 +1474,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
                 : offered;
             ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web, allowed);
             if (!ready.ok) return ready;
-            const chosen = await withSkills(principal, input, ready.value.terms, !unattended && !web?.cloudId);
+            const chosen = await withSkills(principal, input, ready.value.terms, !unattended && !web?.cloudId, web);
             if (!chosen.ok) return chosen;
             if (unattended && !fitsRule(unattended, ready.value)) {
               return fail(
@@ -2374,8 +2398,14 @@ function moveRefused(error: SwarmError): SwarmResult<never> {
 
 /** Terms and plan of a request. Titles and quoted issues are text of other people. */
 function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'terms' | 'plan'> {
-  const { tasks, drafts, tools, model, cloudId, ...plain } = terms;
-  const runtime = cloudId ? ['This session uses your Cloudflare deployment and its own model credentials.'] : [];
+  const { tasks, drafts, tools, model, cloudId, agentkitMcp, ...plain } = terms;
+  const runtime = cloudId
+    ? ['This session uses your Cloudflare deployment and its own model credentials.']
+    : agentkitMcp
+      ? [
+          'Pi can use AgentKit MCP to read built-in, installed and verified public Store skills. Search keywords go to SkillX. Guidance goes to the model.',
+        ]
+      : [];
   const rest = {
     ...plain,
     model: { provider: model.provider, model: model.model },

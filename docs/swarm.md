@@ -279,8 +279,15 @@ Only aggregate results leave the script. To roll back, stop using it.
 With `SWARM_SKILLS_ENABLED`, `swarm_preview` and `swarm_start` take `skills`, at most three skill URIs from the
 general skills that come with the gateway (not the `swarm` skill) or the caller's library. Left out, up to three
 skills the request names by their full name, and does not negate, are added and shown in the plan; `[]` adds
-none. Paid kit skills cannot be used. Their text goes to the model provider and gives the
-agent no right it does not have ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)).
+none. Paid kit content stays outside Swarm.
+
+Omit `skills` on a hosted Pi run with `skills:read` to use AgentKit MCP automatically. Pi can
+search and read built-in and installed library skills. It can also send short public keywords to
+SkillX and read verified public Store guidance without installing it. The model sees the returned
+guidance. A skill grants no extra permissions. Live access ends on expiry or stop and is unavailable
+for triggers, delegated callers, connected-tool runs and dedicated Cloudflare deployments. Supply a
+list of URIs for snapshots only or `[]` to turn off both paths
+([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)).
 
 ## Connected tools
 

@@ -153,6 +153,7 @@ export function resolveRuntime(
   const services: ModuleServices = {
     config,
     db: deps.db,
+    ...(deps.skillxFetch ? { skillxFetch: deps.skillxFetch } : {}),
     audit: deps.audit ?? (deps.db ? sqlAuditSink(deps.db) : logAuditSink),
     authenticate,
     ...(deps.artifactStorage ? { artifactStorage: deps.artifactStorage } : {}),

@@ -2932,6 +2932,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       owner: request.principal.owner,
       installationId: request.github?.installationId ?? null,
       ...(request.tools ? { tools: request.tools } : {}),
+      ...(request.agentkitMcp ? { agentkitMcp: true as const } : {}),
       inputs: request.inputs ?? [],
       ...(sources.length > 0 && { results: this.results(run, sources) }),
       ...(isReview && { overlaps: this.overlaps(run).files }),

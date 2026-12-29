@@ -15,6 +15,11 @@ the client, an eviction, a crash or a deployment does not end the run.
 For AgentKit's hosted deployment follow [Swarm on production](../../docs/release-and-deploy.md#swarm-on-production).
 Its production profile binds three other Workers, including the existing gateway.
 
+On hosted runs the Pi agent includes an AgentKit MCP client. For the same skill access on a
+self-hosted deployment, bind `GATEWAY` to your gateway Worker entrypoint `SwarmGatewayTools`,
+enable `SWARM_SKILLS_ENABLED` and file storage on the gateway, and enable `SKILL_LIBRARY_ENABLED`
+for the public Store. [Run eligibility and opt-out](../../docs/swarm.md) are enforced by the gateway.
+
 ## Set it up yourself
 
 You need a Cloudflare account with Durable Objects and a model provider. Run these from

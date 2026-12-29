@@ -24,6 +24,7 @@ import {
   type SqlDatabase,
   sqlAuditSink,
   stagingOperatorControl,
+  swarmMcp,
   swarmModelCredential,
   swarmRuntimeOverBinding,
   type ToolAnswer,
@@ -470,6 +471,12 @@ export async function callSwarmTool(env: Env, call: unknown, ctx?: WaitUntil): P
   const config = configFor(env);
   const services = servicesFor(env, env.DB, config);
   return withRequestContext(ctx, () => swarmModuleFor(env, config).callTool(services, call));
+}
+
+export async function callSwarmMcp(env: Env, request: unknown, ctx?: WaitUntil) {
+  if (!env.DB || !env.SWARM_RUNTIME) return null;
+  const services = servicesFor(env, env.DB, configFor(env));
+  return withRequestContext(ctx, () => swarmMcp(services, request));
 }
 
 /** A single provider request over the runtime binding. Never expose a database or decryption error. */
