@@ -195,7 +195,8 @@
     padding-inline: var(--ak-space-2);
   }
 
-  main > .panel-head > button,
+  /* Specific enough to hold against page styles that load later and pad every header button. */
+  main > .panel-head > button:not([hidden]),
   main > .panel-head > .button,
   main > .panel-head > .button-primary {
     padding-inline: 0.375rem;
@@ -203,7 +204,8 @@
   }
 
   .panel-head > select {
-    padding-right: 1.75rem;
+    padding-left: var(--ak-space-1);
+    padding-right: 1.5rem;
     background-position:
       calc(100% - 0.875rem) 52%,
       calc(100% - 0.5625rem) 52%;
