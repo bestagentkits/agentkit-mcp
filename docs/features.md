@@ -1299,3 +1299,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
   against both, including header handling in both protocol eras (MCP-Protocol-Version, Origin and
   CORS, Accept, body size and methods).
+
+## Databases over MCP
+
+A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports foreground calls, explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.

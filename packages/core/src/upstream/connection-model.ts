@@ -7,16 +7,16 @@ export type ConnectionStatus = 'pending' | 'connected' | 'auth_required' | 'erro
 /**
  * How a connection's catalog is built and its calls are sent: `mcp` (the default, every connection
  * before ADR 0033) lists tools from an upstream MCP server; `rest` builds them from stored REST
- * operations and sends one HTTP request per call (`API_VAULT_ENABLED`). A stored value this
- * release does not know reads as `rest`, so it is never treated as an MCP server.
+ * operations and sends one HTTP request per call (`API_VAULT_ENABLED`). Database runners use a restricted MCP transport.
+ * Unknown stored kinds are rejected.
  */
-export type ConnectionKind = 'mcp' | 'rest';
+export type ConnectionKind = 'mcp' | 'rest' | 'database';
 
 export interface UpstreamConnection {
   id: string;
   owner: string;
   name: string;
-  /** `mcp` or `rest`; see {@link ConnectionKind}. */
+  /** MCP, REST or a registered database runner; see {@link ConnectionKind}. */
   kind: ConnectionKind;
   /**
    * Stored URL, with credential-like query values redacted. For a `rest` connection, the base URL
@@ -119,6 +119,9 @@ export interface ConnectionRow {
 }
 
 export function toConnection(row: ConnectionRow): UpstreamConnection {
+  if (row.kind != null && row.kind !== 'mcp' && row.kind !== 'rest' && row.kind !== 'database') {
+    throw new ConnectionStoreError('invalid_update', 'Unknown connection kind');
+  }
   let serverInfo: Record<string, unknown> | null = null;
   if (typeof row.server_info === 'string') {
     try {
@@ -134,7 +137,7 @@ export function toConnection(row: ConnectionRow): UpstreamConnection {
     owner: String(row.owner),
     name: String(row.name),
     // A row read before the column was migrated is an MCP connection; any other stored value fails closed.
-    kind: row.kind === undefined || row.kind === null || row.kind === 'mcp' ? 'mcp' : 'rest',
+    kind: row.kind ?? 'mcp',
     url: String(row.url),
     authType: row.auth_type as UpstreamCredential['type'],
     status: row.status as ConnectionStatus,

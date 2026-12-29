@@ -425,7 +425,8 @@ export function registerApiVaultManageTools(
         if (input.collection === undefined) return missing('collection', input.action);
         const resolved = await collectionId(ctx, owner, input.collection);
         // An MCP server is managed with the connection routes, never as a collection.
-        if ((await ctx.connections.get(owner, resolved))?.kind === 'mcp') return notRest();
+        const existing = await ctx.connections.get(owner, resolved);
+        if (existing && existing.kind !== 'rest') return notRest();
         const id = segment(resolved);
         if (input.action === 'get') {
           return { method: 'GET', path: `/connections/${id}`, query: { fields: fieldsQuery(input.fields) } };

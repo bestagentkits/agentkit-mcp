@@ -631,6 +631,7 @@ paths:
             enum:
               - mcp
               - rest
+              - database
         - name: limit
           in: query
           required: false
@@ -34566,9 +34567,11 @@ components:
         name:
           type: string
         kind:
-          description: "Present only on a REST connection (API_VAULT_ENABLED, ADR 0033): its tools are built from stored operations and each call sends one HTTP request. Absent on an MCP connection"
+          description: "Present on a REST collection or a read-only database runner. Absent on a regular MCP connection"
           type: string
-          const: rest
+          enum:
+            - rest
+            - database
         url:
           type: string
           description: "Stored URL, with credential-like query values redacted"
@@ -36908,6 +36911,7 @@ components:
               enum:
                 - mcp
                 - rest
+                - database
             - type: "null"
         authType:
           type:
@@ -53677,6 +53681,10 @@ components:
     NewConnectionRequest:
       type: object
       properties:
+        kind:
+          description: "A registered, read-only AgentKit database runner"
+          type: string
+          const: database
         name:
           type: string
           maxLength: 32

@@ -130,7 +130,7 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
     if (parseSharedServerName(asked.connection)) return refused('is of a shared collection, which a run cannot use');
     const profile = await ctx.profiles.effective(owner);
     const connection = await enabledServer(ctx, owner, asked.connection, profile);
-    if (isToolResult(connection)) return unknown();
+    if (isToolResult(connection) || connection.kind === 'database') return unknown();
     const tool = await ctx.catalog.get(owner, connection.id, asked.tool);
     if (!tool || (await hiddenReason(ctx, owner, profile, tool))) return unknown();
     if (!onlyReads(tool)) return refused('is not marked as only reading, and a run can only read');

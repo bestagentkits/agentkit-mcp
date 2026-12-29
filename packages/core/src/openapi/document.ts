@@ -5809,7 +5809,7 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     description: 'Only connections of this kind (`rest` is a REST collection)',
-    schema: { type: 'string', enum: ['mcp', 'rest'] },
+    schema: { type: 'string', enum: ['mcp', 'rest', 'database'] },
   },
   proposalState: {
     name: 'status',
