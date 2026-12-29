@@ -697,11 +697,11 @@ dialog.vault-editor {
     padding-inline: var(--ak-space-4);
   }
 
-  main > .panel-head .actions {
+  main > .vault-head .actions {
     gap: var(--ak-space-1);
   }
 
-  main > .panel-head button {
+  main > .vault-head button {
     padding: 0 var(--ak-space-3);
   }
 

@@ -15,6 +15,7 @@ import {
   useNow,
 } from '../components.js';
 import { codeLabel, holds, outcomeTone, sentence, sinceFor, WINDOW_PRESETS } from '../format.js';
+import { Icon } from '../icons.js';
 import { linkTo, useReveal } from '../reveal.js';
 import { href, navigate, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
@@ -172,6 +173,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
             errorCode: filters.errorCode,
           })}
         >
+          <Icon name="export" />
           Export or share
         </a>
         <RefreshButton busy={first.loading} onClick={first.reload} />

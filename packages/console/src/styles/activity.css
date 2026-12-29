@@ -131,19 +131,6 @@
   padding-right: 0;
 }
 
-/* A state in a table or list is a dot and a word; only a problem is colored. */
-.flat td .status {
-  padding: 0;
-  background: none;
-  font-size: var(--ak-text-sm);
-  font-weight: var(--ak-weight-medium);
-}
-
-.flat td .status-ok,
-.flat td .status-unknown {
-  color: var(--ak-color-text-muted);
-}
-
 /* The explorers' filter form stays closed until asked for. */
 form.filters[hidden] {
   display: none;

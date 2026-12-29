@@ -1,9 +1,9 @@
 import type { ConnectionHealth, ConnectionView, PermissionsView } from '@agentkit-mcp/core/console-api';
 import { useRef, useState } from 'preact/hooks';
 import { KeyValues, Resource, Status, Time } from '../components.js';
+import { useDismiss } from '../dismiss.js';
 import { codeLabel, connectionTone, plainSentence, serverStatus } from '../format.js';
 import { safeExternalUrl } from '../links.js';
-import { useDismiss } from '../outside.js';
 import { href } from '../router.js';
 import type { ResourceState } from '../state.js';
 import { permissionModeLabel } from './permission-mode.js';

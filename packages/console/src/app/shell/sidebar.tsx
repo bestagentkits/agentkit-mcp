@@ -1,5 +1,6 @@
 import { NAV, type NavArea, type NavItem, navListed, navLock, renewLink } from '../app.js';
 import { BrandMark, Icon } from '../icons.js';
+import { IncidentBadge } from '../pages/activity-header.js';
 import { href, type Route, viewOf } from '../router.js';
 import { useConsole } from '../state.js';
 import { budgetMoney, neededFrom, runStatus, runTitle } from '../swarm.js';
@@ -308,7 +309,13 @@ export function AreaTabs({ area, route, query, renewable, supported }: ShellProp
       <ul>
         {entries.map(({ item, lock }) => (
           <li key={item.path}>
-            <NavLink item={item} current={isCurrent(item, route, query)} lock={lock} renewable={renewable} />
+            <NavLink
+              item={item}
+              current={isCurrent(item, route, query)}
+              lock={lock}
+              renewable={renewable}
+              badge={item.path === '/observability/health' ? <IncidentBadge /> : undefined}
+            />
           </li>
         ))}
       </ul>

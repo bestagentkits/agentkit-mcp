@@ -78,7 +78,7 @@ function Choices({ group, rows }: { group: 'operations' | 'environments'; rows: 
   if (!rows.length) return null;
   return (
     <section>
-      <div class="panel-head">
+      <div class="panel-head vault-head">
         <h3>
           {group === 'operations' ? 'Operations' : 'Environments'} · {selected.size} of {rows.length}
         </h3>

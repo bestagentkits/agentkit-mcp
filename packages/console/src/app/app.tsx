@@ -215,7 +215,7 @@ export const TITLES: Record<Route['page'], string> = {
   diagnostics: 'Export and share',
   connections: 'Servers',
   connection: 'Server',
-  connection_new: 'Add a connection',
+  connection_new: 'Add a server',
   setup: 'Finish setup',
   swarm_cloudflare: 'Cloudflare',
   api_vault: 'API Vault',

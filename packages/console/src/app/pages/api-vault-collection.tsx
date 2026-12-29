@@ -173,7 +173,7 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
 
   return (
     <>
-      <div class="panel-head">
+      <div class="panel-head vault-head">
         <nav class="vault-crumbs" aria-label="Breadcrumb">
           <a href={href('/api-vault')}>API Vault</a>
           <span aria-hidden="true">›</span>

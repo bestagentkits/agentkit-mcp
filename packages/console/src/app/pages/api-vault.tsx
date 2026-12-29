@@ -46,7 +46,7 @@ export function ApiVaultPage({ query }: { query: URLSearchParams }) {
   const off = probe.result && !probe.result.ok && probe.result.status === 404;
   return (
     <>
-      <div class="panel-head">
+      <div class="panel-head vault-head">
         <h1>API Vault</h1>
         <RefreshButton
           busy={list.loading || probe.loading}
