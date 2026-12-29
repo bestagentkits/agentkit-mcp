@@ -49,7 +49,15 @@ describe('subscription flags in wrangler.jsonc', () => {
       const response = await get('/console/session/options');
       expect(response.status).toBe(200);
       const options = (await response.json()) as { scopes: string[] };
-      expect(options.scopes).toEqual(['mcp:manage', 'observability:read', 'subscriptions:manage', 'swarm:manage']);
+      expect(vars.ACCOUNT_API_AUDIENCE).toBe(`${vars.OAUTH_ISSUER}/api/account`);
+      expect(options.scopes).toEqual([
+        'mcp:manage',
+        'observability:read',
+        'subscriptions:manage',
+        'swarm:manage',
+        'account:read',
+        'skills:read',
+      ]);
     });
 
     it('lists every gateway tool with its scopes in the hosted capability document', async () => {
