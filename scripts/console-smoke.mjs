@@ -273,7 +273,7 @@ try {
   const runnerGrant = randomUUID();
   await page.getByLabel('Runner grant', { exact: true }).fill(runnerGrant);
   await page.getByRole('button', { name: 'Review', exact: true }).press('Enter');
-  const dbReview = page.getByRole('region', { name: 'Review the new connection' });
+  const dbReview = page.getByRole('region', { name: 'Review the new server' });
   await dbReview.waitFor();
   check(!(await dbReview.textContent())?.includes(runnerGrant), 'the database review hides the grant');
   for (const theme of ['Light', 'Dark']) {
