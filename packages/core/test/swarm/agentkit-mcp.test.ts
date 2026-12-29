@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { sqlAuditSink } from '../../src/audit/audit.js';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { parseConfig } from '../../src/config.js';
-import { swarmMcp } from '../../src/swarm/agentkit-mcp.js';
+import { createGatewayApp } from '../../src/http-app.js';
+import { createSkillLibrary, LIBRARY_COLD_BUILDS_PER_LIST } from '../../src/skills/skill-library.js';
+import type { SkillxClient } from '../../src/skillx/client.js';
 import { runSkillSources } from '../../src/swarm/run-skills.js';
 import type { WorkStart } from '../../src/swarm/terms.js';
 import { KEYRING } from '../gateway/gateway-harness.js';
-import { agent, createFilesHarness, owner, SWARM_ON, T0, task, value } from './swarm-harness.js';
+import { createLibraryRegistry } from '../skills/library-registry.js';
+import { agent, createFilesHarness, interrupting, owner, SWARM_ON, T0, task, value } from './swarm-harness.js';
 
 const principal = agent({ scopes: ['swarm:read', 'swarm:run', 'skills:read'], expiresAt: T0 / 1000 + 3600 });
 const config = parseConfig(
@@ -20,43 +22,52 @@ const config = parseConfig(
   },
   { version: '1' },
 );
-async function setup() {
+async function setup(skillxClient?: SkillxClient, pauseDuringLookup = false) {
   const h = await createFilesHarness([], [{ do: 'hang' }], { skills: await runSkillSources(undefined) });
   Object.defineProperty(h.link.runtime, 'web', { value: async () => ({ ok: true, search: null, agentkitMcp: true }) });
-  const services = {
-    db: h.db,
+  const db = pauseDuringLookup
+    ? interrupting(
+        h.db,
+        (sql) => sql.includes('FROM skill_installations'),
+        async () => {
+          await h.db.prepare('UPDATE swarm_runs SET owner_paused = 1').run();
+        },
+      ).db
+    : h.db;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => h.clock.now);
+  onTestFinished(() => {
+    clock.mockRestore();
+  });
+  const app = createGatewayApp({
     config,
-    audit: sqlAuditSink(h.db),
-    authenticate: async () => new Response(null, { status: 401 }),
-  };
+    db,
+    skills: await runSkillSources(undefined),
+    ...(skillxClient ? { skillxClient } : {}),
+  });
   const request = (
     runId: string,
     method: string,
     params: Record<string, unknown> = {},
     overrides: Record<string, unknown> = {},
   ) =>
-    swarmMcp(
-      services,
-      {
-        runId,
-        assignmentId: 'main',
-        message: {
-          jsonrpc: '2.0',
-          id: 1,
-          method,
-          params: {
-            ...params,
-            _meta: {
-              'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-              'io.modelcontextprotocol/clientInfo': { name: 'agentkit-swarm', version: '1.0.0' },
-              'io.modelcontextprotocol/clientCapabilities': {},
-            },
+    app.swarmMcp({
+      runId,
+      assignmentId: 'main',
+      message: {
+        jsonrpc: '2.0',
+        id: 1,
+        method,
+        params: {
+          ...params,
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientInfo': { name: 'agentkit-swarm', version: '1.0.0' },
+            'io.modelcontextprotocol/clientCapabilities': {},
           },
         },
-        ...overrides,
       },
-      () => h.clock.now,
-    );
+      ...overrides,
+    });
   return { ...h, request };
 }
 describe('AgentKit MCP in Pi', () => {
@@ -94,6 +105,38 @@ describe('AgentKit MCP in Pi', () => {
     expect(await h.request(id, 'tools/list', {}, { assignmentId: 'other' })).toBeNull();
     h.clock.now += 3600_000;
     expect(await h.request(id, 'tools/list')).toBeNull();
+  });
+  it('continues a cold library listing on later exchanges and excludes another owner', async () => {
+    const registry = await createLibraryRegistry(['1.0.0']);
+    const h = await setup(registry.client);
+    const installer = createSkillLibrary({ db: h.db, client: registry.client });
+    const slugs = Array.from({ length: LIBRARY_COLD_BUILDS_PER_LIST + 1 }, (_, i) => `s${i}`);
+    for (const slug of slugs) {
+      await registry.publish(`@acme/${slug}`, '1.0.0');
+      await installer.install(principal.subject, `@acme/${slug}`);
+    }
+    await installer.install('another-owner', '@acme/notes');
+    const id = await h.started(task(), principal);
+    const list = async () =>
+      JSON.stringify(await h.request(id, 'tools/call', { name: 'skills_list_available', arguments: {} }));
+    const last = `skill://acme/${slugs.at(-1)}/SKILL.md`;
+    expect(await list()).not.toContain(last);
+    const next = await list();
+    for (const slug of slugs) expect(next).toContain(`skill://acme/${slug}/SKILL.md`);
+    expect(next).not.toContain('skill://acme/notes/SKILL.md');
+    const read = (uri: string) => h.request(id, 'tools/call', { name: 'skills_read', arguments: { uri } });
+    expect(JSON.stringify(await read(last))).toContain('Notes 1.0.0');
+    expect(await read('skill://acme/notes/SKILL.md')).toMatchObject({ result: { isError: true } });
+  });
+  it('records denial when a pause interrupts skill discovery', async () => {
+    const h = await setup(undefined, true);
+    const id = await h.started(task(), principal);
+    expect(await h.request(id, 'tools/call', { name: 'skills_list_available', arguments: {} })).toMatchObject({
+      result: { isError: true },
+    });
+    expect(await h.rows("SELECT outcome FROM audit_events WHERE action = 'swarm.mcp.read'")).toEqual([
+      { outcome: 'denied' },
+    ]);
   });
   it('stops serving the run when the owner stops it', async () => {
     const h = await setup();

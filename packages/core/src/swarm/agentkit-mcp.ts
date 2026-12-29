@@ -11,10 +11,7 @@ import { holdsObviousSecret } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { SCOPES } from '../auth/scopes.js';
 import type { ModuleServices } from '../modules/module.js';
-import { createSkillLibrary } from '../skills/skill-library.js';
 import { requireSkillsRead } from '../skills/skill-provider.js';
-import { SKILLX_TIMEOUT_MS } from '../skills/skillx-skills.js';
-import { SkillxClient } from '../skillx/client.js';
 import { ensureSchema } from '../store/sql.js';
 import { registerSkillCompatTools, SKILL_COMPAT_TOOL_NAMES } from '../tools/skill-compat-tools.js';
 import { runSkillSources } from './run-skills.js';
@@ -28,7 +25,7 @@ const tools = new Set<string>([...SKILL_COMPAT_TOOL_NAMES, 'skills_store_search'
 
 /** The private service binding carries one modern MCP exchange. Only the gateway can grant
  * this server at submission. No owner, delegated scope, URL or bearer is accepted from Pi. */
-export async function swarmMcp(services: ModuleServices, input: unknown, now = Date.now): Promise<unknown> {
+export async function swarmMcp(services: ModuleServices, input: unknown): Promise<unknown> {
   const { db, config } = services;
   const parsed = envelope.safeParse(input);
   if (!parsed.success || !db || !config.swarmEnabled || !config.swarmSkillsEnabled) return null;
@@ -50,12 +47,12 @@ export async function swarmMcp(services: ModuleServices, input: unknown, now = D
     const run = await store.runForTools(runId);
     if (
       !run?.request.agentkitMcp ||
-      run.request.agentkitMcp.expiresAt <= now() ||
+      run.request.agentkitMcp.expiresAt <= Date.now() ||
       run.request.tools ||
       !(
         run.request.assignments.some((a) => a.id === assignmentId) || run.request.closing?.assignmentId === assignmentId
       ) ||
-      !(await store.allowSkillMcp(run.owner, runId, now(), call))
+      !(await store.allowSkillMcp(run.owner, runId, Date.now(), call))
     )
       return null;
     const principal: Principal = {
@@ -66,21 +63,8 @@ export async function swarmMcp(services: ModuleServices, input: unknown, now = D
       scopes: [SCOPES.skillsRead],
       expiresAt: Math.floor(run.request.agentkitMcp.expiresAt / 1000),
     };
-    // A binding request has no HTTP router to construct the library. Use the same source, trust and
-    // object storage, never the broader composition which also serves commercial kit packages.
-    const library =
-      services.skillLibrary ??
-      (config.skillLibrary &&
-        createSkillLibrary({
-          db,
-          client: new SkillxClient({
-            baseUrl: config.skillLibrary.baseUrl,
-            timeoutMs: SKILLX_TIMEOUT_MS,
-            ...(services.skillxFetch ? { fetch: services.skillxFetch } : {}),
-          }),
-          ...(services.artifactStorage ? { storage: services.artifactStorage } : {}),
-        }));
-    const skills = requireSkillsRead(await runSkillSources(library?.provider));
+    // Never use the broader skill composition, which includes licensed commercial packages.
+    const skills = requireSkillsRead(await runSkillSources(services.skillLibrary?.provider));
     const server = new McpServer(
       { name: 'agentkit-mcp', title: 'AgentKit MCP', version: config.version },
       { supportedProtocolVersions: [revision], capabilities: { tools: { listChanged: false } } },
@@ -101,14 +85,15 @@ export async function swarmMcp(services: ModuleServices, input: unknown, now = D
           !result.result ||
           result.result.isError ||
           text.length > CONTRACT_LIMITS.toolChars ||
-          holdsObviousSecret(text);
+          holdsObviousSecret(text) ||
+          !(await store.allowSkillMcp(run.owner, runId, Date.now(), false));
         await services.audit.record(principal, {
           action: 'swarm.mcp.read',
           outcome: denied ? 'denied' : 'success',
           target: runId,
           detail: { assignmentId, tool: name },
         });
-        if (denied || !(await store.allowSkillMcp(run.owner, runId, now(), false)))
+        if (denied)
           return {
             jsonrpc: '2.0',
             id: rpc.id,
