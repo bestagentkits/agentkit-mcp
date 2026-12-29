@@ -93,8 +93,10 @@ Open **Session channels** beside **Conversation**. Pick another active session, 
 choose **Link sessions**. Both agents can now exchange messages on their next steps. Use **Send to**
 to choose one session or all linked sessions. **Reply** addresses the author. The sender label
 distinguishes a session, you and a connected app. Messages are untrusted text. **Refresh channels**
-checks for new messages. Open **Linked sessions** and choose **Unlink** to end access. Changing an
-app's channel membership from the Console transfers control to you. See [eligibility and
+reloads messages and session status. If a refresh fails temporarily, refresh again to recover
+your draft. Use **Show older sessions** to find long-running peers. Open **Linked sessions** and
+choose **Unlink** to end access. Changing an app's channel membership from the Console transfers
+control to you and stops replies to that app. See [eligibility and
 retention](swarm.md#swarm-channels).
 **Model providers** supports encrypted personal credentials and ChatGPT device sign-in
 for Pi. See [Swarm model providers](swarm.md#choose-a-model-provider).

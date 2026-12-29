@@ -16,6 +16,7 @@ import {
   type RunRequest,
   type RunSnapshot,
   SETUP_VERSIONS,
+  type SwarmChannelInput,
   type SwarmChannelMessage,
   type SwarmRuntime,
   WORKSPACE_PRICE_VERSION,
@@ -40,6 +41,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import sandboxSource from '../../swarm-sandbox/src/sandbox.ts?raw';
 import { SwarmAgent } from '../src/agent-object.js';
 import { ContentStore, describeArtifact, MAX_ARTIFACT_BYTES } from '../src/artifacts.js';
+import { callChannel } from '../src/channels.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
 import { PRIVATE_MODELS, resolveModel, worstCase } from '../src/models.js';
@@ -6564,6 +6566,77 @@ describe('Swarm Channels', () => {
     expect(transcript(left[4])).toContain('Untrusted session data');
     expect(transcript(left[4])).toContain('Use SQLite.');
     expect(JSON.stringify(await events(first.runId))).not.toContain('Use SQLite.');
+  });
+
+  it('never broadcasts a draft when a directed message or reply has an empty address', async () => {
+    const call = vi.fn(async () => ({ ok: true as const, messageId: 'sent' }));
+    const access = { runId: 'sender', call };
+    const signal = new AbortController().signal;
+    for (const address of [{ to: '' }, { to: '  ' }, { replyTo: '' }, { replyTo: null }]) {
+      const result = await callChannel(
+        access,
+        'swarm_message_send',
+        { channelId, text: 'Private', ...address },
+        'call',
+        signal,
+      );
+      expect(result).toMatchObject({ isError: true });
+    }
+    expect(call).not.toHaveBeenCalled();
+    await callChannel(access, 'swarm_message_send', { channelId, text: 'Broadcast' }, 'call', signal);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the whole wait budget if no matching reply arrives', async () => {
+    const access = { runId: 'sender', call: async () => ({ ok: true as const, messages: [] }) };
+    const started = Date.now();
+    const result = await callChannel(
+      access,
+      'swarm_message_wait',
+      { channelId, timeoutMs: 250 },
+      'wait',
+      new AbortController().signal,
+    );
+    expect(result).toMatchObject({ text: expect.stringContaining('"timedOut":true') });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+  });
+
+  it('checks for a delayed reply before a short wait ends and filters every poll at the gateway', async () => {
+    const run = request();
+    const replyTo = `scm_${'2'.repeat(32)}`;
+    const polls: SwarmChannelInput[] = [];
+    let firstPoll: number | undefined;
+    world.gateway.channel = async (_owner, _run, input) => {
+      if (!input.channelId)
+        return { ok: true, channels: [{ channelId, name: 'Inbox', runIds: [run.runId], latest: 5 }] };
+      polls.push(input);
+      firstPoll ??= Date.now();
+      if (Date.now() - firstPoll < 100) return { ok: true, messages: [] };
+      return {
+        ok: true,
+        messages: [
+          {
+            id: `scm_${'3'.repeat(32)}`,
+            seq: 6,
+            at: firstPoll + 100,
+            from: 'peer',
+            to: run.runId,
+            text: 'The delayed reply',
+            replyTo,
+            kind: 'reply',
+          },
+        ],
+      };
+    };
+    world.model = (context) =>
+      toolResult(context)
+        ? say('Received')
+        : use('swarm_message_wait', { channelId, after: 5, replyTo, timeoutMs: 500 });
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(transcript(world.requests[1])).toContain('The delayed reply');
+    expect(polls.length).toBeGreaterThanOrEqual(2);
+    for (const poll of polls) expect(poll).toEqual({ action: 'read', channelId, after: 5, incoming: true, replyTo });
   });
 
   it('times out on unrelated traffic and loses the channel on unlink without ending the session', async () => {

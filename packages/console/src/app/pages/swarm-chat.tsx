@@ -1,8 +1,6 @@
 import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-api';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { useConsole, useResource } from '../state.js';
 import { describeEvent, proseOf, type SwarmEvent, timelineRows, titleOf } from '../swarm.js';
-import { readRuns } from '../swarm-feed.js';
 import { canSteer, type Task } from '../swarm-tasks.js';
 import { SessionChannels } from './swarm-channels.js';
 import { Ago } from './swarm-parts.js';
@@ -19,8 +17,6 @@ interface Props {
 }
 
 export function SwarmChat({ run, events, tasks, result, now, busy, expired, steer }: Props) {
-  const { client } = useConsole();
-  const sessions = useResource(() => readRuns(client), [], 30000);
   const [channels, setChannels] = useState(false);
   const [selected, setSelected] = useState('');
   const [draft, setDraft] = useState('');
@@ -64,14 +60,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
             Run controls
           </a>
         </div>
-        {channels && (
-          <SessionChannels
-            run={run}
-            sessions={sessions.result?.ok ? sessions.result.data.runs : []}
-            now={now}
-            refreshPeers={sessions.reload}
-          />
-        )}
+        {channels && <SessionChannels key={run.runId} run={run} now={now} />}
         <div
           hidden={channels}
           class="swarm-messages"

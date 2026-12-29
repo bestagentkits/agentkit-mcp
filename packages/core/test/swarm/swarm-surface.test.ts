@@ -422,7 +422,7 @@ describe('Swarm over MCP and REST', () => {
     }
   });
 
-  it('links live runs, sends and waits over MCP and REST without restarting either session', async () => {
+  async function channelSessions() {
     // Exercise the two-slot staging configuration entirely inside the local gateway.
     const claims = { iss: 'https://staging.agentkit.best', aud: 'https://staging.mcp.agentkit.best/mcp' };
     const s = await createSurface(
@@ -446,6 +446,11 @@ describe('Swarm over MCP and REST', () => {
     const { runId } = (await call('swarm_start', WORK)).run;
     const peer = (await call('swarm_start', { ...WORK, idempotencyKey: 'key-2' })).run.runId;
     const create = { name: 'Compare sources', runIds: [runId, peer], requestId: 'both' };
+    return { s, owner, client, call, post, runId, peer, create };
+  }
+
+  it('links live runs, sends and waits over MCP and REST without restarting either session', async () => {
+    const { s, owner, client, call, post, runId, peer, create } = await channelSessions();
     const linked = await call('swarm_channel_create', create);
     expect(linked.channels).toEqual([
       { channelId: expect.any(String), name: create.name, runIds: [runId, peer].sort(), latest: 0 },
@@ -484,6 +489,39 @@ describe('Swarm over MCP and REST', () => {
     expect((await post({ action: 'link', runId: peer, channelId, unlink: true }, owner)).status).toBe(200);
     expect((await post({ action: 'read', runId, channelId })).status).toBe(404);
     expect(s.link.state.submitted.map((run) => run.runId)).toEqual([runId, peer]);
+    await client.close();
+  });
+
+  it('suspends live channel access during a client pause and keeps history readable for the owner', async () => {
+    const { s, owner, client, call, post, runId, peer, create } = await channelSessions();
+    const { channelId } = (await call('swarm_channel_create', create)).channels[0];
+    const other = await call('swarm_channel_create', { ...create, requestId: 'other' });
+    const link = { action: 'link', channelId: other.channels[0].channelId, runId: peer };
+    expect((await post({ ...link, unlink: true })).status).toBe(200);
+    const send = { action: 'send', channelId, to: peer, text: 'First source', requestId: 'first' };
+    expect(await runtimeChannel(s.db, 'user-1', runId, send)).toMatchObject({ ok: true });
+    const read = { action: 'read', channelId };
+    const status = async () => (await s.api('GET', `/swarm/runs/${peer}`, owner)).json;
+    const wait = { action: 'wait', runId: peer, channelId, timeoutMs: 0 };
+    const next = { ...send, runId, text: 'Second source', requestId: 'second' };
+
+    await call('swarm_control', { runId: peer, action: 'pause' });
+    expect(await status()).toMatchObject({ state: 'paused', pausedByOwner: false, channelEligible: false });
+    expect((await post({ ...read, runId: peer }, owner)).json.messages).toMatchObject([{ text: send.text }]);
+    expect((await post({ ...create, action: 'create', requestId: 'another' })).status).toBe(404);
+    expect((await post(link)).status).toBe(404);
+    expect((await post(wait)).status).toBe(404);
+    expect((await post(next)).status).toBe(409);
+    expect(await runtimeChannel(s.db, 'user-1', peer, read)).toMatchObject({ ok: false });
+
+    await call('swarm_control', { runId: peer, action: 'resume' });
+    expect(await status()).toMatchObject({ channelEligible: true });
+    expect((await post(link)).status).toBe(200);
+    expect((await post(wait)).json.messages).toMatchObject([{ text: send.text }]);
+    expect((await post(next)).status).toBe(200);
+    expect(await runtimeChannel(s.db, 'user-1', peer, read)).toMatchObject({
+      messages: [{ text: send.text }, { text: next.text }],
+    });
     await client.close();
   });
 

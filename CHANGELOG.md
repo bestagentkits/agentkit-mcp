@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Swarm Channels respects client pauses, checks the original recipient before delivering a reply
+  and finds replies beyond the first page of messages. The Console keeps drafts through temporary
+  refresh failures. See [#508](https://github.com/bestagentkits/agentkit-mcp/issues/508).
+
 - Swarm rechecks the run after document approval so a delayed response cannot authorize a
   model call after cancellation or revocation. See [#507](https://github.com/bestagentkits/agentkit-mcp/issues/507).
 

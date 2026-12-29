@@ -31920,6 +31920,9 @@ components:
                 type:
                   - string
                   - "null"
+              replyAllowed:
+                description: "Whether this reader can reply under the current membership."
+                type: boolean
               at:
                 type: integer
                 minimum: 0

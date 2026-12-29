@@ -596,6 +596,7 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
           kind: z.enum(['finding', 'question', 'reply']),
           text: z.string(),
           replyTo: z.string().nullable(),
+          replyAllowed: z.boolean().optional().describe('Whether this reader can reply under the current membership.'),
           at: time(),
         }),
       )
