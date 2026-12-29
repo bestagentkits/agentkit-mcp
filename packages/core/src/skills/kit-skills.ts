@@ -36,6 +36,7 @@ import { type VerifiedRelease, verifyReleaseManifest } from '../skillx/verify.js
 import type { ChangeCommit, SqlDatabase } from '../store/sql.js';
 import {
   dropKits,
+  dropQuarantinedEntry,
   dropRevokedKitLeases,
   findKitEntry,
   isLeaseRevoked,
@@ -319,7 +320,9 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     const keep: string[] = [];
     const add: KitEntryRow[] = [];
     // Skills whose manifest was not read this time keep their older entry until the next run.
-    if (!complete) for (const row of existing) keep.push(row.identity);
+    if (!complete) {
+      for (const row of existing) if (!leases.isQuarantined(row.releaseDigest)) keep.push(row.identity);
+    }
     for (const { manifest } of bound) {
       const key = `${manifest.identity}@${manifest.releaseDigest}`;
       if (known.has(key)) {
@@ -346,6 +349,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
           entry: JSON.stringify(skill.entry),
         });
       } catch (error) {
+        if (error instanceof KitLeaseError && error.code === 'release_quarantined') continue;
         if (missing(error)) {
           // A file SkillX does not serve right now: build it again on the next sync, keeping any older entry.
           complete = false;
@@ -504,7 +508,10 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
 
   async function entries(owner: string): Promise<SkillEntry[]> {
     const rows = await listFreshKitEntries(db, owner, now() - KIT_SERVE_LIMIT_MS);
-    return rows.map(parseEntry).filter((e): e is SkillEntry => e !== undefined);
+    return rows
+      .filter((row) => !leases.isQuarantined(row.releaseDigest))
+      .map((row) => parseEntry(row.entry))
+      .filter((e): e is SkillEntry => e !== undefined);
   }
 
   /** The caller's entry for a URI with its kit's sync, only while that sync is recent enough to serve. */
@@ -517,7 +524,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     if (!identity) return undefined;
     const row = await findKitEntry(db, principal.subject, identity);
     const entry = row ? parseEntry(row.entry) : undefined;
-    if (!row || !entry) return undefined;
+    if (!row || !entry || leases.isQuarantined(row.releaseDigest)) return undefined;
     const sync = (await listKitSyncs(db, principal.subject)).find((s) => s.kitId === row.kitId);
     if (!sync?.kitDigest || now() - sync.syncedAt >= KIT_SERVE_LIMIT_MS) return undefined;
     return { row, entry, sync };
@@ -534,6 +541,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
       kitDigest: s.kitDigest,
       syncedAt: s.syncedAt,
       skills: rows
+        .filter((r) => !leases.isQuarantined(r.releaseDigest))
         .filter((r) => r.kitId === s.kitId && (!selected || selected.has(`${r.kitId}/${r.identity}`)))
         .map((r) => ({
           identity: r.identity,
@@ -545,7 +553,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
   }
 
   /** Read leased names only. Sync still verifies every binding, signed manifest and file. */
-  async function catalog(principal: Principal): Promise<KitCatalog> {
+  async function catalog(principal: Principal, digests?: Map<string, string>): Promise<KitCatalog> {
     const owner = principal.subject;
     const token = bearerTokenOf(principal);
     if (!eligible(principal) || !token || !principal.scopes.includes('skills:read')) {
@@ -580,6 +588,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
               )
                 continue;
               names.add(b.identity);
+              digests?.set(`${kit.id}/${b.identity}`, b.releaseDigest);
               const ready = !!active?.skills.some(
                 (s) => s.identity === b.identity && s.releaseDigest === b.releaseDigest,
               );
@@ -614,7 +623,8 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
   }
 
   async function select(principal: Principal, change: KitSelectionChange, commit?: ChangeCommit): Promise<KitCatalog> {
-    const current = await catalog(principal);
+    const digests = new Map<string, string>();
+    const current = await catalog(principal, digests);
     const conflict = () => new KitSkillsError('conflict', 'Your kit selection changed. Refresh to see it.', 409);
     if (current.revision !== change.revision) throw conflict();
     // A temporarily unpublished kit must not lose its choices when another kit changes.
@@ -647,6 +657,12 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
         .flatMap((s) => s.skills.map((skill) => skill.identity)),
     );
     for (const kit of current.kits) {
+      // Sync may just have discovered a quarantine for a binding the catalog still advertised.
+      kit.skills = kit.skills.filter((skill) => {
+        const digest = digests.get(`${kit.kit}/${skill.identity}`);
+        return !digest || !leases.isQuarantined(digest);
+      });
+      if (!kit.skills.length && kit.state === 'available') kit.state = 'unpublished';
       for (const skill of kit.skills) {
         skill.ready = skill.selected && ready.has(skill.identity);
       }
@@ -696,6 +712,10 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
         const bytes = await leases.file(lease, release, path);
         return { bytes: path === 'SKILL.md' ? libraryDocument(release, bytes) : bytes, mimeType: mimeTypeFor(path) };
       } catch (error) {
+        if (error instanceof KitLeaseError && error.code === 'release_quarantined') {
+          await dropQuarantinedEntry(db, principal.subject, found.row);
+          return undefined;
+        }
         if (refusesAccess(error)) {
           // The entitlement ended: stop listing this kit until a sync finds it again.
           await dropKits(db, principal.subject, [sync.kitId]);

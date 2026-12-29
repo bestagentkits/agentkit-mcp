@@ -23,6 +23,7 @@ import { createRemoteJWKSet, customFetch, decodeProtectedHeader, type JWTVerifyG
 import type { Principal } from '../auth/principal.js';
 import type { DelegatedToken, TokenExchanger } from '../auth/token-exchange.js';
 import type { GatewayConfig } from '../config.js';
+import { readBoundedText } from '../net/bounded-body.js';
 import { SKILLX_DEFAULT_BASE_URL } from './client.js';
 import { type KitBinding, kitBindingCovers, verifyKitBinding } from './kit-binding.js';
 import { type SkillxTrustSet, type VerifiedRelease, verifyReleaseManifest } from './verify.js';
@@ -42,7 +43,21 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/;
 /** How long a manifest that failed verification is not fetched again: one sync period, so a key rotation heals soon. */
 const REJECTED_MANIFEST_MS = 15 * 60 * 1000;
 
-export type KitLeaseErrorCode = 'entitlement_required' | 'not_found' | 'rate_limited' | 'lease_unavailable';
+export type KitLeaseErrorCode =
+  | 'entitlement_required'
+  | 'not_found'
+  | 'rate_limited'
+  | 'lease_unavailable'
+  | 'release_quarantined';
+
+/** Only an explicit SkillX quarantine applies to one release. Other 403s still refuse the lease. */
+async function quarantined(response: Response): Promise<boolean> {
+  try {
+    return JSON.parse(await readBoundedText(response, 8192))?.error?.code === 'release_quarantined';
+  } catch {
+    return false;
+  }
+}
 
 /** A refused or failed lease step. Messages never carry a token or lease. */
 export class KitLeaseError extends Error {
@@ -309,8 +324,10 @@ export class KitLeaseClient {
   private readonly now: () => number;
   private readonly jwks: JWTVerifyGetKey;
   private readonly held = new Map<string, VerifiedLease>();
-  /** Manifests that failed verification, by `identity@digest`, so a sync does not fetch them again for an hour. */
+  /** Manifests that failed verification, by `identity@digest`. */
   private readonly rejected = new Map<string, number>();
+  /** SkillX quarantine covers the same tree across releases, regardless of the viewer. */
+  private readonly quarantines = new Map<string, number>();
 
   constructor(
     private readonly config: KitLeaseConfig,
@@ -457,14 +474,26 @@ export class KitLeaseClient {
     return lease;
   }
 
-  private async skillxGet(lease: VerifiedLease, path: string): Promise<Response> {
+  isQuarantined(digest: string): boolean {
+    const at = this.quarantines.get(digest);
+    return at !== undefined && this.now() - at < REJECTED_MANIFEST_MS;
+  }
+
+  private async skillxGet(lease: VerifiedLease, path: string, digest?: string): Promise<Response> {
     // Checked again on every read: a revoked or aged lease is never presented.
     if (!this.usable(lease)) throw new KitLeaseError('entitlement_required', 'The lease is revoked or expired');
     const response = await this.fetchImpl(new URL(path, this.config.skillxBaseUrl).toString(), {
       headers: { authorization: `${LEASE_SCHEME} ${lease.token}`, accept: 'application/json' },
       cache: 'no-store',
     });
-    if (response.status === 403) throw new KitLeaseError('entitlement_required', 'SkillX refused the lease');
+    if (response.status === 403) {
+      if (digest && (await quarantined(response))) {
+        if (this.quarantines.size >= 4096) this.quarantines.clear();
+        this.quarantines.set(digest, this.now());
+        throw new KitLeaseError('release_quarantined', 'SkillX has quarantined this release');
+      }
+      throw new KitLeaseError('entitlement_required', 'SkillX refused the lease');
+    }
     if (response.status === 404) throw new KitLeaseError('not_found', 'SkillX has no such kit release for this lease');
     if (response.status === 429) {
       throw new KitLeaseError(
@@ -492,7 +521,7 @@ export class KitLeaseClient {
     if (answer.kit !== pkg.id || answer.kitReleaseDigest !== pkg.digest || !Array.isArray(answer.bindings)) {
       throw new KitLeaseError('lease_unavailable', 'SkillX answered bindings for another kit release');
     }
-    return answer.bindings;
+    return answer.bindings.filter((entry) => !this.isQuarantined(entry?.releaseDigest));
   }
 
   /**
@@ -537,7 +566,16 @@ export class KitLeaseClient {
           budget.fetches--;
           reserved += reservePerRead;
         }
-        manifest = await this.manifest(lease, entry.identity, entry.releaseDigest);
+        try {
+          manifest = await this.manifest(lease, entry.identity, entry.releaseDigest);
+        } catch (error) {
+          if (error instanceof KitLeaseError && error.code === 'release_quarantined') {
+            // No file read will follow this manifest refusal.
+            reserved -= reservePerRead;
+            continue;
+          }
+          throw error;
+        }
       }
       if (!manifest) continue;
       const result = await verifyKitBinding(entry.binding, this.trust(), manifest);
@@ -553,6 +591,7 @@ export class KitLeaseClient {
     const response = await this.skillxGet(
       lease,
       `/api/v1/releases/${releaseDigest}/manifest?package=${encodeURIComponent(identity)}`,
+      releaseDigest,
     );
     // A failed body read is a transient error, never remembered as a rejected manifest.
     const document = new Uint8Array(await response.arrayBuffer());
@@ -577,6 +616,7 @@ export class KitLeaseClient {
     const response = await this.skillxGet(
       lease,
       `/api/v1/releases/${release.releaseDigest}/files/${path.split('/').map(encodeURIComponent).join('/')}?package=${encodeURIComponent(release.identity)}`,
+      release.releaseDigest,
     );
     const bytes = new Uint8Array(await response.arrayBuffer());
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
