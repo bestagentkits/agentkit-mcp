@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { FailureNotice, type InputEvent, Locked, RefreshButton, Resource, useNow } from '../components.js';
+import { FailureNotice, type InputEvent, Locked, RefreshButton, useNow } from '../components.js';
 import { holds } from '../format.js';
 import { Icon } from '../icons.js';
+import { outageOf, Section } from '../outage.js';
 import { href, navigate } from '../router.js';
 import { useShellData } from '../shell/data.js';
 import { useConsole, useResource } from '../state.js';
@@ -9,6 +10,7 @@ import { About, CallDetail, DecideLink, RequestDetail } from './inbox-detail.js'
 import { PermissionModePanel } from './permission-mode.js';
 import { Ago } from './swarm-parts.js';
 import {
+  approvalLabel,
   callItems,
   historyItems,
   runItems,
@@ -23,6 +25,13 @@ export { riskImpact } from './risk.js';
 const MANAGE = 'mcp:manage';
 const PAGE_SIZE = 50;
 export const APPROVAL_STATUSES = ['pending', 'approved', 'denied', 'consumed', 'expired'] as const;
+
+const HISTORY_HEADINGS = {
+  approved: 'Approved calls',
+  denied: 'Declined calls',
+  consumed: 'Calls approved and run',
+  expired: 'Expired calls',
+} as const;
 
 function Items({ items, now, selected }: { items: readonly WaitingItem[]; now: number; selected: string | null }) {
   return (
@@ -162,24 +171,43 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
       </nav>
     );
 
+  const outage = outageOf([shell.runs, shell.swarmApprovals, list, recent, shell.connections]);
   return (
     <>
       <div class="panel-head">
         <h1>Needs you</h1>
+        <select
+          aria-label="Status"
+          value={status}
+          onChange={(event: InputEvent) =>
+            navigate(
+              href('/approvals', {
+                status: event.currentTarget.value === 'pending' ? undefined : event.currentTarget.value,
+              }),
+              true,
+            )
+          }
+        >
+          {APPROVAL_STATUSES.map((value) => (
+            <option key={value} value={value}>
+              {approvalLabel(value)}
+            </option>
+          ))}
+        </select>
         <RefreshButton busy={list.loading} onClick={reload} />
       </div>
+      {outage.notices}
       <div class={explicit ? 'inbox with-list has-selection' : 'inbox with-list'}>
         <section class="inbox-list" aria-label="Waiting and earlier requests">
-          {shell.runs.result && !shell.runs.result.ok ? (
-            <FailureNotice failure={shell.runs.result} onRetry={shell.runs.reload} />
-          ) : null}
-          {shell.swarmApprovals.result && !shell.swarmApprovals.result.ok ? (
-            <FailureNotice failure={shell.swarmApprovals.result} onRetry={shell.swarmApprovals.reload} />
-          ) : null}
+          {[shell.runs, shell.swarmApprovals].map((source, index) =>
+            source.result && !source.result.ok && !outage.covers(source) ? (
+              <FailureNotice key={index} failure={source.result} onRetry={source.reload} />
+            ) : null,
+          )}
           {status === 'pending' ? (
             <>
               <Items items={[...swarmItems, ...signIns]} now={now} selected={chosen} />
-              <Resource state={list} now={now} label="approvals">
+              <Section outage={outage} state={list} now={now} label="approvals">
                 {(data) => (
                   <>
                     <Items
@@ -194,21 +222,12 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
                     {pages(data.nextOffset)}
                   </>
                 )}
-              </Resource>
+              </Section>
             </>
           ) : (
             <>
-              <Items
-                items={[
-                  ...swarmItems,
-                  ...signIns,
-                  ...callItems(shell.approvals.last?.data.items ?? [], connections, now),
-                ]}
-                now={now}
-                selected={chosen}
-              />
-              <h2 class="inbox-heading">{`${status[0]?.toUpperCase()}${status.slice(1)} calls`}</h2>
-              <Resource state={list} now={now} label="approvals">
+              <h2 class="inbox-heading">{HISTORY_HEADINGS[status]}</h2>
+              <Section outage={outage} state={list} now={now} label="approvals">
                 {(data) => (
                   <>
                     <Items
@@ -219,11 +238,13 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
                       now={now}
                       selected={chosen}
                     />
-                    {data.items.length === 0 ? <p class="empty-state">{`No ${status} approval.`}</p> : null}
+                    {data.items.length === 0 ? (
+                      <p class="empty-state">{`No ${HISTORY_HEADINGS[status].toLowerCase()}.`}</p>
+                    ) : null}
                     {pages(data.nextOffset)}
                   </>
                 )}
-              </Resource>
+              </Section>
             </>
           )}
           {settled.length > 0 ? (
@@ -236,26 +257,6 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
               />
             </>
           ) : null}
-          <label class="field inbox-filter">
-            Status
-            <select
-              value={status}
-              onChange={(event: InputEvent) =>
-                navigate(
-                  href('/approvals', {
-                    status: event.currentTarget.value === 'pending' ? undefined : event.currentTarget.value,
-                  }),
-                  true,
-                )
-              }
-            >
-              {APPROVAL_STATUSES.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
         </section>
         <div class="inbox-detail">
           {explicit ? (
@@ -274,7 +275,7 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
           ) : (
             <About />
           )}
-          <PermissionModePanel connections={names} compact />
+          {outage.active ? null : <PermissionModePanel connections={names} compact />}
         </div>
       </div>
     </>

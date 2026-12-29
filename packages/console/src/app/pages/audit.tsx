@@ -1,4 +1,5 @@
 import type { AuditPageView, DiagnosticRecord } from '@agentkit-mcp/core/console-api';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import type { Failure, Query } from '../api.js';
 import {
@@ -13,12 +14,13 @@ import {
   Time,
   useNow,
 } from '../components.js';
-import { holds, outcomeTone, sinceFor, WINDOW_PRESETS } from '../format.js';
+import { codeLabel, holds, outcomeTone, sentence, sinceFor, WINDOW_PRESETS } from '../format.js';
+import { linkTo, useReveal } from '../reveal.js';
 import { href, navigate, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { ExplorerHeader } from './activity-header.js';
 import { AuditChart, countLabel } from './audit-chart.js';
-import { AuditRecords, useServerNames } from './audit-table.js';
+import { AuditRecords, ServerFilter, useServerNames } from './audit-table.js';
 
 const READ = 'observability:read';
 const OUTCOMES = ['success', 'allowed', 'approval_required', 'denied', 'error'] as const;
@@ -91,6 +93,13 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
     read && recordId ? () => client.get('GET /observability/logs/{id}', { id: recordId }) : null,
     [read, recordId],
   );
+  const recordLink = (id: string | undefined) =>
+    href('/observability/audit', { ...Object.fromEntries(query), record: id });
+  useReveal(
+    recordId,
+    () => document.getElementById('record-title'),
+    (id) => linkTo(recordLink(id)),
+  );
 
   if (!read) {
     return (
@@ -104,6 +113,9 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
   const pages = first.result?.ok ? [first.result.data, ...older] : [];
   const lastPage = pages[pages.length - 1];
   const rows: DiagnosticRecord[] = pages.flatMap((page) => page.items);
+  const errorCodes = [...new Set([...rows.map((row) => row.errorCode), draft.errorCode])].filter(
+    (code): code is string => Boolean(code),
+  );
 
   const apply = (event: Event) => {
     event.preventDefault();
@@ -171,7 +183,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
             <option value="">Any</option>
             {OUTCOMES.map((value) => (
               <option key={value} value={value}>
-                {value}
+                {codeLabel(value)}
               </option>
             ))}
           </select>
@@ -182,7 +194,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
             <option value="">Any</option>
             {SEVERITIES.map((value) => (
               <option key={value} value={value}>
-                {value}
+                {sentence(value)}
               </option>
             ))}
           </select>
@@ -191,14 +203,20 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
           Action
           <input value={draft.action} onInput={set('action')} placeholder="gateway.tool.*" maxLength={100} />
         </label>
-        <label class="field">
-          Connection id
-          <input value={draft.connectionId} onInput={set('connectionId')} maxLength={128} />
-        </label>
-        <label class="field">
-          Error code
-          <input value={draft.errorCode} onInput={set('errorCode')} maxLength={64} />
-        </label>
+        <ServerFilter names={names} value={draft.connectionId} onInput={set('connectionId')} />
+        {errorCodes.length ? (
+          <label class="field">
+            Error
+            <select value={draft.errorCode} onInput={set('errorCode')}>
+              <option value="">Any</option>
+              {errorCodes.map((code) => (
+                <option key={code} value={code}>
+                  {codeLabel(code)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <button type="submit" class="primary">
           Search
         </button>
@@ -206,13 +224,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
 
       <div class="flat titled-by-page">
         {recordId ? (
-          <Panel
-            title="Record"
-            id="record"
-            actions={
-              <a href={href('/observability/audit', { ...Object.fromEntries(query), record: undefined })}>Close</a>
-            }
-          >
+          <Panel title="Record" id="record" actions={<a href={recordLink(undefined)}>Close</a>}>
             <Resource state={record} now={now} label="the audit record">
               {(data) => <RecordDetail record={data.record} names={names} now={now} />}
             </Resource>
@@ -242,7 +254,13 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
                       until={new Date(data.window.until).getTime()}
                     />
                   ) : null}
-                  <AuditRecords rows={rows} names={names} now={now} caption={`${rows.length} records, newest first`} />
+                  <AuditRecords
+                    rows={rows}
+                    names={names}
+                    now={now}
+                    caption={`${rows.length} records, newest first`}
+                    open={recordLink}
+                  />
                   {olderFailure ? <FailureNotice failure={olderFailure} onRetry={loadOlder} /> : null}
                   {lastPage?.nextCursor ? (
                     <button type="button" onClick={loadOlder} disabled={loadingOlder} aria-busy={loadingOlder}>
@@ -271,43 +289,39 @@ function RecordDetail({
   now: number;
 }) {
   const { correlation, principal } = record;
+  const coded = (code: string) => <span title={code}>{codeLabel(code)}</span>;
+  const items: [string, ComponentChildren][] = [
+    ['Record', <code>{record.id}</code>],
+    ['Action', <code>{record.action}</code>],
+    ['Outcome', <Status tone={outcomeTone(record.outcome)}>{coded(record.outcome)}</Status>],
+    ['Severity', record.severity ? sentence(record.severity) : null],
+    ['Error', record.errorCode ? coded(record.errorCode) : null],
+    ['Event time', <Time value={record.eventTime} now={now} />],
+    ['Target', record.target ? <code>{record.target}</code> : null],
+    ['Principal', principal.kind],
+    ['Client', principal.clientId],
+    ['Actor chain', principal.actorChain?.join(' → ') ?? null],
+    [
+      'Trace',
+      correlation.traceId ? (
+        <a href={href(`/observability/traces/${segment(correlation.traceId)}`)}>{correlation.traceId}</a>
+      ) : null,
+    ],
+    ['Invocation', correlation.invocationId ? <code>{correlation.invocationId}</code> : null],
+    [
+      'Server',
+      correlation.connectionId ? (
+        <a href={href(`/connections/${segment(correlation.connectionId)}`)} title={correlation.connectionId}>
+          {names.get(correlation.connectionId) ?? 'Server'}
+        </a>
+      ) : null,
+    ],
+    ['Approval', correlation.approvalId ? <code>{correlation.approvalId}</code> : null],
+  ];
   return (
     <>
-      <KeyValues
-        items={[
-          ['Record', <code>{record.id}</code>],
-          ['Action', <code>{record.action}</code>],
-          ['Outcome', <Status tone={outcomeTone(record.outcome)}>{record.outcome}</Status>],
-          ['Severity', record.severity],
-          ['Error code', record.errorCode],
-          ['Event time', <Time value={record.eventTime} now={now} />],
-          ['Target', record.target ? <code>{record.target}</code> : null],
-          ['Principal', principal.kind],
-          ['Client', principal.clientId],
-          ['Actor chain', principal.actorChain?.join(' → ') ?? null],
-          [
-            'Trace',
-            correlation.traceId ? (
-              <a href={href(`/observability/traces/${segment(correlation.traceId)}`)}>{correlation.traceId}</a>
-            ) : (
-              'not recorded'
-            ),
-          ],
-          ['Invocation', correlation.invocationId ? <code>{correlation.invocationId}</code> : null],
-          [
-            'Connection',
-            correlation.connectionId ? (
-              <>
-                <a href={href(`/connections/${segment(correlation.connectionId)}`)}>
-                  {names.get(correlation.connectionId) ?? 'Server'}
-                </a>{' '}
-                <code>{correlation.connectionId}</code>
-              </>
-            ) : null,
-          ],
-          ['Approval', correlation.approvalId ? <code>{correlation.approvalId}</code> : null],
-        ]}
-      />
+      {/* A row the record has nothing to say for is left out. */}
+      <KeyValues items={items.filter(([, value]) => value !== null && value !== undefined && value !== '')} />
       <h3>Detail</h3>
       <p class="meta">Gateway-written and redacted; never arguments, results or credentials.</p>
       <pre>{JSON.stringify(record.detail, null, 2)}</pre>

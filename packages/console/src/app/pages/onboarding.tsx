@@ -63,11 +63,11 @@ export function useOnboarding(generation: number) {
   return {
     steps,
     complete,
-    // Shown in the open only once the answers say setup is unfinished; a lapsed sign-in of a working
-    // setup is already listed as waiting.
+    // Shown in the open only once the answers say setup is unfinished; a failed read says nothing
+    // about it, and a lapsed sign-in of a working setup is already listed as waiting.
     incomplete:
       manage &&
-      connections.result !== undefined &&
+      connections.result?.ok === true &&
       (!probe || tools.result !== undefined) &&
       steps.some(
         (step) => (step.id === 'add' || step.id === 'test' || step.id === 'discover') && step.state !== 'done',
@@ -101,8 +101,8 @@ export function SetupChecklist({ onboarding }: { onboarding: ReturnType<typeof u
     >
       {complete ? (
         <p>
-          <Status tone="ok">ready</Status> A connection answers and has tools agents can discover. Optional steps below
-          tune what they see.
+          <Status tone="ok">ready</Status> A server answers and has tools agents can use. Optional steps below tune what
+          they see.
         </p>
       ) : (
         <p class="meta">

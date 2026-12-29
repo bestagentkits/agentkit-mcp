@@ -153,6 +153,17 @@ export function callItems(
 }
 
 /** Calls that were already decided or ran out, named by what they asked for. */
+const APPROVAL_LABELS: Readonly<Record<string, string>> = {
+  pending: 'Waiting',
+  approved: 'Approved',
+  denied: 'Declined',
+  consumed: 'Approved and run',
+  expired: 'Expired',
+};
+
+/** Where an approval stands, in words. */
+export const approvalLabel = (status: string): string => APPROVAL_LABELS[status] ?? status;
+
 export function historyItems(
   approvals: readonly ApprovalView[],
   connections: readonly ConnectionView[],
@@ -164,7 +175,7 @@ export function historyItems(
     return {
       ...item,
       title: `${approval.requesterClientId} asked to run ${approval.toolName}`,
-      sub: `${approval.status} · on ${names.get(approval.connectionId) ?? approval.connectionId}`,
+      sub: `${approvalLabel(approval.status)} · on ${names.get(approval.connectionId) ?? approval.connectionId}`,
       decide: false,
     };
   });

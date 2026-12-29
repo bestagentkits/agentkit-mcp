@@ -37,6 +37,82 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${minutes} min ${Math.round((ms % 60_000) / 1000)} s`;
 }
 
+/** Plain words for the codes the gateway reports: results, reasons, rules and health signals. */
+const CODE_WORDS: Readonly<Record<string, string>> = {
+  success: 'Done',
+  allowed: 'Allowed',
+  approval_required: 'Needs approval',
+  denied: 'Refused',
+  error: 'Failed',
+  tool_error: 'Tool failed',
+  jsonrpc_error: 'Request failed',
+  policy_denied: 'Refused by policy',
+  refused: 'Refused',
+  refusal: 'Refused',
+  rate_limited: 'Too many requests',
+  outcome_unknown: 'Result unknown',
+  unset: 'Not recorded',
+  ok: 'OK',
+  auth_required: 'Sign-in required',
+  blocked_destination: 'Address not allowed',
+  transport_error: 'No answer from the server',
+  timeout: 'Timed out',
+  renewal_busy: 'Sign-in is being renewed',
+  protocol_error: 'Unreadable reply from the server',
+  too_large: 'Reply too large',
+  server_not_found: 'Server not found',
+  schema_drift: 'Tools changed',
+  connection_failure: 'Server failing',
+  auth_stale: 'Sign-in not renewed',
+  auth_expiring: 'Sign-in expiring',
+  approval_waiting: 'Approval waiting',
+  job_stuck: 'Job stuck',
+  job_failed: 'Job failed',
+  event_delivery_failure: 'Events not delivered',
+  artifact_quota: 'File storage nearly full',
+  exporter_failure: 'Telemetry export failing',
+  breaking_change: 'Breaking tool change',
+  api_error_rate: 'API errors are high',
+  api_latency: 'API is slow',
+  connections: 'Servers',
+  auth: 'Sign-ins',
+  catalog: 'Tool list',
+  catalogRefresh: 'Tool list refresh',
+  artifacts: 'Files',
+  rateLimits: 'Rate limits',
+  auditRecording: 'Audit recording',
+  telemetryExporter: 'Telemetry export',
+  localTraces: 'Local traces',
+};
+
+/** `some_code` or `someCode` spelled out: `Some code`. */
+export function sentence(value: string): string {
+  const words = value
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[._]+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** A reported code as a person reads it. Keep the code itself in a `title` where an operator needs it. */
+export function codeLabel(code: string | null | undefined): string {
+  if (!code) return 'unknown';
+  return Object.hasOwn(CODE_WORDS, code) ? (CODE_WORDS[code] as string) : sentence(code);
+}
+
+/** The words for codes that appear inside a sentence the gateway wrote. */
+export function plainSentence(text: string): string {
+  return text.replace(/\b[a-z]+(?:(?:_|(?=[A-Z]))[A-Za-z][a-z]*)+\b/g, (code) =>
+    Object.hasOwn(CODE_WORDS, code) ? (CODE_WORDS[code] as string).toLowerCase() : code,
+  );
+}
+
+/** `1 person`, `3 people`. */
+export function countOf(count: number, one: string, many = `${one}s`): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
 /** Tone of an audit outcome. */
 export function outcomeTone(outcome: string): Tone {
   if (outcome === 'success' || outcome === 'allowed') return 'ok';
@@ -52,6 +128,18 @@ export function connectionTone(status: string, enabled: boolean): Tone {
   if (status === 'pending' || status === 'auth_required') return 'warn';
   if (status === 'error') return 'error';
   return 'unknown';
+}
+
+/** A server's connection status in words. */
+export function serverStatus({ status, enabled }: { status: string; enabled: boolean }): string {
+  if (!enabled) return 'Off';
+  const words: Readonly<Record<string, string>> = {
+    connected: 'Connected',
+    auth_required: 'Sign-in required',
+    error: 'Error',
+    pending: 'Not checked',
+  };
+  return words[status] ?? sentence(status);
 }
 
 /** Tone of a health signal (`healthy`, `degraded`, `failing`, `unknown`, `disabled`). */

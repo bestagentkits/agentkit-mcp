@@ -1,6 +1,6 @@
 import type { TelemetryStatusView } from '@agentkit-mcp/core/console-api';
 import { KeyValues, Locked, Panel, RefreshButton, Resource, Status, Time, useNow } from '../components.js';
-import { holds } from '../format.js';
+import { codeLabel, holds } from '../format.js';
 import { useConsole, useResource } from '../state.js';
 
 const READ = 'observability:read';
@@ -21,7 +21,7 @@ function ExporterRow({
     return (
       <tr>
         <th scope="row">{name}</th>
-        <td>
+        <td data-label="State">
           <Status tone="unknown">not exported</Status>
         </td>
         <td colSpan={3} class="meta">
@@ -47,22 +47,24 @@ function ExporterRow({
   return (
     <tr>
       <th scope="row">{name}</th>
-      <td>
+      <td data-label="State">
         <Status tone={tone}>{label}</Status>
       </td>
-      <td>
+      <td data-label="Last delivery">
         <Time value={health.lastSuccessAt} now={now} />
       </td>
-      <td>
+      <td data-label="Last failure">
         {health.lastFailureAt ? (
-          <>
-            <Time value={health.lastFailureAt} now={now} /> <code>{health.lastFailureClass ?? 'unknown'}</code>
-          </>
+          <span title={health.lastFailureClass ?? undefined}>
+            <Time value={health.lastFailureAt} now={now} /> {codeLabel(health.lastFailureClass)}
+          </span>
         ) : (
           <span class="meta">none</span>
         )}
       </td>
-      <td class="num">{Math.round(health.queuePressure * 100)}%</td>
+      <td class="num" data-label="Queue">
+        {Math.round(health.queuePressure * 100)}%
+      </td>
     </tr>
   );
 }
@@ -110,7 +112,7 @@ export function TelemetryPage() {
               <Panel title="Exporters" id="exporters">
                 {/* biome-ignore lint/a11y/noNoninteractiveTabindex: the wrapper scrolls; focus is how keyboards scroll it. */}
                 <section class="table-wrap" aria-label="Exporter health" tabIndex={0}>
-                  <table>
+                  <table class="table-stack">
                     <caption>Exporter health by signal</caption>
                     <thead>
                       <tr>

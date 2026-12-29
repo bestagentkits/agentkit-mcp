@@ -40,7 +40,7 @@ describe('what Home says waits', () => {
     });
     expect(callItems([approval({})], names, 4_000_000)[0]?.decide).toBe(false);
     expect(historyItems([approval({ status: 'denied' })], names, 1_000)[0]).toMatchObject({
-      sub: 'denied · on GitHub',
+      sub: 'Declined · on GitHub',
       decide: false,
     });
   });
