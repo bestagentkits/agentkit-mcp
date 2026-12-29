@@ -152,8 +152,8 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
           returnTo={() => disconnectButton.current}
         >
           <p>
-            Disconnect <strong>{name}</strong>? Its credential, catalog, approvals and server policies will be
-            deleted. Revoke access with the provider if needed.
+            Disconnect <strong>{name}</strong>? Its credential, catalog, approvals and server policies will be deleted.
+            Revoke access with the provider if needed.
           </p>
           <button type="button" disabled={busy} onClick={disconnect}>
             Confirm disconnect
