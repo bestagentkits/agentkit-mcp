@@ -55,6 +55,23 @@ it('creates only an authorized private draft and reconciles a lost response with
   expect((await inbox.approve(proof, input)).ok).toBe(false);
   expect((await inbox.create(proof, input)).ok).toBe(false);
 });
+it('orders an overlapping resume after a pause whose initial dispatch is delayed', async () => {
+  const { h, input, proof, inbox } = await setup();
+  expect((await inbox.approve(proof, input)).ok).toBe(true);
+  const command = h.link.runtime.command.bind(h.link.runtime);
+  let delayed = true;
+  h.link.runtime.command = async (access, id, request) => {
+    if (request.kind === 'pause' && delayed) {
+      delayed = false;
+      value(await h.service.control(agent(), input.runId, { action: 'resume', requestId: 'next' }));
+    }
+    return command(access, id, request);
+  };
+  const result = value(await h.service.control(agent(), input.runId, { action: 'pause', requestId: 'first' }));
+  expect(result.state).not.toBe('paused');
+  expect((await inbox.create(proof, input)).ok).toBe(true);
+});
+
 it('keeps the draft blocked across a lost pause response until a confirmed resume', async () => {
   const { h, input, proof, inbox } = await setup();
   expect((await inbox.approve(proof, input)).ok).toBe(true);
@@ -63,6 +80,7 @@ it('keeps the draft blocked across a lost pause response until a confirmed resum
   h.link.runtime.command = async (access, id, request) => {
     const answer = await command(access, id, request);
     if (request.kind !== 'pause' || !answer.ok) return answer;
+    h.link.runtime.command = command;
     blocked = !(await inbox.create(proof, input)).ok;
     return { ok: false, error: swarmError('runtime_unavailable', 'Lost pause response') };
   };

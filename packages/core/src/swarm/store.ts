@@ -832,7 +832,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; o
       );
       const update = db
         .prepare(
-          `UPDATE swarm_runs SET phase = ?1, state = ?2, reason = CASE WHEN ${HOLDS_CONTENT} THEN ?3 ELSE ?4 END,
+          `UPDATE swarm_runs SET phase = ?1, state = ?2, client_pause_id = NULL, reason = CASE WHEN ${HOLDS_CONTENT} THEN ?3 ELSE ?4 END,
              checked_at = ?5, updated_at = ?5, content_next_at = COALESCE(content_next_at, ?5)
            WHERE owner = ?6 AND id = ?7 AND phase <> 'ended'`,
         )
