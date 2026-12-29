@@ -1,40 +1,14 @@
 // Only the protected main job has these secrets. Keep them out of subprocess environments and arguments.
 import { spawnSync } from 'node:child_process';
-import { createHmac, sign } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
-const env = process.env;
-const appId = '6443287';
-const clientId = 'Iv23linFU4tVrZqv8HIE';
-const endpoint = 'https://mcp.agentkit.best/webhooks/github/swarm';
+import { appId, clientId, endpoint, verifyHostedApp } from './lib/hosted-github-app.mjs';
 
-async function verifyApp(privateKey) {
-  const encode = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const now = Math.floor(Date.now() / 1000);
-  const content = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({ iat: now - 60, exp: now + 300, iss: appId })}`;
-  const jwt = `${content}.${sign('RSA-SHA256', Buffer.from(content), privateKey).toString('base64url')}`;
-  async function get(path) {
-    const answer = await fetch(`https://api.github.com/app${path}`, {
-      redirect: 'error',
-      signal: AbortSignal.timeout(12000),
-      headers: {
-        authorization: `Bearer ${jwt}`,
-        'user-agent': 'agentkit-mcp-release',
-        accept: 'application/vnd.github+json',
-      },
-    });
-    if (!answer.ok) throw new Error();
-    return answer.json();
-  }
-  const app = await get('');
-  if (String(app.id) !== appId || app.slug !== 'agentkit-mcp' || app.client_id !== clientId) throw new Error();
-  const hook = await get('/hook/config');
-  if (hook.url !== endpoint || hook.content_type !== 'json') throw new Error();
-  console.log('Verified production GitHub App identity, private key and webhook destination.');
-}
+const env = process.env;
 
 async function checkWebhook(secret) {
   const body = JSON.stringify({ zen: 'Swarm deployment check' });
@@ -74,11 +48,8 @@ async function deploy() {
     delete env[name];
   if (!key || !client || !hook || hook.length < 32)
     throw new Error('Check production App secrets and webhook secret length.');
-  try {
-    await verifyApp(key);
-  } catch {
-    throw new Error('Check the production GitHub App key, identity, webhook URL and JSON delivery.');
-  }
+  await verifyHostedApp(key, hook);
+  console.log('Verified production GitHub App identity, private key and webhook destination.');
   const dir = mkdtempSync(join(tmpdir(), 'swarm-deploy-'));
   try {
     const save = (name, values) => {

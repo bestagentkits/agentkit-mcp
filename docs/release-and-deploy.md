@@ -100,9 +100,12 @@ same value on both sides after any restore. The deployment can only inspect secr
   and `SWARM_GITHUB_WEBHOOK_SECRET`. Rotate these from the matching production vault
   entries by piping each through `ak secrets run --stdin` to `gh secret set` with
   `--env production`. Do not paste their values in a command or log.
-  The wrapper verifies the App and destination before deploying, passes the App credentials
-  only to the GitHub Worker and the webhook secret only to the gateway, then checks a signed
-  ping. To roll back, restore the previous secrets from the vault and deploy the previous
+  The wrapper authenticates the exact App before deploying. If GitHub reports a different
+  destination or delivery format, it updates that App's webhook to the production JSON URL
+  with TLS verification and the protected secret, then reads it back. An invalid response
+  or failed verification stops deployment. Logs identify the step and HTTP status only.
+  The GitHub Worker receives the App credentials and the gateway receives the webhook secret.
+  The wrapper checks a signed ping after deployment. To roll back, restore the previous secrets from the vault and deploy the previous
   reviewed configuration. Keep the migration bookmark. Issue triggers remain opt-in and
   require a separate rule and a reviewed flag change.
 - For search, configure [the runtime](../apps/swarm-runtime/README.md) only after accepting the provider terms.
