@@ -17,7 +17,7 @@ Its production profile binds three other Workers, including the existing gateway
 
 ## Set it up yourself
 
-You need a Cloudflare account with Durable Objects and a DeepSeek API key. Run these from
+You need a Cloudflare account with Durable Objects and a model provider. Run these from
 `apps/swarm-runtime`, after `pnpm install` in the repository root. Wrangler asks for each secret; type
 it there, never into a file or a command line.
 
@@ -29,7 +29,7 @@ it there, never into a file or a command line.
    | Name                | Value                                                                |
    | ------------------- | -------------------------------------------------------------------- |
    | `SWARM_RUNTIME_KEY` | At least 32 random bytes, for example from `openssl rand -base64 48` |
-   | `DEEPSEEK_API_KEY`  | Your own DeepSeek key                                                |
+   | `DEEPSEEK_API_KEY`  | Your own DeepSeek key if offering DeepSeek as the gateway default    |
 
    `npx wrangler secret put SWARM_RUNTIME_KEY --env production`, then the same for the other.
 3. Give the gateway the same `SWARM_RUNTIME_KEY` and a way to reach this Worker. A gateway in the same
@@ -63,30 +63,42 @@ that you set in the Cloudflare dashboard.
 AgentKit's own staging is already bound to the other Workers and is deployed with one command, see
 [Swarm on staging](../../docs/release-and-deploy.md#swarm-on-staging).
 
+### Personal models
+
+Owners can [connect a DeepSeek or OpenCode Go key, or sign in with ChatGPT](../../docs/swarm.md#choose-a-model-provider).
+Deploy the gateway with its encryption keyring and the `SwarmGatewayTools` entrypoint. Bind that entrypoint
+as `GATEWAY` in this Worker, using the service name of your gateway. See [the production binding](wrangler.jsonc).
+Deploy this runtime before offering the new models. Without the private binding the gateway refuses
+personal runs. A remote Node gateway alone cannot supply this binding.
+
+Pi requests a fresh credential for each call through the gateway. ChatGPT uses Pi's Codex Responses
+adapter over SSE with `gpt-6-luna`. Only the access token reaches the runtime. The gateway manages
+the refresh token and device login. Both subscription models use the same simulated peak rate for
+run limits. The owner's provider account shows actual usage.
+
 ### OpenCode Go
 
-`opencode-go/deepseek-v4.1-flash` is for one person: the subscriber who operates this Worker. DeepSeek
-stays the provider of everyone else. Set two secrets here, and the second one on the gateway too:
+An owner who saves a personal key needs neither of these operator secrets. To offer
+`opencode-go/deepseek-v4.1-flash` as the default for the subscriber who operates this Worker,
+set two secrets here, and the second one on the gateway too:
 
 | Name                   | Value                                                       |
 | ---------------------- | ----------------------------------------------------------- |
 | `OPENCODE_API_KEY`     | The subscriber's own OpenCode Go key                        |
 | `SWARM_OPENCODE_OWNER` | The subscriber's owner id, the same value as on the gateway |
 
-- **Find the owner id:** sign in to the gateway's web console as the subscriber, in a wide
-  window (narrow ones hide the id). It is at the right end of the top bar, next to **Sign out**. A long id is
-  cut off on screen: hover over it to see it in full, above the scopes, and check that you copied all of it.
-  It names a person, so it is a secret and not a variable.
+- **Find the owner id:** sign in to the gateway's web console as the subscriber and read only the
+  `session.subject` field of the `GET /console/session` response in the browser's Network panel. Keep that
+  value private and do not copy or share the full response.
 - **Set the secrets:** each command asks for the value; do not put it onto a command line or into a file.
   Without `--env` the secret goes to a separate development Worker.
   - From `apps/swarm-runtime`: `npx wrangler secret put OPENCODE_API_KEY --env <staging|production>`, then
     `npx wrangler secret put SWARM_OPENCODE_OWNER --env <staging|production>`.
   - From `apps/worker`, the owner id only: `npx wrangler secret put SWARM_OPENCODE_OWNER --env <staging|production>`.
-    The gateway never gets the key.
-- **Everyone else is refused** with `provider_denied`, even when a key exists, and so is everybody while the
+    The operator's key stays on the runtime.
+- **Everyone else is refused access to the operator's key** with `provider_denied`, and so is everybody while the
   setting is missing. The runtime compares it with the owner in the request the gateway signed, when a
-  run is submitted, before each step and before each model request. The subscription does not cover
-  serving other people ([ADR 0029](../../docs/adr/0029-gateway-managed-opencode-go.md)).
+  run is submitted, before each step and before each model request.
 - **In the OpenCode settings:** the model needs the "Global" region under Privacy. "Use balance" is
   the subscriber's choice. Off, a used-up allowance stops the work. On, further requests spend the paid
   balance: real money, which the run's limit also covers, because it counts every request at the peak price.
@@ -390,14 +402,15 @@ Logs contain no prompt, answer, tool output or key. Telemetry of the agent libra
 `pnpm test` runs in the real Workers runtime on your machine, with scripted model answers and a sandbox
 in memory. It makes no provider call.
 
-| Part                                            | State                                                      |
-| ----------------------------------------------- | ---------------------------------------------------------- |
-| DeepSeek                                        | Untested live. Its adapter runs against scripted responses |
-| OpenCode Go                                     | Staging runs completed, ten issues with draft PRs included |
-| Sandbox Worker                                  | A fake in `pnpm test`, real containers in the local demo   |
-| Containers on Cloudflare                        | Coding runs on staging used them through the sandbox       |
-| Web search and fetch                            | Untested live. Tested against a scripted provider and site |
-| A deployment, upgrade or rollback on Cloudflare | Deployed and upgraded on staging. Rollback is untested     |
+| Part                                            | State                                                       |
+| ----------------------------------------------- | ----------------------------------------------------------- |
+| DeepSeek                                        | Untested live. Its adapter runs against scripted responses  |
+| OpenCode Go                                     | Staging runs completed, ten issues with draft PRs included  |
+| ChatGPT via Pi                                  | Local device flow and Codex adapter with scripted responses |
+| Sandbox Worker                                  | A fake in `pnpm test`, real containers in the local demo    |
+| Containers on Cloudflare                        | Coding runs on staging used them through the sandbox        |
+| Web search and fetch                            | Untested live. Tested against a scripted provider and site  |
+| A deployment, upgrade or rollback on Cloudflare | Deployed and upgraded on staging. Rollback is untested      |
 
 ### Observe an idle agent
 

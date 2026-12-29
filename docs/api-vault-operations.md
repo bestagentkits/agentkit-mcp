@@ -7,28 +7,34 @@ the request and answer shapes are in the [OpenAPI contract](openapi.yaml) under 
 tag; every variable is described in the configuration table of the root [README](../README.md#develop). This guide
 links to them instead of repeating them.
 
-Every example below uses the management API under `/api/v1`. The console
-(`/console/api-vault`) and the management MCP tools (`api_collections`, `api_import`,
-`api_environments`, `api_policy`, ...) perform the same operations with the same checks
-([ADR 0038](adr/0038-api-vault-interface-parity.md)).
+The HTTP examples use the management API under `/api/v1`. The console
+(`/console/api-vault`) and management MCP tools enforce the same management checks
+([ADR 0038](adr/0038-api-vault-interface-parity.md)). The console and HTTP API can import
+from a public OpenAPI URL. The MCP tool `api_import` takes an inline document.
 
 ## Manage collections in the console
 
 1. In **API Vault**, select **New collection**. Enter a name, environment and public HTTPS base URL.
-   Or choose **Import** and paste a sanitized OpenAPI, Postman, cURL or AgentKit document. Check
-   the hosts, operations, conflicts and omissions before confirming. Existing definitions win conflicts.
-   An import applies only to the document and collection state identified by its preview digest.
-2. Open a collection. Use **Environments** to edit the base URL or variables, switch the active
-   environment, restrict calls, or set a sealed credential. Keep secrets out of headers, parameters,
-   imports and variables. Collection and operation names are stable identifiers.
-3. Select **New endpoint** or **Edit**. Choose the method and risk. For a path such as
+   Or choose **Import** and select **OpenAPI URL**, **Upload file** or **Paste text**. Remove
+   secrets first. If a server is missing or relative, supply a base URL in **Environment settings**.
+   Select **Review import**, check hosts and omissions, then choose which environments and operations
+   to include. A conflicting item stays unchecked by default. Check it to replace the saved definition.
+   Select **Test and preview**, review the changes and select **Confirm and save**.
+2. Open a collection and select **Environments**. Use **New environment** or **Duplicate** to add
+   another target. Edit its base URL, non-secret variables, call restrictions and optional API key
+   query parameter. Choose **Make active** to switch targets before deleting an active environment.
+3. In **Credentials & secrets**, set, rotate or remove a collection credential or a separate
+   environment credential. Values are write-only and bound to the host shown. Removing an
+   environment's own credential leaves its slot empty. It does not restore inheritance.
+   Keep secrets out of headers, parameters, imports and variables.
+4. Select **New endpoint** or **Edit**. Choose the method and risk. For a path such as
    `/orders/{id}`, add an `id` parameter with location `path`. Add fixed headers or query values as
    needed. The body field takes a JSON Schema. Use the management API for GraphQL documents.
-4. **Test and preview** validates a definition with `dryRun=true` before saving. It never sends the
+5. **Test and preview** validates a definition with `dryRun=true` before saving. It never sends the
    request to the upstream API. Review the effects, then confirm or return to editing. To test a live
    request, approve the fingerprint from a different management client and use an authorized MCP client.
-5. To suspend a collection, choose **Disable**. To remove it, choose **Delete collection**, review the
-   preview and confirm deletion. Switch to another environment before deleting an active one.
+6. To suspend a collection, choose **Disable**. To remove it, choose **Delete collection**, review the
+   preview and confirm deletion.
 
 ## Rights you need
 
@@ -76,8 +82,7 @@ is off and is accepted once it is on.
 
 ## 2. Import a collection
 
-Import parses the document locally and never fetches anything. Preview first, then apply with the
-preview's digest, so the apply commits exactly what was previewed:
+Preview an inline document first, then apply with the preview's digest.
 
 ```http
 POST /api/v1/connections/rest-import/preview
@@ -87,8 +92,15 @@ POST /api/v1/connections/rest-import/apply
 { "document": <same>, "name": "billing", "digest": "<from the preview>" }
 ```
 
-The preview lists the operations and environments as they would be stored, omissions (every secret
-the document held is dropped and listed, never kept), and `needsCredential` per environment. Every
+For a public OpenAPI 3.x JSON or YAML file, replace `document` in both requests with
+`"openapiUrl": "https://api.example.com/openapi.json"` and omit `format`. The gateway fetches
+the direct HTTPS URL on each preview, dry run and apply, without credentials or redirects
+(2 MiB maximum, 15 seconds). It never follows links or external references in a document.
+If the prepared definitions or collection change, `409 import_stale` means you need a new preview.
+This one-time import does not set up recurring sync.
+
+The preview lists the operations and environments as they would be stored, omissions (including
+recognized secrets), and `needsCredential` per environment. Review fixed values for secrets. Every
 imported operation starts **quarantined**; once approved it follows the account's permission mode.
 
 ## 3. Set the credential

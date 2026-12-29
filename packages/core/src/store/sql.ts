@@ -2887,6 +2887,44 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE UNIQUE INDEX IF NOT EXISTS swarm_selected_model ON swarm_model_credentials (owner) WHERE selected = 1',
     ],
   },
+  {
+    id: '0089_kit_skill_selection',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS kit_skill_selection (
+        owner TEXT PRIMARY KEY,
+        revision INTEGER NOT NULL,
+        selected TEXT NOT NULL
+      )`,
+    ],
+  },
+  {
+    id: '0090_swarm_chatgpt',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_chatgpt_logins (
+        owner TEXT PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        key_id TEXT NOT NULL,
+        iv TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        interval_ms INTEGER NOT NULL,
+        poll_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS swarm_chatgpt_expiry ON swarm_chatgpt_logins (expires_at)',
+    ],
+    columns: [{ table: 'swarm_model_credentials', column: 'refresh_lease_until', definition: 'INTEGER' }],
+  },
+  {
+    id: '0091_swarm_cloudflare',
+    columns: [{ table: 'swarm_runs', column: 'cloud_id', definition: 'TEXT' }],
+    statements: [
+      `CREATE TABLE IF NOT EXISTS swarm_cloudflare (
+      owner TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+      key_id TEXT NOT NULL, iv TEXT NOT NULL, ciphertext TEXT NOT NULL,
+      active INTEGER NOT NULL, checked_at INTEGER NOT NULL
+    )`,
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

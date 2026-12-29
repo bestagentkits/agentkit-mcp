@@ -215,6 +215,15 @@ describe('the production command', () => {
     expect(failed.deploys).toEqual(result.deploys.slice(0, 2));
   });
 
+  it('passes App bindings only to the isolated GitHub Worker', () => {
+    const result = run([], { SWARM_APP_FILE: '/tmp/app.json', SWARM_WEBHOOK_FILE: '/tmp/hook.json' });
+    expect(result.status).toBe(0);
+    expect(result.deploys[0]).toContain('swarm-github --no-install wrangler deploy');
+    expect(result.deploys[0]).toContain('--secrets-file /tmp/app.json');
+    expect(result.deploys.slice(1).join(' ')).not.toContain('--secrets-file');
+    expect(result.log.join(' ')).not.toContain('hook.json');
+  });
+
   it.each([
     ['failed to solve', 'Container image build failed.'],
     ['[code: 10000]', 'Authentication failed.'],

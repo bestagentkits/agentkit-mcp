@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted for #454. See [ADR 0029](0029-gateway-managed-opencode-go.md) for subscription ownership.
+Accepted for #454 and amended for #468. See [ADR 0029](0029-gateway-managed-opencode-go.md) for
+the separate gateway-managed subscription usage integration.
 
 ## Context
 
@@ -18,9 +19,17 @@ redirects. A failed check leaves the old key in place. Saving changes both the k
 and the selection in an audited transaction. Keys are sealed with the gateway
 keyring and bound to owner, provider and a fresh random credential ID.
 
-Only the configured OpenCode Go subscriber can use that provider. Subscription
-device reports, Decision Layer credentials and Swarm keys have separate purposes.
+Any console owner can supply their own OpenCode Go key for Swarm. Only the configured
+subscriber can use the runtime's OpenCode Go key. Subscription device reports,
+Decision Layer credentials and Swarm keys have separate purposes.
 No change to a quota report can authorize a model call.
+
+ChatGPT uses Pi's device code flow. The console shows the one-time user code and
+polls with an opaque login ID. The gateway encrypts pending device credentials
+separately from the access and refresh tokens. Sign-in expires after 15 minutes.
+An owner may cancel or replace it, and a late exchange cannot restore access.
+An expiring grant is refreshed by one caller at a time under a database lease.
+Refresh keeps the pinned credential ID. A new login creates a fresh ID.
 
 The run pins the provider, model and credential ID. The runtime requests the
 credential through a private Worker service binding at inference time. The gateway

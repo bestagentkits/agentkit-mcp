@@ -15,14 +15,13 @@ users see in the [console guide](console-guide.md#follow-swarm-runs), and why it
 
 - **Gateway:** the gateway module, the web console with its OAuth client, and `SWARM_RUNTIME_KEY`. Startup
   refuses `SWARM_ENABLED` and names what is missing ([configuration](configuration.md)).
-- **Runtime:** your own Cloudflare account and model key
+- **Runtime:** your own Cloudflare account and a configured model
   ([set it up](../apps/swarm-runtime/README.md#set-it-up-yourself)). Coding runs add the
   [sandbox](../apps/swarm-sandbox/README.md) and [GitHub](../apps/swarm-github/README.md#set-up) Workers.
   Live previews also need a [domain of their own](../apps/swarm-preview/README.md).
-- **Models:** DeepSeek with the key on your runtime. OpenCode Go serves only the subscriber who operates the
-  runtime, never other people ([ADR 0029](adr/0029-gateway-managed-opencode-go.md),
-  [setup](../apps/swarm-runtime/README.md#opencode-go)). No model is approved for private work, so private
-  runs are refused.
+- **Models:** owners can [connect their own provider](#choose-a-model-provider). The runtime's optional
+  OpenCode Go key is reserved for its [configured subscriber](../apps/swarm-runtime/README.md#opencode-go).
+  No model is approved for private work, so private runs are refused.
 - **Cost:** AgentKit charges nothing and its ledger is simulated, but the model provider, search and
   Cloudflare bill you. Set the daily limits (`SWARM_MAX_USD_PER_OWNER_DAY`, `SWARM_MAX_USD_PER_DAY`) before
   others can sign in.
@@ -36,16 +35,29 @@ verification outcomes, troubleshooting in English and Vietnamese, and rollback.
 ## Choose a model provider
 
 Open **Console → Swarm → Model providers** with the console's own `swarm:manage` grant.
-Sign in again if the session predates Swarm. Save a personal DeepSeek key for
-`deepseek-flash`. The configured OpenCode Go subscriber (`SWARM_OPENCODE_OWNER`) can
-also save a key for `deepseek-v4.1-flash`. A subscription is never shared across owners.
-The connection check reads the model list or usage. It generates no text and cannot
-guarantee sufficient credit. Actual runs use the selected provider's account and can
-incur charges even while AgentKit's ledger is simulated.
+Sign in again if the session predates Swarm. A successful connection selects the provider
+for new runs, including automated runs. Use an account you own and check its usage terms.
 
-Choose default to use the deployment preset for new work. Replacing or deleting a key
-can interrupt runs using it. Stop those runs first. Keys are write-only, encrypted by
-the gateway, and require the runtime's private gateway binding for personal runs.
+| Personal connection | Model                 | How to connect                                                                                                                                   |
+| ------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| DeepSeek            | `deepseek-flash`      | Enter your API key and choose **Verify and use DeepSeek**.                                                                                       |
+| OpenCode Go         | `deepseek-v4.1-flash` | Enter your own `OPENCODE_API_KEY` and choose **Verify and use OpenCode Go**. The operator's owner setting applies only to the runtime key.       |
+| ChatGPT             | `gpt-6-luna`          | Choose **Sign in with ChatGPT** and enter the one-time code on OpenAI's device login page. Keep the Swarm tab open until it shows **Connected**. |
+
+The ChatGPT device code expires after 15 minutes. If the code is refused, check
+[device code login in ChatGPT security settings or workspace permissions](https://developers.openai.com/codex/auth/).
+Swarm refreshes access as needed. Choose **Reconnect ChatGPT** if access expires or is revoked.
+**Disconnect ChatGPT** deletes the saved tokens and cancels any pending sign-in on the gateway.
+
+Key verification reads the model list or usage without generating text. A connection check
+cannot guarantee model availability or sufficient credit. Runs consume the selected account's
+allowance and may incur charges. Swarm counts both subscriptions at DeepSeek's peak rate for
+its simulated spending limits. Check the provider's usage page for actual charges.
+
+Choose **Use gateway default** to restore the deployment preset for new work. Stop active runs
+before replacing or deleting credentials, since they lose access on the next call. The gateway
+encrypts keys and tokens and never displays them. Personal runs require the
+[private gateway binding](../apps/swarm-runtime/README.md#personal-models).
 See [ADR 0076](adr/0076-personal-swarm-models.md).
 
 ## When GitHub access ends
@@ -399,7 +411,7 @@ A new price or model is a code change: a price change needs a new price version 
 | Nobody gets `swarm:manage`                               | The authorization server's console client id must equal `CONSOLE_OAUTH_CLIENT_ID`                                            |
 | `principal_not_allowed` when starting                    | With `SWARM_OWNER_ONLY`, only the person in `SWARM_OPENCODE_OWNER` can start runs                                            |
 | `coding_unavailable`                                     | Coding is not set up: the gateway needs `SWARM_GITHUB_ENABLED` and its GitHub binding. Node gateways run research only       |
-| `credential_missing` or `provider_denied`                | The runtime has no key for the model, the provider refused, or the account is not the OpenCode Go subscriber                 |
+| `credential_missing` or `provider_denied`                | Check the selected key, reconnect ChatGPT or verify the owner setting for the runtime's OpenCode Go key                      |
 | A run ends at once: the service does not know the prices | The gateway was deployed first. Update the sandbox and runtime, then ask again with a new `idempotencyKey`                   |
 | `run_limit`, `emergency_stopped`, `app_stopped`          | One run works at a time per person; a person stopped everything or this app, and only they can allow it again on the console |
 | A run waits, or seems finished but does not end          | Rate limit, empty provider account or a command still writing ([operate it](../apps/swarm-runtime/README.md#operate-it))     |

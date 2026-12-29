@@ -219,6 +219,7 @@ import {
 } from '../modules/gateway/rest-response-cache.js';
 import {
   InstallSkillBody,
+  KitSelectionBody,
   SkillPatchBody,
   SkillRollbackBody,
   SkillUpdateBody,
@@ -534,6 +535,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   ProfilePatchRequest: ProfilePatch,
   NewJobRequest: NewJobBody,
   InstallSkillRequest: InstallSkillBody,
+  KitSelectionRequest: KitSelectionBody,
   SkillPatchRequest: SkillPatchBody,
   SkillUpdateRequest: SkillUpdateBody,
   SkillRollbackRequest: SkillRollbackBody,
@@ -699,6 +701,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SkillInstallationList: S.SkillInstallationList,
   SkillInstallationEnvelope: S.SkillInstallationEnvelope,
   KitSyncList: S.KitSyncList,
+  KitCatalog: S.KitCatalog,
   ArtifactView: S.ArtifactView,
   TransferTarget: S.TransferTarget,
   ArtifactUsage: S.ArtifactUsage,
@@ -1506,6 +1509,43 @@ const OPERATIONS: readonly Operation[] = [
     query: ['limit', 'offset'],
     ok: { 200: 'SkillInstallationList' },
     errors: { 404: ['skill_library_unavailable'] },
+  },
+  {
+    method: 'get',
+    path: '/skills/kits',
+    operationId: 'getKitSkillCatalog',
+    tag: 'skill-library',
+    summary: 'Check your AgentKit purchases and the skills available to install',
+    description:
+      'Requires a person signed in with skills:read as well as mcp:manage. Returns leased package names and selection state, never file bytes. An empty catalog means the issuer listed no kits.',
+    access: 'manage',
+    ok: { 200: 'KitCatalog' },
+    errors: {
+      403: ['entitlement_required'],
+      404: ['kit_skills_unavailable'],
+      429: ['rate_limited'],
+      503: ['kit_skills_unavailable'],
+    },
+  },
+  {
+    method: 'patch',
+    path: '/skills/kits',
+    operationId: 'selectKitSkills',
+    tag: 'skill-library',
+    summary: 'Install or remove a skill, a kit or every available AgentKit skill',
+    description:
+      'Send the observed revision, enabled, and optionally kit and identity to narrow the change. The first change replaces automatic sync with a personal selection. Other active skills stay selected. A selection never grants access. Only verified, currently entitled skills are served.',
+    access: 'manage',
+    body: 'KitSelectionRequest',
+    ok: { 200: 'KitCatalog' },
+    errors: {
+      400: ['invalid_request'],
+      403: ['entitlement_required'],
+      404: ['kit_skills_unavailable'],
+      409: ['conflict'],
+      429: ['rate_limited'],
+      503: ['kit_skills_unavailable'],
+    },
   },
   {
     method: 'get',
@@ -3909,7 +3949,7 @@ const API_VAULT_REBUILD =
   "The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as an editor of what it changed. An approval covers every change since the last one, so no client that made one of them can give it (`separation_of_duties`): a person approves from another client, such as the console.";
 const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and \`{{name}}\` always an environment variable; no \`%\`, dot or empty segments), scalar path, query and header parameters, fixed \`headers\` and \`query\` values (which may reference environment variables as \`{{name}}\`), an optional JSON body (never on GET or HEAD), an optional \`pagination\` spec (\`cursor\`, \`page\`, \`offset\` or \`link\` style; only \`read\` operations are ever paged) and a declared risk (\`read\` only on GET or HEAD, \`write\`, \`destructive\`, default \`unknown\`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
 
-const IMPORT_RULES = `Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own \`agentkit.api-collection/v1\` export; \`format: "auto"\` detects them. Bounds: ${IMPORT_LIMITS.maxDocumentBytes} bytes, ${IMPORT_LIMITS.maxDepth} levels, ${IMPORT_LIMITS.maxNodes} values, ${IMPORT_LIMITS.maxCollectionItems} entries per array or object, ${IMPORT_LIMITS.maxRefDepth} \`$ref\` hops and ${IMPORT_LIMITS.maxRefExpansion} values inlined from references; only local \`#/\` references are resolved, any other is refused (\`unsupported_ref\`) and nothing is ever fetched. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in \`omissions\`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing.`;
+const IMPORT_RULES = `Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own \`agentkit.api-collection/v1\` export; \`format: "auto"\` detects them. Bounds: ${IMPORT_LIMITS.maxDocumentBytes} bytes, ${IMPORT_LIMITS.maxDepth} levels, ${IMPORT_LIMITS.maxNodes} values, ${IMPORT_LIMITS.maxCollectionItems} entries per array or object, ${IMPORT_LIMITS.maxRefDepth} \`$ref\` hops and ${IMPORT_LIMITS.maxRefExpansion} values inlined from references; only local \`#/\` references are resolved, any other is refused (\`unsupported_ref\`) and external references are never fetched. For OpenAPI 3.x, pass an inline \`document\` or a public HTTPS \`openapiUrl\`. Preview and apply fetch the URL separately without credentials or redirects. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in \`omissions\`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing.`;
 const IMPORT_APPLY = `The apply parses the same document again and is refused with \`import_stale\` unless its preview digest still matches (the document and the collection are unchanged). \`include\` selects operations and environments by name (all by default); each conflicting item is kept unless \`conflicts\` says \`replace\` or \`rename\` (with a new \`name\`); \`remove\` deletes only the operations named, each one the document no longer holds. A replaced environment takes the document's base URL and credential placement and sets the variables it names over the stored ones; its credential, other variables and call policy binding stay. \`credentials\` seals a credential into a named imported environment (the only way a secret enters an import); an environment created for an API that declares a credential otherwise waits for one (calls answer \`auth_required\`).`;
 const VERSIONS = `Every change to a collection's definitions (operations and the non-secret fields of its environments) records an immutable version in the change's own batch, at most ${MAX_VERSIONS} per connection (the oldest are pruned); credentials are never part of one.`;
 

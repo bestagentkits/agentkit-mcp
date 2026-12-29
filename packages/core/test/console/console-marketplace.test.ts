@@ -50,6 +50,18 @@ async function expectJson(result: Promise<Response>, status: number, body: objec
 }
 
 describe('console marketplace integration', () => {
+  it('keeps kit selection behind the console field allowlist, owner scope and gateway flag', async () => {
+    const h = await createGatewayHarness(CONSOLE_ON);
+    const owner = await signIn(h, 'mcp:manage skills:read');
+    const viewer = await signIn(h, 'observability:read');
+    const path = '/console/api/v1/skills/kits';
+    const body = { revision: 0, enabled: true, kit: 'synthetic', identity: '@agentkit/example' };
+    await expectJson(viewer('GET', path), 403, { error: 'insufficient_scope' });
+    await expectJson(owner('PATCH', path, { ...body, owner: 'user-2' }), 403, { error: 'field_not_allowed' });
+    await expectJson(owner('GET', path), 404, { error: 'kit_skills_unavailable' });
+    await expectJson(owner('PATCH', path, body), 404, { error: 'kit_skills_unavailable' });
+  });
+
   it('requires an explicit version and verified digest to install a discovered beta through the Console', async () => {
     const registry = await createLibraryRegistry([]);
     const beta = await registry.publish(PACKAGE, '0.1.0', undefined, undefined, 'beta');

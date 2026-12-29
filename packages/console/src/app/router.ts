@@ -17,7 +17,7 @@ export type Route =
   | { page: 'connection_new' }
   | { page: 'setup'; servers: readonly string[] }
   | { page: 'connection'; id: string }
-  | { page: 'workers_ai' }
+  | { page: 'swarm_cloudflare' }
   | { page: 'api_vault' }
   | { page: 'api_collection'; id: string }
   | { page: 'api_credential_request'; id: string }
@@ -43,10 +43,10 @@ export const GITHUB_INTERRUPTED_PATH = `${GITHUB_PATH}/interrupted`;
 /** Parse a console pathname. Unknown paths are `not_found`, never another page. */
 export function parseRoute(pathname: string): Route {
   const path = pathname.replace(/\/+$/, '');
-  if (path === BASE + '/tools') return { page: 'tools' };
-  if (path === BASE + '/discover') return { page: 'discover' };
-  if (path === BASE + '/skills/store') return { page: 'store' };
-  if (path === BASE + '/skills/library') return { page: 'library' };
+  if (path === `${BASE}/tools`) return { page: 'tools' };
+  if (path === `${BASE}/discover`) return { page: 'discover' };
+  if (path === `${BASE}/skills/store`) return { page: 'store' };
+  if (path === `${BASE}/skills/library`) return { page: 'library' };
   if (path === BASE) return { page: 'overview' };
   if (!path.startsWith(`${BASE}/`)) return { page: 'not_found' };
   const parts = path
@@ -80,7 +80,7 @@ export function parseRoute(pathname: string): Route {
     if (second === 'new' && parts.length === 2) return { page: 'connection_new' };
     if (second && parts.length === 2) return { page: 'connection', id: second };
   }
-  if (first === 'cloudflare' && parts.length === 1) return { page: 'workers_ai' };
+  if (first === 'cloudflare' && parts.length === 1) return { page: 'swarm_cloudflare' };
   if (first === 'api-vault') {
     if (parts.length === 1) return { page: 'api_vault' };
     // `/console/api-vault/credential-requests/{id}` is the url `api_credential_request` hands to agents.
@@ -92,6 +92,7 @@ export function parseRoute(pathname: string): Route {
   if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
   if (first === 'swarm') {
     if (parts.length === 1) return { page: 'swarm' };
+    if (second === 'cloudflare' && parts.length === 2) return { page: 'swarm_cloudflare' };
     // The gateway hands this url to agents, and GitHub returns people to it. Run ids are never this word.
     if (second === 'github' && parts.length === 2) return { page: 'swarm_github' };
     if (path === GITHUB_INTERRUPTED_PATH) return { page: 'swarm_github' };

@@ -18,11 +18,18 @@ be reversible.
 
 ## Decision
 
-1. **Import parses locally, bounded, and never fetches.** The parsers live in
+1. **Parsing is bounded and local.** The parsers live in
    [`apivault/import/`](../../packages/core/src/apivault/import/) and take the document inline:
    OpenAPI 3.0 and 3.1 (JSON or YAML), Postman Collection v2.1 (and v2.0) and Postman environments,
    cURL commands (one or several, `\` continuations, comment lines), dotenv lines, and the gateway's
    own `agentkit.api-collection/v1` export; `format: "auto"` detects them.
+   - _Optional URL input_. The console and HTTP management routes also accept `openapiUrl`
+     instead of `document` and `format`. The [import handler](../../packages/core/src/modules/gateway/rest-api-vault-import.ts)
+     fetches only that explicit public HTTPS URL, under the caller's host restrictions and the
+     public destination policy. The GET has no credentials or redirects, a 15-second timeout
+     and a 2 MiB limit. Each preview, dry run and apply reads it again as OpenAPI 3.x, so a change
+     to the prepared definitions invalidates the digest. This does not create a sync source.
+     The MCP tool continues to accept inline documents only.
    - _Bounds_ (`IMPORT_LIMITS` in [`types.ts`](../../packages/core/src/apivault/import/types.ts)):
      2 MiB per document (a request may be 64 KiB more for its other fields, else
      `413 import_too_large`), 64 levels of nesting (checked by a linear scan before `JSON.parse`),
@@ -31,7 +38,7 @@ be reversible.
      `400 import_too_complex`; the message names the limit, never a value.
    - _References_: only local `#/` JSON pointers are resolved, by a budgeted resolver; any other
      `$ref` (a URL, a relative file, `#` with no pointer) is refused (`400 unsupported_ref`) before
-     the document is interpreted. Nothing is ever fetched. A schema that refers to itself keeps a
+     the document is interpreted. No reference is fetched. A schema that refers to itself keeps a
      `{}` at the recursion (`recursive_schema` omission) instead of failing.
    - _YAML_ is a safe subset read by a small bounded reader
      ([`yaml.ts`](../../packages/core/src/apivault/import/yaml.ts)): block and flow collections,
@@ -162,7 +169,7 @@ expansion budget.
 - _A YAML library_: the common ones expand aliases, resolve tags and accept merge keys, each a
   denial-of-service or confusion risk, and none is bounded by node count. A subset reader covers
   OpenAPI documents as published and refuses the rest.
-- _Fetching `$ref` or document URLs_: an SSRF and exfiltration path from a document the operator
+- _Fetching `$ref` or URLs found inside documents_: an SSRF and exfiltration path from a document the operator
   does not control. A person who needs a remote fragment can inline it first.
 - _Storing document secrets as environment credentials automatically_: the person would not know a
   secret was taken from a file, and a shared document's leaked token would become live. The

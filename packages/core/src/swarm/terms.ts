@@ -253,6 +253,8 @@ export const CODING_CHECKS =
 
 /** What a run does and may cost. Where a person is asked first, they approve exactly this. */
 export interface SwarmTerms {
+  /** Bind consent to the selected runtime without disclosing its internal id. */
+  cloudId?: string;
   goal: string;
   instructions: string;
   /** Requested checks, not results. Absent for research and earlier approvals. */
@@ -432,6 +434,8 @@ export const countLimitsOf = ({
 
 /** The model and who runs it, as a person reads it before they agree. */
 export function modelInWords({ provider, model }: SwarmTerms['model']): string {
+  if (provider === 'openai-codex')
+    return `${model === 'gpt-6-luna' ? 'GPT-6 Luna' : model} through your ChatGPT account`;
   if (provider === 'opencode-go') {
     const name = model === SWARM_OPENCODE_PRESET.model.model ? 'DeepSeek V4.1 Flash' : model;
     return `${name} through your own OpenCode Go subscription`;

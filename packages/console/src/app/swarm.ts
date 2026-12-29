@@ -291,9 +291,11 @@ export const privacyLabel = (privacy: SwarmApprovalView['terms']['privacy']): st
 
 /** Which model does the work and who runs it, in the words the gateway uses in chat. */
 export const modelLabel = ({ provider, model }: SwarmApprovalView['terms']['model']): string =>
-  provider === 'opencode-go'
-    ? `${model === 'deepseek-v4.1-flash' ? 'DeepSeek V4.1 Flash' : model} through your own OpenCode Go subscription`
-    : `${model === 'deepseek-flash' ? 'DeepSeek Flash' : model} from DeepSeek`;
+  provider === 'openai-codex'
+    ? `${model === 'gpt-6-luna' ? 'GPT-6 Luna' : model} through your ChatGPT account`
+    : provider === 'opencode-go'
+      ? `${model === 'deepseek-v4.1-flash' ? 'DeepSeek V4.1 Flash' : model} through your own OpenCode Go subscription`
+      : `${model === 'deepseek-flash' ? 'DeepSeek Flash' : model} from DeepSeek`;
 
 const CAPABILITIES: Record<SwarmApprovalView['terms']['capabilities'][number], string> = {
   'web.search': 'search the web',

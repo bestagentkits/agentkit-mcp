@@ -1,3 +1,5 @@
+import { requestCredentialLabel, typedCredentialBody } from './credential-requests.js';
+
 /**
  * Readers for the API Vault answers (API_VAULT_ENABLED): collections' operations, environments,
  * versions, diffs, dry runs and call history. A gateway without the flag answers 404, and an older
@@ -27,6 +29,9 @@ export interface EnvironmentRow {
   needsCredential: boolean;
   secretRef: string;
   invoke: string;
+  credentialQuery: string | null;
+  variableNames: string[];
+  authRequired: boolean;
 }
 
 export interface VersionRow {
@@ -140,6 +145,9 @@ export function readEnvironments(value: unknown): Page<EnvironmentRow> {
       needsCredential: e.needsCredential === true,
       secretRef: text(e.secretRef) ?? 'unknown',
       invoke: text(e.invoke) ?? 'inherit',
+      credentialQuery: text(e.credentialQuery),
+      variableNames: Object.keys(record(e.variables) ?? {}),
+      authRequired: e.authStatus === 'auth_required',
     };
   });
 }
@@ -259,14 +267,14 @@ export const EFFECT_TEXT: Record<string, string> = {
 
 export const effectText = (effect: string) => EFFECT_TEXT[effect] ?? effect;
 
-export const CREDENTIAL_TYPES = ['bearer', 'api_key', 'protocol'] as const;
+export const CREDENTIAL_TYPES = ['bearer', 'api_key', 'basic', 'protocol'] as const;
 export type CredentialType = (typeof CREDENTIAL_TYPES)[number];
 
 /** The protocol credential types a gateway with `API_VAULT_PROTOCOLS` accepts (ADR 0044). */
 export const PROTOCOL_CREDENTIAL_TYPES = ['oauth2_client_credentials', 'login', 'cookie', 'hmac', 'aws_sigv4'] as const;
 
 export const credentialTypeLabel = (type: CredentialType) =>
-  type === 'bearer' ? 'Bearer token' : type === 'api_key' ? 'API key header' : 'Protocol credential (JSON)';
+  type === 'protocol' ? 'Protocol credential (JSON)' : requestCredentialLabel(type);
 
 /**
  * The body that sets an environment's own credential from the form, or the problem with the form.
@@ -277,28 +285,23 @@ export function credentialBody(
   type: CredentialType,
   value: string,
   header = 'X-API-Key',
+  username = '',
 ): { body: { credential: Record<string, unknown> } } | { problem: string } {
+  if (type !== 'protocol') return typedCredentialBody(type, value, { header, username });
   const secret = value.trim();
   if (secret.length === 0) return { problem: 'Enter the credential value.' };
-  if (type === 'protocol') {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(secret);
-    } catch {
-      return { problem: 'Enter the protocol credential as a JSON object.' };
-    }
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return { problem: 'Enter the protocol credential as a JSON object.' };
-    }
-    const kind = (parsed as { type?: unknown }).type;
-    if (!PROTOCOL_CREDENTIAL_TYPES.includes(kind as (typeof PROTOCOL_CREDENTIAL_TYPES)[number])) {
-      return { problem: `Set "type" to one of ${PROTOCOL_CREDENTIAL_TYPES.join(', ')}.` };
-    }
-    return { body: { credential: parsed as Record<string, unknown> } };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(secret);
+  } catch {
+    return { problem: 'Enter the protocol credential as a JSON object.' };
   }
-  if (/\s/.test(secret)) return { problem: 'A credential value cannot contain spaces or line breaks.' };
-  if (type === 'bearer') return { body: { credential: { type: 'bearer', token: secret } } };
-  const name = header.trim();
-  if (!/^[A-Za-z0-9-]{1,64}$/.test(name)) return { problem: 'Enter a header name of letters, digits and dashes.' };
-  return { body: { credential: { type: 'api_key', headers: { [name]: secret } } } };
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { problem: 'Enter the protocol credential as a JSON object.' };
+  }
+  const kind = (parsed as { type?: unknown }).type;
+  if (!PROTOCOL_CREDENTIAL_TYPES.includes(kind as (typeof PROTOCOL_CREDENTIAL_TYPES)[number])) {
+    return { problem: `Set "type" to one of ${PROTOCOL_CREDENTIAL_TYPES.join(', ')}.` };
+  }
+  return { body: { credential: parsed as Record<string, unknown> } };
 }

@@ -29,7 +29,6 @@ import { SwarmTriggersPage } from './pages/swarm-triggers.js';
 import { TelemetryPage } from './pages/telemetry.js';
 import { ToolExplorerPage } from './pages/tools.js';
 import { TracePage, TracesPage } from './pages/traces.js';
-import { WorkersAIPage } from './pages/workers-ai.js';
 import { href, onLinkClick, type Route, useLocation } from './router.js';
 import { loginHref, SignIn } from './sign-in.js';
 import { ConsoleContext, type ConsoleContextValue } from './state.js';
@@ -60,7 +59,7 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
       {
         label: 'Swarm',
         path: '/swarm',
-        pages: ['swarm', 'swarm_run', 'swarm_preview', 'swarm_github', 'swarm_triggers'],
+        pages: ['swarm', 'swarm_cloudflare', 'swarm_run', 'swarm_preview', 'swarm_github', 'swarm_triggers'],
         scope: MANAGE_SWARM,
         icon: 'swarm',
         module: 'swarm',
@@ -93,7 +92,6 @@ export const NAV: readonly { group?: string; items: readonly NavItem[] }[] = [
         scope: MANAGE,
         icon: 'connections',
       },
-      { label: 'Cloudflare', path: '/cloudflare', pages: ['workers_ai'], scope: MANAGE, icon: 'connections' },
       { label: 'Access & Approvals', path: '/approvals', pages: ['approvals'], scope: MANAGE, icon: 'approvals' },
     ],
   },
@@ -167,7 +165,7 @@ export const TITLES: Record<Route['page'], string> = {
   connection: 'Connection',
   connection_new: 'Add a connection',
   setup: 'Finish setup',
-  workers_ai: 'Cloudflare Workers AI',
+  swarm_cloudflare: 'Swarm · Cloudflare',
   api_vault: 'API Vault',
   api_collection: 'REST collection',
   api_credential_request: 'Credential request',
@@ -250,6 +248,8 @@ function Shell({
   onSignedOut: () => void;
 }) {
   const { route, query, key } = useLocation();
+  const identity =
+    session.accountLabel ?? (/^[a-f0-9-]{32,36}$/i.test(session.subject) ? 'AgentKit account' : session.subject);
   const [capabilities, setCapabilities] = useState<Capabilities | undefined>(undefined);
   const [menuOpen, setMenuOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(readTheme);
@@ -298,7 +298,7 @@ function Shell({
   const swarmOff =
     capabilities !== undefined &&
     !capabilities.modules.some(({ id, enabled }) => id === 'swarm' && enabled) &&
-    ['swarm', 'swarm_run', 'swarm_preview', 'swarm_github', 'swarm_triggers'].includes(route.page);
+    ['swarm', 'swarm_cloudflare', 'swarm_run', 'swarm_preview', 'swarm_github', 'swarm_triggers'].includes(route.page);
 
   const signOut = async () => {
     const answer = await client.signOut();
@@ -366,12 +366,14 @@ function Shell({
                 ))}
               </select>
             </label>
-            <span class="who" title={`${session.subject}\nScopes: ${session.scopes.join(' ')}`}>
+            <span class="who" title={`${identity}\nScopes: ${session.scopes.join(' ')}`}>
               <span class="who-avatar" aria-hidden="true">
-                {session.subject.trim().charAt(0).toUpperCase() || '?'}
+                {identity.trim().charAt(0).toUpperCase() || '?'}
               </span>
               <span class="visually-hidden">Signed in as </span>
-              <span class="who-id">{session.subject}</span>
+              <span class="who-id" dir="auto">
+                {identity}
+              </span>
             </span>
             <button type="button" class="ghost sign-out" title="Sign out" onClick={signOut}>
               <Icon name="sign-out" />
@@ -506,12 +508,12 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <ConnectionNewPage />;
     case 'connection':
       return <ConnectionPage id={route.id} query={query} />;
-    case 'workers_ai':
-      return <WorkersAIPage />;
+    case 'swarm_cloudflare':
+      return <SwarmPage section="cloudflare" />;
     case 'api_vault':
       return <ApiVaultPage query={query} />;
     case 'api_collection':
-      return <ApiCollectionPage id={route.id} />;
+      return <ApiCollectionPage key={route.id} id={route.id} query={query} />;
     case 'api_credential_request':
       return <CredentialRequestPage id={route.id} />;
     case 'approvals':
@@ -527,7 +529,7 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
     case 'subscription_pairing':
       return <SubscriptionPairingPage id={route.id} />;
     case 'swarm':
-      return <SwarmPage />;
+      return <SwarmPage section={query.get('view') ?? 'sessions'} />;
     case 'swarm_github':
       return <SwarmPage back={query} />;
     case 'swarm_triggers':

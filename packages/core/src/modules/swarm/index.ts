@@ -3,9 +3,11 @@ import { type ArtifactService, createArtifactService } from '../../artifacts/art
 import { hasScope, SCOPES, SWARM_SCOPES } from '../../auth/scopes.js';
 import { logFailure } from '../../observability/log-line.js';
 import { ensureSchema, ensureSchemaCounted } from '../../store/sql.js';
+import { personalCloud } from '../../swarm/cloudflare.js';
 import { callConnectedTool, connectedTools } from '../../swarm/connected-tools.js';
 import type { GitHubConnector, GitHubStatusConnector } from '../../swarm/github-connection.js';
 import type { ModelPreset } from '../../swarm/limits.js';
+import { ownerRuntime } from '../../swarm/owner-runtime.js';
 import { runSkillSources } from '../../swarm/run-skills.js';
 import { createSwarmService, type SwarmService } from '../../swarm/service.js';
 import { createSwarmStore } from '../../swarm/store.js';
@@ -118,7 +120,8 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
     const service = createSwarmService({
       db,
       audit,
-      runtime: options.runtime,
+      runtime: ownerRuntime(db, config, options.runtime),
+      cloudFor: (owner) => personalCloud(db, config, owner),
       requireDirectModel: config.environment === 'production' && config.resourceUrl === 'https://mcp.agentkit.best/mcp',
       now,
       deciderClientId: config.consoleOAuthClientId,

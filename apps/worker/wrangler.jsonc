@@ -63,6 +63,7 @@
       "vars": {
         "MCP_RESOURCE_URL": "https://staging.mcp.agentkit.best/mcp",
         "OAUTH_ISSUER": "https://staging.agentkit.best",
+        "ACCOUNT_API_AUDIENCE": "https://staging.agentkit.best/api/account",
         "AUTH_MODE": "required",
         "DEPLOY_ENV": "staging",
         "MODULES": "gateway,build_with_ak",
@@ -187,6 +188,7 @@
       "vars": {
         "MCP_RESOURCE_URL": "https://mcp.agentkit.best/mcp",
         "OAUTH_ISSUER": "https://agentkit.best",
+        "ACCOUNT_API_AUDIENCE": "https://agentkit.best/api/account",
         "AUTH_MODE": "required",
         "DEPLOY_ENV": "production",
         "MODULES": "gateway,build_with_ak",

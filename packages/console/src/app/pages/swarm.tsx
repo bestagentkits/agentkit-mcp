@@ -34,6 +34,7 @@ import {
 import { RUNS_PAGE, readRuns } from '../swarm-feed.js';
 import { type InboxItem, inboxBudget, runInbox } from '../swarm-inbox.js';
 import { isPreviewOpen } from '../swarm-preview.js';
+import { CloudflarePanel } from './swarm-cloudflare.js';
 import { GitHubPanel } from './swarm-github.js';
 import { Ago, APP_STOPPED, ConfirmButton, MANAGE_SWARM, Plan, STOP_APP, StopApp } from './swarm-parts.js';
 import { ProvidersPanel } from './swarm-providers.js';
@@ -202,18 +203,34 @@ function ApprovedRequest({ approval, now }: { approval: SwarmApprovalView; now: 
 
 function EmptyState() {
   return (
-    <div class="empty-state">
+    <div class="swarm-start">
+      <p class="meta">AGENT SESSIONS</p>
       <p>
         <strong>No runs yet.</strong>
       </p>
       <p>Runs start from chat. In an AI app connected to this gateway, say for example:</p>
       <p>“Use Swarm to research three alternatives to our billing provider and summarize them.”</p>
-      <p>The run starts and appears here. You can set a limit for what runs may cost under Spending.</p>
+      <p>Open a session to follow progress, review changes and send directions.</p>
+      <div class="actions">
+        <a class="button primary" href={href('/swarm', { view: 'models' })}>
+          Choose a model
+        </a>
+        <a href={href('/swarm/github')}>Connect a repository</a>
+      </div>
     </div>
   );
 }
 
-function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
+const sections = [
+  ['sessions', 'Sessions', '/swarm'],
+  ['models', 'Model providers', '/swarm?view=models'],
+  ['github', 'GitHub App', '/swarm/github'],
+  ['cloudflare', 'Cloudflare', '/swarm/cloudflare'],
+  ['spending', 'Spending', '/swarm?view=spending'],
+] as const;
+function SwarmHome({ back, section }: { back: URLSearchParams | undefined; section: string }) {
+  const current = back ? 'github' : (sections.find(([key]) => key === section)?.[0] ?? 'sessions');
+  const [search, setSearch] = useState('');
   const { client, session } = useConsole();
   const now = useNow();
   const [pages, setPages] = useState(1);
@@ -291,14 +308,13 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           busy={runs.loading || approvals.loading || controls.loading || limits.loading}
         />
       </div>
-      <div class="actions">
-        <a data-native href="#swarm-providers-title">
-          Model providers
-        </a>
-        <a data-native href="#swarm-github-app-title">
-          GitHub App
-        </a>
-      </div>
+      <nav class="swarm-tabs" aria-label="Swarm workspace">
+        {sections.map(([key, title, path]) => (
+          <a key={key} aria-current={current === key ? 'page' : undefined} href={href(path)}>
+            {title}
+          </a>
+        ))}
+      </nav>
       {change.last ? (
         <ChangeOutcome label={change.last.label} result={change.last.result} success={(said) => said} />
       ) : null}
@@ -314,88 +330,108 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           </button>
         </div>
       ) : null}
-      {waiting.length > 0 ? (
-        <Panel
-          title={waiting.length === 1 ? 'Waiting for your approval' : `Waiting for your approval (${waiting.length})`}
-        >
-          <p>
-            Your agents ask only when a run would pass a limit you set, or when little of today’s limit is left. An
-            approval counts for this one run and does not change your limits.
-          </p>
-          <ul class="swarm-list">
-            {waiting.map((approval) => (
-              <StartRequest
-                key={approval.approvalId}
-                approval={approval}
-                now={now}
-                busy={busy}
-                onDecide={(decision) => decide(approval, decision)}
-                onStopApp={() => stopApp(approval.clientId)}
-              />
-            ))}
-          </ul>
-        </Panel>
-      ) : null}
-      {approved.length > 0 ? (
-        <Panel title="Approved, waiting for your agent to start">
-          <ul class="swarm-list">
-            {approved.map((approval) => (
-              <ApprovedRequest key={approval.approvalId} approval={approval} now={now} />
-            ))}
-          </ul>
-        </Panel>
-      ) : null}
-      {approvals.result && !approvals.result.ok ? (
-        <Resource state={approvals} now={now} label="requests to start">
-          {() => null}
-        </Resource>
-      ) : null}
-      {/* The inbox must never fall back to an older list after its owner loses access. */}
-      <Resource state={{ ...runs, last: undefined }} now={now} label="runs">
-        {(data) => {
-          if (data.runs.length === 0 && !data.more) return requests.length > 0 ? null : <EmptyState />;
-          const { needsYou, blocked, active, finished, history } = runInbox(session, data.runs, now);
-          const updates = needsYou.length + blocked.length + finished.length;
-          return (
-            <section class="swarm-inbox" aria-label="Run inbox">
-              <div class="panel-head">
-                <h2>Run inbox</h2>
-                <button
-                  type="button"
-                  class={onlyUpdates ? 'primary' : ''}
-                  aria-pressed={onlyUpdates}
-                  onClick={() => setOnlyUpdates(!onlyUpdates)}
-                >
-                  Updates only
-                </button>
-              </div>
-              <p role="status">
-                {updates === 0
-                  ? 'No pending updates'
-                  : `Decisions ${needsYou.length} · Problems ${blocked.length} · Outcomes ${finished.length}`}
-                {data.more ? ` across ${data.runs.length} loaded runs` : ''}.
+      {current === 'sessions' && (
+        <>
+          {waiting.length > 0 ? (
+            <Panel
+              title={
+                waiting.length === 1 ? 'Waiting for your approval' : `Waiting for your approval (${waiting.length})`
+              }
+            >
+              <p>
+                Your agents ask only when a run would pass a limit you set, or when little of today’s limit is left. An
+                approval counts for this one run and does not change your limits.
               </p>
-              <p class="meta">
-                Sign in on another device to pick up here. Opening a finished run clears its update in this tab.
-              </p>
-              <RunSection title="Needs you" runs={needsYou} now={now} />
-              <RunSection title="Problems to review" runs={blocked} now={now} />
-              {!onlyUpdates ? <RunSection title="Active" runs={active} now={now} /> : null}
-              <RunSection title="Finished" runs={onlyUpdates ? finished : [...finished, ...history]} now={now} />
-              {data.more ? (
-                <p>
-                  <button type="button" disabled={runs.loading} onClick={() => setPages(pages + 1)}>
-                    {runs.loading ? 'Loading…' : 'Show older runs'}
-                  </button>
-                </p>
-              ) : null}
-            </section>
-          );
-        }}
-      </Resource>
-      <SpendingPanel limits={limits} now={now} onChanged={reload} />
-      <ProvidersPanel now={now} onChanged={reload} />
-      <GitHubPanel back={back} now={now} enabled={session.swarmGitHub === true} />
+              <ul class="swarm-list">
+                {waiting.map((approval) => (
+                  <StartRequest
+                    key={approval.approvalId}
+                    approval={approval}
+                    now={now}
+                    busy={busy}
+                    onDecide={(decision) => decide(approval, decision)}
+                    onStopApp={() => stopApp(approval.clientId)}
+                  />
+                ))}
+              </ul>
+            </Panel>
+          ) : null}
+          {approved.length > 0 ? (
+            <Panel title="Approved, waiting for your agent to start">
+              <ul class="swarm-list">
+                {approved.map((approval) => (
+                  <ApprovedRequest key={approval.approvalId} approval={approval} now={now} />
+                ))}
+              </ul>
+            </Panel>
+          ) : null}
+          {approvals.result && !approvals.result.ok ? (
+            <Resource state={approvals} now={now} label="requests to start">
+              {() => null}
+            </Resource>
+          ) : null}
+          {/* The inbox must never fall back to an older list after its owner loses access. */}
+          <Resource state={{ ...runs, last: undefined }} now={now} label="runs">
+            {(data) => {
+              if (data.runs.length === 0 && !data.more) return requests.length > 0 ? null : <EmptyState />;
+              const term = search.trim().toLowerCase();
+              const matching = data.runs.filter(
+                (run) =>
+                  !term ||
+                  [runTitle(run, now), isContentGone(run, now) ? '' : run.repository, runStatus(run).label].some((t) =>
+                    t?.toLowerCase().includes(term),
+                  ),
+              );
+              const { needsYou, blocked, active, finished, history } = runInbox(session, matching, now);
+              const updates = needsYou.length + blocked.length + finished.length;
+              return (
+                <section class="swarm-inbox" aria-label="Run inbox">
+                  <div class="panel-head">
+                    <h2>Sessions</h2>
+                    <input
+                      type="search"
+                      aria-label="Search sessions"
+                      placeholder="Find a goal, repository or status"
+                      value={search}
+                      onInput={(e) => setSearch(e.currentTarget.value)}
+                    />
+                    <button
+                      type="button"
+                      class={onlyUpdates ? 'primary' : ''}
+                      aria-pressed={onlyUpdates}
+                      onClick={() => setOnlyUpdates(!onlyUpdates)}
+                    >
+                      Updates only
+                    </button>
+                  </div>
+                  <p role="status">
+                    {updates === 0
+                      ? 'No pending updates'
+                      : `Decisions ${needsYou.length} · Problems ${blocked.length} · Outcomes ${finished.length}`}
+                    {data.more ? ` across ${data.runs.length} loaded runs` : ''}.
+                  </p>
+                  {matching.length === 0 ? <p class="empty-state">No matching sessions in this list.</p> : null}
+                  <RunSection title="Needs you" runs={needsYou} now={now} />
+                  <RunSection title="Problems to review" runs={blocked} now={now} />
+                  {!onlyUpdates ? <RunSection title="Active" runs={active} now={now} /> : null}
+                  <RunSection title="Finished" runs={onlyUpdates ? finished : [...finished, ...history]} now={now} />
+                  {data.more ? (
+                    <p>
+                      <button type="button" disabled={runs.loading} onClick={() => setPages(pages + 1)}>
+                        {runs.loading ? 'Loading…' : 'Show older runs'}
+                      </button>
+                    </p>
+                  ) : null}
+                </section>
+              );
+            }}
+          </Resource>
+        </>
+      )}
+      {current === 'spending' && <SpendingPanel limits={limits} now={now} onChanged={reload} />}
+      {current === 'models' && <ProvidersPanel now={now} onChanged={reload} />}
+      {current === 'cloudflare' && <CloudflarePanel now={now} />}
+      {current === 'github' && <GitHubPanel back={back} now={now} enabled={session.swarmGitHub === true} />}
       {stoppedApps.length > 0 ? (
         <Panel title="Stopped apps">
           <p>These apps cannot start runs until you allow them again.</p>
@@ -419,7 +455,7 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
           </ul>
         </Panel>
       ) : null}
-      {session.swarmGitHubTriggers ? (
+      {current === 'github' && session.swarmGitHubTriggers ? (
         <Panel title="Work from GitHub">
           <p>
             Let a label or a comment on an issue start work, within limits you set.{' '}
@@ -456,9 +492,9 @@ function SwarmHome({ back }: { back: URLSearchParams | undefined }) {
 }
 
 /** `back` is set on the page that connects GitHub, with what GitHub added to its address, if anything. */
-export function SwarmPage({ back }: { back?: URLSearchParams }) {
+export function SwarmPage({ back, section = 'sessions' }: { back?: URLSearchParams; section?: string }) {
   const { session } = useConsole();
-  if (holds(session.scopes, MANAGE_SWARM)) return <SwarmHome back={back} />;
+  if (holds(session.scopes, MANAGE_SWARM)) return <SwarmHome back={back} section={section} />;
   return (
     <>
       <h1>Swarm</h1>

@@ -261,6 +261,8 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await shoot('swarm-github');
     await pressed('Connect GitHub');
     await page.getByText('GitHub was not connected.', { exact: false }).waitFor();
+    // The callback message is available before the asynchronous installation lookup finishes.
+    await page.getByRole('button', { name: 'Connect GitHub', exact: true }).waitFor();
     // GitHub adds the installation to the address when the App is installed on the way.
     answer = 'code=smoke-code&installation_id=99&setup_action=install';
     await pressed('Connect GitHub');
@@ -327,16 +329,34 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.goto(`${origin}/console/swarm`);
     await page.getByText('No runs yet.').waitFor();
 
-    // Exercise the real console proxy and gateway. Only the upstream models response is scripted.
-    await tabTo('Manage API keys for DeepSeek');
-    await page.keyboard.press('Enter');
+    await page.getByRole('link', { name: 'Cloudflare', exact: true }).click();
+    await page.getByLabel('Cloudflare Account ID').waitFor();
+    await page.getByText('Run sessions on my infrastructure').click();
+    check(
+      (await page.getByLabel('Cloudflare API Token').getAttribute('type')) === 'password' &&
+        (await page.getByLabel('Runtime signing key').getAttribute('type')) === 'password' &&
+        !(await page.getByText('Cloudflare Workers AI').count()),
+      'Cloudflare pairs Swarm resources with masked credentials',
+    );
+    await shoot('swarm-cloudflare');
+
+    // Exercise the real console proxy and gateway. The providers' HTTPS responses are scripted.
+    await page.getByRole('link', { name: 'Model providers', exact: true }).click();
     const providers = page.getByRole('region', { name: 'Model providers' });
     const key = providers.getByLabel('DeepSeek API key', { exact: true });
+    await key.waitFor();
+    await tabTo('Verify and use DeepSeek');
+    await page.keyboard.press('Shift+Tab');
+    check(await key.evaluate((field) => document.activeElement === field), 'the keyboard reaches the key field');
     await key.fill('smoke-fixture');
     check((await key.getAttribute('type')) === 'password', 'the provider field masks the key');
     check(
-      (await providers.getByLabel('OpenCode Go API key').count()) === 0,
-      'only the subscriber may enter an OpenCode Go key',
+      (await providers.getByLabel('OpenCode Go API key').getAttribute('type')) === 'password',
+      'every owner may enter a masked personal OpenCode Go key',
+    );
+    check(
+      await providers.getByRole('button', { name: 'Sign in with ChatGPT' }).isEnabled(),
+      'ChatGPT sign-in is available',
     );
     await key.press('Enter');
     const replace = providers.getByLabel('Replace DeepSeek API key');
@@ -348,13 +368,35 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await providers.getByRole('button', { name: 'Remove DeepSeek key…' }).click();
     await providers.getByRole('button', { name: 'Remove DeepSeek key', exact: true }).click();
     await key.waitFor();
-    await providers.locator('summary').click();
+    const go = providers.getByLabel('OpenCode Go API key', { exact: true });
+    await go.fill('smoke-go-fixture');
+    await go.press('Enter');
+    await providers.getByLabel('Replace OpenCode Go API key').waitFor();
+    await providers.getByRole('button', { name: 'Remove OpenCode Go key…' }).click();
+    await providers.getByRole('button', { name: 'Remove OpenCode Go key', exact: true }).click();
+    await go.waitFor();
+    await providers.getByRole('button', { name: 'Sign in with ChatGPT' }).click();
+    await providers.getByText('TEST-1234', { exact: true }).waitFor();
+    check(
+      (await providers.getByRole('link', { name: 'OpenAI’s device login page' }).getAttribute('href')) ===
+        'https://auth.openai.com/codex/device',
+      'the code is entered only on the OpenAI device page',
+    );
+    await providers.getByRole('button', { name: 'Disconnect ChatGPT…' }).waitFor({ timeout: 15_000 });
+    check(
+      (await providers.getByText('TEST-1234', { exact: true }).count()) === 0,
+      'the one-time code disappears after sign-in',
+    );
+    await providers.getByRole('button', { name: 'Disconnect ChatGPT…' }).click();
+    await providers.getByRole('button', { name: 'Disconnect ChatGPT', exact: true }).click();
+    await providers.getByRole('button', { name: 'Sign in with ChatGPT' }).waitFor();
     check(
       await providers.getByText('Gateway default', { exact: true }).isVisible(),
       'removing the selected key restores the gateway default',
     );
 
     // Without limits a run would start at once. A limit set here applies to the next one, by keyboard alone.
+    await page.getByRole('link', { name: 'Spending', exact: true }).click();
     const spending = page.getByRole('region', { name: 'Spending' });
     check(
       (await spending.getByText('No limit', { exact: true }).count()) === 3 &&
@@ -405,8 +447,9 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       `no request from this page raises or removes a limit (${raised.join(', ')})`,
     );
     await page.reload();
-    await page.getByText('No runs yet.').waitFor();
     await spending.getByText('$0.50', { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Sessions', exact: true }).click();
+    await page.getByText('No runs yet.').waitFor();
 
     // An agent asks for more than the limit; the person sees exactly what a yes allows and gives it by keyboard.
     const coding = { ...CODING, files: [await attach('notes.txt', 'text/plain', 'The check is in session.ts.\n')] };
@@ -474,7 +517,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('heading', { name: 'Needs you' }).waitFor();
     const groups = await page.locator('main .panel h2').allTextContents();
     check(
-      groups.join() === 'Waiting for your approval,Needs you,Spending,Model providers,GitHub App,Work from GitHub',
+      groups.join() === 'Waiting for your approval,Needs you',
       `runs that need the person come first (${groups.join(', ')})`,
     );
     await shoot('swarm-list');
@@ -806,16 +849,19 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('button', { name: 'Resume' }).click();
     await page.getByRole('button', { name: 'Pause' }).waitFor();
     // New directions go through the console to the gateway, by keyboard alone.
-    await pressed('Send new directions');
-    await page.keyboard.press('Tab');
+    await page.getByRole('textbox', { name: 'Message the agent' }).focus();
     await page.keyboard.type('Leave out providers without a free plan.');
     await pressed('Send');
     await page.getByText('Sent. The agent reads it', { exact: false }).waitFor();
     const { events: steered } = await api(`/runs/${second}/events?limit=100`);
     check(
-      steered.some(({ type }) => type === 'steer.accepted'),
+      steered.some(({ type, text }) => type === 'steer.accepted' && text === null),
       'the gateway took the directions from the console',
     );
+    await page
+      .getByRole('log', { name: 'Session messages' })
+      .getByText('Leave out providers without a free plan.')
+      .waitFor();
     await shoot('swarm-run-steer');
     await pressed('Stop this run');
     check(await focused('Keep it running'), 'a confirmation puts the focus on the way out');
@@ -825,6 +871,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     // A limit set while a run works leaves that run alone and offers to end it.
     await smokeSwarmGraph({ page, origin, check, shoot });
     await page.goto(`${origin}/console/swarm`);
+    await page.getByRole('link', { name: 'Spending', exact: true }).click();
     await spending.getByLabel('Limit for each day, in dollars').fill('15');
     await pressed('Set to $15.00 a day');
     await spending.getByText('is still working under the terms it started with', { exact: false }).waitFor();

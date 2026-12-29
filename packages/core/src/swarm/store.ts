@@ -511,6 +511,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; g
      */
     async insertRun(
       run: {
+        cloudId?: string | undefined;
         request: RunRequest;
         digest: string;
         key: string;
@@ -559,10 +560,11 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; g
             .prepare(
               `INSERT INTO swarm_runs (owner, id, client_id, grant_id, idempotency_key, request_digest, request, origin,
                  approval_id, lease_id, phase, state, cap_micros, price_version, checked_at, created_at, updated_at,
-                 deadline_at, expires_at, retention, installation_id)
+                 deadline_at, expires_at, retention, installation_id, cloud_id)
                SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'starting', 'starting', ?11, ?12, ?13, ?13, ?13,
-                 ?14, ?15, ?16, ?17
-               WHERE CASE WHEN ?18 IS NULL THEN
+                 ?14, ?15, ?16, ?17, ?35
+               WHERE (SELECT id FROM swarm_cloudflare WHERE owner=?1 AND active=1) IS ?35
+                 AND CASE WHEN ?18 IS NULL THEN
                    NOT EXISTS (SELECT 1 FROM swarm_approvals WHERE owner = ?1 AND client_id = ?3 AND grant_id = ?4
                      AND idempotency_key = ?5 AND state = 'denied')
                    AND (?21 IS NULL OR ?11 <= ?21)
@@ -620,6 +622,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; g
               app?.perDayMicros ?? null,
               app?.perMonthMicros ?? null,
               request.assignments[0]?.target?.repositoryId ?? null,
+              run.cloudId ?? null,
               ...access.params,
             ),
           db

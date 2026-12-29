@@ -116,6 +116,20 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
   );
   await shoot('swarm-graph-open');
   const width = () => graph.locator('svg').evaluate((svg) => svg.getBoundingClientRect().width);
+  // The screenshot matrix just resized from desktop to phone. Wait for the ResizeObserver
+  // and the resulting render before taking a baseline for the zoom control.
+  await graph.evaluate(
+    (box) =>
+      new Promise((resolve) => {
+        function measured() {
+          if (box.querySelector('svg').getBoundingClientRect().width <= box.clientWidth + 1) resolve();
+          else requestAnimationFrame(measured);
+        }
+        measured();
+      }),
+    undefined,
+    { timeout: 3000 },
+  );
   const full = await width();
   // The picture is drawn again after the click, so its width is waited for.
   const widthBecomes = (larger) =>

@@ -3519,6 +3519,174 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /skills/kits:
+    get:
+      operationId: getKitSkillCatalog
+      tags:
+        - skill-library
+      summary: "Check your AgentKit purchases and the skills available to install"
+      description: "Requires a person signed in with skills:read as well as mcp:manage. Returns leased package names and selection state, never file bytes. An empty catalog means the issuer listed no kits."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/KitCatalog"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - entitlement_required
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `kit_skills_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - kit_skills_unavailable
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `kit_skills_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - kit_skills_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+    patch:
+      operationId: selectKitSkills
+      tags:
+        - skill-library
+      summary: "Install or remove a skill, a kit or every available AgentKit skill"
+      description: "Send the observed revision, enabled, and optionally kit and identity to narrow the change. The first change replaces automatic sync with a personal selection. Other active skills stay selected. A selection never grants access. Only verified, currently entitled skills are served."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/KitSelectionRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/KitCatalog"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - entitlement_required
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `kit_skills_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - kit_skills_unavailable
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `kit_skills_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - kit_skills_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /skills/library/kits:
     get:
       operationId: listKitSkills
@@ -19260,7 +19428,7 @@ paths:
       tags:
         - api-vault
       summary: "Preview a new REST collection from a document; nothing is written"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own `agentkit.api-collection/v1` export; `format: \"auto\"` detects them. Bounds: 2097152 bytes, 64 levels, 250000 values, 10000 entries per array or object, 32 `$ref` hops and 200000 values inlined from references; only local `#/` references are resolved, any other is refused (`unsupported_ref`) and nothing is ever fetched. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in `omissions`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing. Answers the operations and environments as they would be stored, the diff, the omissions and the digest the apply needs."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own `agentkit.api-collection/v1` export; `format: \"auto\"` detects them. Bounds: 2097152 bytes, 64 levels, 250000 values, 10000 entries per array or object, 32 `$ref` hops and 200000 values inlined from references; only local `#/` references are resolved, any other is refused (`unsupported_ref`) and external references are never fetched. For OpenAPI 3.x, pass an inline `document` or a public HTTPS `openapiUrl`. Preview and apply fetch the URL separately without credentials or redirects. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in `omissions`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing. Answers the operations and environments as they would be stored, the diff, the omissions and the digest the apply needs."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -19456,7 +19624,7 @@ paths:
       tags:
         - api-vault
       summary: "Preview importing a document into a REST connection: diff, conflicts and omissions; nothing is written"
-      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own `agentkit.api-collection/v1` export; `format: \"auto\"` detects them. Bounds: 2097152 bytes, 64 levels, 250000 values, 10000 entries per array or object, 32 `$ref` hops and 200000 values inlined from references; only local `#/` references are resolved, any other is refused (`unsupported_ref`) and nothing is ever fetched. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in `omissions`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing. The diff reads as a resync against the collection as it stands (added, changed and removed operations, with breaking changes: a removed operation, a changed method or path, a new required parameter or body, a removed or moved parameter, a narrowed type); an environment file leaves the operations alone, and environments are never removed."
+      description: "Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: \"rest\"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here. Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own `agentkit.api-collection/v1` export; `format: \"auto\"` detects them. Bounds: 2097152 bytes, 64 levels, 250000 values, 10000 entries per array or object, 32 `$ref` hops and 200000 values inlined from references; only local `#/` references are resolved, any other is refused (`unsupported_ref`) and external references are never fetched. For OpenAPI 3.x, pass an inline `document` or a public HTTPS `openapiUrl`. Preview and apply fetch the URL separately without credentials or redirects. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in `omissions`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing. The diff reads as a resync against the collection as it stands (added, changed and removed operations, with breaking changes: a removed operation, a changed method or path, a new required parameter or body, a removed or moved parameter, a narrowed type); an environment file leaves the operations alone, and environments are never removed."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -26926,12 +27094,165 @@ paths:
             - temporarily_unavailable
       x-required-scopes:
         - "api-vault:device"
+  /swarm/cloudflare:
+    get:
+      operationId: getSwarmCloudflare
+      tags:
+        - swarm-owner
+      summary: "Show the owner’s Cloudflare deployment without credentials"
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmCloudflare"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `provider_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - provider_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+    post:
+      operationId: changeSwarmCloudflare
+      tags:
+        - swarm-owner
+      summary: "Verify, connect or remove a Swarm Durable Objects and Containers deployment"
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SwarmCloudflareRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmCloudflare"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "502":
+          description: "Upstream or authorization server failure: `provider_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - provider_unavailable
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `provider_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - provider_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /swarm/providers:
     get:
       operationId: getSwarmProviders
       tags:
         - swarm-owner
-      summary: "Show the selected provider and which personal keys are saved, without returning any key"
+      summary: "Show the selected provider and personal connections without returning credentials"
       security:
         - bearerAuth:
             - "swarm:manage"
@@ -26976,8 +27297,8 @@ paths:
       operationId: changeSwarmProvider
       tags:
         - swarm-owner
-      summary: "Verify and save, test, select or remove a personal Swarm model key"
-      description: "Only the console owner can manage their keys. Saving selects the verified key. OpenCode Go requires the configured subscriber. Selecting default restores the deployment preset. Replacing or removing a key invalidates existing references."
+      summary: "Manage personal Swarm model keys and ChatGPT sign-in"
+      description: "Only the console owner can manage their connections. Save a verified DeepSeek or OpenCode Go key, or connect ChatGPT and poll with the returned loginId until the device field disappears. Cancel abandons that login. Saving or connecting selects that provider. Default restores the deployment preset. Replacing or removing credentials invalidates existing references."
       security:
         - bearerAuth:
             - "swarm:manage"
@@ -29894,6 +30215,7 @@ components:
                   enum:
                     - deepseek
                     - opencode-go
+                    - openai-codex
                 model:
                   type: string
               required:
@@ -30269,6 +30591,7 @@ components:
                   enum:
                     - deepseek
                     - opencode-go
+                    - openai-codex
                 model:
                   type: string
               required:
@@ -36122,6 +36445,53 @@ components:
               - skills
             additionalProperties: false
       required:
+        - kits
+      additionalProperties: false
+    KitCatalog:
+      type: object
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+          description: "Zero while automatic sync is in effect. Send this revision when choosing skills."
+        kits:
+          type: array
+          items:
+            type: object
+            properties:
+              kit:
+                type: string
+              state:
+                type: string
+                enum:
+                  - available
+                  - renewal_required
+                  - unpublished
+              skills:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    identity:
+                      type: string
+                    selected:
+                      type: boolean
+                      description: "Selected by the owner, or already synced in automatic mode."
+                    ready:
+                      type: boolean
+                      description: "Verified and ready to serve under an entitlement lease."
+                  required:
+                    - identity
+                    - selected
+                    - ready
+                  additionalProperties: false
+            required:
+              - kit
+              - state
+              - skills
+            additionalProperties: false
+      required:
+        - revision
         - kits
       additionalProperties: false
     ArtifactView:
@@ -51565,6 +51935,64 @@ components:
       type: object
       properties: {}
       additionalProperties: false
+    SwarmCloudflareRequest:
+      oneOf:
+        - type: object
+          properties:
+            accountId:
+              type: string
+              pattern: "^[a-f0-9]{32}$"
+            apiToken:
+              type: string
+              minLength: 8
+              maxLength: 2048
+              pattern: "^[!-~]+$"
+            runtimeKey:
+              type: string
+              minLength: 32
+              maxLength: 512
+              pattern: "^[!-~]+$"
+            action:
+              type: string
+              const: save
+          required:
+            - accountId
+            - apiToken
+            - action
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: test
+          required:
+            - action
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: remove
+          required:
+            - action
+          additionalProperties: false
+    SwarmCloudflare:
+      type: object
+      properties:
+        connected:
+          type: boolean
+        accountSuffix:
+          type: string
+        runtime:
+          type: string
+        sandbox:
+          type: string
+        checkedAt:
+          type: number
+        active:
+          type: boolean
+      required:
+        - connected
     SwarmProviderRequest:
       oneOf:
         - type: object
@@ -51597,6 +52025,7 @@ components:
               enum:
                 - deepseek
                 - opencode-go
+                - openai-codex
                 - default
           required:
             - action
@@ -51626,9 +52055,56 @@ components:
               enum:
                 - deepseek
                 - opencode-go
+                - openai-codex
           required:
             - action
             - provider
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: connect
+            provider:
+              type: string
+              const: openai-codex
+          required:
+            - action
+            - provider
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: poll
+            provider:
+              type: string
+              const: openai-codex
+            loginId:
+              type: string
+              format: uuid
+              pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          required:
+            - action
+            - provider
+            - loginId
+          additionalProperties: false
+        - type: object
+          properties:
+            action:
+              type: string
+              const: cancel
+            provider:
+              type: string
+              const: openai-codex
+            loginId:
+              type: string
+              format: uuid
+              pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          required:
+            - action
+            - provider
+            - loginId
           additionalProperties: false
     SwarmProviders:
       type: object
@@ -51636,20 +52112,46 @@ components:
         selected:
           type: string
           enum:
-            - default
             - deepseek
             - opencode-go
+            - openai-codex
+            - default
         openCodeAllowed:
           type: boolean
+          description: "Whether the gateway default uses the operator’s OpenCode Go key for this owner."
         deepseek:
           type: boolean
         openCodeGo:
           type: boolean
+        chatgpt:
+          type: boolean
+        device:
+          description: "Only while connecting or polling. Enter userCode at https://auth.openai.com/codex/device and poll after intervalMs."
+          type: object
+          properties:
+            loginId:
+              type: string
+              format: uuid
+              pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            userCode:
+              type: string
+              pattern: "^[A-Za-z0-9-]{4,32}$"
+            expiresAt:
+              type: integer
+            intervalMs:
+              type: integer
+              exclusiveMinimum: 0
+          required:
+            - loginId
+            - userCode
+            - expiresAt
+            - intervalMs
       required:
         - selected
         - openCodeAllowed
         - deepseek
         - openCodeGo
+        - chatgpt
     SwarmTriggerRequest:
       type: object
       properties:
@@ -52316,6 +52818,24 @@ components:
           description: "Refuse with 409 if the verified release digest differs from the one reviewed"
       required:
         - identity
+      additionalProperties: false
+    KitSelectionRequest:
+      type: object
+      properties:
+        revision:
+          type: integer
+          minimum: 0
+        enabled:
+          type: boolean
+        kit:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{0,63}$"
+        identity:
+          type: string
+          pattern: "^@agentkit\\/[a-z0-9][a-z0-9._-]{0,63}$"
+      required:
+        - revision
+        - enabled
       additionalProperties: false
     SkillPatchRequest:
       type: object
@@ -54893,240 +55413,421 @@ components:
           additionalProperties: false
       additionalProperties: false
     ImportPreviewRequest:
-      type: object
-      properties:
-        format:
-          default: auto
-          type: string
-          enum:
-            - openapi
-            - postman
-            - postman_environment
-            - curl
-            - dotenv
-            - collection
-            - auto
-        document:
-          anyOf:
-            - type: string
-              maxLength: 2162688
-            - type: object
-              propertyNames:
-                type: string
-              additionalProperties: {}
-            - type: array
-              items: {}
-          description: "The document: OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL commands, dotenv lines, or an agentkit.api-collection/v1 export. Never fetched from a URL"
-        environment:
-          description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
-          type: object
+      anyOf:
+        - type: object
           properties:
-            name:
+            format:
+              default: auto
               type: string
-              maxLength: 32
-            baseUrl:
+              enum:
+                - openapi
+                - postman
+                - postman_environment
+                - curl
+                - dotenv
+                - collection
+                - auto
+            document:
+              anyOf:
+                - type: string
+                  maxLength: 2162688
+                - type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                - type: array
+                  items: {}
+              description: "Inline OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL, dotenv or agentkit.api-collection/v1"
+            environment:
+              description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 32
+                baseUrl:
+                  type: string
+                  maxLength: 2048
+              additionalProperties: false
+          required:
+            - document
+          additionalProperties: false
+        - type: object
+          properties:
+            openapiUrl:
               type: string
               maxLength: 2048
+              description: "Public HTTPS OpenAPI 3.x document. Preview and apply fetch it independently, without credentials or redirects."
+            environment:
+              description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 32
+                baseUrl:
+                  type: string
+                  maxLength: 2048
+              additionalProperties: false
+          required:
+            - openapiUrl
           additionalProperties: false
-      required:
-        - document
-      additionalProperties: false
     ImportApplyRequest:
-      type: object
-      properties:
-        format:
-          default: auto
-          type: string
-          enum:
-            - openapi
-            - postman
-            - postman_environment
-            - curl
-            - dotenv
-            - collection
-            - auto
-        document:
-          anyOf:
-            - type: string
-              maxLength: 2162688
-            - type: object
+      anyOf:
+        - type: object
+          properties:
+            format:
+              default: auto
+              type: string
+              enum:
+                - openapi
+                - postman
+                - postman_environment
+                - curl
+                - dotenv
+                - collection
+                - auto
+            document:
+              anyOf:
+                - type: string
+                  maxLength: 2162688
+                - type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                - type: array
+                  items: {}
+              description: "Inline OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL, dotenv or agentkit.api-collection/v1"
+            environment:
+              description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 32
+                baseUrl:
+                  type: string
+                  maxLength: 2048
+              additionalProperties: false
+            digest:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+              description: "The digest the preview returned; a changed document or collection refuses the apply"
+            include:
+              description: "The operations and environments to apply, by name; all of them when absent"
+              type: object
+              properties:
+                operations:
+                  maxItems: 1000
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 64
+                environments:
+                  maxItems: 10
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 32
+              additionalProperties: false
+            credentials:
+              description: "Credentials to seal into the named imported environments. Never taken from the document"
+              type: object
               propertyNames:
                 type: string
+                maxLength: 32
               additionalProperties: {}
-            - type: array
-              items: {}
-          description: "The document: OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL commands, dotenv lines, or an agentkit.api-collection/v1 export. Never fetched from a URL"
-        environment:
-          description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
-          type: object
-          properties:
-            name:
-              type: string
-              maxLength: 32
-            baseUrl:
-              type: string
-              maxLength: 2048
-          additionalProperties: false
-        digest:
-          type: string
-          pattern: "^[0-9a-f]{64}$"
-          description: "The digest the preview returned; a changed document or collection refuses the apply"
-        include:
-          description: "The operations and environments to apply, by name; all of them when absent"
-          type: object
-          properties:
-            operations:
+            conflicts:
+              description: "Per conflicting item: `keep` (default), `replace`, or `rename` with a new `name`"
+              type: object
+              properties:
+                operations:
+                  type: object
+                  propertyNames:
+                    type: string
+                    maxLength: 64
+                  additionalProperties:
+                    type: object
+                    properties:
+                      strategy:
+                        type: string
+                        enum:
+                          - keep
+                          - replace
+                          - rename
+                      name:
+                        type: string
+                        maxLength: 64
+                    required:
+                      - strategy
+                    additionalProperties: false
+                environments:
+                  type: object
+                  propertyNames:
+                    type: string
+                    maxLength: 32
+                  additionalProperties:
+                    type: object
+                    properties:
+                      strategy:
+                        type: string
+                        enum:
+                          - keep
+                          - replace
+                          - rename
+                      name:
+                        type: string
+                        maxLength: 64
+                    required:
+                      - strategy
+                    additionalProperties: false
+              additionalProperties: false
+            remove:
+              description: "Operations to delete, each one the document no longer holds (the preview lists them as removed)"
               maxItems: 1000
               type: array
               items:
                 type: string
                 maxLength: 64
-            environments:
-              maxItems: 10
+          required:
+            - document
+            - digest
+          additionalProperties: false
+        - type: object
+          properties:
+            openapiUrl:
+              type: string
+              maxLength: 2048
+              description: "Public HTTPS OpenAPI 3.x document. Preview and apply fetch it independently, without credentials or redirects."
+            environment:
+              description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 32
+                baseUrl:
+                  type: string
+                  maxLength: 2048
+              additionalProperties: false
+            digest:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+              description: "The digest the preview returned; a changed document or collection refuses the apply"
+            include:
+              description: "The operations and environments to apply, by name; all of them when absent"
+              type: object
+              properties:
+                operations:
+                  maxItems: 1000
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 64
+                environments:
+                  maxItems: 10
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 32
+              additionalProperties: false
+            credentials:
+              description: "Credentials to seal into the named imported environments. Never taken from the document"
+              type: object
+              propertyNames:
+                type: string
+                maxLength: 32
+              additionalProperties: {}
+            conflicts:
+              description: "Per conflicting item: `keep` (default), `replace`, or `rename` with a new `name`"
+              type: object
+              properties:
+                operations:
+                  type: object
+                  propertyNames:
+                    type: string
+                    maxLength: 64
+                  additionalProperties:
+                    type: object
+                    properties:
+                      strategy:
+                        type: string
+                        enum:
+                          - keep
+                          - replace
+                          - rename
+                      name:
+                        type: string
+                        maxLength: 64
+                    required:
+                      - strategy
+                    additionalProperties: false
+                environments:
+                  type: object
+                  propertyNames:
+                    type: string
+                    maxLength: 32
+                  additionalProperties:
+                    type: object
+                    properties:
+                      strategy:
+                        type: string
+                        enum:
+                          - keep
+                          - replace
+                          - rename
+                      name:
+                        type: string
+                        maxLength: 64
+                    required:
+                      - strategy
+                    additionalProperties: false
+              additionalProperties: false
+            remove:
+              description: "Operations to delete, each one the document no longer holds (the preview lists them as removed)"
+              maxItems: 1000
               type: array
               items:
                 type: string
-                maxLength: 32
-          additionalProperties: false
-        credentials:
-          description: "Credentials to seal into the named imported environments. Never taken from the document"
-          type: object
-          propertyNames:
-            type: string
-            maxLength: 32
-          additionalProperties: {}
-        conflicts:
-          description: "Per conflicting item: `keep` (default), `replace`, or `rename` with a new `name`"
-          type: object
-          properties:
-            operations:
-              type: object
-              propertyNames:
-                type: string
                 maxLength: 64
-              additionalProperties:
-                type: object
-                properties:
-                  strategy:
-                    type: string
-                    enum:
-                      - keep
-                      - replace
-                      - rename
-                  name:
-                    type: string
-                    maxLength: 64
-                required:
-                  - strategy
-                additionalProperties: false
-            environments:
-              type: object
-              propertyNames:
-                type: string
-                maxLength: 32
-              additionalProperties:
-                type: object
-                properties:
-                  strategy:
-                    type: string
-                    enum:
-                      - keep
-                      - replace
-                      - rename
-                  name:
-                    type: string
-                    maxLength: 64
-                required:
-                  - strategy
-                additionalProperties: false
+          required:
+            - openapiUrl
+            - digest
           additionalProperties: false
-        remove:
-          description: "Operations to delete, each one the document no longer holds (the preview lists them as removed)"
-          maxItems: 1000
-          type: array
-          items:
-            type: string
-            maxLength: 64
-      required:
-        - document
-        - digest
-      additionalProperties: false
     ImportCreateRequest:
-      type: object
-      properties:
-        format:
-          default: auto
-          type: string
-          enum:
-            - openapi
-            - postman
-            - postman_environment
-            - curl
-            - dotenv
-            - collection
-            - auto
-        document:
-          anyOf:
-            - type: string
-              maxLength: 2162688
-            - type: object
+      anyOf:
+        - type: object
+          properties:
+            format:
+              default: auto
+              type: string
+              enum:
+                - openapi
+                - postman
+                - postman_environment
+                - curl
+                - dotenv
+                - collection
+                - auto
+            document:
+              anyOf:
+                - type: string
+                  maxLength: 2162688
+                - type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties: {}
+                - type: array
+                  items: {}
+              description: "Inline OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL, dotenv or agentkit.api-collection/v1"
+            environment:
+              description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 32
+                baseUrl:
+                  type: string
+                  maxLength: 2048
+              additionalProperties: false
+            digest:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+              description: "The digest the preview returned; a changed document or collection refuses the apply"
+            include:
+              description: "The operations and environments to apply, by name; all of them when absent"
+              type: object
+              properties:
+                operations:
+                  maxItems: 1000
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 64
+                environments:
+                  maxItems: 10
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 32
+              additionalProperties: false
+            credentials:
+              description: "Credentials to seal into the named imported environments. Never taken from the document"
+              type: object
               propertyNames:
                 type: string
+                maxLength: 32
               additionalProperties: {}
-            - type: array
-              items: {}
-          description: "The document: OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL commands, dotenv lines, or an agentkit.api-collection/v1 export. Never fetched from a URL"
-        environment:
-          description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
-          type: object
-          properties:
             name:
               type: string
               maxLength: 32
-            baseUrl:
+            active:
+              description: "The environment to make active; the first one when absent"
+              type: string
+              maxLength: 32
+          required:
+            - document
+            - digest
+            - name
+          additionalProperties: false
+        - type: object
+          properties:
+            openapiUrl:
               type: string
               maxLength: 2048
-          additionalProperties: false
-        digest:
-          type: string
-          pattern: "^[0-9a-f]{64}$"
-          description: "The digest the preview returned; a changed document or collection refuses the apply"
-        include:
-          description: "The operations and environments to apply, by name; all of them when absent"
-          type: object
-          properties:
-            operations:
-              maxItems: 1000
-              type: array
-              items:
-                type: string
-                maxLength: 64
-            environments:
-              maxItems: 10
-              type: array
-              items:
+              description: "Public HTTPS OpenAPI 3.x document. Preview and apply fetch it independently, without credentials or redirects."
+            environment:
+              description: "Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)"
+              type: object
+              properties:
+                name:
+                  type: string
+                  maxLength: 32
+                baseUrl:
+                  type: string
+                  maxLength: 2048
+              additionalProperties: false
+            digest:
+              type: string
+              pattern: "^[0-9a-f]{64}$"
+              description: "The digest the preview returned; a changed document or collection refuses the apply"
+            include:
+              description: "The operations and environments to apply, by name; all of them when absent"
+              type: object
+              properties:
+                operations:
+                  maxItems: 1000
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 64
+                environments:
+                  maxItems: 10
+                  type: array
+                  items:
+                    type: string
+                    maxLength: 32
+              additionalProperties: false
+            credentials:
+              description: "Credentials to seal into the named imported environments. Never taken from the document"
+              type: object
+              propertyNames:
                 type: string
                 maxLength: 32
+              additionalProperties: {}
+            name:
+              type: string
+              maxLength: 32
+            active:
+              description: "The environment to make active; the first one when absent"
+              type: string
+              maxLength: 32
+          required:
+            - openapiUrl
+            - digest
+            - name
           additionalProperties: false
-        credentials:
-          description: "Credentials to seal into the named imported environments. Never taken from the document"
-          type: object
-          propertyNames:
-            type: string
-            maxLength: 32
-          additionalProperties: {}
-        name:
-          type: string
-          maxLength: 32
-        active:
-          description: "The environment to make active; the first one when absent"
-          type: string
-          maxLength: 32
-      required:
-        - document
-        - digest
-        - name
-      additionalProperties: false
     RollbackRequest:
       type: object
       properties:

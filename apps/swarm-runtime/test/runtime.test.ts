@@ -1,5 +1,6 @@
 import { abortAllDurableObjects, evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { env as testBindings, exports as workerExports } from 'cloudflare:workers';
+import { zstdDecompressSync } from 'node:zlib';
 import {
   type AttemptDispatch,
   createRuntimeClient,
@@ -1736,15 +1737,78 @@ describe('the provider', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('rejects personal model requests without a binding and still enforces subscriber checks', async () => {
+  it('requires the gateway for personal keys and keeps the runtime OpenCode key subscriber-only', async () => {
     world.gateway.bound = false;
     expect(await client.submit(request({ model: personal }))).toMatchObject({
       ok: false,
       error: { code: 'credential_missing' },
     });
     world.gateway.bound = true;
-    const model = { ...personal, provider: 'opencode-go', model: 'deepseek-v4.1-flash' };
+    const model = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' };
     expect(await client.submit(request({ model }))).toMatchObject({ ok: false, error: { code: 'provider_denied' } });
+    const run = request({ model: { ...model, credentialId: personal.credentialId } });
+    world.modelCredential = async () => ({ apiKey: 'personal-example' });
+    world.fetch = async (input, init) => {
+      const out = new Request(input as RequestInfo, init as RequestInit);
+      expect(new URL(out.url).host).toBe('opencode.ai');
+      expect(out.headers.get('authorization')).toBe('Bearer personal-example');
+      return streamed('Personal subscription');
+    };
+    await submit(run);
+    expect((await ended(run.runId)).assignments[0]?.summary).toBe('Personal subscription');
+  });
+
+  it('uses ChatGPT via Pi Codex Responses with the owner’s access token and no alternate transport', async () => {
+    const model = { ...personal, provider: 'openai-codex', model: 'gpt-6-luna' };
+    const run = request({ model });
+    const claim = { name: '🇻🇳', 'https://api.openai.com/auth': { chatgpt_account_id: 'owner-account' } };
+    const payload = Buffer.from(JSON.stringify(claim)).toString('base64url');
+    expect(payload).toContain('-');
+    expect(payload).toContain('_');
+    const access = ['example', payload, 'signature'].join('.');
+    world.modelCredential = async () => ({ apiKey: access });
+    const requests: Request[] = [];
+    let body: unknown;
+    world.fetch = async (input, init) => {
+      const request = new Request(input as RequestInfo, init as RequestInit);
+      requests.push(request);
+      body =
+        request.headers.get('content-encoding') === 'zstd'
+          ? JSON.parse(zstdDecompressSync(new Uint8Array(await request.arrayBuffer())).toString())
+          : await request.json();
+      const item = {
+        type: 'message',
+        id: 'msg_one',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Done' }],
+      };
+      const response = {
+        id: 'resp_one',
+        status: 'completed',
+        output: [item],
+        usage: { input_tokens: 100, output_tokens: 10, total_tokens: 110 },
+      };
+      const events = [
+        { type: 'response.output_item.done', output_index: 0, item },
+        { type: 'response.completed', response },
+      ];
+      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(requests.length).toBe(1);
+    const [out] = requests;
+    expect(out?.url).toBe('https://chatgpt.com/backend-api/codex/responses');
+    expect(out?.headers.get('authorization')).toBe(`Bearer ${access}`);
+    expect(out?.headers.get('chatgpt-account-id')).toBe('owner-account');
+    expect(out?.redirect).toBe('manual');
+    expect(body).toMatchObject({ model: model.model, max_output_tokens: 32768, store: false });
+    expect(done.assignments[0]?.summary).toBe('Done');
+    expect(done.spend.actualMicros).toBe(42);
+    expect(await dump(await agentStub(run.runId))).not.toContain(access);
+    expect(await dump(runStub(run.runId))).not.toContain(access);
   });
 
   it('gets the key from the runtime, and the answer is priced from its usage', async () => {

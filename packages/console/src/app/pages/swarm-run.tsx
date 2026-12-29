@@ -36,7 +36,8 @@ import { type RunFeed, useRunFeed } from '../swarm-feed.js';
 import { hasGraph } from '../swarm-graph.js';
 import { viewedResult } from '../swarm-inbox.js';
 import { canReport, readReport } from '../swarm-report.js';
-import { canSteer, checksNote, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
+import { checksNote, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from '../swarm-tasks.js';
+import { SwarmChat } from './swarm-chat.js';
 import { AgentExtras } from './swarm-detail.js';
 import { FilesPanel } from './swarm-files.js';
 import { TaskGraph } from './swarm-graph.js';
@@ -55,7 +56,6 @@ import {
   StopApp,
 } from './swarm-parts.js';
 import { PreviewPanel } from './swarm-preview.js';
-import { SteerForm } from './swarm-steer.js';
 import { EffectLines, TaskLink, Tasks } from './swarm-tasks.js';
 
 const TIMELINE_ROWS = 50;
@@ -456,8 +456,6 @@ function RunDetail({ id, files }: RunPageProps) {
   const savedAt = lastCheckpointAt(events);
   const reason = reasonLabel(run.reason);
   const diffs = run.finished ? [] : latestDiffs(events);
-  const [only] = tasks;
-  const steerOnly = !several && !locked && only !== undefined && canSteer(only, tasks, run);
 
   return (
     <>
@@ -542,6 +540,19 @@ function RunDetail({ id, files }: RunPageProps) {
           ) : null}
         </Panel>
       ) : null}
+      {!locked && !gone && run.content.runtimeDeletion === null && (
+        <SwarmChat
+          key={id}
+          run={run}
+          tasks={tasks}
+          now={now}
+          busy={busy}
+          events={feed.historyExpired ? [] : events}
+          expired={feed.historyExpired === true}
+          steer={steer}
+          result={result.result?.ok ? result.result.data : undefined}
+        />
+      )}
       {session.swarmPreview && run.profile === 'coding' && !gone && !locked ? (
         <PreviewPanel run={run} onChanged={refresh} />
       ) : null}
@@ -630,7 +641,6 @@ function RunDetail({ id, files }: RunPageProps) {
               <>
                 <p class="meta">{progressLabel(run.assignments)}</p>
                 <Agents run={run} events={events} result={result} now={now} />
-                {steerOnly ? <SteerForm name={null} busy={busy} onSend={steer} /> : null}
               </>
             )}
           </Panel>

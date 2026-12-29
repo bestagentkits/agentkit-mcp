@@ -145,7 +145,16 @@ async function deployWorker(worker) {
   const status = await new Promise((resolve) => {
     const child = spawn(
       'npx',
-      ['--no-install', 'wrangler', 'deploy', '--env', 'production', '--config', 'wrangler.jsonc'],
+      [
+        '--no-install',
+        'wrangler',
+        'deploy',
+        '--env',
+        'production',
+        '--config',
+        'wrangler.jsonc',
+        ...(worker.name === github && process.env.SWARM_APP_FILE ? ['--secrets-file', process.env.SWARM_APP_FILE] : []),
+      ],
       {
         cwd: join(root, worker.dir),
         stdio: ['ignore', 'pipe', 'pipe'],

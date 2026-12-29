@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createClient } from '../src/app/api.js';
-import { importReview, requestFor } from '../src/app/api-vault-draft.js';
+import { importReview, importSelection, importSource, requestFor } from '../src/app/api-vault-draft.js';
 
 function recorder() {
   const calls: { url: string; method?: string | undefined; body: unknown }[] = [];
@@ -102,13 +102,98 @@ describe('API Vault draft editor', () => {
       environments: [],
       operations: [{ name: 'orders', headers: { 'X-Test': 'private' } }],
     });
-    expect(review?.summary).not.toContain('private');
+    expect(JSON.stringify(review)).not.toContain('private');
     expect(importReview({ digest: 'bad', environments: [], operations: [] })).toBeNull();
     expect(() => requestFor(client, { kind: 'import' }, data)).toThrow('Preview');
     await requestFor(client, { kind: 'import' }, data, review?.digest)(false);
     expect(calls[0]).toMatchObject({
       url: '/console/api/v1/connections/rest-import/apply',
       body: { digest, name: 'orders', document: 'curl https://api.example.com' },
+    });
+  });
+
+  it('imports a URL through the management proxy and carries the exact reviewed selection into the apply', async () => {
+    const { client, calls } = recorder();
+    const openapiUrl = 'https://docs.example.com/openapi.json';
+    const baseUrl = 'https://api.example.com/v1';
+    const data = fields({ openapiUrl, baseUrl, environment: 'staging' });
+    const source = { openapiUrl, environment: { name: 'staging', baseUrl } };
+    expect(importSource(data)).toEqual(source);
+    const digest = 'b'.repeat(64);
+    const review = importReview({
+      digest,
+      environments: [{ name: 'staging', baseUrl }],
+      operations: [{ name: 'list', method: 'GET', path: '/orders' }, { name: 'delete' }],
+      conflicts: [
+        { kind: 'operation', name: 'list' },
+        { kind: 'environment', name: 'staging' },
+      ],
+      omissions: [{ message: 'Unsupported method' }],
+    });
+    if (!review) throw new Error('missing preview');
+    expect(review.omissions).toEqual(['Unsupported method']);
+    const selection = importSelection(review, fields({ operations: 'list' }));
+    const send = requestFor(client, { kind: 'import', id: 'c1' }, data, digest, selection);
+    await send(true);
+    data.set('openapiUrl', 'https://another.example.com/changed');
+    await send(false);
+    const url = '/console/api/v1/connections/c1/import/apply';
+    expect(calls[0]).toEqual({
+      url: `${url}?dryRun=true`,
+      method: 'POST',
+      body: {
+        ...source,
+        digest,
+        include: { operations: ['list'], environments: [] },
+        conflicts: { operations: { list: { strategy: 'replace' } }, environments: {} },
+      },
+    });
+    expect(calls[1]).toEqual({ ...calls[0], url });
+  });
+
+  it('activates only the named environment and duplicates settings without a credential or elevated policy', async () => {
+    const { client, calls } = recorder();
+    const original = {
+      id: 'e1',
+      name: 'dev',
+      active: true,
+      invoke: 'allow',
+      secretRef: 'environment:e1',
+      credentialQuery: 'key',
+    };
+    const data = fields({
+      name: 'staging',
+      baseUrl: 'https://api.example.com',
+      invoke: 'inherit',
+      variableKey: 'region',
+      variableValue: 'ca',
+      credentialQuery: 'key',
+    });
+    await requestFor(client, { kind: 'activate', id: 'c1', original }, data)(true);
+    await requestFor(client, { kind: 'duplicate', id: 'c1', original }, data)(false);
+    expect(calls[0]).toEqual({
+      method: 'PATCH',
+      url: '/console/api/v1/connections/c1/environments/e1?dryRun=true',
+      body: { active: true },
+    });
+    expect(calls[1]).toEqual({
+      method: 'POST',
+      url: '/console/api/v1/connections/c1/environments',
+      body: {
+        name: 'staging',
+        invoke: 'inherit',
+        baseUrl: 'https://api.example.com',
+        variables: { region: 'ca' },
+        credentialQuery: 'key',
+      },
+    });
+    data.set('credentialQuery', '');
+    data.set('invoke', 'allow');
+    await requestFor(client, { kind: 'environment', id: 'c1', original }, data)(false);
+    expect(calls[2]?.body).toEqual({
+      baseUrl: 'https://api.example.com',
+      variables: { region: 'ca' },
+      credentialQuery: null,
     });
   });
 });

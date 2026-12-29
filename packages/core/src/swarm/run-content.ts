@@ -894,7 +894,12 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
     retention,
     sharedWith: [
       {
-        name: terms.model.provider === 'opencode-go' ? 'OpenCode Go' : 'DeepSeek',
+        name:
+          terms.model.provider === 'openai-codex'
+            ? 'OpenAI (ChatGPT)'
+            : terms.model.provider === 'opencode-go'
+              ? 'OpenCode Go'
+              : 'DeepSeek',
         sees: 'Goal, instructions, files and everything the agent reads (model)',
       },
       { name: 'Swarm runtime and its sandbox host', sees: 'Goal, instructions, files and all work on them' },
@@ -925,6 +930,11 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
       ...(terms.model.provider === 'opencode-go'
         ? [
             "The run uses the allowance of your OpenCode Go subscription, or your paid balance there when you allow that. So that every limit still holds, its use is counted at DeepSeek's peak price; OpenCode's usage page shows what it really took.",
+          ]
+        : []),
+      ...(terms.model.provider === 'openai-codex'
+        ? [
+            'This run uses your ChatGPT allowance. Swarm applies its simulated spending limits at the DeepSeek peak rate. Check ChatGPT for actual usage.',
           ]
         : []),
       privacy === 'private'

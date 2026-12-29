@@ -3,6 +3,7 @@ import { Locked, RefreshButton, Resource, useNow } from '../components.js';
 import { holds } from '../format.js';
 import { href, navigate } from '../router.js';
 import { useConsole, useResource } from '../state.js';
+import { KitSkills } from './kit-skills.js';
 import { CatalogCards } from './skill-cards.js';
 import { LIBRARY, LibraryCards, readLibrary, STORE } from './skill-library.js';
 import { SkillRelease } from './skill-release.js';
@@ -45,10 +46,14 @@ function Skills({ query, store }: Props & { store: boolean }) {
           ? 'Discover public skills on SkillX. Only a verified release can be installed.'
           : 'Enabled skills are available to your own MCP sessions. Refresh the skill list in your host after a change.'}
       </p>
+      {readOnly && (
+        <p class="notice notice-warn">Read only. To change your library, sign in with mcp:manage without mcp:invoke.</p>
+      )}
+      {!store && <KitSkills readOnly={readOnly} />}
       {!store && session.sharedSkills && (
         <details class="panel">
-          <summary>Shared skills · managed by this gateway</summary>
-          <h2>Built-in defaults</h2>
+          <summary>Gateway examples and operator packages</summary>
+          <h2>Gateway examples</h2>
           <p>Included with Node and Worker gateways. Custom providers may serve a different set.</p>
           <ul>
             {session.sharedSkills.builtin.map((name) => (
@@ -70,10 +75,7 @@ function Skills({ query, store }: Props & { store: boolean }) {
           )}
         </details>
       )}
-      {!store && <h2>Personally installed</h2>}
-      {readOnly && (
-        <p class="notice notice-warn">Read only. To change your library, sign in with mcp:manage without mcp:invoke.</p>
-      )}
+      {!store && <h2>Installed from SkillX</h2>}
       {library.result && !library.result.ok && library.result.code === 'skill_library_unavailable' ? (
         <p class="notice">
           The skill library is turned off on this gateway. The operator can enable SKILL_LIBRARY_ENABLED.

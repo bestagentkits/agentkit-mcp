@@ -9,6 +9,7 @@ import {
 } from '@agentkit-mcp/swarm';
 import type { Model, Usage as PiUsage } from '@earendil-works/pi-ai';
 import { DEEPSEEK_MODELS } from '@earendil-works/pi-ai/providers/deepseek.models';
+import { OPENAI_CODEX_MODELS } from '@earendil-works/pi-ai/providers/openai-codex.models';
 import { sha256 } from './artifacts.js';
 import type { Env } from './env.js';
 
@@ -19,7 +20,7 @@ interface Prices {
   output: Micros;
 }
 export interface CatalogModel {
-  model: Model<'openai-completions'>;
+  model: Model<'openai-completions'> | Model<'openai-codex-responses'>;
   peak: Prices;
   offPeak: Prices;
 }
@@ -53,6 +54,12 @@ const GO_FLASH: CatalogModel = {
   peak: PEAK,
   offPeak: PEAK,
 };
+/** Use the same simulated subscription rate and per-call output cap as OpenCode Go. */
+const CHATGPT: CatalogModel = {
+  model: { ...OPENAI_CODEX_MODELS['gpt-6-luna'], maxTokens: 32_768 },
+  peak: PEAK,
+  offPeak: PEAK,
+};
 
 /** Operator key or per-request lookup. A personal key never enters Pi's credential registry. */
 export type ModelKey = string | ((runId: string) => Promise<string | null>);
@@ -73,12 +80,16 @@ export function resolveModel(
     entry = DEEPSEEK_FLASH;
     apiKey = env.DEEPSEEK_API_KEY;
   } else if (ref.provider === 'opencode-go' && ref.model === GO_FLASH.model.id) {
-    const subscriber = env.SWARM_OPENCODE_OWNER?.trim();
-    if (!subscriber || owner !== subscriber) {
-      return refuse('provider_denied', 'OpenCode Go is only available to the subscriber this runtime is set up for');
-    }
     entry = GO_FLASH;
-    apiKey = env.OPENCODE_API_KEY;
+    if (ref.credentialId === undefined) {
+      const subscriber = env.SWARM_OPENCODE_OWNER?.trim();
+      if (!subscriber || owner !== subscriber) {
+        return refuse('provider_denied', 'Only the configured subscriber can use the runtime OpenCode Go key');
+      }
+      apiKey = env.OPENCODE_API_KEY;
+    }
+  } else if (ref.provider === 'openai-codex' && ref.model === CHATGPT.model.id) {
+    entry = CHATGPT;
   } else {
     return refuse('invalid_request', 'model: not in the catalog of this runtime');
   }

@@ -22,6 +22,34 @@ import { SWARM_MODEL_PRESET } from '../packages/core/src/swarm/limits.ts';
 const network = globalThis.fetch;
 globalThis.fetch = (url, init) => {
   const target = new URL(url instanceof Request ? url.url : url);
+  if (target.hostname === 'auth.openai.com') {
+    if (target.pathname === '/api/accounts/deviceauth/usercode') {
+      return Promise.resolve(Response.json({ device_auth_id: 'device-fixture', user_code: 'TEST-1234', interval: 5 }));
+    }
+    if (target.pathname === '/api/accounts/deviceauth/token') {
+      return Promise.resolve(Response.json({ authorization_code: 'approved', code_verifier: 'verifier' }));
+    }
+    if (target.pathname === '/oauth/token') {
+      const claims = { 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' } };
+      return Promise.resolve(
+        Response.json({
+          access_token: ['example', btoa(JSON.stringify(claims)), 'signature'].join('.'),
+          refresh_token: 'refresh-fixture',
+          expires_in: 3600,
+        }),
+      );
+    }
+    return Promise.resolve(new Response(null, { status: 400 }));
+  }
+  if (target.hostname === 'opencode.ai') {
+    if (
+      target.pathname === '/inference/go/v1/usage' &&
+      new Headers(init?.headers).get('authorization') === 'Bearer smoke-go-fixture'
+    ) {
+      return Promise.resolve(Response.json({ usage: { rolling: { status: 'ok', percent: 50 } } }));
+    }
+    return Promise.resolve(new Response(null, { status: 401 }));
+  }
   if (target.hostname === 'api.deepseek.com') {
     if (target.pathname === '/models' && new Headers(init?.headers).get('authorization') === 'Bearer smoke-fixture') {
       return Promise.resolve(Response.json({ data: [{ id: 'deepseek-flash' }] }));

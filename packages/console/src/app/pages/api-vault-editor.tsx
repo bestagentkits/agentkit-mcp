@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   type Definition,
   type Draft,
+  type ImportReview,
   importReview,
+  importSelection,
+  importSource,
   object,
   requestFor,
   stringValue,
@@ -11,6 +14,7 @@ import {
 import { effectText, readDryRun } from '../api-vault-views.js';
 import { ChangeOutcome } from '../components.js';
 import { useChange, useConsole } from '../state.js';
+import { ImportChoices, ImportFields } from './api-vault-import.js';
 
 function Choice({
   name,
@@ -55,7 +59,12 @@ function Rows({ group, values }: { group: 'variable' | 'param' | 'header' | 'que
         <div class="filters" key={key}>
           <label class="field">
             {label} {i + 1}
-            <input required name={parameter ? 'param' : `${group}Key`} defaultValue={stringValue(item.name)} />
+            <input
+              required
+              name={parameter ? 'param' : `${group}Key`}
+              defaultValue={stringValue(item.name)}
+              placeholder={group === 'variable' ? 'region' : undefined}
+            />
           </label>
           {parameter ? (
             <>
@@ -140,8 +149,8 @@ function EndpointFields({ original }: { original: Definition | undefined }) {
       </label>
       <h3>Request parameters</h3>
       <p class="meta">
-        Add a path parameter for each placeholder. Set authentication under Environments → Set credential. Keep secrets
-        out of the definition.
+        Add a path parameter for each placeholder. Set authentication under Credentials &amp; secrets. Keep secrets out
+        of the definition.
       </p>
       <Rows group="param" values={original?.parameters} />
       <Rows group="query" values={original?.query} />
@@ -168,26 +177,39 @@ function Fields({ draft }: { draft: Draft }) {
   if (draft.kind === 'remove' || ('remove' in draft && draft.remove))
     return <p>Review the effects before removing this item.</p>;
   if (draft.kind === 'operation') return <EndpointFields original={draft.original} />;
-  const original = draft.kind === 'environment' ? draft.original : undefined;
+  if (draft.kind === 'activate')
+    return (
+      <p>
+        Calls will use <code>{stringValue(draft.original.baseUrl)}</code> by default. Review the affected operations
+        before switching.
+      </p>
+    );
+  const original = draft.kind === 'environment' || draft.kind === 'duplicate' ? draft.original : undefined;
+  const copy = draft.kind === 'duplicate';
+  const invoke = copy ? 'inherit' : stringValue(original?.invoke) || 'inherit';
   return (
     <>
+      {copy ? (
+        <p class="meta">
+          Copies the base URL, variables and key placement. The new environment inherits the collection policy and can
+          use the collection credential on the same host.
+        </p>
+      ) : null}
       {draft.kind === 'create' || (draft.kind === 'import' && !draft.id) ? (
         <label class="field">
           Collection name
-          <input name="name" maxLength={32} required placeholder="orders" />
+          <input
+            name="name"
+            maxLength={32}
+            required
+            placeholder="orders"
+            pattern="[a-z][a-z0-9_\-]*"
+            title="Start with a lowercase letter. Use lowercase letters, digits, dashes or underscores."
+          />
         </label>
       ) : null}
       {draft.kind === 'import' ? (
-        <>
-          <p class="meta">
-            Paste OpenAPI, Postman, cURL or an AgentKit export. Remove secrets first. Conflicts keep the existing
-            definitions.
-          </p>
-          <label class="field">
-            Import document
-            <textarea name="document" required rows={10} spellcheck={false} />
-          </label>
-        </>
+        <ImportFields />
       ) : (
         <>
           <div class="filters">
@@ -197,8 +219,11 @@ function Fields({ draft }: { draft: Draft }) {
                 required
                 maxLength={32}
                 name={draft.kind === 'create' ? 'environment' : 'name'}
-                readOnly={!!original}
-                defaultValue={stringValue(original?.name) || (draft.kind === 'create' ? 'default' : '')}
+                readOnly={!!original && !copy}
+                placeholder="staging"
+                pattern="[a-z][a-z0-9_\-]*"
+                title="Start with a lowercase letter. Use lowercase letters, digits, dashes or underscores."
+                defaultValue={copy ? '' : stringValue(original?.name) || (draft.kind === 'create' ? 'default' : '')}
               />
             </label>
             <label class="field field-wide">
@@ -212,15 +237,15 @@ function Fields({ draft }: { draft: Draft }) {
               />
             </label>
           </div>
-          {draft.kind === 'environment' ? (
+          {draft.kind === 'environment' || copy ? (
             <div class="filters">
               <Choice
                 label="Calls"
                 name="invoke"
-                initial={stringValue(original?.invoke) || 'inherit'}
-                options={['inherit', 'approve', 'deny']}
+                initial={invoke}
+                options={invoke === 'allow' ? ['allow', 'inherit', 'approve', 'deny'] : ['inherit', 'approve', 'deny']}
               />
-              {original?.active ? (
+              {original?.active && !copy ? (
                 <span>Active environment</span>
               ) : (
                 <label class="field field-check">
@@ -230,8 +255,22 @@ function Fields({ draft }: { draft: Draft }) {
               )}
             </div>
           ) : null}
+          <label class="field">
+            API key query parameter (optional)
+            <input
+              name="credentialQuery"
+              maxLength={64}
+              defaultValue={stringValue(original?.credentialQuery)}
+              placeholder="Leave blank to send credentials in headers"
+            />
+          </label>
           <p class="meta">
-            Variables are public to managers. Set authentication separately under Environments → Set credential.
+            Enter only the parameter name. Query keys can appear in upstream logs. Use a header when possible.
+          </p>
+          <h3>Variables</h3>
+          <p class="meta">
+            Managers can see these values. Reference a variable with <code>{'{{region}}'}</code> in an endpoint. Add
+            keys and passwords under Credentials &amp; secrets.
           </p>
           <Rows group="variable" values={original?.variables} />
         </>
@@ -256,31 +295,70 @@ export function VaultEditor({
   }, []);
   const change = useChange();
   const [problem, setProblem] = useState('');
+  const [reading, setReading] = useState(false);
+  const [review, setReview] = useState<{ source: FormData; view: ImportReview } | null>(null);
   const [preview, setPreview] = useState<{
     send: ReturnType<typeof requestFor>;
     effects: string[];
     summary?: string;
   } | null>(null);
   const label = title(draft);
-  const busy = change.busy !== null;
+  const busy = reading || change.busy !== null;
+  useEffect(() => {
+    if (change.busy || !dialog.current) return;
+    const selector =
+      problem || (change.last && !change.last.result.ok)
+        ? '[role="alert"]'
+        : preview
+          ? '[data-preview]'
+          : review
+            ? '[data-step]'
+            : 'input:not([readonly]), button[type="submit"]';
+    const target = dialog.current.querySelector<HTMLElement>(selector);
+    if (target) {
+      if (target.getAttribute('role') === 'alert') target.tabIndex = -1;
+      target.focus();
+    }
+  }, [preview, review, problem, change.last, change.busy]);
   const test = async (data: FormData) => {
     setProblem('');
     change.clear();
-    let review = null;
-    if (draft.kind === 'import') {
-      const body = { format: 'auto', document: stringValue(data.get('document')).trim() };
+    if (draft.kind === 'import' && !review) {
+      const file = data.get('file');
+      if (file && typeof file !== 'string') {
+        if (file.size > 2 * 1024 * 1024) return setProblem('Choose a file up to 2 MiB.');
+        setReading(true);
+        try {
+          data.set('document', await file.text());
+          data.delete('file');
+        } catch {
+          return setProblem('Could not read that file. Choose another file or paste the document.');
+        } finally {
+          setReading(false);
+        }
+      }
+      const body = importSource(data);
       const result = await change.run('Preview import', () =>
         draft.id
           ? client.post('POST /connections/{id}/import/preview', { id: draft.id }, body)
           : client.post('POST /connections/rest-import/preview', {}, body),
       );
       if (!result?.ok) return;
-      review = importReview(result.data);
-      if (!review) return setProblem('The gateway did not return an import preview.');
+      const view = importReview(result.data);
+      if (!view) return setProblem('The gateway did not return an import preview.');
+      setReview({ source: data, view });
+      return;
+    }
+    const selection = review ? importSelection(review.view, data) : undefined;
+    if (selection && draft.kind === 'import') {
+      if (!draft.id && !selection.include.environments.length)
+        return setProblem('Select an environment or go back and enter a fallback base URL.');
+      if (!selection.include.operations.length && !selection.include.environments.length)
+        return setProblem('Select at least one item to import.');
     }
     let send: ReturnType<typeof requestFor>;
     try {
-      send = requestFor(client, draft, data, review?.digest);
+      send = requestFor(client, draft, review?.source ?? data, review?.view.digest, selection);
     } catch (error) {
       return setProblem(error instanceof Error ? error.message : 'Invalid fields.');
     }
@@ -288,7 +366,16 @@ export function VaultEditor({
     if (!result?.ok) return;
     const plan = readDryRun(result.data);
     if (!plan) return setProblem('Missing test results. Reload the collection before trying again.');
-    setPreview({ send, effects: plan.effects, ...(review ? { summary: review.summary } : {}) });
+    const selected = selection?.include;
+    setPreview({
+      send,
+      effects: plan.effects,
+      ...(selected
+        ? {
+            summary: `Selected ${selected.operations.length} operations and ${selected.environments.length} environments.`,
+          }
+        : {}),
+    });
   };
   const confirm = async () => {
     if (!preview) return;
@@ -306,7 +393,9 @@ export function VaultEditor({
         if (!busy) close();
       }}
     >
-      <h2 id="vault-heading">{label}</h2>
+      <h2 id="vault-heading" tabIndex={-1} data-step="">
+        {label}
+      </h2>
       <form
         autoComplete="off"
         onSubmit={(event) => {
@@ -314,17 +403,26 @@ export function VaultEditor({
           if (!preview && !busy) void test(new FormData(event.currentTarget));
         }}
       >
-        <fieldset disabled={busy || !!preview}>
+        <fieldset hidden={!!review} disabled={busy || !!preview || !!review}>
           <Fields draft={draft} />
         </fieldset>
-        {problem ? <p role="alert">{problem}</p> : null}
+        {review ? (
+          <fieldset disabled={busy || !!preview}>
+            <ImportChoices review={review.view} />
+          </fieldset>
+        ) : null}
+        {problem ? (
+          <p class="notice notice-warn" role="alert" tabIndex={-1}>
+            {problem}
+          </p>
+        ) : null}
         {change.last && !change.last.result.ok ? (
           <ChangeOutcome label={change.last.label} result={change.last.result} success={() => null} />
         ) : null}
         {preview ? (
-          <section class="notice" role="status">
+          <section class="notice" role="status" data-preview="" tabIndex={-1}>
             <strong>Test passed. Nothing saved yet.</strong>
-            {preview.summary ? <pre>{preview.summary}</pre> : null}
+            {preview.summary ? <p>{preview.summary}</p> : null}
             <ul>
               {preview.effects.map((effect) => (
                 <li key={effect}>{effectText(effect)}</li>
@@ -332,7 +430,11 @@ export function VaultEditor({
             </ul>
           </section>
         ) : (
-          <p class="meta">Test validates the definition without calling the API or saving changes.</p>
+          <p class="meta">
+            {draft.kind === 'import' && !review
+              ? 'Review operations and environments before saving.'
+              : 'Validation does not call an endpoint or save changes.'}
+          </p>
         )}
         <div class="filters">
           {preview ? (
@@ -349,9 +451,24 @@ export function VaultEditor({
               </button>
             </>
           ) : (
-            <button class="primary" type="submit" disabled={busy}>
-              {busy ? 'Testing…' : 'Test and preview'}
-            </button>
+            <>
+              <button class="primary" type="submit" disabled={busy}>
+                {busy ? 'Checking…' : draft.kind === 'import' && !review ? 'Review import' : 'Test and preview'}
+              </button>
+              {review ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setReview(null);
+                    setProblem('');
+                    change.clear();
+                  }}
+                >
+                  Back to source
+                </button>
+              ) : null}
+            </>
           )}
           <button type="button" disabled={busy} onClick={close}>
             Cancel
