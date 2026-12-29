@@ -7336,25 +7336,46 @@ describe('files', () => {
       expect(world.requests).toHaveLength(1);
       expect(done.spend.heldMicros).toBe(0);
     });
-    it('discards a late approval for a cancelled dispatch', async () => {
-      const run = coding();
-      const { input, content } = await document(run);
-      const hold = gate();
-      let started = false;
-      world.gateway.documents = async () => {
-        started = true;
-        await hold.wait();
-        return true;
-      };
-      must(await files.putInput(principal, run.runId, input, content));
-      world.model = () => say('Done');
-      await submit({ ...run, inputs: [input] });
-      await until(() => started, Boolean, 'document check');
-      await command(run.runId, { kind: 'cancel' });
-      hold.open();
-      expect((await ended(run.runId)).state).toBe('cancelled');
-      expect(world.requests).toHaveLength(0);
-    });
+    it.each(['cancel', 'revoke'] as const)(
+      'discards late document approval after %s before stop delivery',
+      async (kind) => {
+        const run = coding();
+        const { input, content } = await document(run);
+        const approval = gate();
+        const stop = gate();
+        let started = false;
+        world.onStop = stop.wait;
+        world.onTerminate = stop.wait;
+        world.gateway.documents = async () => {
+          started = true;
+          await approval.wait();
+          return true;
+        };
+        must(await files.putInput(principal, run.runId, input, content));
+        world.model = () => say('Done');
+        await submit({ ...run, inputs: [input] });
+        try {
+          await until(() => started, Boolean, 'document check');
+          expect((await inspect(run.runId)).spend.heldMicros).toBeGreaterThan(0);
+          await command(run.runId, { kind });
+          approval.open();
+          // The coordinator has committed the stop, but the agent has not received its notification.
+          await until(
+            () => inspect(run.runId),
+            ({ spend }) => world.requests.length > 0 || (spend.heldMicros === 0 && spend.unknownMicros === 0),
+            'release of the unsent call',
+          );
+          expect(world.requests).toHaveLength(0);
+        } finally {
+          approval.open();
+          stop.open();
+        }
+        const done = await ended(run.runId);
+        expect(done.state).toBe('cancelled');
+        expect(done.spend).toMatchObject({ heldMicros: 0, unknownMicros: 0, actualMicros: 0 });
+        expect(world.requests).toHaveLength(0);
+      },
+    );
   });
 
   it('takes an input once and refuses another content under its id', async () => {
