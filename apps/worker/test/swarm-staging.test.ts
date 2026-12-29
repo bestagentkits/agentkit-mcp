@@ -393,6 +393,16 @@ esac
     expect(existsSync(file('apps/swarm-runtime/wrangler.generated.jsonc'))).toBe(false);
   });
 
+  it('updates idle sandbox Worker code with no Docker or container rollout', () => {
+    const answers = gatewayIsNew + '\n' + idle;
+    const ready = run(['--sandbox-only'], { docker: 1, answers });
+    expect(ready.status).toBe(0);
+    expect(ready.deploys).toEqual(['swarm-sandbox wrangler deploy --env staging --containers-rollout=none']);
+    const busy = run(['--sandbox-only'], { answers: answers.replace('open_runs":0', 'open_runs":1') });
+    expect(busy.status).toBe(1);
+    expect(busy.deploys).toEqual([]);
+  });
+
   it('updates only the GitHub Worker on idle staging and refuses while work is active', () => {
     const answers = gatewayIsNew + '\n' + idle;
     const ready = run(['--github-only'], { docker: 1, answers });
