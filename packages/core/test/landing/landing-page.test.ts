@@ -39,6 +39,17 @@ describe('console on the landing page', () => {
   });
 });
 
+describe('landing logo', () => {
+  it('draws the mark in a window that starts where the symbol is placed, so none of it is cut off', () => {
+    const html = renderLandingPage(URLS);
+    const symbol = html.match(/<symbol id="ak-icon" viewBox="\d+ \d+ (\d+ \d+)">/);
+    expect(symbol).not.toBeNull();
+    const marks = [...html.matchAll(/<svg class="brand-mark" viewBox="([^"]+)"/g)].map((mark) => mark[1]);
+    expect(marks.length).toBeGreaterThan(0);
+    for (const window of marks) expect(window).toBe(`0 0 ${symbol?.[1]}`);
+  });
+});
+
 describe('root landing page', () => {
   it('serves HTML to a browser with a CSP that pins its only style', async () => {
     const { fetchApp } = await createTestApp();
