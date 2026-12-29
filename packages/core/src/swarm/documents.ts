@@ -58,6 +58,8 @@ export async function documentTranscript(reader: DocumentReader, record: Origina
     ]);
     const parsed = ExtractionSchema.safeParse(result);
     if (!parsed.success || parsed.data.mediaType !== type.data || !parsed.data.pages.some((p) => p.trim())) return null;
+    // JSON escapes for newlines and tabs can hide the word boundary before a credential.
+    if (parsed.data.pages.some(holdsObviousSecret)) return null;
     const pdf = type.data === 'application/pdf';
     const content = parsed.data.pages
       .map((page, n) => JSON.stringify({ [pdf ? 'page' : 'screenshot']: n + 1, text: page }))
@@ -86,9 +88,15 @@ export async function documentTranscript(reader: DocumentReader, record: Origina
 }
 
 /** Called only by the runtime's private binding. Authorize against the stored run, never a caller's file list. */
-export async function swarmDocuments(db: SqlDatabase, grant: DocumentGrant, now = Date.now()): Promise<boolean> {
+export async function swarmDocuments(
+  db: SqlDatabase,
+  grant: DocumentGrant,
+  now = Date.now(),
+): Promise<boolean | 'paused'> {
   try {
-    const run = await createSwarmStore(db).activeDocumentRun(grant.owner, grant.runId, now);
+    const { run, paused } = await createSwarmStore(db).documentAccess(grant.owner, grant.runId, now);
+    // A pause may be temporary. Older peers only understand a boolean refusal.
+    if (paused && grant.reportPause) return 'paused';
     if (
       !run ||
       !['running', 'starting'].includes(run.phase) ||

@@ -26,8 +26,8 @@ export {
 
 export interface MeteredSandboxProvider extends SandboxProvider {
   /**
-   * Pays for running time up to `paidMs` in total and answers with the time used; 0 only reads. The first
-   * payment comes before `open`: a workspace nobody ever paid for has no limit.
+   * Pays for running time up to `paidMs` in total and returns the meter. Zero without a version reads it.
+   * Zero with a version pins the tariff before payment. A priced workspace needs funding before `open`.
    */
   fund(key: string, paidMs: number, priceVersion?: string): Promise<WorkspaceMeter>;
   /**
@@ -77,7 +77,7 @@ export function createSandboxProvider(options: {
         readSession,
         offlineCheckout,
         priceVersion: actual,
-        jobsV1,
+        jobsV2,
       } = unwrap(
         await service.open(key, {
           ...(readRanges && { readRanges }),
@@ -99,7 +99,7 @@ export function createSandboxProvider(options: {
         origin,
         imageDigest,
         verificationV1,
-        ...(jobsV1 && priceVersion && service.job && service.jobLogs && { jobs: workspaceJobs(service, key) }),
+        ...(jobsV2 && priceVersion && service.job && service.jobLogs && { jobs: workspaceJobs(service, key) }),
         async exec({ signal, ...command }) {
           if (signal?.aborted) throw new SandboxError('cancelled', 'The command was not started');
           const commandId = crypto.randomUUID();
@@ -166,7 +166,11 @@ function unwrap<T>(result: Result<T>): T {
 }
 
 /** Status, log and cancel never allocate compute. */
-export function workspaceJobs(service: SandboxServiceRpc, key: string): import('@agentkit-mcp/swarm').WorkspaceJobs {
+export function workspaceJobs(
+  service: SandboxServiceRpc,
+  key: string,
+  authorityUntil?: number,
+): import('@agentkit-mcp/swarm').WorkspaceJobs {
   const unavailable = () => new SandboxError('sandbox_unavailable', 'The sandbox did not confirm the build state');
   const control = async (action: JobCommand) => {
     const answer = await service.job?.(key, action).catch(() => undefined);
@@ -174,7 +178,11 @@ export function workspaceJobs(service: SandboxServiceRpc, key: string): import('
     return unwrap(answer).job;
   };
   return {
-    start: (id, command) => control({ action: 'start', id, command }),
+    start: async (id, command) => {
+      if (!authorityUntil || !Number.isSafeInteger(authorityUntil) || authorityUntil <= Date.now())
+        throw new SandboxError('authority_lapsed', 'The build needs an active grant');
+      return control({ action: 'start-v2', id, command, authorityUntil });
+    },
     status: (id) => control({ action: 'status', id }),
     cancel: (id) => control({ action: 'cancel', id }),
     logs: async (id, cursor = null) => {

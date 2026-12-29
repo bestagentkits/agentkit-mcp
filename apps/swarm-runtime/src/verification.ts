@@ -37,6 +37,7 @@ interface Scan {
 }
 const transient = /\b(EAI_AGAIN|ECONNRESET|ETIMEDOUT|HTTP (?:429|502|503|504))\b/i;
 export const VERIFY_MS = 95_000;
+export const PRICED_VERIFY_MS = 900_000;
 export const UNAVAILABLE =
   'The workspace was unavailable, interrupted or no longer authorized. Run verification again.';
 export async function dependencyPartition(scope: VerificationInput['partition'], p: Phase) {
@@ -82,7 +83,7 @@ export function skip(phase: Phase['phase'], base: string, reason: string): Phase
 export async function verifyPhase(input: VerificationInput): Promise<Phase> {
   const { sandbox, phase, base, signal, prior } = input;
   const started = Date.now(),
-    until = Math.min(input.deadlineAt, started + (input.extended ? 900_000 : VERIFY_MS));
+    until = Math.min(input.deadlineAt, started + (input.extended ? PRICED_VERIFY_MS : VERIFY_MS));
   const dir = '/tmp/ak-test-' + crypto.randomUUID();
   const report = skip(phase, base, UNAVAILABLE);
   report.image = sandbox.imageDigest;

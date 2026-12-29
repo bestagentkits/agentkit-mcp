@@ -174,7 +174,7 @@ export interface World {
     /** False for a sandbox from before workspace time was sold. */
     isSold: boolean;
     /** What was paid and used, which outlives the workspace. A test moves `usedMs` in place of the clock. */
-    meters: Map<string, Pick<Counted, 'paidMs' | 'usedMs' | 'final' | 'complete'>>;
+    meters: Map<string, Pick<Counted, 'paidMs' | 'usedMs' | 'final' | 'complete' | 'priceVersion'>>;
     /** What happened, in order: `ask 1 ok`, `pay 1`, `open`, `stop`, `model`. */
     log: string[];
     /** Run before the sandbox takes a payment, and once the run granted a slice. One that throws loses the answer. */
@@ -334,6 +334,7 @@ function testEnv(env: Env): Env {
     SWARM_COMPACTION: { get: () => (world.compact ? 'on' : undefined) },
     SWARM_READ_RANGES: { get: () => (world.ranges ? 'on' : undefined) },
     SWARM_VERIFY: { get: () => (world.verify ? 'on' : undefined) },
+    SWARM_WORKSPACE_IMAGE: { get: () => (world.verify ? 'sha256:' + 'b'.repeat(64) : undefined) },
     DEEPSEEK_API_KEY: { get: () => (world.providerKey ? env.DEEPSEEK_API_KEY : undefined) },
     OPENCODE_API_KEY: { get: () => world.openCode.key },
     SWARM_OPENCODE_OWNER: { get: () => world.openCode.owner },
@@ -483,16 +484,25 @@ export class FakeSandbox
     if (!files) throw new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
     return files;
   }
-  fund(key: string, paidMs: number) {
+  fund(key: string, paidMs: number, priceVersion?: string) {
     return answer(async () => {
       const { isSold, meters, log, onPay } = world.time;
       // As the runtime answers for a method that is not there.
       if (!isSold) throw new TypeError('The RPC receiver does not implement the method "fund".');
       const known = meters.get(key);
+      if (!known && priceVersion && !paidMs)
+        meters.set(key, { paidMs: 0, usedMs: 0, final: false, complete: true, priceVersion });
       if (paidMs > 0) await onPay();
       if (paidMs > (known?.paidMs ?? 0)) {
         if (known?.final) throw new SandboxError('state_conflict', 'The workspace is gone');
-        meters.set(key, { usedMs: 0, final: false, complete: true, ...known, paidMs });
+        meters.set(key, {
+          usedMs: 0,
+          final: false,
+          complete: true,
+          ...known,
+          paidMs,
+          ...(priceVersion && { priceVersion }),
+        });
         log.push(`pay ${paidMs / WORKSPACE_SLICE_MS}`);
       }
       const meter = meters.get(key);
@@ -529,7 +539,13 @@ export class FakeSandbox
       world.parked.delete(key);
       await world.onOpened();
       const origin = isAttached ? 'attached' : parked ? 'parked' : text ? 'patch' : 'fresh';
-      if (world.verify) return { origin, imageDigest: 'sha256:' + 'b'.repeat(64), verificationV1: true } as const;
+      if (world.verify)
+        return {
+          origin,
+          imageDigest: 'sha256:' + 'b'.repeat(64),
+          verificationV1: true,
+          ...(time?.priceVersion && { priceVersion: time.priceVersion }),
+        } as const;
       return { origin, imageDigest: null } as const;
     });
   }

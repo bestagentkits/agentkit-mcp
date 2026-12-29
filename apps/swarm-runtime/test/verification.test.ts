@@ -1,5 +1,12 @@
-import { type Sandbox, type SandboxCommandResult, SETUP_VERSIONS } from '@agentkit-mcp/swarm';
-import { expect, it } from 'vitest';
+import {
+  type Sandbox,
+  type SandboxCommandResult,
+  SETUP_VERSIONS,
+  WORKSPACE_PRICE_VERSION,
+  workspaceVersion,
+} from '@agentkit-mcp/swarm';
+import { expect, it, vi } from 'vitest';
+import { installTools, type ToolHost } from '../src/tools.js';
 import { dependencyPartition, type VerificationInput, verifyPhase } from '../src/verification.js';
 import { PREPARE, RUN_CHECK, UNCHANGED } from '../src/verification-scripts.js';
 
@@ -137,4 +144,55 @@ it('gives the priced pilot separate install and check deadlines within the remai
   expect((await verifyPhase({ ...limited.input, extended: true })).status).toBe('TEST_PASSED');
   expect(limits[2]).toBeLessThanOrEqual(93500);
   expect(limits[3]).toBeLessThanOrEqual(93500);
+});
+
+it.each([true, false])('gives finish enough time for priced verification only (priced=%s)', async (priced) => {
+  const tools: {
+    name: string;
+    execute(
+      args: object,
+      api: object,
+      context: object,
+    ): Promise<{ isError?: boolean; control?: { terminate: boolean } }>;
+  }[] = [];
+  const registry = { install: (group: { tools: typeof tools }) => tools.push(...group.tools) };
+  const host = {
+    observe: async () => {},
+    stopped: () => false,
+    failed: async () => null,
+    repeated: async () => null,
+    asData: (text: string) => text,
+    news: () => null,
+    finish: async (signal: AbortSignal) => {
+      // Recovery may need to verify both the base and the saved patch.
+      for (const ms of [250_000, 400_000, 250_000, 400_000]) {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+        if (signal.aborted) return 'interrupted';
+      }
+      return null;
+    },
+  };
+  const priceVersion = priced
+    ? workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-3', 'sha256:' + 'b'.repeat(64))
+    : WORKSPACE_PRICE_VERSION;
+  installTools(
+    registry as unknown as Parameters<typeof installTools>[0],
+    host as unknown as ToolHost,
+    {
+      capabilities: ['sandbox.exec'],
+      profile: 'coding',
+      inputs: [],
+      priceVersion,
+    } as Parameters<typeof installTools>[2],
+  );
+  const finish = tools.find((t) => t.name === 'finish');
+  if (!finish) throw new Error('missing finish');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const done = finish.execute({}, { callId: 'finish', taskId: 1 }, {});
+    await vi.advanceTimersByTimeAsync(1_300_001);
+    expect(await done).toMatchObject(priced ? { control: { terminate: true } } : { isError: true });
+  } finally {
+    vi.useRealTimers();
+  }
 });

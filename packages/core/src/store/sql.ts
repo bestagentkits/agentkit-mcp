@@ -2955,6 +2955,11 @@ export const MIGRATIONS: readonly Migration[] = [
       ),
     ],
   },
+  {
+    id: '0093_swarm_client_pause',
+    columns: [{ table: 'swarm_runs', column: 'client_pause_id', definition: 'TEXT' }],
+    statements: [],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

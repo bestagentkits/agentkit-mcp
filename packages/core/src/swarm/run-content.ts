@@ -22,7 +22,7 @@ import {
   type Guard,
   newArtifactId,
 } from '../artifacts/artifact-store.js';
-import { type ArtifactMimeType, isArtifactMimeType } from '../artifacts/content-inspection.js';
+import { type ArtifactMimeType, inspectContent, isArtifactMimeType } from '../artifacts/content-inspection.js';
 import { type AuditSink, holdsObviousSecret } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { logFailure } from '../observability/log-line.js';
@@ -175,6 +175,13 @@ async function sha256Of(bytes: Uint8Array): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
   return Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
+/** A PDF can be valid UTF-8. Generic binary uploads can carry any of the three document formats. */
+function rawDocument(mediaType: string, bytes: Uint8Array): boolean {
+  // The longest of their signatures is the eight-byte PNG header.
+  const header = bytes.subarray(0, 8);
+  return DocumentType.options.some((type) => type === mediaType || inspectContent(header, type).verdict === 'accept');
+}
+
 /** Why a file may not pass, if so. One that cannot be checked does not, and never will on another try. */
 function scan(bytes: Uint8Array): 'holds_secret' | 'scan_failed' | null {
   try {
@@ -808,6 +815,11 @@ export function createRunContent(deps: RunContentDeps) {
           });
           continue;
         }
+        if (rawDocument(record.mimeType, bytes))
+          return fail(
+            'file_not_usable',
+            'PDF, PNG and JPEG files require the correct media type and explicit text extraction. You can also attach UTF-8 text.',
+          );
         const finding = scan(bytes);
         if (finding === 'scan_failed') return fail('file_not_usable', `${name} could not be checked for credentials`);
         if (finding) return fail('file_holds_secret', `${name} holds what looks like a credential`);
@@ -900,8 +912,11 @@ export function createRunContent(deps: RunContentDeps) {
           )
             return denied;
           // A deletion or cancellation can arrive during extraction. Do not transfer its transcript.
-          if (!(await createSwarmStore(db).activeDocumentRun(principal.owner, run.id, now()))) return denied;
+          if (!(await createSwarmStore(db).documentAccess(principal.owner, run.id, now())).run) return denied;
           bytes = doc.transcript;
+        } else if (rawDocument(record.mimeType, bytes)) {
+          // Previously approved requests skip attach(). Never upgrade that consent to extraction.
+          return swarmError('invalid_request', 'A raw document cannot be sent. Request text extraction in a new run.');
         }
         const sent = await runtime.files.putInput(principal, run.id, input, bytes);
         if (!sent.ok) return sent.error;

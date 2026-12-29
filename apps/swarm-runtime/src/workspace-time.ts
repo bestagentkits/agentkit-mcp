@@ -54,9 +54,12 @@ export async function buyTime(purchase: {
   asking: (slice: number) => void;
 }): Promise<Bought> {
   const { env, run, ref, price, aheadMs, ended, asking } = purchase;
-  // Asked before anything is reserved: a sandbox that cannot count must be neither paid for nor used.
-  let meter = (await meterOf(env, ref)) ?? NOTHING_PAID;
+  // Priced workspaces acknowledge the tariff before any hold. If delivery of the first
+  // payment is interrupted, cleanup still has a durable zero-use receipt for this attempt.
   const profile = workspaceProfile(purchase.priceVersion);
+  let meter = profile
+    ? await fundWorkspace(env, ref.attemptId, 0, profile.version)
+    : ((await meterOf(env, ref)) ?? NOTHING_PAID);
   if ((profile && profile.sliceMicros !== price) || (meter.paidMs && meter.priceVersion !== profile?.version)) {
     throw new SandboxError('state_conflict', 'The approved rate and workspace meter disagree');
   }

@@ -9,7 +9,7 @@ import { sha256Hex } from '../artifacts/artifact-service.js';
 import { holdsObviousSecret } from '../audit/audit.js';
 import { batchRows, ensureSchema, type SqlDatabase, type SqlValue } from '../store/sql.js';
 import { fail, notFound, type SwarmResult } from './failure.js';
-import { LIVE_CHANNEL_RUN, type RunFilter } from './store.js';
+import { LIVE_STANDARD_RUN, type RunFilter } from './store.js';
 import { RunId } from './terms.js';
 
 const channelId = z.string().regex(/^sch_[0-9a-f]{32}$/);
@@ -89,7 +89,7 @@ const RuntimeInput = z.union([
 // ?1 = owner, ?2 = array of required run IDs, ?3 = clock, ?4 and ?5 = optional client and grant.
 // A single predicate gates writes, including the recipients. Pause/revocation racing an earlier
 // read of membership cannot turn into a send. This also excludes dedicated and private runtimes.
-const active = `(SELECT COUNT(*) FROM swarm_runs WHERE ${LIVE_CHANNEL_RUN}
+const active = `(SELECT COUNT(*) FROM swarm_runs WHERE ${LIVE_STANDARD_RUN}
   AND id IN (SELECT value FROM json_each(?2)) AND (?4 IS NULL OR (client_id=?4 AND grant_id=?5)))
   = json_array_length(?2)`;
 const retained = `NOT EXISTS (
@@ -111,7 +111,7 @@ const originalInbox = `CASE m.sender
   END`;
 const canReply = `m.kind<>'reply' AND m.sender<>?13 AND (m.recipient IS NULL OR m.recipient=?13)
   AND (${originalInbox})
-  AND (m.sender IN ('owner','client') OR EXISTS (SELECT 1 FROM swarm_runs WHERE id=m.sender AND ${LIVE_CHANNEL_RUN}))
+  AND (m.sender IN ('owner','client') OR EXISTS (SELECT 1 FROM swarm_runs WHERE id=m.sender AND ${LIVE_STANDARD_RUN}))
   AND NOT EXISTS (SELECT 1 FROM swarm_channel_messages answer
     WHERE answer.owner=m.owner AND answer.channel_id=m.channel_id AND answer.reply_to=m.id AND answer.sender=?13)`;
 

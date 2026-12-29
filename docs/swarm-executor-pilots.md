@@ -14,15 +14,21 @@ An omitted `workspace` keeps the existing coding profile. Research makes no work
 
 [Cloudflare pricing](https://developers.cloudflare.com/containers/platform/pricing/) and [instance limits](https://developers.cloudflare.com/containers/platform/limits/) inform the full-CPU ceilings. The rate is a workspace estimate. It excludes model, Worker, storage, transfer and other service charges. The run holds two five-minute slices before startup. Settlement prorates each slice by milliseconds, rounds up to whole microdollars and releases unused holds. The sandbox checks that its configured image matches the funded version before launching. Capacity can still fail at allocation.
 
+Deploy the sandbox before the runtime. A priced attempt registers its tariff and a zero-use
+meter before reserving the first slice. A failed image check or interrupted payment can then
+settle without charging for an unused workspace. A missing record alone cannot establish zero
+usage. Keep earlier charges and uncertain amounts until the matching meter confirms at least
+the usage already observed, even after restart or content deletion.
+
 The signed budget version `ws1.<base price version>.<size>.<image digest>` follows the approval, reservations, workspace and meter. Existing versions keep their rates. A changed quote requires fresh approval. There is no hot resize. Save and verify a patch, end the old workspace and submit a replacement with new terms. Remove the runtime image setting to stop new offers. Preserve the old image and version handlers until accepted attempts settle.
 
-A priced verification phase lasts up to 15 minutes. Each install has at most five minutes and each check at most ten. Remaining phase time, run deadline, authorization, cleanup and paid shutdown can shorten these windows. Interactive shell remains capped at 600 seconds. Longer builds use the separate job tool. Automatic verification keeps its synchronous limit and reruns interrupted checks from a fresh checkout. A job exit code alone never certifies the patch.
+A priced verification phase lasts up to 15 minutes. Each install has at most five minutes and each check at most ten. Remaining phase time, run deadline, authorization, cleanup and paid shutdown can shorten these windows. Interactive shell remains capped at 600 seconds. Longer builds use the separate job tool. The final check renews funded time while active and stops on cancellation. A repeated check must verify the saved patch hash before using a restored workspace. A job exit code alone never certifies the patch.
 
 ## Background jobs [#491](https://github.com/bestagentkits/agentkit-mcp/issues/491)
 
-Enable `SWARM_LONG_JOBS=on` on both sandbox and runtime for a priced workspace. Pi can use `build_job` with a stable `id` and one of four actions.
+Deploy the sandbox first, then the coordinator and runtime. Enable `SWARM_LONG_JOBS=on` on both sandbox and runtime for a priced workspace. Mixed versions keep status and cancellation available. New jobs require a sandbox advertising `jobsV2` and a fresh `sandbox.exec` decision that includes an absolute expiry. Pi can use `build_job` with a stable `id` and one of four actions.
 
-- `start` takes a command and optional `timeoutSeconds` from 1 through 3,600. Checkpoint before dispatch. Reusing the same ID and command retrieves the receipt.
+- `start` takes a command and optional `timeoutSeconds` from 1 through 3,600. Checkpoint before dispatch. The deadline cannot exceed the current grant expiry, even after renewal. Reusing the same ID and command retrieves the original receipt without extending the deadline.
 - `status` accepts an optional `waitSeconds` up to 90. After losing a reply, query the same ID. Never retry with a new ID without checking the previous outcome.
 - `logs` returns bounded, redacted output for the most recent job. Continue with the returned `epoch` and `after`. A changed epoch can indicate a gap. Avoid sensitive commands because redaction only recognizes known patterns.
 - `cancel` records a terminal receipt even if the start has not arrived. The sandbox destroys the VM to remove descendants before confirming a stop. Repeating cancellation is safe.

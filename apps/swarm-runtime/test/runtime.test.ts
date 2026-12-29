@@ -207,6 +207,18 @@ async function rejection(call: () => Promise<unknown>): Promise<string> {
 }
 
 const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
+const verificationScan = () =>
+  JSON.stringify({
+    files: {
+      'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+      'package-lock.json': '{}',
+    },
+    tree: 'c'.repeat(40),
+    inputs: 'd'.repeat(64),
+    tests: 'e'.repeat(64),
+    platform: 'linux-x64',
+    versions: SETUP_VERSIONS,
+  });
 const use = (name: string, args: Record<string, unknown>) =>
   fauxAssistantMessage([fauxToolCall(name, args as never)], { stopReason: 'toolUse' });
 let blocked = gate();
@@ -472,6 +484,50 @@ describe('metered compaction', () => {
 });
 
 describe('bounded range reads', () => {
+  it.each([
+    { ranges: true, strict: true },
+    { ranges: true, strict: false },
+    { ranges: false, strict: true },
+  ])('respects GitHub refusals (ranges=$ranges, strict=$strict)', async ({ ranges, strict }) => {
+    world.ranges = ranges;
+    world.github.onRead = async ({ path, range }) =>
+      strict && range
+        ? {
+            ...noDelivery('invalid_request', 'The request is not valid'),
+            error: { code: 'invalid_request', message: 'The request is not valid', retryable: false },
+            offerPatch: false,
+          }
+        : { ok: true, text: `skip content of ${path}` };
+    const first = { path: 'a.txt', offset: 5 };
+    const second = { path: 'b.txt', offset: 5 };
+    const calls = ranges
+      ? [use('read_file', { ...first, additional: [second] })]
+      : [use('read_file', first), use('read_file', second)];
+    world.model = () => calls.shift() ?? say('Done');
+    const run = coding({ github: { installationId: 77, userId: 501 } });
+    await submit(run);
+    await ended(run.runId);
+    const refused = strict && ranges;
+    const paths = refused ? ['a.txt'] : ['a.txt', 'b.txt'];
+    expect(world.github.reads).toEqual(
+      paths.map((path) => ({
+        installationId: 77,
+        target: run.assignments[0]?.target,
+        path,
+        ...(ranges && { range: { offset: 5, items: 2 } }),
+      })),
+    );
+    const results = world.requests.map(toolResult).join(' ');
+    expect(results).not.toContain('skip');
+    if (refused) {
+      expect(results).toContain('invalid_request');
+      expect(results).not.toContain('content of');
+    } else {
+      expect(results).toContain('content of a.txt');
+      expect(results).toContain('content of b.txt');
+    }
+    expect(world.opened).toEqual([]);
+  });
   it('passes a source range per item with one Pi invocation and counts every returned file', async () => {
     world.ranges = true;
     world.github.connected = true;
@@ -4748,19 +4804,7 @@ describe('the draft pull request', () => {
         const respond = (output: string) => ({ exitCode: 0, output, truncated: false, timedOut: false });
         if (argv[0] === 'node') {
           executed.push(files.size ? 'patch' : 'base');
-          return respond(
-            JSON.stringify({
-              files: {
-                'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
-                'package-lock.json': '{}',
-              },
-              tree: 'c'.repeat(40),
-              inputs: 'd'.repeat(64),
-              tests: 'e'.repeat(64),
-              platform: 'linux-x64',
-              versions: SETUP_VERSIONS,
-            }),
-          );
+          return respond(verificationScan());
         }
         if (argv.includes('npm')) {
           executed.push(argv.includes('ci') ? 'install' : 'test');
@@ -7409,6 +7453,59 @@ describe('files', () => {
       expect(world.requests).toHaveLength(1);
       expect(done.spend.heldMicros).toBe(0);
     });
+    it('waits for the gateway pause to clear on resume before sending a document', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      let checks = 0;
+      world.gateway.documents = async () => (++checks === 1 ? 'paused' : true);
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = () => say('Done');
+      await submit({ ...run, inputs: [input] });
+      const done = await ended(run.runId);
+      expect(done.state).toBe('completed');
+      expect(checks).toBe(2);
+      expect(world.requests).toHaveLength(1);
+      expect(done.spend).toMatchObject({ heldMicros: 0, unknownMicros: 0 });
+    });
+
+    it('parks on a document refusal after client pause before stop delivery and rechecks on resume', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      const answer = gate();
+      const stop = gate();
+      let checks = 0;
+      world.heartbeatMs = TOO_LATE;
+      world.onStop = stop.wait;
+      world.gateway.documents = async () => {
+        if (++checks > 1) return true;
+        await answer.wait();
+        return false;
+      };
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = () => say('Done');
+      await submit({ ...run, inputs: [input] });
+      try {
+        await until(() => checks, Boolean, 'pending document check');
+        expect((await inspect(run.runId)).spend.heldMicros).toBeGreaterThan(0);
+        must(await client.command(access, run.runId, { kind: 'pause', commandId: 'client:pause' }));
+        answer.open();
+        const parked = await until(
+          () => inspect(run.runId),
+          (snapshot) => snapshot.assignments[0]?.state === 'paused' || isTerminalRunState(snapshot.state),
+          'paused assignment',
+        );
+        expect(parked.assignments[0]?.state).toBe('paused');
+        expect(parked.spend).toMatchObject({ actualMicros: 0, heldMicros: 0, unknownMicros: 0 });
+        expect(world.requests).toHaveLength(0);
+      } finally {
+        answer.open();
+        stop.open();
+      }
+      must(await client.command(access, run.runId, { kind: 'resume', commandId: 'client:resume' }));
+      expect((await ended(run.runId)).state).toBe('completed');
+      expect(checks).toBe(2);
+      expect(world.requests).toHaveLength(1);
+    });
     it.each(['cancel', 'revoke'] as const)(
       'discards late document approval after %s before stop delivery',
       async (kind) => {
@@ -8253,6 +8350,143 @@ describe('workspace time', () => {
     expect(world.opened).toHaveLength(0);
     expect((await slices(run.runId)).map(({ actual }) => actual)).toEqual([0, 0]);
   });
+
+  /** Hold each patch command until the test advances the meter or interrupts the final check. */
+  const verifying = async (ending = 'text') => {
+    const priceVersion = workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-3', 'sha256:' + 'b'.repeat(64));
+    const run = counted({
+      capabilities: ['sandbox.exec', 'repo.read', 'sandbox.packages'],
+      budget: { capMicros: 1_000_000, priceVersion, approvalId: 'approval-1' },
+    });
+    world.verify = true;
+    world.heartbeatMs = 50;
+    const install = gate();
+    const test = gate();
+    world.onCancel = vi.fn(install.open);
+    const commands: number[] = [];
+    world.exec = async ({ argv, timeoutMs }, files) => {
+      const respond = (output: string) => ({ exitCode: 0, output, truncated: false, timedOut: false });
+      if (argv[0] === 'node') return respond(verificationScan());
+      if (!argv.includes('npm')) return respond('');
+      const ci = argv.includes('ci');
+      if (files.size) {
+        commands.push(timeoutMs);
+        await (ci ? install : test).wait();
+      }
+      return respond(ci ? '' : '# tests 3\n# pass 3\n# fail 0');
+    };
+    world.model = (context) =>
+      !toolResult(context)
+        ? write()
+        : ending === 'finish'
+          ? use('finish', { summary: 'Changed', completed: 'yes' })
+          : say('Changed');
+    await submit(run);
+    await until(() => commands.length, Boolean, 'patch install');
+    return { runId: run.runId, install, test, commands };
+  };
+
+  it.each(['finish', 'text'])('renews the priced workspace while verifying a %s completion', async (ending) => {
+    const { runId, install, test, commands } = await verifying(ending);
+    try {
+      useUp(4);
+      await logs('pay 3');
+      install.open();
+      await until(
+        () => commands.length,
+        (n) => n === 2,
+        'patch test',
+      );
+      useUp(9);
+      await logs('pay 4');
+      useUp(11);
+    } finally {
+      install.open();
+      test.open();
+    }
+    const done = await ended(runId);
+    expect(done.assignments[0]?.summary).toContain('TEST_PASSED');
+    expect(commands).toEqual([300_000, 600_000]);
+    expect(await undecided(runId)).toEqual([0, 0]);
+    expect((await slices(runId)).map((s) => s.actual)).toEqual([18_336, 18_336, 3_668, 0]);
+  });
+
+  it('cancels a priced final check even after Pi finished', async () => {
+    const { runId, commands } = await verifying();
+    await command(runId, { kind: 'cancel' });
+    expect((await ended(runId)).state).toBe('cancelled');
+    expect(world.onCancel).toHaveBeenCalledOnce();
+    expect(commands).toEqual([300_000]);
+    expect(await undecided(runId)).toEqual([0, 0]);
+  });
+
+  it('keeps the priced final answer when paused just before the source is rechecked', async () => {
+    const { runId, install, test, commands } = await verifying();
+    const stop = gate();
+    world.onStop = stop.wait;
+    const exec = world.exec;
+    world.exec = async (...args) => {
+      if (args[0].argv[0] === 'rm') {
+        world.exec = exec;
+        await command(runId, { kind: 'pause' });
+      }
+      return exec(...args);
+    };
+    install.open();
+    test.open();
+    try {
+      const state = await until(
+        () => inspect(runId),
+        (run) => run.assignments[0]?.state === 'paused' || isTerminalRunState(run.state),
+        'the source check',
+      );
+      expect(state.assignments[0]?.state).toBe('paused');
+    } finally {
+      stop.open();
+    }
+    await quiet(runId);
+    await command(runId, { kind: 'resume' });
+    const resumed = await ended(runId);
+    expect(resumed.assignments[0]?.summary).toContain('TEST_PASSED');
+    expect(world.requests).toHaveLength(2);
+    expect(commands).toEqual([300_000, 600_000, 300_000, 600_000]);
+    expect(await undecided(runId)).toEqual([0, 0]);
+  });
+
+  it.each([
+    ['text', true],
+    ['text', false],
+    ['finish', true],
+    ['finish', false],
+  ] as const)(
+    'rechecks the saved patch before resuming a priced final check (%s, changed=%s)',
+    async (ending, changed) => {
+      const { runId, test, commands } = await verifying(ending);
+      await command(runId, { kind: 'pause' });
+      await inState(runId, 'paused');
+      expect(world.onCancel).toHaveBeenCalledOnce();
+      expect(commands).toEqual([300_000]);
+      if (changed) {
+        const parked = world.parked.get(await lastAttempt(runId));
+        expect(parked).toBeDefined();
+        parked?.set('a.txt', 'unexpected');
+      }
+      test.open();
+      await command(runId, { kind: 'resume' });
+      const resumed = await ended(runId);
+      if (changed) {
+        expect(resumed.assignments[0]?.reason?.code).toBe('no_progress');
+        expect((await patchOf(resumed)).get('a.txt')).not.toBe('unexpected');
+        expect(commands).toEqual([300_000]);
+      } else {
+        expect(resumed.assignments[0]?.summary).toContain('TEST_PASSED');
+        expect((await patchOf(resumed)).get('a.txt')).toBe('fix');
+        expect(commands).toEqual([300_000, 300_000, 600_000]);
+      }
+      expect(world.requests).toHaveLength(2);
+      expect(await undecided(runId)).toEqual([0, 0]);
+    },
+  );
 
   it('is renewed while a command runs, one slice at a time', async () => {
     const command = gate();

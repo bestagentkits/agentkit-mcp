@@ -46,7 +46,7 @@ import { observePi } from './pi-progress.js';
 import { causeOf, type PreviewOwner } from './previews.js';
 import { type RunPort, runPort } from './run-port.js';
 import { installTools, messagesText, type ToolHost } from './tools.js';
-import { skip, verifyPhase } from './verification.js';
+import { PRICED_VERIFY_MS, skip, VERIFY_MS, verifyPhase } from './verification.js';
 import { compareTests, evidence, type Phase } from './verification-result.js';
 import { createWebTools, type WebTools } from './web/agent-tools.js';
 import { type WebProvider, webProvider } from './web/provider.js';
@@ -268,6 +268,8 @@ export class SwarmAgent extends DurableObject<Env> {
   private watching: { operation: string; progress: AbortController } | null = null;
   private detached?: string;
   private reporting = false;
+  /** Only an in-flight final check still needs paid work during reporting. A stored plan may be stale. */
+  private finalCheck: { dispatchId: string; stop: AbortController } | undefined;
   private destroyed = false;
   private sandbox: Promise<Sandbox> | null = null;
   private renewing = false;
@@ -508,8 +510,8 @@ export class SwarmAgent extends DurableObject<Env> {
       await this.abortWork(attempt);
     }
     await this.reconcile(attempt);
-    if (this.reporting) return this.later(attempt);
     this.renewTime(attempt);
+    if (this.reporting) return this.later(attempt);
     const askAgainAt = kv.get<number>('askAgainAt');
     if (askAgainAt !== undefined && !this.stopping(attempt)) {
       if (askAgainAt > Date.now()) return this.later(attempt);
@@ -572,6 +574,8 @@ export class SwarmAgent extends DurableObject<Env> {
 
   private async abortWork(attempt: AttemptDispatch): Promise<void> {
     this.watching?.progress.abort();
+    // A check for a text-only answer runs outside Pi, after the session finished.
+    if (this.finalCheck?.dispatchId === attempt.dispatchId) this.finalCheck.stop.abort();
     this.hurry?.();
     await this.openSession(attempt);
     await this.harness.session().abort();
@@ -788,7 +792,8 @@ export class SwarmAgent extends DurableObject<Env> {
       );
     }
     // Never checkpoint an edit made by dependency setup outside its disposable directory.
-    if (kv.get('verify:unsafe') || !(await this.verifySource(attempt))) {
+    const source = !kv.get('verify:unsafe') && (await this.verifySource(attempt));
+    if (!source) {
       await this.reconcile(attempt);
       await run.finish(refOf(attempt), {
         status: 'failed',
@@ -798,7 +803,8 @@ export class SwarmAgent extends DurableObject<Env> {
       return;
     }
     let isSaved = true;
-    if (outcome.do !== 'leave' && kv.get('dirty') && !this.isDelivering()) {
+    if (source === 'stopped') outcome = STOP;
+    else if (outcome.do !== 'leave' && kv.get('dirty') && !this.isDelivering()) {
       const saved = await this.saveEnd(attempt, outcome);
       if (!saved.ok) {
         const isAgents = publishes(attempt) && isOwn(outcome) && isSuccess(outcome);
@@ -1095,29 +1101,32 @@ export class SwarmAgent extends DurableObject<Env> {
       current.privacy === 'standard' &&
       this.env.SWARM_DOCUMENTS === 'on' &&
       gateway?.swarmDocuments &&
-      (await cutOff(5000, undefined, async () => gateway.swarmDocuments?.({ owner, model, runId, inputs })).catch(
-        () => false,
-      ));
+      (await cutOff(5000, undefined, async () =>
+        gateway.swarmDocuments?.({ owner, model, runId, inputs, reportPause: true }),
+      ).catch(() => false));
     const stale = () =>
       this.terminated() ||
       this.attempt()?.dispatchId !== current.dispatchId ||
       this.stopping(current) ||
       this.outcome(current);
     if (stale()) return false;
-    // The run can commit a cancellation while the gateway checks the files. Its stop or
-    // terminate notification may still be in transit when the approval arrives.
-    if (authorized === true) {
-      const live = await cutOff(5000, undefined, () => this.run(current).heartbeat(refOf(current))).catch(() => null);
-      if (stale()) return false;
-      if (!live) {
-        this.end(failed(swarmError('internal', 'Could not confirm permission to continue')));
-        return false;
-      }
-      if (!live.ok || live.stop) {
-        if (!live.ok) this.end({ do: 'leave' });
-        this.ctx.storage.kv.put(`stop:${current.dispatchId}`, true);
-        return false;
-      }
+    // The gateway also denies reads during a pause. Check the run before interpreting either
+    // answer, since its stop or terminate notification may still be in transit.
+    const live = await cutOff(5000, undefined, () => this.run(current).heartbeat(refOf(current))).catch(() => null);
+    if (stale()) return false;
+    if (!live) {
+      this.end(failed(swarmError('internal', 'Could not confirm permission to continue')));
+      return false;
+    }
+    if (!live.ok || live.stop) {
+      if (!live.ok) this.end({ do: 'leave' });
+      this.ctx.storage.kv.put(`stop:${current.dispatchId}`, true);
+      return false;
+    }
+    if (authorized === 'paused') {
+      // The gateway may already be pausing or still saving a resume. Retry with a fresh check.
+      this.end(pause(2000));
+      return false;
     }
     if (authorized !== true || inputs.some(({ source }) => source.expiresAt <= Date.now())) {
       this.end(failed(swarmError('access_revoked', 'The attached document is no longer authorized')));
@@ -1232,15 +1241,36 @@ export class SwarmAgent extends DurableObject<Env> {
   }
 
   /** A crash between a repository command and its postcondition leaves this fence in storage. */
-  private async verifySource(attempt: AttemptDispatch, box?: Sandbox): Promise<boolean> {
+  private async verifySource(attempt: AttemptDispatch, box?: Sandbox): Promise<boolean | 'stopped'> {
     const kv = this.ctx.storage.kv;
-    const fence = kv.get<{ hash: string | null; id: string }>('verify:fence');
+    const fence = kv.get<{ hash: string | null; id: string; phase?: Phase['phase'] }>('verify:fence');
     if (!fence) return !kv.get('verify:unsafe');
+    const stale = () =>
+      this.terminated() || this.attempt()?.dispatchId !== attempt.dispatchId || this.stopping(attempt);
+    if (stale()) return 'stopped';
+    const allowed = await this.run(attempt).authorize(refOf(attempt), 'sandbox.exec');
+    if (stale()) return 'stopped';
+    if (!allowed.ok) {
+      // Authority can lapse after cleanup and before stop delivery. Preserve the saved answer and
+      // its hash fence until the attempt can verify the source again.
+      if (['paused', 'authority_lapsed', 'cancelled'].includes(allowed.error.code)) {
+        kv.put(`stop:${attempt.dispatchId}`, true);
+        return 'stopped';
+      }
+      return false;
+    }
     const actual = await (async () => {
-      if (this.terminated() || !(await this.run(attempt).authorize(refOf(attempt), 'sandbox.exec')).ok)
-        return undefined;
-      return patchHash(box ?? (await this.opened(attempt, true)));
+      if (box) return patchHash(box);
+      if (this.sandbox) return patchHash(await this.sandbox);
+      // The finish tool checks the patch before its final save. A pause may leave that change
+      // only in the parked workspace. Never substitute a fresh checkout or an older checkpoint.
+      const saved = fence.hash === kv.get<Checkpoint>('checkpoint')?.patch?.sha256;
+      const parked = fence.phase === 'patch' && fence.hash !== null && !!workspaceProfile(attempt.priceVersion);
+      const sandbox = await this.opened(attempt, !saved && !parked);
+      if (!saved && sandbox.origin !== 'attached' && sandbox.origin !== 'parked') return undefined;
+      return patchHash(sandbox);
     })().catch(() => undefined);
+    if (stale()) return 'stopped';
     if (kv.get<{ id: string }>('verify:fence')?.id !== fence.id) return false;
     if (actual !== fence.hash) kv.put('verify:unsafe', true);
     else kv.delete('verify:fence');
@@ -1250,7 +1280,9 @@ export class SwarmAgent extends DurableObject<Env> {
   private async prepareTests(attempt: AttemptDispatch, sandbox: Sandbox, signal: AbortSignal) {
     if (!this.verifies(attempt)) return;
     const kv = this.ctx.storage.kv;
-    if (!this.baseline && !(await this.verifySource(attempt, sandbox))) {
+    const source = this.baseline !== undefined || (await this.verifySource(attempt, sandbox));
+    if (source === 'stopped') return;
+    if (!source) {
       this.end(failed(swarmError('no_progress', 'The checkout after verification could not be confirmed.')));
       return;
     }
@@ -1283,7 +1315,7 @@ export class SwarmAgent extends DurableObject<Env> {
     const active = crypto.randomUUID();
     const initial = await patchHash(sandbox).catch(() => undefined);
     if (initial === undefined || !current()) return skip(phase, target.baseSha, 'No authorized source identity.');
-    kv.put('verify:fence', { id: active, hash: initial });
+    kv.put('verify:fence', { id: active, hash: initial, phase });
     kv.put('verify:active', active);
     kv.delete(key);
     const valid = () => current() && kv.get('verify:active') === active;
@@ -1327,7 +1359,9 @@ export class SwarmAgent extends DurableObject<Env> {
             .catch(() => {}),
         );
       }
-      if (!(await this.verifySource(attempt, sandbox)) || result.sourceChanged) {
+      const source = await this.verifySource(attempt, sandbox);
+      if (source === 'stopped') return skip(phase, target.baseSha, 'Verification interrupted.');
+      if (!source || result.sourceChanged) {
         kv.put('verify:unsafe', true);
         kv.delete('ownEnd');
         this.end(
@@ -1361,10 +1395,20 @@ export class SwarmAgent extends DurableObject<Env> {
       (await this.run(attempt).authorize(refOf(attempt), 'sandbox.exec')).ok
     ) {
       const box = await this.workspace(attempt).catch(() => null);
-      if (box && !this.loss()?.dirty) {
-        const signal = AbortSignal.timeout(workspaceProfile(attempt.priceVersion) ? 1_810_000 : 200_000);
-        await this.prepareTests(attempt, box, signal);
-        after = await this.phase(attempt, box, signal, 'patch');
+      if (box && !this.loss()?.dirty && !this.stopping(attempt) && !this.terminated()) {
+        const priced = workspaceProfile(attempt.priceVersion);
+        const stop = new AbortController();
+        const deadline = AbortSignal.timeout(2 * (priced ? PRICED_VERIFY_MS : VERIFY_MS) + 10_000);
+        const signal = AbortSignal.any([stop.signal, deadline]);
+        this.finalCheck = { dispatchId: attempt.dispatchId, stop };
+        try {
+          await this.prepareTests(attempt, box, signal);
+          if (!signal.aborted) after = await this.phase(attempt, box, signal, 'patch');
+          if (this.terminated() || this.attempt()?.dispatchId !== attempt.dispatchId) return { do: 'leave' };
+          if (stop.signal.aborted || this.stopping(attempt)) return STOP;
+        } finally {
+          this.finalCheck = undefined;
+        }
       }
     }
     const before =
@@ -1484,13 +1528,13 @@ export class SwarmAgent extends DurableObject<Env> {
           isError: true,
         };
       },
-      openMs: this.openTimeoutMs() + (workspaceProfile(this.attempt()?.priceVersion) ? 900_000 : 0),
+      openMs: this.openTimeoutMs() + (workspaceProfile(this.attempt()?.priceVersion) ? PRICED_VERIFY_MS : 0),
       ...((this.env.SWARM_LONG_JOBS === 'on' || this.ctx.storage.kv.get('buildJob')) &&
         this.env.SANDBOX &&
         workspaceProfile(this.attempt()?.priceVersion) && {
           builds: {
             canStart: () => this.env.SWARM_LONG_JOBS === 'on',
-            access: () => workspaceJobs(this.env.SANDBOX!, current().attemptId),
+            access: (authorityUntil?: number) => workspaceJobs(this.env.SANDBOX!, current().attemptId, authorityUntil),
             pending: () => this.ctx.storage.kv.get<{ id: string; mark: string }>('buildJob'),
             start: (id: string, mark: string) => this.ctx.storage.kv.put('buildJob', { id, mark }),
             clear: () => {
@@ -2018,7 +2062,10 @@ export class SwarmAgent extends DurableObject<Env> {
     const price = slicePrice(attempt);
     const mayRun = kv.get('opened') || kv.get('opening');
     if (price === null || !mayRun || this.renewing || Date.now() < this.lookAt) return;
-    if (this.stopping(attempt) || this.outcome(attempt) || this.isDelivering()) return;
+    if (this.stopping(attempt) || this.isDelivering()) return;
+    if (this.reporting || this.outcome(attempt)) {
+      if (this.finalCheck?.dispatchId !== attempt.dispatchId || !workspaceProfile(attempt.priceVersion)) return;
+    }
     this.renewing = true;
     const work = this.renew(attempt, price)
       // A sandbox that does not answer stops by itself when the paid time ends, and keeps the work.
@@ -2069,7 +2116,8 @@ export class SwarmAgent extends DurableObject<Env> {
       price,
       priceVersion: attempt.priceVersion,
       aheadMs,
-      ended: this.ownEnd() !== undefined,
+      // Verification is work, even after a final answer. It cannot use the save-only review allowance.
+      ended: this.ownEnd() !== undefined && !this.finalCheck && !kv.get('verify:active'),
       asking: (slice) => {
         if (this.terminated() || this.stopping(attempt)) {
           throw new SandboxError('sandbox_unavailable', 'The attempt was stopped before it bought workspace time');

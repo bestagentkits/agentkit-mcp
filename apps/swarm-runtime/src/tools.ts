@@ -17,6 +17,7 @@ import {
   textRange,
   validRanges,
   type WorkspaceJobs,
+  workspaceProfile,
 } from '@agentkit-mcp/swarm';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { createRegistry } from '@earendil-works/pi-durable';
@@ -24,13 +25,14 @@ import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { AGENTKIT_SKILLS, type AgentKitSkillTool } from './agentkit-mcp.js';
 import { CHANNEL_TOOLS, type ChannelAccess, callChannel } from './channels.js';
 import { cutOff } from './model-gate.js';
+import { PRICED_VERIFY_MS } from './verification.js';
 import type { WebTools } from './web/agent-tools.js';
 
 /** What the tools may ask of the attempt that runs them. */
 export interface ToolHost {
   builds?: {
     canStart(): boolean;
-    access(): WorkspaceJobs;
+    access(authorityUntil?: number): WorkspaceJobs;
     pending(): { id: string; mark: string } | undefined;
     start(id: string, mark: string): void;
     clear(): void;
@@ -44,7 +46,7 @@ export interface ToolHost {
   /** Only the installed tool name, Pi task number and outcome may enter the timeline. */
   observe(observation: PiObservation, signal?: AbortSignal): Promise<void>;
   /** Ask the run for permission. False when the attempt has to end. */
-  allow(capability: Capability): Promise<Result<object> | 'stopped'>;
+  allow(capability: Capability): Promise<Result<{ authorityUntil?: number }> | 'stopped'>;
   /** The bytes of a file the owner attached, under the same conditions as `allow`. */
   readInput(name: string): Promise<Result<{ content: Uint8Array }> | 'stopped'>;
   /** The bytes of a file from the result of other work, under the same conditions. */
@@ -183,9 +185,13 @@ export function installTools(
     results = [],
     linked,
     profile,
+    priceVersion,
     agentkitMcp,
     tools: connected = [],
-  }: Pick<AttemptDispatch, 'capabilities' | 'inputs' | 'results' | 'linked' | 'profile' | 'tools' | 'agentkitMcp'>,
+  }: Pick<
+    AttemptDispatch,
+    'capabilities' | 'inputs' | 'results' | 'linked' | 'profile' | 'priceVersion' | 'tools' | 'agentkitMcp'
+  >,
 ): void {
   const tool = <Opened>(
     spec: {
@@ -861,7 +867,8 @@ export function installTools(
       tool(
         {
           name: 'finish',
-          timeoutMs: () => 2 * IO_TIMEOUT_MS,
+          // A recovered finish may have to check both the pinned base and the saved patch.
+          timeoutMs: () => 2 * IO_TIMEOUT_MS + (workspaceProfile(priceVersion) ? 2 * PRICED_VERIFY_MS : 0),
           description: `End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done. In checks, name each check you ran and its result, one per line. In gaps, name what is missing in the work or was not checked, one per line.${profile === 'research' ? ' In contradictions, name where sources disagree, one per line, with their ids.' : ''}`,
           parameters: obj({
             summary: str(),
@@ -981,17 +988,18 @@ async function buildJob(host: ToolHost, args: Record<string, unknown>, signal: A
   const id = String(args.id),
     builds = host.builds;
   if (!builds || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) return { text: 'Choose a short build id.', isError: true };
-  const jobs = builds.access();
   const pending = builds.pending();
   if (pending && pending.id !== id) return { text: `Check or cancel build ${pending.id} first.`, isError: true };
   try {
     if (args.action === 'logs') {
-      const output = await jobs.logs(
-        id,
-        typeof args.epoch === 'string' && Number.isSafeInteger(args.after)
-          ? { epoch: args.epoch, after: Number(args.after) }
-          : null,
-      );
+      const output = await builds
+        .access()
+        .logs(
+          id,
+          typeof args.epoch === 'string' && Number.isSafeInteger(args.after)
+            ? { epoch: args.epoch, after: Number(args.after) }
+            : null,
+        );
       // The sandbox log page is larger than a Pi reply. Advance only over the part Pi receives.
       const { part } = excerpt(output.text, 0, INPUT_CHARS);
       const after = output.from + part.length;
@@ -1010,6 +1018,7 @@ async function buildJob(host: ToolHost, args: Record<string, unknown>, signal: A
     if (!['start', 'status', 'cancel'].includes(String(args.action)))
       return { text: 'Use start, status, logs or cancel.', isError: true };
     const timeoutMs = Number(args.timeoutSeconds ?? 3600) * 1000;
+    let authorityUntil: number | undefined;
     if (args.action === 'start') {
       if (!builds.canStart())
         return { text: 'New background jobs are disabled. Check or cancel the existing job.', isError: true };
@@ -1022,13 +1031,24 @@ async function buildJob(host: ToolHost, args: Record<string, unknown>, signal: A
         if (signal.aborted || host.stopped()) return STOPPED;
         const saved = await host.checkpoint('Before a background build', signal);
         if (!saved.ok) return refused(saved.error);
-        const grant = await host.allow('sandbox.exec');
-        if (grant === 'stopped' || !grant.ok || signal.aborted || host.stopped()) return STOPPED;
+      }
+      // Fetch the current absolute bound after setup. A later renewal may authorize another job,
+      // but must not extend one whose start receipt was lost.
+      const grant = await host.allow('sandbox.exec');
+      if (grant === 'stopped' || !grant.ok || signal.aborted || host.stopped()) return STOPPED;
+      authorityUntil = grant.authorityUntil;
+      if (!authorityUntil || !Number.isSafeInteger(authorityUntil) || authorityUntil <= Date.now())
+        return {
+          text: 'The build needs an active grant. Check existing work or ask the owner to renew.',
+          isError: true,
+        };
+      if (!pending) {
         // A parallel start may have crossed the checkpoint and permission calls first.
         if (builds.pending()) return { text: 'A build is already in progress. Check its status first.', isError: true };
         builds.start(id, host.writing(timeoutMs + SLACK_MS));
       }
     }
+    const jobs = builds.access(authorityUntil);
     let result =
       args.action === 'start'
         ? await jobs.start(id, { argv: ['sh', '-c', String(args.command)], timeoutMs, maxOutputBytes: MAX_OUTPUT })

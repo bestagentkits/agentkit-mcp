@@ -148,6 +148,16 @@ describe('AgentKit MCP in Pi', () => {
       { outcome: 'success' },
     ]);
   });
+  it('withholds skill reads for client-paused runs without consuming the read allowance', async () => {
+    const h = await setup();
+    const id = await h.started(task(), principal);
+    await h.db.prepare("UPDATE swarm_runs SET state='paused' WHERE id=?").bind(id).run();
+    expect(await h.request(id, 'tools/call', { name: 'skills_list_available', arguments: {} })).toBeNull();
+    expect(await h.rows('SELECT tool_calls FROM swarm_runs')).toEqual([{ tool_calls: 0 }]);
+    await h.db.prepare("UPDATE swarm_runs SET state='active' WHERE id=?").bind(id).run();
+    expect(await h.request(id, 'tools/list')).not.toBeNull();
+  });
+
   it('stops serving the run when the owner stops it', async () => {
     const h = await setup();
     const id = await h.started(task(), principal);

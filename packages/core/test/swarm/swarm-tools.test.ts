@@ -433,6 +433,55 @@ describe('connected tools of a run', () => {
     h.services.config.swarmToolsExtended = false;
     expect((await h.call(id, 'upstream_echo1')).text).toContain('unavailable');
   });
+  it('blocks a connected read while the pause response is still in flight', async () => {
+    const h = await setup();
+    const id = await h.running();
+    const command = h.fake.runtime.command.bind(h.fake.runtime);
+    let blocked: boolean | undefined;
+    h.fake.runtime.command = async (access, runId, input) => {
+      const answer = await command(access, runId, input);
+      if (answer.ok && input.kind === 'pause') blocked = (await h.call(id, 'upstream_echo')).isError;
+      return answer;
+    };
+    const control = (action: 'pause' | 'resume') => h.api('POST', `/swarm/runs/${id}/commands`, h.agent, { action });
+    expect((await control('pause')).status).toBe(200);
+    expect(blocked).toBe(true);
+    expect(h.sent).toEqual([]);
+    expect(await h.count('SELECT tool_calls AS n FROM swarm_runs')).toBe(0);
+    expect((await control('resume')).status).toBe(200);
+    expect((await h.call(id, 'upstream_echo')).isError).toBe(false);
+  });
+
+  it('blocks client-paused connected reads before reservation and during dispatch, then resumes', async () => {
+    let pause: (() => Promise<void>) | undefined;
+    const h = await setup({}, true, undefined, {
+      intercept: async (request) => {
+        if (pause && request.method === 'POST' && (await request.json()).method === 'initialize') {
+          const interrupt = pause;
+          pause = undefined;
+          await interrupt();
+        }
+        return undefined;
+      },
+    });
+    const id = await h.running();
+    const control = async (action: 'pause' | 'resume') => {
+      const res = await h.api('POST', `/swarm/runs/${id}/commands`, h.agent, { action });
+      expect(res.status).toBe(200);
+    };
+    await control('pause');
+    expect((await h.call(id, 'upstream_echo')).isError).toBe(true);
+    expect(await h.count('SELECT tool_calls AS n FROM swarm_runs')).toBe(0);
+    await control('resume');
+    pause = () => control('pause');
+    expect((await h.call(id, 'upstream_echo')).isError).toBe(true);
+    expect(pause).toBeUndefined();
+    expect(h.sent).toEqual([]);
+    await control('resume');
+    expect((await h.call(id, 'upstream_echo')).isError).toBe(false);
+    expect(h.sent).toEqual(['echo']);
+  });
+
   it('takes no tools while they are off', async () => {
     const h = await setup({ SWARM_TOOLS_ENABLED: 'false' });
     const answer = await h.start();
