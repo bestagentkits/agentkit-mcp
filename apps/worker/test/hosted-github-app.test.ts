@@ -30,13 +30,14 @@ function fixture(replies: unknown[]) {
   return { calls, run: () => verifyHostedApp(privateKey, secret, request) };
 }
 describe('protected production GitHub App', () => {
-  it('leaves a configured App untouched', async () => {
-    const f = fixture([app, correct]);
+  it('aligns the protected secret even when the public settings already match', async () => {
+    const existing = { ...correct, secret: '********' };
+    const f = fixture([app, existing, existing, existing]);
     await f.run();
-    expect(f.calls).toEqual([
-      { method: 'GET', url: 'https://api.github.com/app' },
-      { method: 'GET', url: 'https://api.github.com/app/hook/config' },
-    ]);
+    expect(f.calls[0]).toEqual({ method: 'GET', url: 'https://api.github.com/app' });
+    expect(f.calls.filter((c) => c.method === 'PATCH')).toHaveLength(1);
+    expect(JSON.parse(f.calls[2]?.body ?? '{}')).toEqual({ ...correct, secret });
+    expect(f.calls.at(-1)).toEqual({ method: 'GET', url: 'https://api.github.com/app/hook/config' });
   });
   it('rejects a bad signing key without echoing it', async () => {
     await expect(
@@ -70,6 +71,8 @@ describe('protected production GitHub App', () => {
     for (const current of [
       { ...correct, url: 'https://previous.example/hook' },
       { ...correct, content_type: 'form' },
+      { ...correct, insecure_ssl: '1' },
+      { ...correct, insecure_ssl: undefined },
     ]) {
       const f = fixture([app, current, correct, correct]);
       await f.run();

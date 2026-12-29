@@ -45,7 +45,8 @@ export async function verifyHostedApp(privateKey, webhookSecret, request = fetch
     // Only this exact, authenticated hosted App may be reconciled. An unknown response is
     // never a reason to change delivery. Preserve GitHub settings outside this integration.
     if (typeof hook.url !== 'string' || !['json', 'form'].includes(hook.content_type)) throw new Error();
-    if (hook.url === endpoint && hook.content_type === 'json') return;
+    // GitHub masks the stored secret. Reapply the protected value even when the URL matches
+    // so an existing App and a new gateway cannot silently disagree about the signing key.
     phase = 'configuring the production JSON webhook';
     if (!webhookSecret || webhookSecret.length < 32) throw new Error();
     await api(hookPath, { url: endpoint, content_type: 'json', insecure_ssl: '0', secret: webhookSecret });
