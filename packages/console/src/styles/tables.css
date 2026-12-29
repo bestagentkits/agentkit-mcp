@@ -27,13 +27,10 @@ td {
 }
 
 thead th {
-  background: var(--ak-color-surface-muted);
-  border-top: 1px solid var(--ak-color-border);
-  color: var(--ak-color-text-muted);
+  border-bottom: 1px solid var(--ak-color-border);
+  color: var(--ak-color-text-subtle);
   font-size: var(--ak-text-xs);
-  font-weight: var(--ak-weight-semibold);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-weight: var(--ak-weight-medium);
   white-space: nowrap;
 }
 

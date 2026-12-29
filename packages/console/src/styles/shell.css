@@ -408,6 +408,10 @@ kbd {
   display: none;
 }
 
+.area-tabs .nav-link[aria-current="page"] {
+  color: var(--ak-color-accent-soft-text);
+}
+
 /* Search and commands */
 .command {
   width: min(40rem, calc(100vw - 2rem));
