@@ -1,5 +1,6 @@
 import { createRuntimeHandler } from '@agentkit-mcp/swarm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ErrorEnvelope } from '../../src/openapi/schemas.js';
 import { CONSOLE, SWARM_ON } from './swarm-harness.js';
 import { createSurface, WORK } from './swarm-surface-harness.js';
 
@@ -8,6 +9,32 @@ const save = { action: 'save', accountId: 'c'.repeat(32), apiToken: 'tenant-test
 const pair = { ...save, runtimeKey: 'r'.repeat(32) };
 const remove = { action: 'remove' };
 const linked = [{ durable_objects: { namespace_id: 'sandbox-id' } }];
+const firstPage = 'workers/durable_objects/namespaces?per_page=1000&page=1';
+const secondPage = 'workers/durable_objects/namespaces?per_page=1000&page=2';
+const spaces = [
+  { script: 'compute', class: 'SwarmRun', id: 'runs' },
+  { script: 'compute', class: 'SwarmAgent', id: 'agents' },
+  { script: 'isolate', class: 'SwarmSandbox', id: 'sandbox-id' },
+];
+const alternate = [
+  { script: 'alternate', class: 'SwarmRun', id: 'alternate-runs' },
+  { script: 'alternate', class: 'SwarmAgent', id: 'alternate-agents' },
+  { script: 'alternate-isolate', class: 'SwarmSandbox', id: 'alternate-sandbox-id' },
+];
+const alternateSettings = {
+  bindings: [{ name: 'SANDBOX', type: 'service', entrypoint: 'SandboxService', service: 'alternate-isolate' }],
+};
+function page(result: unknown[], number: number, total: number, perPage = 1000) {
+  return () =>
+    Response.json({
+      success: true,
+      result,
+      result_info: { page: number, per_page: perPage, count: result.length, total_count: total },
+    });
+}
+function redirect(body: unknown) {
+  return () => Response.json(body, { status: 302, headers: { location: 'https://untrusted.example.org/' } });
+}
 
 function cloud(s: Awaited<ReturnType<typeof createSurface>>) {
   const handler = createRuntimeHandler({
@@ -17,34 +44,39 @@ function cloud(s: Awaited<ReturnType<typeof createSurface>>) {
   });
   const requests: Request[] = [];
   const api: Record<string, unknown> = {
-    'workers/durable_objects/namespaces': [
-      { script: 'compute', class: 'SwarmRun', id: 'runs' },
-      { script: 'compute', class: 'SwarmAgent', id: 'agents' },
-      { script: 'isolate', class: 'SwarmSandbox', id: 'sandbox-id' },
-    ],
+    [firstPage]: spaces,
     'workers/scripts/compute/settings': {
       bindings: [{ name: 'SANDBOX', type: 'service', entrypoint: 'SandboxService', service: 'isolate' }],
     },
     'workers/subdomain': { subdomain: 'tenant' },
     'containers/applications': linked,
   };
+  const runtime = { response: undefined as (() => Response) | undefined };
   const http = vi.fn(async (input: Request | string, init?: RequestInit) => {
     if (input instanceof Request) {
-      if (new URL(input.url).origin !== 'https://compute.tenant.workers.dev') throw new Error('Wrong deployment');
+      if (
+        !['https://compute.tenant.workers.dev', 'https://alternate.tenant.workers.dev'].includes(
+          new URL(input.url).origin,
+        )
+      )
+        throw new Error('Wrong deployment');
+      if (init?.redirect !== 'manual') throw new Error('Signed request must use manual redirects');
       requests.push(input.clone());
-      return handler(input);
+      return runtime.response?.() ?? handler(input);
     }
     const base = `https://api.cloudflare.com/client/v4/accounts/${save.accountId}/`;
     if (
       !input.startsWith(base) ||
-      init?.redirect !== 'error' ||
+      init?.redirect !== 'manual' ||
       new Headers(init.headers).get('authorization') !== `Bearer ${save.apiToken}`
     )
       return new Response(null, { status: 403 });
-    return Response.json({ success: true, result: api[input.slice(base.length)] });
+    const result = api[input.slice(base.length)];
+    if (input.endsWith(firstPage) && Array.isArray(result)) return page(result, 1, result.length)();
+    return typeof result === 'function' ? result() : Response.json({ success: true, result });
   });
   vi.stubGlobal('fetch', http);
-  return { api, requests, http };
+  return { api, requests, http, runtime };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -91,6 +123,131 @@ describe('personal Swarm infrastructure', () => {
     for (const value of [save.accountId, save.apiToken, pair.runtimeKey]) {
       expect(JSON.stringify([prior, audit, s.bodies])).not.toContain(value);
     }
+  });
+  it('discovers runtime and Container namespaces across paginated Cloudflare results', async () => {
+    const s = await createSurface();
+    const { api, http } = cloud(s);
+    const initial = Array.from({ length: 999 }, (_, i) => ({ script: 'other', class: 'Other', id: `other-${i}` }));
+    api[firstPage] = page([...initial, spaces[0]], 1, 1002);
+    api[secondPage] = page(spaces.slice(1), 2, 1002);
+    expect((await s.api('POST', path, s.owner, save)).json).toMatchObject({
+      connected: true,
+      runtime: 'compute',
+      sandbox: 'isolate',
+    });
+    const urls = http.mock.calls.flatMap(([input]) => (typeof input === 'string' ? [input] : []));
+    expect(urls).toContain(`https://api.cloudflare.com/client/v4/accounts/${save.accountId}/${firstPage}`);
+    expect(urls).toContain(`https://api.cloudflare.com/client/v4/accounts/${save.accountId}/${secondPage}`);
+    expect(urls).toContain(`https://api.cloudflare.com/client/v4/accounts/${save.accountId}/containers/applications`);
+  });
+  it('requires an explicit choice among multiple runtimes and revalidates the selected deployment', async () => {
+    const s = await createSurface();
+    const { api, requests } = cloud(s);
+    const unrelated = Array.from({ length: 31 }, (_, i) => ({ script: 'other', class: 'Other', id: String(i) }));
+    api[firstPage] = page([...spaces, ...unrelated.slice(0, 17)], 1, 37, 20);
+    api[secondPage] = page([...unrelated.slice(17), ...alternate], 2, 37, 20);
+    api['workers/scripts/alternate/settings'] = alternateSettings;
+    api['containers/applications'] = [...linked, { durable_objects: { namespace_id: 'alternate-sandbox-id' } }];
+    for (const body of [save, { ...save, runtime: 'missing' }]) {
+      const response = await s.api('POST', path, s.owner, body);
+      expect(response.status).toBe(400);
+      expect(ErrorEnvelope.parse(response.json)).toEqual(response.json);
+      expect(response.json).toMatchObject({
+        error: 'invalid_request',
+        details: { runtimes: ['alternate', 'compute'], applied: false },
+      });
+      expect((await s.api('GET', path, s.owner)).json).toEqual({ connected: false });
+    }
+    api[firstPage] = spaces;
+    const missing = await s.api('POST', path, s.owner, { ...save, runtime: 'alternate' });
+    expect(missing.status).toBe(400);
+    expect(missing.json).toMatchObject({
+      error: 'invalid_request',
+      details: { runtimes: ['compute'], applied: false },
+    });
+    expect((await s.api('GET', path, s.owner)).json).toEqual({ connected: false });
+    api[firstPage] = [...spaces, ...alternate];
+    const selected = { ...pair, runtime: 'alternate' };
+    api['workers/scripts/alternate/settings'] = {
+      bindings: [{ name: 'SANDBOX', type: 'service', entrypoint: 'WrongService', service: 'alternate-isolate' }],
+    };
+    expect((await s.api('POST', path, s.owner, selected)).status).toBe(502);
+    api['workers/scripts/alternate/settings'] = alternateSettings;
+    api['containers/applications'] = linked;
+    expect((await s.api('POST', path, s.owner, selected)).status).toBe(502);
+    expect(requests).toHaveLength(0);
+    expect((await s.api('GET', path, s.owner)).json).toEqual({ connected: false });
+    api['containers/applications'] = [...linked, { durable_objects: { namespace_id: 'alternate-sandbox-id' } }];
+    expect((await s.api('POST', path, s.owner, selected)).json).toMatchObject({
+      active: true,
+      runtime: 'alternate',
+      sandbox: 'alternate-isolate',
+    });
+    expect(requests.length).toBeGreaterThan(0);
+    for (const request of requests) {
+      expect(new URL(request.url).origin).toBe('https://alternate.tenant.workers.dev');
+      expect(request.headers.get('authorization')).toMatch(/^Bearer /);
+      expect(request.headers.get('authorization')).not.toContain(save.apiToken);
+    }
+  });
+  it('tests the saved runtime without changing it when candidates or the account subdomain change', async () => {
+    const s = await createSurface();
+    const { api, http } = cloud(s);
+    expect((await s.api('POST', path, s.owner, pair)).status).toBe(200);
+    api[firstPage] = [...spaces, ...alternate];
+    expect((await s.api('POST', path, s.owner, { action: 'test' })).json).toMatchObject({ runtime: 'compute' });
+    const rows = () => s.db.prepare('SELECT * FROM swarm_cloudflare').all();
+    const prior = await rows();
+    api[firstPage] = alternate;
+    api['workers/scripts/alternate/settings'] = alternateSettings;
+    api['containers/applications'] = [{ durable_objects: { namespace_id: 'alternate-sandbox-id' } }];
+    const stale = await s.api('POST', path, s.owner, { action: 'test' });
+    expect(stale.status).toBe(502);
+    expect(stale.json).toMatchObject({ error: 'provider_unavailable', details: { applied: false } });
+    expect(await rows()).toEqual(prior);
+    api[firstPage] = spaces;
+    api['containers/applications'] = linked;
+    const signedCalls = () => http.mock.calls.filter(([input]) => input instanceof Request);
+    const before = signedCalls().length;
+    api[firstPage] = [...spaces, alternate[2]];
+    api['workers/scripts/compute/settings'] = alternateSettings;
+    api['containers/applications'] = [{ durable_objects: { namespace_id: 'alternate-sandbox-id' } }];
+    expect((await s.api('POST', path, s.owner, { action: 'test' })).status).toBe(502);
+    expect(signedCalls()).toHaveLength(before);
+    expect(await rows()).toEqual(prior);
+    api['workers/scripts/compute/settings'] = {
+      bindings: [{ name: 'SANDBOX', type: 'service', entrypoint: 'SandboxService', service: 'isolate' }],
+    };
+    api[firstPage] = spaces;
+    api['containers/applications'] = linked;
+    api['workers/subdomain'] = { subdomain: 'changed' };
+    expect((await s.api('POST', path, s.owner, { action: 'test' })).status).toBe(502);
+    expect(signedCalls()).toHaveLength(before);
+    expect(await rows()).toEqual(prior);
+  });
+  it('rejects malformed pagination and redirects with success-shaped response bodies', async () => {
+    const s = await createSurface();
+    const { api, runtime } = cloud(s);
+    const badResponses = [
+      () => Response.json({ success: true, result: spaces }),
+      page(spaces, 2, 3),
+      page(spaces, 1, 2),
+      redirect({ success: true, result: spaces }),
+    ];
+    for (const response of badResponses) {
+      api[firstPage] = response;
+      const failed = await s.api('POST', path, s.owner, save);
+      expect(failed.status).toBe(502);
+      expect(ErrorEnvelope.parse(failed.json)).toEqual(failed.json);
+      expect(failed.json).toMatchObject({ error: 'provider_unavailable', details: { applied: false } });
+      expect((await s.api('GET', path, s.owner)).json).toEqual({ connected: false });
+    }
+    api[firstPage] = spaces;
+    runtime.response = redirect({ ok: true, search: null, directModelConfigured: true });
+    const failed = await s.api('POST', path, s.owner, pair);
+    expect(failed.status).toBe(502);
+    expect(failed.json).toMatchObject({ error: 'provider_unavailable', details: { applied: false } });
+    expect((await s.api('GET', path, s.owner)).json).toEqual({ connected: false });
   });
   it('refuses GitHub work before admission on a dedicated runtime without its delivery binding', async () => {
     const s = await createSurface({ ...SWARM_ON, SWARM_GITHUB_ENABLED: 'true' });

@@ -18,10 +18,41 @@ import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
 import { createFakeRuntime, MemoryArtifactStore, MemoryRunFiles, MemoryRunLive } from '@agentkit-mcp/swarm/testing';
 import { SWARM_MODEL_PRESET } from '../packages/core/src/swarm/limits.ts';
 
+function cloudflare(target, init) {
+  const [, account, path] = target.pathname.match(/^\/client\/v4\/accounts\/([a-f0-9]{32})\/(.+)$/) ?? [];
+  if (!account || new Headers(init?.headers).get('authorization') !== 'Bearer smoke-fixture')
+    return new Response(null, { status: 403 });
+  if (account === 'c'.repeat(32)) return new Response(null, { status: 503 });
+  const workers = account === 'a'.repeat(32) ? ['smoke-one', 'smoke-two'] : ['smoke-only'];
+  const result = (value) => Response.json({ success: true, result: value });
+  if (path === 'workers/durable_objects/namespaces') {
+    const namespaces = [
+      ...workers.flatMap((script) => [
+        { script, class: 'SwarmRun', id: `${script}-run` },
+        { script, class: 'SwarmAgent', id: `${script}-agent` },
+      ]),
+      { script: 'isolate', class: 'SwarmSandbox', id: 'sandbox-id' },
+    ];
+    return Response.json({
+      success: true,
+      result: namespaces,
+      result_info: { page: 1, per_page: 1000, count: namespaces.length, total_count: namespaces.length },
+    });
+  }
+  if (path === 'containers/applications') return result([{ durable_objects: { namespace_id: 'sandbox-id' } }]);
+  if (workers.some((name) => path === `workers/scripts/${name}/settings`)) {
+    return result({
+      bindings: [{ name: 'SANDBOX', type: 'service', entrypoint: 'SandboxService', service: 'isolate' }],
+    });
+  }
+  return new Response(null, { status: 404 });
+}
+
 // The real save and connection test must never send the fixture to a provider.
 const network = globalThis.fetch;
 globalThis.fetch = (url, init) => {
   const target = new URL(url instanceof Request ? url.url : url);
+  if (target.hostname === 'api.cloudflare.com') return Promise.resolve(cloudflare(target, init));
   if (target.hostname === 'auth.openai.com') {
     if (target.pathname === '/api/accounts/deviceauth/usercode') {
       return Promise.resolve(Response.json({ device_auth_id: 'device-fixture', user_code: 'TEST-1234', interval: 5 }));
