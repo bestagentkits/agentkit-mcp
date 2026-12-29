@@ -209,7 +209,12 @@ function candidates(
       if (release.channel === channel && digest) out.push({ id: kit.id, digest, channel, version: release.version });
     }
   }
-  return out.slice(0, KIT_CANDIDATES_PER_KIT);
+  // The issuer lists up to five releases per channel. A full preferred channel
+  // can predate SkillX publication, so reserve the last attempt for the other one.
+  const picks = out.slice(0, KIT_CANDIDATES_PER_KIT);
+  const fallback = out.find((candidate) => candidate.channel !== picks[0]?.channel);
+  if (fallback && !picks.includes(fallback)) picks[picks.length - 1] = fallback;
+  return picks;
 }
 
 export function createKitSkills(options: KitSkillsOptions): KitSkills {

@@ -107,6 +107,7 @@ function person(subject = 'user-1', kind?: string): Principal {
 }
 
 interface Options {
+  channels?: ('stable' | 'beta')[];
   /** Status the kit listing answers instead of kits. */
   listStatus?: () => number | undefined;
   bindingsStatus?: () => number | undefined;
@@ -315,7 +316,7 @@ async function setup(options: Options = {}) {
     db,
     leases,
     skillx: { trust, refreshKeys: async () => [] },
-    channels: ['stable', 'beta'],
+    channels: options.channels ?? ['stable', 'beta'],
     now: () => clock.at,
   });
   const count = (fragment: string) => calls.filter((c) => c.url.includes(fragment)).length;
@@ -500,6 +501,53 @@ describe('kit skills', () => {
     expect(await kits.provider.list(owner)).toHaveLength(2);
     const audit = await db.prepare('SELECT action, outcome FROM audit_events').all();
     expect(audit.results).toEqual([{ action: 'gateway.skill.kits_remove', outcome: 'success' }]);
+  });
+
+  it.each(['stable', 'beta'] as const)(
+    'keeps room for the fallback channel after several unbound %s versions',
+    async (preferred) => {
+      const fallback = preferred === 'stable' ? 'beta' : 'stable';
+      const releases = ['b', 'c', 'd', 'e', 'f'].map((digit, i) => ({
+        channel: preferred,
+        version: `1.${5 - i}.0`,
+        digests: [`sha256:${digit.repeat(64)}`],
+      }));
+      const { kits, calls } = await setup({
+        channels: [preferred, fallback],
+        kits: () => [
+          { id: KIT, releases: [...releases, { channel: fallback, version: '2.0.0', digests: [NEW_DIGEST] }] },
+        ],
+      });
+      const owner = person();
+      const catalog = await kits.catalog(owner);
+      expect(catalog.kits[0]).toMatchObject({ state: 'available', skills: [{ ready: false }] });
+      const attempted = calls
+        .filter((call) => call.url.endsWith('/bindings'))
+        .map((call) => call.url.split('/').at(-2));
+      expect(attempted).toEqual([OLD_DIGEST, `sha256:${'c'.repeat(64)}`, NEW_DIGEST]);
+      expect(await kits.sync(owner)).toMatchObject([
+        { channel: fallback, kitDigest: NEW_DIGEST, skills: [{ uri: URI }] },
+      ]);
+    },
+  );
+
+  it('uses all three attempts on the preferred channel when it is the only one enabled', async () => {
+    const { kits, count } = await setup({
+      channels: ['stable'],
+      kits: () => [
+        {
+          id: KIT,
+          releases: [
+            { channel: 'beta', version: '2.0.0-beta.1', digests: [NEW_DIGEST] },
+            { channel: 'stable', version: '1.2.0', digests: [OLD_DIGEST] },
+            { channel: 'stable', version: '1.1.0', digests: [`sha256:${'c'.repeat(64)}`] },
+            { channel: 'stable', version: '1.0.0', digests: [NEW_DIGEST] },
+          ],
+        },
+      ],
+    });
+    expect(await kits.sync(person())).toMatchObject([{ channel: 'stable', version: '1.0.0' }]);
+    expect(count('/bindings')).toBe(3);
   });
 
   it('syncs the owned kit from the newest bound release and serves it to its owner only', async () => {
