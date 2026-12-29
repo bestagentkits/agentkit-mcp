@@ -465,7 +465,15 @@ export class SwarmCoordinator implements SwarmRuntime {
         text: string | null;
         data: string;
       }>(
-        'SELECT * FROM swarm_event WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?',
+        // Owner messages stay in the existing command store and share its deletion lifecycle.
+        // Never return the operator's instructions to the calling agent or a delegated client.
+        access.as === 'owner'
+          ? `SELECT e.seq,e.at,e.type,e.assignment_id,e.attempt_id,e.data,
+             CASE WHEN e.type = 'steer.accepted' THEN json_extract(c.body,'$.text') ELSE e.text END AS text
+             FROM swarm_event e LEFT JOIN swarm_command c ON e.type='steer.accepted' AND c.run_id=e.run_id
+               AND c.command_id=json_extract(e.data,'$.commandId')
+             WHERE e.run_id = ? AND e.seq > ? ORDER BY e.seq LIMIT ?`
+          : 'SELECT * FROM swarm_event WHERE run_id = ? AND seq > ? ORDER BY seq LIMIT ?',
         runId,
         page.after,
         Math.min(Math.max(1, page.limit), CONTRACT_LIMITS.eventsPerPage),
@@ -476,7 +484,10 @@ export class SwarmCoordinator implements SwarmRuntime {
         type: row.type,
         assignmentId: row.assignment_id,
         attemptId: row.attempt_id,
-        text: row.text,
+        text:
+          row.text && row.text.length > CONTRACT_LIMITS.eventTextChars
+            ? `${row.text.slice(0, CONTRACT_LIMITS.eventTextChars - 1)}…`
+            : row.text,
         data: JSON.parse(row.data) as SwarmEvent['data'],
       }));
       return { ok: true, events, lastSeq: found.row.last_seq };
@@ -2921,6 +2932,7 @@ export class SwarmCoordinator implements SwarmRuntime {
       owner: request.principal.owner,
       installationId: request.github?.installationId ?? null,
       ...(request.tools ? { tools: request.tools } : {}),
+      ...(request.agentkitMcp ? { agentkitMcp: true as const } : {}),
       inputs: request.inputs ?? [],
       ...(sources.length > 0 && { results: this.results(run, sources) }),
       ...(isReview && { overlaps: this.overlaps(run).files }),

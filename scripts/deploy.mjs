@@ -234,7 +234,12 @@ for (const step of steps) {
     const child = spawnSync(process.execPath, ['scripts/deploy-swarm-production.mjs'], { cwd: root, stdio: 'inherit' });
     if (child.status !== 0) fail('Production Swarm dependency deployment failed. Gateway deploy skipped.');
     const api = workerBindings(config.account_id, process.env.CLOUDFLARE_API_TOKEN);
-    step.args.push(...(await prepareProductionSwarm(api, vars)));
+    const flags = await prepareProductionSwarm(api, vars);
+    if (process.env.SWARM_WEBHOOK_FILE) {
+      if (flags.length) fail('Production GitHub App secrets were not installed. Gateway deploy skipped.');
+      step.args.push('--secrets-file', process.env.SWARM_WEBHOOK_FILE);
+    }
+    step.args.push(...flags);
   }
   console.log(`\n== ${step.label}`);
   const result = spawnSync('npx', ['wrangler', ...step.args], { cwd: workerDir, stdio: 'inherit' });

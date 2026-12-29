@@ -15,6 +15,7 @@ import {
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { createRegistry } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
+import { AGENTKIT_SKILLS, type AgentKitSkillTool } from './agentkit-mcp.js';
 import { cutOff } from './model-gate.js';
 import type { WebTools } from './web/agent-tools.js';
 
@@ -58,6 +59,12 @@ export interface ToolHost {
   prepareTests?(sandbox: Sandbox, signal: AbortSignal): Promise<boolean>;
   /** Call a connected tool through the gateway, which checks the run again. */
   callTool(callId: string, alias: string, args: Record<string, unknown>): Promise<ToolAnswer | 'stopped'>;
+  /** Read skill guidance from the built-in server with the authority of this run. */
+  callSkill(
+    name: AgentKitSkillTool,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<ToolAnswer | 'stopped'>;
   /** Run `command` as the server of the preview, and say what came of it. */
   startPreview(command: string, port: number): Promise<{ text: string; isError?: boolean }>;
   stopPreview(): Promise<{ text: string; isError?: boolean }>;
@@ -155,8 +162,9 @@ export function installTools(
     results = [],
     linked,
     profile,
+    agentkitMcp,
     tools: connected = [],
-  }: Pick<AttemptDispatch, 'capabilities' | 'inputs' | 'results' | 'linked' | 'profile' | 'tools'>,
+  }: Pick<AttemptDispatch, 'capabilities' | 'inputs' | 'results' | 'linked' | 'profile' | 'tools' | 'agentkitMcp'>,
 ): void {
   const tool = <Opened>(
     spec: {
@@ -635,6 +643,20 @@ export function installTools(
       return messages.length > 0 ? { text: messagesText(messages), messages } : { text: 'There are no messages' };
     },
   );
+
+  if (agentkitMcp) {
+    registry.install({
+      name: 'agentkit',
+      hooks: [],
+      sections: [],
+      tools: AGENTKIT_SKILLS.map((spec) =>
+        tool({ ...spec, repeatable: true }, async (args, signal) => {
+          const reply = await host.callSkill(spec.name, args, signal);
+          return reply === 'stopped' ? STOPPED : reply;
+        }),
+      ),
+    });
+  }
 
   registry.install({
     name: 'swarm',

@@ -256,7 +256,16 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Deploy (bookmark, migrations, Worker)
         if: steps.creds.outputs.skip != 'true'
-        run: pnpm deploy:production
+        env:
+          SWARM_GITHUB_APP_PRIVATE_KEY: ${{ secrets.SWARM_GITHUB_APP_PRIVATE_KEY }}
+          SWARM_GITHUB_APP_CLIENT_SECRET: ${{ secrets.SWARM_GITHUB_APP_CLIENT_SECRET }}
+          SWARM_GITHUB_WEBHOOK_SECRET: ${{ secrets.SWARM_GITHUB_WEBHOOK_SECRET }}
+        run: |
+          if [ "$GITHUB_REPOSITORY" = "bestagentkits/agentkit-mcp" ]; then
+            node scripts/deploy-hosted.mjs
+          else
+            pnpm deploy:production
+          fi
       - name: Health check
         if: steps.creds.outputs.skip != 'true'
         run: |

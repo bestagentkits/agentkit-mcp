@@ -855,6 +855,7 @@ is no tool, route or advertised scope.
 | The client that asked              | `swarm:read`   | `swarm_preview`, `swarm_status`, `swarm_events`, `swarm_result`, reading with `swarm_limits`; `POST /swarm/quotes`, `GET /swarm/limits` and the `GET /swarm/runs` routes                                                                                        |
 | The client that asked              | `swarm:run`    | `swarm_start`, `swarm_control`, lowering with `swarm_limits`; `POST /swarm/runs`, `POST /swarm/runs/{runId}/commands`, `POST /swarm/limits/lower`                                                                                                               |
 | The owner, on the console's client | `swarm:manage` | `/swarm/approvals*`, `/swarm/controls*`, `/swarm/clients/{clientId}/{revoke,allow}`, `/swarm/limits` to read and `/swarm/limits/lower`, and the actions `raise_cap` and `resolve_approval` of `POST /swarm/runs/{runId}/commands`; REST only, never an MCP tool |
+| The owner, on the console's client | `swarm:manage` | `GET` and `POST` on `/swarm/providers` and `/swarm/cloudflare` manage encrypted credentials for this owner. Read responses omit stored secrets. Device sign-in returns a short-lived user code. Only the owner sees the text of steering events.                |
 | The owner, on the console's client | `swarm:manage` | With `SWARM_GITHUB_ENABLED`: `GET /swarm/github`, `POST /swarm/github/{connect,complete,disconnect}`; REST only, never an MCP tool                                                                                                                              |
 | The owner, on the console's client | `swarm:manage` | Unless `SWARM_LIVE_OUTPUT_ENABLED` is off: `GET /swarm/runs/{runId}/assignments/{assignmentId}/output`, what the commands of an agent print; REST only, never an MCP tool                                                                                       |
 | The owner, on the account page     | `mcp:manage`   | `GET` and `PUT /swarm/limits`, `POST /swarm/limits/resolve` for repository lookup. REST only, with the trusted client `SWARM_LIMITS_CLIENT_ID`.                                                                                                                 |
@@ -1095,9 +1096,11 @@ token, refused or not, is charged to the person's `api_mutation` limit (`429 rat
 
 **Sign in with AgentKit.** With `CONSOLE_OAUTH_CLIENT_ID` set, the console is a public client
 (`token_endpoint_auth_method: none`) of the authorization server: authorization code with PKCE
-(S256), `scope=mcp:manage observability:read` (plus `subscriptions:manage` with
-`SUBSCRIPTIONS_ENABLED`, never a quota scope, `subscriptions:report` or `mcp:invoke`, so the
-session can decide for the owner), `resource={MCP_RESOURCE_URL}`, redirect URI
+(S256), `scope=mcp:manage observability:read` plus `subscriptions:manage` and `swarm:manage`
+for their enabled modules. With a gateway exchange client, it requests `account:read` for a
+configured account audience and `skills:read` for kit access. The optional account label requires
+a delegated read whose account ID matches the subject. The console never requests quota,
+`subscriptions:report`, `swarm:run` or `mcp:invoke`. It uses `resource={MCP_RESOURCE_URL}`, redirect URI
 `{resource origin}/console/callback`
 ([`console/authorization-server.ts`](../packages/core/src/console/authorization-server.ts)). The
 token it obtains passes exactly the checks, charge and audit of a pasted one; with the flag on a
@@ -1164,6 +1167,9 @@ The changes the console replays (`CONSOLE_CHANGES` in
 | `POST /subscriptions/owner/history/settings`                         | `historyEnabled`, `alertsEnabled`, `retentionDays`, `lowQuotaPercent` |
 | `POST /subscriptions/owner/history/delete`                           | `accountId`                                                           |
 | `POST /subscriptions/owner/accounts/{id}/cost`                       | `cost`                                                                |
+| `PATCH /skills/kits`                                                 | `revision`, `enabled`, optional `kit` and `identity`                  |
+| `POST /swarm/providers`                                              | `action`, `provider`, `apiKey`, `loginId`                             |
+| `POST /swarm/cloudflare`                                             | `action`, `accountId`, `apiToken`, `runtimeKey`                       |
 | `POST /swarm/limits/lower`                                           | `perRunMicros`, `perDayMicros`                                        |
 | `POST /swarm/clients/{id}/revoke` and `/allow`                       | none                                                                  |
 | `POST /subscriptions/devices/pairings/{id}/decision`                 | `approve`, `accountId`                                                |

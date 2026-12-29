@@ -156,12 +156,14 @@ export type { ServerCatalog } from './server-catalog.js';
 export type SkillInstallationView = z.infer<typeof S.SkillInstallationView>;
 export type SkillInstallationList = z.infer<typeof S.SkillInstallationList>;
 export type SkillInstallationEnvelope = z.infer<typeof S.SkillInstallationEnvelope>;
+export type KitCatalog = z.infer<typeof S.KitCatalog>;
 export type {
   RunMessage as SwarmMessageView,
   RunMessages as SwarmMessagesView,
   RunOutput as SwarmOutputView,
 } from '@agentkit-mcp/swarm';
 export type { GitHubView as SwarmGitHubView } from '../swarm/github-access.js';
+export type SwarmProvidersView = z.infer<typeof import('../swarm/providers.js').SwarmProviders>;
 export type {
   ApprovalView as SwarmApprovalView,
   ControlsView as SwarmControlsView,

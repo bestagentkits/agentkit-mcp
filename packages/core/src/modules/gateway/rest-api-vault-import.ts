@@ -31,8 +31,11 @@ import {
   environmentSecretRef,
   restConnectionGuard,
 } from '../../apivault/store.js';
+import { SourceError, SYNC_LIMITS, sourceUrl } from '../../apivault/sync/source-model.js';
 import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
+import { mayCallHost } from '../../auth/principal.js';
+import { SafeFetchError } from '../../net/errors.js';
 import type { SqlStatement } from '../../store/sql.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError } from '../../upstream/credential.js';
@@ -95,17 +98,29 @@ const Override = z
   .strict();
 const Resolution = z.object({ strategy: z.enum(CONFLICT_STRATEGIES), name: z.string().max(64).optional() }).strict();
 
-export const ImportPreviewBody = z
+const InlineImport = z
   .object({
     format: z.enum([...IMPORT_FORMATS, 'auto']).default('auto'),
     document: Document.describe(
-      'The document: OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL commands, dotenv lines, or an agentkit.api-collection/v1 export. Never fetched from a URL',
+      'Inline OpenAPI 3.x (JSON or YAML), Postman v2.1 collection or environment, cURL, dotenv or agentkit.api-collection/v1',
     ),
     environment: Override.optional().describe(
       'Name or base URL for the imported environment when the document lacks one (a relative server, a dotenv file)',
     ),
   })
   .strict();
+
+const OpenApiUrlImport = z.strictObject({
+  openapiUrl: z
+    .string()
+    .max(SYNC_LIMITS.maxUrlChars)
+    .describe(
+      'Public HTTPS OpenAPI 3.x document. Preview and apply fetch it independently, without credentials or redirects.',
+    ),
+  environment: InlineImport.shape.environment,
+});
+
+export const ImportPreviewBody = z.union([InlineImport, OpenApiUrlImport]);
 
 const Selection = {
   digest: z
@@ -127,7 +142,7 @@ const Selection = {
     .describe('Credentials to seal into the named imported environments. Never taken from the document'),
 };
 
-export const ImportApplyBody = ImportPreviewBody.extend({
+const ApplySelection = {
   ...Selection,
   conflicts: z
     .object({
@@ -142,13 +157,19 @@ export const ImportApplyBody = ImportPreviewBody.extend({
     .max(API_VAULT_LIMITS.maxOperationsPerConnection)
     .optional()
     .describe('Operations to delete, each one the document no longer holds (the preview lists them as removed)'),
-}).strict();
+};
 
-export const ImportCreateBody = ImportPreviewBody.extend({
+const CreateSelection = {
   ...Selection,
   name: z.string().max(32),
   active: z.string().max(32).optional().describe('The environment to make active; the first one when absent'),
-}).strict();
+};
+
+export const ImportApplyBody = z.union([InlineImport.extend(ApplySelection), OpenApiUrlImport.extend(ApplySelection)]);
+export const ImportCreateBody = z.union([
+  InlineImport.extend(CreateSelection),
+  OpenApiUrlImport.extend(CreateSelection),
+]);
 
 /** Read an import request: a bigger cap than other bodies, the JSON nesting bounded before parsing. */
 export async function readImportBody<T extends z.ZodType>(
@@ -196,12 +217,47 @@ export const operationCheckFor = (protocols: readonly ApiProtocol[]) => (input: 
   return 'error' in result ? { message: result.message } : result;
 };
 
-/** Parse and validate the document of a preview or apply body. */
-function prepare(body: z.infer<typeof ImportPreviewBody>, protocols: readonly ApiProtocol[]): PreparedImport {
-  const parsed = parseImport(body.format, body.document as string | Record<string, unknown> | unknown[], {
+/** Fetch only the explicitly supplied public document. Never follow references or send caller headers. */
+async function fetchOpenApi(c: ApiContext, raw: string): Promise<string> {
+  const { gateway, principal } = c.var;
+  try {
+    const url = sourceUrl(raw, 'openapiUrl');
+    if (!mayCallHost(principal, url)) throw new ImportError('invalid_import', 'This document host is not allowed.');
+    const response = await gateway.upstreamFetch([], {
+      publicOnly: true,
+      maxRedirects: 0,
+      maxResponseBytes: SYNC_LIMITS.maxDocumentBytes,
+      timeoutMs: SYNC_LIMITS.fetchTimeoutMs,
+    })(url.href, { method: 'GET', headers: { accept: 'application/json, application/yaml, text/yaml, text/plain' } });
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ImportError(
+        'invalid_import',
+        `The document server returned HTTP ${response.status}. Use a direct public OpenAPI URL.`,
+      );
+    }
+    return await response.text();
+  } catch (error) {
+    if (error instanceof ImportError) throw error;
+    if (error instanceof SourceError) throw new ImportError('invalid_import', error.message);
+    if (error instanceof SafeFetchError && error.code === 'response_too_large') {
+      throw new ImportError('import_too_large', `The document exceeds ${SYNC_LIMITS.maxDocumentBytes} bytes.`);
+    }
+    throw new ImportError(
+      'invalid_import',
+      'Could not fetch the OpenAPI document. Use a direct public HTTPS URL without redirects or paste the document.',
+    );
+  }
+}
+
+/** Resolve the source afresh so the digest covers the exact definitions about to be saved. */
+async function prepare(c: ApiContext, body: z.infer<typeof ImportPreviewBody>): Promise<PreparedImport> {
+  const input =
+    'openapiUrl' in body ? { format: 'openapi' as const, document: await fetchOpenApi(c, body.openapiUrl) } : body;
+  const parsed = parseImport(input.format, input.document, {
     ...(body.environment?.name !== undefined ? { environmentName: body.environment.name } : {}),
   });
-  return prepareImport(parsed, operationCheckFor(protocols), body.environment ?? {});
+  return prepareImport(parsed, operationCheckFor(c.var.gateway.config.apiVaultProtocols), body.environment ?? {});
 }
 
 function preparedEnvironmentView(environment: PreparedEnvironment, prepared: PreparedImport) {
@@ -310,7 +366,7 @@ async function previewRoute(c: ApiContext, connection: UpstreamConnection | null
   const body = await readImportBody(c, ImportPreviewBody);
   if (!body.ok) return refuse(c, action, body, connection?.id);
   try {
-    const prepared = prepare(body.data, c.var.gateway.config.apiVaultProtocols);
+    const prepared = await prepare(c, body.data);
     const preview = await previewOf(prepared, await currentOf(c, connection));
     return c.json(previewView(prepared, preview));
   } catch (error) {
@@ -363,7 +419,7 @@ async function applyRoute(c: ApiContext): Promise<Response> {
   if (dryRun instanceof Response) return dryRun;
   const body = await readImportBody(c, ImportApplyBody);
   if (!body.ok) return refuse(c, action, body, connection.id);
-  return applyImport(c, connection, body.data, () => prepare(body.data, c.var.gateway.config.apiVaultProtocols), {
+  return applyImport(c, connection, body.data, () => prepare(c, body.data), {
     dryRun,
   });
 }
@@ -397,7 +453,7 @@ export async function applyImport(
   c: ApiContext,
   connection: UpstreamConnection,
   selection: ImportApplySelection,
-  prepareImport: () => PreparedImport,
+  prepareImport: () => PreparedImport | Promise<PreparedImport>,
   options: ImportApplyOptions = {},
 ): Promise<Response> {
   const action = 'gateway.api_vault.import.apply';
@@ -412,7 +468,7 @@ export async function applyImport(
   // still the latest, so an edit that lands while the apply awaits sealing or DNS is never overwritten.
   const seen = await createVersionStore(gateway.db, gateway.now).head(owner, connection.id);
   try {
-    prepared = prepareImport();
+    prepared = await prepareImport();
     current = await currentOf(c, connection);
     const preview = await previewOf(prepared, current);
     if (preview.digest !== body.data.digest) return refuse(c, action, IMPORT_STALE, connection.id);
@@ -593,14 +649,14 @@ async function createRoute(c: ApiContext): Promise<Response> {
   if (dryRun instanceof Response) return dryRun;
   const body = await readImportBody(c, ImportCreateBody);
   if (!body.ok) return refuse(c, 'gateway.connection.add', body);
-  return createFromImport(c, body.data, () => prepare(body.data, c.var.gateway.config.apiVaultProtocols), { dryRun });
+  return createFromImport(c, body.data, () => prepare(c, body.data), { dryRun });
 }
 
 /** Create a REST connection from a prepared import, bound to its preview digest like the route. */
 export async function createFromImport(
   c: ApiContext,
   selection: ImportCreateSelection,
-  prepareImport: () => PreparedImport,
+  prepareImport: () => PreparedImport | Promise<PreparedImport>,
   options: ImportApplyOptions = {},
 ): Promise<Response> {
   const action = 'gateway.connection.add';
@@ -625,7 +681,7 @@ export async function createFromImport(
   let prepared: PreparedImport;
   let plan: ImportPlan;
   try {
-    prepared = prepareImport();
+    prepared = await prepareImport();
     const preview = await previewOf(prepared, empty);
     if (preview.digest !== body.data.digest) {
       return refuse(c, action, {

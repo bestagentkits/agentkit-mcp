@@ -1,11 +1,14 @@
 import type * as T from '@agentkit-mcp/core/console-api';
 
-export interface SwarmProvidersView {
-  selected: 'default' | 'deepseek' | 'opencode-go';
-  openCodeAllowed: boolean;
-  deepseek: boolean;
-  openCodeGo: boolean;
+export interface CloudflareView {
+  connected: boolean;
+  accountSuffix?: string;
+  checkedAt?: number;
+  runtime?: string;
+  sandbox?: string;
+  active?: boolean;
 }
+export type SwarmProvidersView = T.SwarmProvidersView;
 
 /**
  * The console's typed client. Every route it calls is listed in {@link Endpoints} as
@@ -18,6 +21,8 @@ export interface Endpoints {
   'GET /tools': T.ToolCatalogList;
   'DELETE /connections/{id}': null;
   'GET /skills/library': T.SkillInstallationList;
+  'GET /skills/kits': T.KitCatalog;
+  'PATCH /skills/kits': T.KitCatalog;
   'POST /skills/library': T.SkillInstallationEnvelope;
   'GET /skills/library/{publisher}/{slug}': T.SkillInstallationEnvelope;
   'PATCH /skills/library/{publisher}/{slug}': T.SkillInstallationEnvelope;
@@ -149,6 +154,8 @@ export interface Endpoints {
   'POST /swarm/clients/{clientId}/allow': T.SwarmControlsView;
   'GET /swarm/limits': T.SwarmLimitsView;
   'POST /swarm/limits/lower': T.SwarmLimitsLoweredView;
+  'GET /swarm/cloudflare': CloudflareView;
+  'POST /swarm/cloudflare': CloudflareView;
   'GET /swarm/providers': SwarmProvidersView;
   'POST /swarm/providers': SwarmProvidersView;
   'GET /swarm/github': T.SwarmGitHubView;
@@ -169,6 +176,8 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /tools',
   'DELETE /connections/{id}',
   'GET /skills/library',
+  'GET /skills/kits',
+  'PATCH /skills/kits',
   'POST /skills/library',
   'GET /skills/library/{publisher}/{slug}',
   'PATCH /skills/library/{publisher}/{slug}',
@@ -298,6 +307,8 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /swarm/clients/{clientId}/allow',
   'GET /swarm/limits',
   'POST /swarm/limits/lower',
+  'GET /swarm/cloudflare',
+  'POST /swarm/cloudflare',
   'GET /swarm/providers',
   'POST /swarm/providers',
   'GET /swarm/github',

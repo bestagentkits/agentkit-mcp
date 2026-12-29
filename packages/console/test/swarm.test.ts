@@ -221,6 +221,9 @@ describe('Swarm runs in words', () => {
       'DeepSeek V4.1 Flash through your own OpenCode Go subscription',
     );
     expect(modelLabel({ provider: 'deepseek', model: 'deepseek-next' })).toBe('deepseek-next from DeepSeek');
+    expect(modelLabel({ provider: 'openai-codex', model: 'gpt-6-luna' })).toBe(
+      'GPT-6 Luna through your ChatGPT account',
+    );
   });
 
   it('puts the runs that need the person first, then active, then finished', () => {

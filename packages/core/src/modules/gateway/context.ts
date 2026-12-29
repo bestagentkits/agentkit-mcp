@@ -62,8 +62,8 @@ export interface GatewayModuleOptions {
    */
   eventsFetch?: typeof fetch;
   /**
-   * Underlying fetch behind the SSRF guard for `artifact_pull`; defaults to `fetch`. A pull reads a
-   * whole response that the caller can download afterwards, so its destinations are public only,
+   * Underlying fetch for public document imports and `artifact_pull`; defaults to `fetch`.
+   * Both receive third-party documents, so destinations are public only,
    * whatever `UPSTREAM_ALLOW_PRIVATE_NETWORKS` says: the guard refuses private addresses in its DNS
    * check, and a runtime that pins connections passes one that refuses them at connect time.
    */
@@ -292,6 +292,8 @@ export interface GatewayContext {
 }
 
 export interface UpstreamFetchOptions {
+  /** Public document imports must refuse private networks even on a loopback development gateway. */
+  publicOnly?: boolean;
   maxRedirects?: number;
   maxResponseBytes?: number;
   timeoutMs?: number;
@@ -399,16 +401,20 @@ async function build(
     options.recordAuditPayloads === true
       ? stripConnectionSecrets(services.audit, connections)
       : withoutPayloads(services.audit);
-  const upstreamFetch = (credentialHeaders: readonly string[], fetchOptions: UpstreamFetchOptions = {}) =>
-    createSafeFetch({
+  const upstreamFetch = (credentialHeaders: readonly string[], fetchOptions: UpstreamFetchOptions = {}) => {
+    // Node's public egress also enforces this policy at connect time, after DNS resolution.
+    const fetch = fetchOptions.publicOnly ? (options.transferFetch ?? options.fetch) : options.fetch;
+    return createSafeFetch({
       ...destinationPolicy,
       credentialHeaders,
+      ...(fetchOptions.publicOnly ? { allowPrivateNetworks: false } : {}),
       ...(fetchOptions.maxRedirects !== undefined ? { maxRedirects: fetchOptions.maxRedirects } : {}),
       ...(fetchOptions.maxResponseBytes !== undefined ? { maxResponseBytes: fetchOptions.maxResponseBytes } : {}),
       ...(fetchOptions.timeoutMs !== undefined ? { timeoutMs: fetchOptions.timeoutMs } : {}),
       ...(fetchOptions.onlyHosts ? { onlyHosts: fetchOptions.onlyHosts } : {}),
-      ...(options.fetch ? { fetch: options.fetch } : {}),
+      ...(fetch ? { fetch } : {}),
     });
+  };
   const rateLimiter = createRateLimiter(db, { now, rules });
   const artifacts = services.artifactStorage
     ? createArtifactService({

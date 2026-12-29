@@ -1,0 +1,330 @@
+/* API Vault uses the shared console tokens in light and dark themes. */
+.vault-nav,
+.vault-toolbar,
+.vault-destination,
+.vault-editor .vault-sources,
+.vault-item,
+.vault-name,
+.vault-shortcuts a {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-2);
+  flex-wrap: wrap;
+}
+
+.vault-nav {
+  gap: var(--ak-space-1);
+  border-bottom: 1px solid var(--ak-color-border);
+  margin-bottom: var(--ak-space-5);
+}
+
+.vault-nav a,
+.vault-shortcuts a {
+  text-decoration: none;
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
+  padding: var(--ak-space-2) var(--ak-space-3);
+  border-radius: var(--ak-radius-md);
+}
+
+.vault-nav a {
+  border-bottom: 2px solid transparent;
+  border-radius: var(--ak-radius-sm) var(--ak-radius-sm) 0 0;
+}
+
+.vault-shortcuts a {
+  color: var(--ak-color-accent);
+  border: 1px solid var(--ak-color-border);
+}
+
+.vault-nav a:hover,
+.vault-shortcuts a:hover {
+  background: var(--ak-color-surface-muted);
+  color: var(--ak-color-text);
+}
+
+.vault-nav a[aria-current],
+.vault-sources button[aria-pressed="true"] {
+  background: var(--ak-color-accent-soft);
+  color: var(--ak-color-accent-soft-text);
+  border-color: var(--ak-color-accent);
+}
+
+.vault-destination {
+  font-size: var(--ak-text-sm);
+  margin-bottom: var(--ak-space-5);
+}
+
+.vault-toolbar {
+  margin-bottom: var(--ak-space-4);
+}
+
+.vault-toolbar input {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+
+.vault-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--ak-space-3);
+  margin: 0 0 var(--ak-space-4);
+  padding: 0;
+  min-width: 0;
+  border: none;
+}
+
+.vault-summary button {
+  padding: var(--ak-space-3) var(--ak-space-4);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ak-space-1);
+  color: var(--ak-color-text-muted);
+  text-align: left;
+  white-space: normal;
+}
+
+.vault-summary button[aria-pressed="true"] {
+  color: var(--ak-color-accent-soft-text);
+  border-color: var(--ak-color-accent);
+  background: var(--ak-color-accent-soft);
+}
+
+.vault-summary strong {
+  font-size: var(--ak-text-xl);
+  line-height: var(--ak-leading-tight);
+}
+
+.vault-summary [data-state="attention"] strong {
+  color: var(--ak-color-warn);
+}
+
+.vault-summary [data-state="connected"] strong {
+  color: var(--ak-color-ok);
+}
+
+.vault-item {
+  gap: var(--ak-space-4);
+  padding: var(--ak-space-4) 0;
+  border-top: 1px solid var(--ak-color-border);
+}
+
+.vault-item:last-child {
+  padding-bottom: 0;
+}
+
+.vault-info {
+  flex: 1 1 18rem;
+  display: grid;
+  gap: var(--ak-space-1);
+  min-width: 0;
+}
+
+.vault-info code,
+.vault-destination code,
+.vault-editor code,
+.vault-editor .field,
+.vault-editor input,
+.vault-editor select,
+.vault-info .actions {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.vault-info > code {
+  justify-self: start;
+}
+
+.vault-name {
+  color: var(--ak-color-accent);
+  font-weight: var(--ak-weight-semibold);
+  text-decoration: none;
+}
+
+.vault-name:hover {
+  text-decoration: underline;
+}
+
+.vault-empty {
+  text-align: center;
+  padding: var(--ak-space-8) var(--ak-space-2);
+  margin: auto;
+  max-width: 34rem;
+}
+
+.vault-empty .icon {
+  width: 2rem;
+  height: 2rem;
+  color: var(--ak-color-accent);
+}
+
+.vault-info .vault-method {
+  font-size: var(--ak-text-xs);
+  font-weight: var(--ak-weight-bold);
+  color: var(--ak-color-accent-soft-text);
+  background: var(--ak-color-accent-soft);
+  padding: var(--ak-space-1) var(--ak-space-2);
+  border-radius: var(--ak-radius-sm);
+}
+
+.vault-method[data-method="GET"],
+.vault-method[data-method="HEAD"] {
+  color: var(--ak-color-ok);
+  background: var(--ak-color-ok-bg);
+}
+
+.vault-method[data-method="POST"] {
+  color: var(--ak-color-warn);
+  background: var(--ak-color-warn-bg);
+}
+
+.vault-method[data-method="DELETE"] {
+  color: var(--ak-color-error);
+  background: var(--ak-color-error-bg);
+}
+
+button.vault-danger {
+  color: var(--ak-color-error);
+}
+
+.vault-shared {
+  background: var(--ak-color-surface-muted);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+  padding: var(--ak-space-4);
+  margin-bottom: var(--ak-space-5);
+}
+
+.vault-operation {
+  font-size: var(--ak-text-sm);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+}
+
+.vault-operation summary,
+.vault-editor summary {
+  display: list-item;
+  list-style-position: inside;
+  padding: var(--ak-space-2) 0;
+  color: var(--ak-color-text-muted);
+  font-weight: var(--ak-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.vault-operation pre {
+  max-height: 20rem;
+  overflow: auto;
+}
+
+.vault-operation code,
+.vault-choices code {
+  display: block;
+}
+
+.vault-editor {
+  overflow-wrap: anywhere;
+}
+
+.vault-editor h2 {
+  margin-bottom: var(--ak-space-4);
+  font-size: var(--ak-text-lg);
+}
+
+.vault-editor fieldset[hidden] {
+  display: none;
+}
+
+.vault-editor .filters,
+.vault-editor fieldset {
+  margin: 0 0 var(--ak-space-4);
+}
+
+.vault-editor .filters:last-child {
+  margin-bottom: 0;
+  margin-top: var(--ak-space-4);
+}
+
+.vault-editor .panel-head {
+  margin-bottom: var(--ak-space-2);
+  gap: var(--ak-space-1);
+}
+
+.vault-editor .panel-head h3 {
+  margin: 0 auto 0 0;
+}
+
+.vault-choices {
+  overflow: auto;
+  max-height: 32dvh;
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+}
+
+.vault-choices label {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-3);
+  padding: var(--ak-space-3);
+  font-size: var(--ak-text-sm);
+  cursor: pointer;
+}
+
+.vault-choices label + label {
+  border-top: 1px solid var(--ak-color-border);
+}
+
+.vault-choices label:hover {
+  background: var(--ak-color-surface-muted);
+}
+
+.vault-choices label > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+
+.vault-choices input {
+  flex-shrink: 0;
+}
+
+@media (max-width: 40rem) {
+  .vault-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--ak-space-2);
+  }
+
+  .vault-summary button {
+    padding: var(--ak-space-2) var(--ak-space-3);
+  }
+
+  .vault-editor {
+    padding: var(--ak-space-4);
+  }
+
+  .vault-editor .vault-sources button {
+    padding-inline: var(--ak-space-2);
+    font-size: var(--ak-text-xs);
+  }
+
+  .vault-editor .filters > .field,
+  .vault-toolbar select {
+    width: 100%;
+  }
+
+  .vault-nav a,
+  .vault-shortcuts a {
+    padding: var(--ak-space-2);
+  }
+
+  .vault-item {
+    gap: var(--ak-space-2);
+  }
+
+  .vault-shared {
+    padding: var(--ak-space-3);
+  }
+}

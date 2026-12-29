@@ -116,7 +116,12 @@ export interface World {
   snapshots: number;
   /** The gateway that calls connected tools; `bound` false is a runtime without the binding. */
   modelCredential: NonNullable<NonNullable<Env['GATEWAY']>['swarmModelCredential']>;
-  gateway: { bound: boolean; calls: ToolCall[]; answer: (call: ToolCall) => ToolAnswer };
+  gateway: {
+    bound: boolean;
+    calls: ToolCall[];
+    answer: (call: ToolCall) => ToolAnswer;
+    mcp?: NonNullable<Env['GATEWAY']>['swarmMcp'];
+  };
   github: {
     connected: boolean;
     reads: ReadPinnedRequest[];
@@ -612,6 +617,10 @@ export class FakeSandbox
 
 /** The gateway's side of connected tools. */
 export class FakeGateway extends WorkerEntrypoint {
+  async swarmMcp(request: Parameters<NonNullable<Env['GATEWAY']>['swarmMcp']>[0]) {
+    return world.gateway.mcp?.(request) ?? null;
+  }
+
   swarmModelCredential(request: Parameters<typeof world.modelCredential>[0]) {
     return world.modelCredential(request);
   }

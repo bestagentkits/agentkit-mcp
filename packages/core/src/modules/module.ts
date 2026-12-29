@@ -46,6 +46,7 @@ export interface ModuleServices {
    * the runtime binds no database; its management routes then answer 404 `skill_library_unavailable`.
    */
   skillLibrary?: SkillLibrary | undefined;
+  skillxFetch?: (input: string, init: RequestInit) => Promise<Response>;
   /**
    * Each person's synced paid AgentKit kit skills (`KIT_SKILLS_ENABLED`). Absent when off; the kit
    * routes then answer 404 `kit_skills_unavailable`.

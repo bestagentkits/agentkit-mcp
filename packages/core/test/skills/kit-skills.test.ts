@@ -1,9 +1,10 @@
 import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { durableCommit, sqlAuditSink } from '../../src/audit/audit.js';
 import type { TokenExchanger } from '../../src/auth/token-exchange.js';
 import { bearerTokenOf, type Principal, principalOf } from '../../src/auth/verifier.js';
 import { KIT_LEASE_SWEEP_COST } from '../../src/modules/gateway/index.js';
-import { listKitSyncs } from '../../src/skills/kit-skill-store.js';
+import { listKitSyncs, saveKitSync, writeKitSelection } from '../../src/skills/kit-skill-store.js';
 import {
   createKitSkills,
   KIT_FETCHES_PER_SYNC,
@@ -109,16 +110,18 @@ interface Options {
   /** Status the kit listing answers instead of kits. */
   listStatus?: () => number | undefined;
   bindingsStatus?: () => number | undefined;
+  beforeBindings?: () => Promise<void>;
   fileMissing?: () => boolean;
   /** Fail SkillX file reads with a network error. */
   fileError?: () => boolean;
   /** Kits the listing answers; default: the synthetic kit with a newer bound and an older release. */
   kits?: () => unknown[];
   /** Status the lease endpoint answers instead of a lease. */
-  leaseStatus?: () => number | undefined;
+  leaseStatus?: (pkg: { id: string; digest: string }) => number | undefined;
   revoked?: string[];
   /** Synthetic single-file skills bound to the newest kit release instead of the default one. */
   manySkills?: SyntheticSkill[];
+  skillsByKit?: Record<string, SyntheticSkill[]>;
 }
 
 interface SyntheticSkill {
@@ -132,14 +135,14 @@ interface SyntheticSkill {
 }
 
 /** `count` distinct, validly signed one-file kit skills bound to NEW_DIGEST. */
-async function syntheticSkills(count: number): Promise<SyntheticSkill[]> {
+async function syntheticSkills(count: number, kit = KIT): Promise<SyntheticSkill[]> {
   const base = JSON.parse(manifestDoc) as JsonObject;
   const { signature: _s, keyId: _k, ...unsigned } = base;
   const out: SyntheticSkill[] = [];
   for (let i = 0; i < count; i++) {
     const slug = `synthetic-skill-${String(i).padStart(2, '0')}`;
     const skillMd = new TextEncoder().encode(
-      `---\nname: ${slug}\ndescription: Synthetic skill ${i}.\n---\n# ${slug}\n`,
+      `---\nname: ${slug}\ndescription: Synthetic skill ${i} from ${kit}.\n---\n# ${slug}\n`,
     );
     const fileList = [{ mode: '100644', path: 'SKILL.md', sha256: await sha256Hex(skillMd), size: skillMd.length }];
     const releaseDigest = await treeDigest(fileList);
@@ -151,7 +154,7 @@ async function syntheticSkills(count: number): Promise<SyntheticSkill[]> {
       fileCount: 1,
       treeSize: skillMd.length,
       releaseDigest,
-      sourceProvenance: { ...(base.sourceProvenance as JsonObject), path: `kits/${KIT}/skills/${slug}` },
+      sourceProvenance: { ...(base.sourceProvenance as JsonObject), path: `kits/${kit}/skills/${slug}` },
     });
     const verified = await verifyReleaseManifest(new TextEncoder().encode(document), trust());
     const binding = await signer.sign({
@@ -160,7 +163,7 @@ async function syntheticSkills(count: number): Promise<SyntheticSkill[]> {
       version: verified.version,
       releaseDigest: verified.releaseDigest,
       manifestDigest: verified.manifestDigest,
-      kit: KIT,
+      kit,
       kitReleaseDigests: [NEW_DIGEST],
       issuedAt: verified.createdAt,
       signatureAlgorithm: 'ed25519',
@@ -208,9 +211,9 @@ async function setup(options: Options = {}) {
       return Response.json({ audience: AUDIENCE, kits: (options.kits ?? defaultKits)() });
     }
     if (url.toString() === leaseApiResource(ISSUER)) {
-      const status = options.leaseStatus?.();
+      const body = JSON.parse(String(init?.body)) as { packages: [{ id: string; digest: string }] };
+      const status = options.leaseStatus?.(body.packages[0]);
       if (status) return Response.json({ code: 'not_licensed' }, { status });
-      const body = JSON.parse(String(init?.body)) as { packages: { id: string; digest: string }[] };
       leaseNo++;
       const iat = Math.floor(clock.at / 1000);
       const lease = await new SignJWT({ packages: body.packages })
@@ -235,14 +238,17 @@ async function setup(options: Options = {}) {
     }
     const bindingsPath = /^\/api\/v1\/agentkit\/kit-releases\/([^/]+)\/([^/]+)\/bindings$/.exec(url.pathname);
     if (bindingsPath) {
+      await options.beforeBindings?.();
       const missing = options.bindingsStatus?.();
       if (missing) return Response.json({ code: 'not_found' }, { status: missing });
       const digest = decodeURIComponent(bindingsPath[2] ?? '');
-      if (options.manySkills) {
-        const bound = digest === NEW_DIGEST ? options.manySkills : [];
+      const kit = bindingsPath[1] ?? '';
+      const skills = options.skillsByKit?.[kit] ?? options.manySkills;
+      if (skills) {
+        const bound = digest === NEW_DIGEST ? skills : [];
         return Response.json(
           {
-            kit: KIT,
+            kit,
             kitReleaseDigest: digest,
             bindings: bound.map((s) => ({
               identity: s.identity,
@@ -276,7 +282,8 @@ async function setup(options: Options = {}) {
         { headers: priv },
       );
     }
-    const synthetic = options.manySkills?.find((s) => url.pathname.startsWith(`/api/v1/releases/${s.releaseDigest}/`));
+    const all = options.manySkills ?? Object.values(options.skillsByKit ?? {}).flat();
+    const synthetic = all.find((s) => url.pathname.startsWith(`/api/v1/releases/${s.releaseDigest}/`));
     if (synthetic && url.pathname.endsWith('/manifest')) return new Response(synthetic.document, { headers: priv });
     if (synthetic && url.pathname.endsWith('/files/SKILL.md')) {
       return new Response(synthetic.skillMd as Uint8Array<ArrayBuffer>, { headers: priv });
@@ -322,6 +329,176 @@ describe('bearerTokenOf', () => {
 });
 
 describe('kit skills', () => {
+  it('serves one deterministic binding for a shared identity and rebinds when the preferred kit is removed', async () => {
+    const releases = [{ channel: 'stable', version: '1.0.0', digests: [NEW_DIGEST] }];
+    const { kits } = await setup({
+      kits: () => [
+        { id: 'second', releases },
+        { id: 'first', releases },
+      ],
+      skillsByKit: { first: await syntheticSkills(1, 'first'), second: await syntheticSkills(1, 'second') },
+    });
+    const owner = person();
+    const uri = 'skill://agentkit/synthetic-skill-00/SKILL.md';
+    const read = async () => new TextDecoder().decode((await kits.provider.read(uri, owner))?.bytes);
+    expect(await kits.provider.list(owner)).toHaveLength(1);
+    expect(await read()).toContain('from first');
+    expect((await kits.catalog(owner)).kits.map((k) => k.skills[0]?.ready)).toEqual([true, true]);
+    const remaining = await kits.select(owner, { revision: 0, kit: 'first', enabled: false });
+    expect(remaining.kits.find((k) => k.kit === 'second')?.skills[0]).toMatchObject({ selected: true, ready: true });
+    expect(await read()).toContain('from second');
+    const both = await kits.select(owner, { revision: 1, enabled: true });
+    expect(both.kits.map((k) => k.skills[0]?.ready)).toEqual([true, true]);
+    expect(await read()).toContain('from first');
+    await kits.select(owner, { revision: 2, kit: 'first', enabled: false });
+    expect(await kits.provider.list(owner)).toHaveLength(1);
+    expect(await read()).toContain('from second');
+  });
+
+  it('starts a fresh sync when enabling while an earlier selection is still syncing', async () => {
+    let release!: () => void;
+    let paused!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      paused = resolve;
+    });
+    let first = true;
+    const { kits, db } = await setup({
+      manySkills: await syntheticSkills(2),
+      beforeBindings: async () => {
+        if (!first) return;
+        first = false;
+        paused();
+        await pending;
+      },
+    });
+    const owner = person();
+    await writeKitSelection(db, owner.subject, 0, new Set([`${KIT}/@agentkit/synthetic-skill-00`]));
+    const old = kits.sync(owner);
+    await started;
+    const changed = await kits.select(owner, { revision: 1, enabled: true }, async (statements) => {
+      const result = await db.batch(statements);
+      release();
+      return result;
+    });
+    await old;
+    expect(changed.kits[0]?.skills.filter((s) => s.ready)).toHaveLength(2);
+    expect(await kits.provider.list(owner)).toHaveLength(2);
+  });
+
+  it('ignores a stale sync finishing in another isolate after a newer choice was verified', async () => {
+    const { kits, db } = await setup();
+    const owner = person();
+    await kits.select(owner, { revision: 0, enabled: true });
+    const before = await kits.status(owner.subject);
+    await saveKitSync(
+      db,
+      owner.subject,
+      { kitId: KIT, channel: 'stable', kitDigest: OLD_DIGEST, version: '1.1.0', syncedAt: NOW },
+      { keep: [], add: [] },
+      0,
+    );
+    expect(await kits.status(owner.subject)).toEqual(before);
+    expect(await kits.provider.read(URI, owner)).toBeDefined();
+  });
+
+  it('skips refused releases without suppressing eligible kits or misreporting an account refusal', async () => {
+    const releases = [
+      { channel: 'stable', version: '2.0.0', digests: [OLD_DIGEST] },
+      { channel: 'stable', version: '1.0.0', digests: [NEW_DIGEST] },
+    ];
+    const { kits } = await setup({
+      kits: () => [
+        { id: 'expired', releases: [], refusal: 'renewal_required' },
+        { id: 'refused', releases },
+        { id: KIT, releases },
+      ],
+      leaseStatus: (pkg) => (pkg.id === 'refused' || pkg.digest === OLD_DIGEST ? 403 : undefined),
+    });
+    const dir = await kits.catalog(person());
+    expect(dir.kits.find((k) => k.kit === 'expired')?.state).toBe('renewal_required');
+    expect(dir.kits.find((k) => k.kit === 'refused')?.skills).toEqual([]);
+    expect(dir.kits.find((k) => k.kit === KIT)?.skills).toHaveLength(1);
+    const denied = await setup({ listStatus: () => 403 });
+    await expect(denied.kits.catalog(person())).rejects.toMatchObject({ code: 'entitlement_required' });
+  });
+
+  it('lists leased names without installing, then limits every MCP access path to the saved choice', async () => {
+    const manySkills = await syntheticSkills(3);
+    const { kits, count, clock } = await setup({ manySkills });
+    const owner = person();
+    const first = '@agentkit/synthetic-skill-00';
+    const uri = 'skill://agentkit/synthetic-skill-00/SKILL.md';
+    const other = 'skill://agentkit/synthetic-skill-01/SKILL.md';
+    const catalog = await kits.catalog(owner);
+    expect(catalog.revision).toBe(0);
+    expect(catalog.kits[0]?.skills.map((s) => s.identity)).toEqual(manySkills.map((s) => s.identity));
+    expect(count('/files/')).toBe(0);
+    expect(await kits.status(owner.subject)).toEqual([]);
+    const installed = await kits.select(owner, { revision: 0, enabled: true, kit: KIT, identity: first });
+    expect(installed.kits[0]?.skills[0]).toEqual({ identity: first, selected: true, ready: true });
+    expect(count('/files/')).toBe(1);
+    expect((await kits.provider.list(owner)).map((s) => s.uri)).toEqual([uri]);
+    expect(await kits.provider.read(uri, owner)).toBeDefined();
+    expect(await kits.provider.read(other, owner)).toBeUndefined();
+    expect(await kits.provider.get(other, owner)).toBeUndefined();
+    await expect(kits.select(owner, { revision: 0, enabled: true })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(kits.select(owner, { revision: 1, enabled: true, kit: 'another' })).rejects.toMatchObject({
+      code: 'entitlement_required',
+    });
+    await expect(kits.select(person('user-2'), { revision: 0, enabled: true, kit: KIT })).rejects.toMatchObject({
+      code: 'entitlement_required',
+    });
+    expect((await kits.select(owner, { revision: 1, enabled: true, kit: KIT })).revision).toBe(2);
+    expect(await kits.provider.list(owner)).toHaveLength(3);
+    await kits.select(owner, { revision: 2, enabled: false, kit: KIT, identity: first });
+    expect(await kits.provider.get(uri, owner)).toBeUndefined();
+    expect(await kits.provider.read(uri, owner)).toBeUndefined();
+    expect(await kits.provider.list(owner)).toHaveLength(2);
+    clock.at += KIT_SYNC_TTL_MS;
+    expect(await kits.provider.list(owner)).toHaveLength(2);
+    await kits.select(owner, { revision: 3, enabled: false, kit: KIT });
+    expect(await kits.provider.list(owner)).toEqual([]);
+    await kits.select(owner, { revision: 4, enabled: true });
+    expect(await kits.provider.list(owner)).toHaveLength(3);
+  });
+
+  it('distinguishes an empty purchase list, renewal, unpublished skills and issuer errors', async () => {
+    const { kits } = await setup({ kits: () => [] });
+    expect((await kits.catalog(person())).kits).toEqual([]);
+    await expect(kits.catalog(person('svc', 'service'))).rejects.toMatchObject({ code: 'entitlement_required' });
+    const expired = await setup({ kits: () => [{ id: KIT, releases: [], refusal: 'renewal_required' }] });
+    expect((await expired.kits.catalog(person())).kits).toEqual([{ kit: KIT, state: 'renewal_required', skills: [] }]);
+    const pending = await setup({ bindingsStatus: () => 404 });
+    expect((await pending.kits.catalog(person())).kits[0]?.state).toBe('unpublished');
+    const down = await setup({ listStatus: () => 404 });
+    await expect(down.kits.catalog(person())).rejects.toMatchObject({ code: 'kit_skills_unavailable' });
+    const malformed = await setup({ kits: () => [{ id: 'invalid' }] });
+    await expect(malformed.kits.catalog(person())).rejects.toMatchObject({ code: 'kit_skills_unavailable' });
+  });
+
+  it('preserves other active skills when switching from automatic sync and audits only the winning revision', async () => {
+    const { kits, db } = await setup({ manySkills: await syntheticSkills(3) });
+    const owner = person();
+    expect(await kits.provider.list(owner)).toHaveLength(3);
+    const commit = durableCommit(db, sqlAuditSink(db), owner, {
+      action: 'gateway.skill.kits_remove',
+      outcome: 'success',
+    });
+    const first = await kits.select(
+      owner,
+      { revision: 0, enabled: false, identity: '@agentkit/synthetic-skill-00' },
+      commit,
+    );
+    expect(first.kits[0]?.skills.filter((s) => s.selected)).toHaveLength(2);
+    expect(await writeKitSelection(db, owner.subject, 0, new Set(), commit)).toBe(false);
+    expect(await kits.provider.list(owner)).toHaveLength(2);
+    const audit = await db.prepare('SELECT action, outcome FROM audit_events').all();
+    expect(audit.results).toEqual([{ action: 'gateway.skill.kits_remove', outcome: 'success' }]);
+  });
+
   it('syncs the owned kit from the newest bound release and serves it to its owner only', async () => {
     const { kits, count, calls } = await setup();
     const listed = await kits.provider.list(person());

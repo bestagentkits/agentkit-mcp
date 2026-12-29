@@ -130,9 +130,14 @@ export const SWARM_MODEL_PRESET: ModelPreset = {
   priceVersion: WORKSPACE_PRICE_VERSION,
   approvedForPrivate: false,
 };
-/** For the one person named in `SWARM_OPENCODE_OWNER`, through their own OpenCode Go subscription. */
+/** Personal subscription, or the runtime key for the one person named in `SWARM_OPENCODE_OWNER`. */
 export const SWARM_OPENCODE_PRESET: ModelPreset = {
   model: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+  priceVersion: WORKSPACE_PRICE_VERSION,
+  approvedForPrivate: false,
+};
+export const SWARM_CHATGPT_PRESET: ModelPreset = {
+  model: { provider: 'openai-codex', model: 'gpt-6-luna' },
   priceVersion: WORKSPACE_PRICE_VERSION,
   approvedForPrivate: false,
 };

@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { durableCommit } from '../../audit/audit.js';
 import { KitSkillsError } from '../../skills/kit-skills.js';
 import {
   type InstallationView,
@@ -43,6 +44,20 @@ export const SkillUpdateBody = z
   .object({ version: Version.optional(), revision: Revision.optional(), expectedDigest: ExpectedDigest })
   .strict();
 export const SkillRollbackBody = z.object({ revision: Revision.optional() }).strict();
+export const KitSelectionBody = z
+  .object({
+    revision: z.number().int().min(0),
+    enabled: z.boolean(),
+    kit: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
+      .optional(),
+    identity: z
+      .string()
+      .regex(/^@agentkit\/[a-z0-9][a-z0-9._-]{0,63}$/)
+      .optional(),
+  })
+  .strict();
 
 /** Error codes the library routes answer with besides the shared gate errors. */
 export const SKILL_LIBRARY_CODES = [
@@ -110,6 +125,35 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
     return run(c, null, async (library, owner) =>
       c.json(paginate((await library.list(owner)).map(installationView), page)),
     );
+  });
+
+  api.get('/skills/kits', async (c) => {
+    const kits = services.kitSkills;
+    if (!kits) return apiError(c, 404, 'kit_skills_unavailable', 'Kit skills are not enabled on this instance');
+    try {
+      return c.json(await kits.catalog(c.var.principal));
+    } catch (error) {
+      if (!(error instanceof KitSkillsError)) throw error;
+      return apiError(c, error.status, error.code, error.message);
+    }
+  });
+
+  api.patch('/skills/kits', async (c) => {
+    const kits = services.kitSkills;
+    if (!kits) return apiError(c, 404, 'kit_skills_unavailable', 'Kit skills are not enabled on this instance');
+    const body = await readBody(c, KitSelectionBody);
+    if (body instanceof Response) return body;
+    const { gateway, principal } = c.var;
+    const action = body.enabled ? 'gateway.skill.kits_install' : 'gateway.skill.kits_remove';
+    const target = body.identity ?? body.kit ?? 'kits';
+    try {
+      const commit = durableCommit(gateway.db, gateway.audit, principal, { action, outcome: 'success', target });
+      return c.json(await kits.select(principal, body, commit));
+    } catch (error) {
+      if (!(error instanceof KitSkillsError)) throw error;
+      await gateway.audit.record(principal, { action, outcome: 'denied', target, detail: { reason: error.code } });
+      return apiError(c, error.status, error.code, error.message);
+    }
   });
 
   // The caller's synced paid kit skills: answered before the `:publisher/:slug` routes.

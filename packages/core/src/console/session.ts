@@ -16,6 +16,7 @@ export interface ConsoleSession {
   /** Synchronizer token every state-changing console request must echo in {@link CONSOLE_CSRF_HEADER}. */
   csrf: string;
   subject: string;
+  accountLabel?: string;
   clientId: string;
   scopes: string[];
   /**
@@ -259,6 +260,7 @@ function asSession(value: unknown): ConsoleSession | null {
     token: v.token as string,
     csrf: v.csrf as string,
     subject: v.subject as string,
+    ...(typeof v.accountLabel === 'string' && { accountLabel: v.accountLabel }),
     clientId: v.clientId as string,
     scopes: v.scopes as string[],
     expiresAt: v.expiresAt,

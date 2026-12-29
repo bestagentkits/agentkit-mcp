@@ -79,7 +79,7 @@ const skillsField = z
   .max(CONTRACT_LIMITS.skills)
   .refine((uris) => new Set(uris).size === uris.length, 'Each skill once')
   .optional()
-  .describe('Skill URIs, sent to the model. Left out: named ones. []: none.');
+  .describe('Skill URIs. Omit for AgentKit MCP and snapshots. [] disables.');
 const toolsField = ConnectedToolsInput.optional().describe(
   'Reads. Coding needs preview grantRef and returns patches only.',
 );
@@ -253,6 +253,10 @@ export const CODING_CHECKS =
 
 /** What a run does and may cost. Where a person is asked first, they approve exactly this. */
 export interface SwarmTerms {
+  /** Bind consent to the selected runtime without disclosing its internal id. */
+  cloudId?: string;
+  /** The trusted runtime can query the scoped skills server while the grant is valid. */
+  agentkitMcp?: true;
   goal: string;
   instructions: string;
   /** Requested checks, not results. Absent for research and earlier approvals. */
@@ -432,6 +436,8 @@ export const countLimitsOf = ({
 
 /** The model and who runs it, as a person reads it before they agree. */
 export function modelInWords({ provider, model }: SwarmTerms['model']): string {
+  if (provider === 'openai-codex')
+    return `${model === 'gpt-6-luna' ? 'GPT-6 Luna' : model} through your ChatGPT account`;
   if (provider === 'opencode-go') {
     const name = model === SWARM_OPENCODE_PRESET.model.model ? 'DeepSeek V4.1 Flash' : model;
     return `${name} through your own OpenCode Go subscription`;

@@ -65,6 +65,7 @@ import { SKILLX_TIMEOUT_MS } from './skills/skillx-skills.js';
 import { SkillxClient } from './skillx/client.js';
 import { KitLeaseClient, kitLeaseConfigOf } from './skillx/kit-lease.js';
 import { ensureSchemaCounted, type SqlDatabase } from './store/sql.js';
+import { swarmMcp } from './swarm/agentkit-mcp.js';
 import { bindBackground } from './tasks/mcp-tasks.js';
 import {
   type AuthorizationOutcome,
@@ -153,6 +154,7 @@ export function resolveRuntime(
   const services: ModuleServices = {
     config,
     db: deps.db,
+    ...(deps.skillxFetch ? { skillxFetch: deps.skillxFetch } : {}),
     audit: deps.audit ?? (deps.db ? sqlAuditSink(deps.db) : logAuditSink),
     authenticate,
     ...(deps.artifactStorage ? { artifactStorage: deps.artifactStorage } : {}),
@@ -812,5 +814,7 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     return c.json({ error: { code: 'internal_error', message: 'Internal error' } }, 500);
   });
 
-  return app;
+  // Private Worker RPC. Reuse the app's verified library cache and background scheduler without
+  // exposing a new HTTP route, a bearer token or a reference to the privileged services.
+  return Object.assign(app, { swarmMcp: (message: unknown) => swarmMcp(runtime.services, message) });
 }

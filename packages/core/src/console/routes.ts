@@ -11,6 +11,7 @@ import { MAX_BODY_BYTES, readCappedText } from '../modules/gateway/rest-helpers.
 import type { ManagementChargeDecision } from '../modules/module.js';
 import { logFailure } from '../observability/log-line.js';
 import { BUILTIN_SKILL_FILES } from '../skills/builtin-skills.js';
+import { accountLabel } from './account-label.js';
 import { CONSOLE_ASSET_NAME, type ConsoleAssets } from './assets.js';
 import {
   type ConsoleAuthorizationClient,
@@ -166,6 +167,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     ],
   },
   { method: 'DELETE', path: /^\/api\/v1\/decisions\/provider$/, fields: [] },
+  { method: 'PATCH', path: /^\/api\/v1\/skills\/kits$/, fields: ['revision', 'enabled', 'kit', 'identity'] },
   {
     method: 'POST',
     path: /^\/api\/v1\/skills\/library$/,
@@ -222,37 +224,37 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'POST',
     path: /^\/api\/v1\/connections\/[^/]+\/environments$/,
-    fields: ['name', 'baseUrl', 'variables', 'active', 'invoke'],
+    fields: ['name', 'baseUrl', 'variables', 'active', 'invoke', 'credentialQuery'],
   },
   {
     method: 'PATCH',
     path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+$/,
-    fields: ['baseUrl', 'variables', 'active', 'invoke'],
+    fields: ['baseUrl', 'variables', 'active', 'invoke', 'credentialQuery'],
   },
   { method: 'DELETE', path: /^\/api\/v1\/connections\/[^/]+\/environments\/[^/]+$/, fields: [] },
   {
     method: 'POST',
     path: /^\/api\/v1\/connections\/[^/]+\/import\/preview$/,
     importDocument: true,
-    fields: ['format', 'document'],
+    fields: ['format', 'document', 'openapiUrl', 'environment'],
   },
   {
     method: 'POST',
     path: /^\/api\/v1\/connections\/[^/]+\/import\/apply$/,
     importDocument: true,
-    fields: ['format', 'document', 'digest'],
+    fields: ['format', 'document', 'openapiUrl', 'environment', 'digest', 'include', 'conflicts'],
   },
   {
     method: 'POST',
     path: /^\/api\/v1\/connections\/rest-import\/preview$/,
     importDocument: true,
-    fields: ['format', 'document'],
+    fields: ['format', 'document', 'openapiUrl', 'environment'],
   },
   {
     method: 'POST',
     path: /^\/api\/v1\/connections\/rest-import\/apply$/,
     importDocument: true,
-    fields: ['format', 'document', 'digest', 'name'],
+    fields: ['format', 'document', 'openapiUrl', 'environment', 'digest', 'include', 'name'],
   },
   // API Vault (API_VAULT_ENABLED): set or empty an environment's own credential (sealed by the
   // route and never returned), and roll a collection back to a version (previewed first with
@@ -355,7 +357,8 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     path: /^\/api\/v1\/swarm\/limits\/lower$/,
     fields: ['perRunMicros', 'perDayMicros', 'perMonthMicros', 'clientId', 'repositoryId', 'projectRepositoryIds'],
   },
-  { method: 'POST', path: /^\/api\/v1\/swarm\/providers$/, fields: ['action', 'provider', 'apiKey'] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/cloudflare$/, fields: ['action', 'accountId', 'apiToken', 'runtimeKey'] },
+  { method: 'POST', path: /^\/api\/v1\/swarm\/providers$/, fields: ['action', 'provider', 'apiKey', 'loginId'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/connect$/, fields: ['updatesDraft', 'reviewFeedback'] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/disconnect$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/swarm\/github\/complete$/, fields: ['code', 'state'] },
@@ -458,6 +461,7 @@ type RefreshOutcome = { session: ConsoleSession; sealed: string } | 'ended' | 'u
 
 /** What the browser learns about its session; never the token. */
 export interface ConsoleSessionView {
+  accountLabel?: string;
   subject: string;
   clientId: string;
   scopes: string[];
@@ -488,6 +492,7 @@ export interface ConsoleSessionView {
 
 const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequired = false): ConsoleSessionView => ({
   subject: session.subject,
+  ...(session.accountLabel && { accountLabel: session.accountLabel }),
   clientId: session.clientId,
   scopes: session.scopes,
   expiresAt: session.expiresAt,
@@ -552,13 +557,18 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
   const origins = consoleOrigins(config.resourceUrl);
   const subscriptions = config.subscriptionsEnabled;
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+  const loginScopes = [
+    ...consoleOAuthScopes(subscriptions, config.swarmEnabled),
+    ...(config.gatewayClient && config.accountApiAudience ? [SCOPES.accountRead] : []),
+    ...(config.gatewayClient && config.kitSkills ? [SCOPES.skillsRead] : []),
+  ];
   const authorization: ConsoleAuthorizationClient | undefined = config.consoleOAuthClientId
     ? createConsoleAuthorizationClient({
         issuer: config.issuer,
         clientId: config.consoleOAuthClientId,
         redirectUri: `${new URL(config.resourceUrl).origin}${CONSOLE_PATH}/callback`,
         resource: config.resourceUrl,
-        scopes: consoleOAuthScopes(config.subscriptionsEnabled, config.swarmEnabled),
+        scopes: loginScopes,
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
         now: () => now() * 1000,
       })
@@ -731,6 +741,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       accessExpiresAt: principal.expiresAt,
       scopes: principal.scopes,
     };
+    if (!principal.scopes.includes(SCOPES.accountRead)) delete renewed.accountLabel;
     const sealed = await sealer.seal(renewed);
     if (!consoleCookieFits(config.resourceUrl, sealed)) return end('cookie_too_large');
     return { session: renewed, sealed };
@@ -858,11 +869,13 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       });
       return refusal;
     }
+    const label = await accountLabel(config, principal, token, deps.fetch);
     const issuedAt = now();
     const cap = issuedAt + CONSOLE_SESSION_MAX_SECONDS;
     const session: ConsoleSession = {
       token,
       csrf: newCsrfToken(),
+      ...(label && { accountLabel: label }),
       subject: principal.subject,
       clientId: principal.clientId,
       scopes: principal.scopes,
@@ -877,7 +890,11 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       logFailure('console', 'sign_in_rejected', new Error('access_token_lifetime_too_short'));
       return { status: 401, error: 'invalid_token', message: 'The access token expires too soon to use' };
     }
-    const sealed = await sealer.seal(session);
+    let sealed = await sealer.seal(session);
+    if (session.accountLabel && !consoleCookieFits(config.resourceUrl, sealed)) {
+      delete session.accountLabel;
+      sealed = await sealer.seal(session);
+    }
     if (!consoleCookieFits(config.resourceUrl, sealed)) return tooLarge();
     // The session is the grant: it is issued only once its audit record is stored.
     try {
@@ -938,7 +955,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     secure(c, NO_STORE);
     const options: ConsoleSignInOptions = {
       authorizationServer: authorization !== undefined,
-      scopes: consoleOAuthScopes(subscriptions, config.swarmEnabled),
+      scopes: loginScopes,
     };
     return c.json(options);
   });

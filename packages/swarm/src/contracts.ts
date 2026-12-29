@@ -397,6 +397,8 @@ export const RunRequestSchema = z
     assignments: z.array(AssignmentRequestSchema).min(1).max(CONTRACT_LIMITS.assignments),
     /** Files every assignment may read. A runtime without {@link RunFiles} never receives any. */
     inputs: z.array(RunInputSchema).min(1).max(CONTRACT_LIMITS.inputs).optional(),
+    /** Read-only AgentKit MCP skills access expires with the submitting grant or the run. */
+    agentkitMcp: z.object({ expiresAt: z.number().int().positive() }).strict().optional(),
     /**
      * Connected tools of a run without web access. A runtime from before them refuses the field,
      * so that it never runs such a request without them.
@@ -804,6 +806,11 @@ export const PiObservationSchema = z.union([
         'tool_call',
         'read_input',
         'skill_read',
+        'skills_search',
+        'skills_list_available',
+        'skills_read',
+        'skills_store_search',
+        'skills_store_read',
         'read_result',
         'send_message',
         'read_messages',

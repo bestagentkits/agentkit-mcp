@@ -66,8 +66,10 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | Enterprise-Managed Authorization (not yet verified with a real IdP) | `EMA_ENABLED`                 |   off   |    off     |
 
 The production configuration enables planning, skills, connected reads and live progress. Sign in again
-to grant Swarm access. New work requires a configured model. GitHub drafts and CI repair require a separate
-production App. Check [production readiness](docs/release-and-deploy.md#swarm-on-production) before starting.
+to grant Swarm access. New work requires a configured model. The hosted console includes a dedicated production GitHub App.
+Self-hosted operators can [configure their own App](apps/swarm-github/README.md).
+The [console](docs/console.md) also manages Swarm conversations, personal models and
+Cloudflare deployments, API Vault environments and imports, and purchased kit skills. Check [production readiness](docs/release-and-deploy.md#swarm-on-production) before starting.
 AgentKit simulates charges. Providers can bill the operator.
 
 Swarm on staging is for testing and only the operator can start runs. Runs with a real model have completed
