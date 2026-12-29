@@ -13,6 +13,7 @@ export const API_KEY_HEADER = 'X-Api-Key';
 export const API_KEY = 'synthetic-upstream-key-0001';
 
 export interface FakeUpstreamOptions {
+  serverName?: string;
   toolCount?: number;
   pageSize?: number;
   /** Header value the upstream requires; undefined accepts anonymous calls. */
@@ -120,7 +121,7 @@ function buildServer(options: FakeUpstreamOptions): Server {
   const pageSize = options.pageSize ?? 2;
   const content = options.content;
   const server = new Server(
-    { name: 'fake-upstream', version: '9.9.9' },
+    { name: options.serverName ?? 'fake-upstream', version: '9.9.9' },
     {
       capabilities: {
         tools: { listChanged: true },

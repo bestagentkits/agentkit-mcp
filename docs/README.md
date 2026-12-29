@@ -8,6 +8,8 @@ point to the owning source. Start with the root [README](../README.md) for the o
 | --------------------------------------------------------- | ------------------------------------------------------------- |
 | What does the gateway do today, in detail?                | [Features reference](features.md)                             |
 | Which environment variables does it read?                 | [Configuration reference](configuration.md)                   |
+| How do I publish a scoped database read?                  | [Database runner and Skills](databases.md)                    |
+| How do I choose or contribute a database adapter?         | [Database adapters](database-adapters.md)                     |
 | How do I self-host on Node or Docker?                     | [Self-hosting guide](self-hosting.md)                         |
 | How do I build, test and run it locally?                  | [Development](development.md)                                 |
 | How are releases cut and staging/production deployed?     | [Release and deploy](release-and-deploy.md)                   |

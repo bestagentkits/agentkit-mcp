@@ -93,3 +93,7 @@ otherwise startup fails with `DATA_ENCRYPTION_KEYS_FILE could not be read (EACCE
 put a TLS reverse proxy in front, set `MCP_RESOURCE_URL` to the public `https` URL it serves (the
 OAuth audience) and keep the proxy's `Host` header. Back up the volume together with
 `DATA_ENCRYPTION_KEYS`: sealed upstream credentials cannot be read without the keyring.
+
+## Database tools
+
+Run a [dedicated database runner](databases.md) with its own secret mount and process identity. The Node image includes the runner entry point. The self-hosted gateway uses the same reviewed HTTPS connection as the Worker. Follow the [adapter guide](database-adapters.md) for database roles and tests.

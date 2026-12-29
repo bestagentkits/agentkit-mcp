@@ -1821,3 +1821,7 @@ AgentKit-Lease <jws>`; each bound manifest is read by `releaseDigest` (`?package
 - **Revocation**: the gateway owns it. It polls `GET /api/agentkit/leases/revoked` with its own
   `client_credentials` token and the opaque cursor, and stops presenting a listed lease. A held lease
   is replaced before `iat + 15 min`, the longest SkillX honours one.
+
+## Database connections
+
+A [database runner](databases.md) uses the connections management API under the same owner and management scope. Register the fixed HTTPS endpoint with kind `database` and a sealed bearer grant entered on a trusted surface. Only explicitly reviewed, read-only operations can run. The usual discovery, invocation, policy, profile and stop checks apply. An invocation approval requires a foreground repeat with matching arguments. The grant selects one tenant for every authorized client of this connection. Separate tenants need separate owners. Workspace sharing, OAuth enrollment and unattended execution are unavailable for these connections.
