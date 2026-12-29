@@ -14,14 +14,15 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
   const replace = useChange<ConnectionSetupResult>();
   const remove = useChange<null>();
   const busy = Boolean(replace.busy || remove.busy);
-  const valid = HEADER_NAME.test(header) && value.trim().length > 0;
+  const database = connection.kind === 'database';
+  const valid = database ? /^[A-Za-z0-9_-]{32,256}$/.test(value) : HEADER_NAME.test(header) && value.trim().length > 0;
 
   async function save() {
-    const credential = { type: 'api_key', headers: { [header]: value } };
+    const credential = { type: 'api_key', headers: { [header]: database ? `Bearer ${value}` : value } };
     setValue('');
     setConfirm(null);
     const result = await replace.run('Replace credential', () =>
-      client.patch('PATCH /connections/{id}', { id }, { credential, baseUrl: connection.url }),
+      client.patch('PATCH /connections/{id}', { id }, { credential, ...(database ? {} : { baseUrl: connection.url }) }),
     );
     if (result) onChanged();
   }
@@ -35,14 +36,18 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
   return (
     <Panel title="Manage access" id="connection-access">
       <details>
-        <summary>Replace credential with an API key or token</summary>
-        <p class="meta">Use a header for secrets. Include the Bearer prefix when your server requires it.</p>
+        <summary>{database ? 'Replace database runner grant' : 'Replace credential with an API key or token'}</summary>
+        <p class="meta">
+          {database
+            ? 'Replacing the grant requires a new tool review. Enter only the runner grant.'
+            : 'Use a header for secrets. Include the Bearer prefix when your server requires it.'}
+        </p>
         <div class="filters">
           <label class="field">
             Header name
             <input
               value={header}
-              disabled={busy}
+              disabled={busy || database}
               autoComplete="off"
               maxLength={64}
               onInput={(e: InputEvent) => {
@@ -52,7 +57,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             />
           </label>
           <label class="field">
-            New header value
+            {database ? 'New runner grant' : 'New header value'}
             <input
               type="password"
               value={value}

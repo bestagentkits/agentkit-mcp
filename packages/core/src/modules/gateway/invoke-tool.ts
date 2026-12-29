@@ -76,6 +76,7 @@ import {
   upstreamKeyProperty,
 } from './call-keys.js';
 import type { GatewayContext } from './context.js';
+import { databaseDispatch, databaseOutcome } from './database.js';
 import { keptAnswer, SENT_AT_KEY, sealHeldCall } from './held-call.js';
 import { quarantinedTool } from './held-tool.js';
 import { BACKGROUND_CALL_TIMEOUT_MS, pendingApprovalsFull, REQUEST_CALL_TIMEOUT_MS } from './limits.js';
@@ -384,11 +385,13 @@ async function governedInvoke(
   // `payload` is recorded only when the deployment opts in (GatewayModuleOptions.recordAuditPayloads).
   // The request outcome for the local trace: a step that knows the exact code sets it first, and
   // any other refusal this path audits is a plain `refused`.
+  // Withhold payloads until we have positively identified a non-database target.
+  let captureArguments = false;
   const audit = async (event: Omit<AuditEvent, 'action'>) => {
     if (event.outcome === 'denied') trace?.setOutcome('refused', 'default');
     await ctx.audit.record(principal, {
       action: 'gateway.tool.invoke',
-      ...(via.unattended ? {} : { payload: { arguments: input.arguments } }),
+      ...(!captureArguments || via.unattended ? {} : { payload: { arguments: input.arguments } }),
       ...event,
       detail: { ...channel, ...event.detail },
     });
@@ -454,6 +457,29 @@ async function governedInvoke(
   }
   const target = `${connection.id}/${input.tool}`;
   const { tool, hidden } = lookup;
+  const database = connection.kind === 'database';
+  captureArguments = !database;
+  if (
+    database &&
+    (chain ||
+      via.unattended ||
+      via.batchItem ||
+      via.continued ||
+      via.replayOf ||
+      via.detached ||
+      via.workflowStep ||
+      via.codeRun ||
+      via.functionCall ||
+      via.view ||
+      input.background)
+  ) {
+    await audit({
+      outcome: 'denied',
+      target,
+      detail: { connectionId: connection.id, reason: 'database_interactive_only' },
+    });
+    return toolError('policy_denied', 'Database operations require a foreground tool call');
+  }
   if (via.unattended && (shared || connection.id !== via.unattended.connectionId)) {
     await audit({ outcome: 'denied', target, detail: { connectionId: connection.id, reason: 'not_pinned_server' } });
     return toolError('server_not_found', 'The server of this tool is not the one the run was approved with');
@@ -468,7 +494,16 @@ async function governedInvoke(
     if (tool && hidden === SCHEMA_DRIFT) return quarantinedTool(tool);
     return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
   }
+  if (database && (!onlyReads(tool) || !tool.description || tool.approvedFingerprint !== tool.fingerprint)) {
+    await audit({
+      outcome: 'denied',
+      target,
+      detail: { connectionId: connection.id, reason: 'database_not_reviewed' },
+    });
+    return toolError('policy_denied', 'Ask the owner to review the read-only database operation');
+  }
   const detail: Record<string, string> = {
+    ...(database ? { protocol: 'database' } : {}),
     connectionId: connection.id,
     tool: tool.name,
     fingerprint: tool.fingerprint,
@@ -839,7 +874,7 @@ async function governedInvoke(
     }
   }
   const adopted = approvalId !== undefined && input.approvalId === undefined && typeof rawState !== 'string';
-  const detachable = via.detachable === true && !shared && !chain && via.view === undefined && !restCall;
+  const detachable = !database && via.detachable === true && !shared && !chain && via.view === undefined && !restCall;
   // The exact call under its key, so a repeat finds the one still running.
   const backgroundKey = `${connection.id}/${tool.name}/${boundDigest}`;
   // What an earlier call under this key came to, before anything is asked, used up or sent.
@@ -1119,21 +1154,22 @@ async function governedInvoke(
     // audit payloads; when the credential cannot be read the page shows only the digest.
     let argsSealed: string | undefined;
     let callSealed: string | undefined;
-    try {
-      // A REST call hides the credential it would send (the environment's own, when it has one).
-      const credential = restCall ? restCall.credential : await ctx.connections.peekCredential(owner, connection.id);
-      const secrets = credential ? credentialSecrets(credential) : [];
-      argsSealed = await sealApprovalArguments(ctx, approvalOwner, bound, boundDigest, secrets);
-      // The gateway sends the call itself once approved (ADR 0053), but only one the person can read
-      // on the page, and never one an upstream's view asked for.
-      if (argsSealed !== undefined && !shared && via.view === undefined) {
-        // Without a key the gateway added: the call is given the same one again when it runs.
-        callSealed = await sealHeldCall(ctx, principal, { ...input, arguments: callerArguments });
+    if (!database)
+      try {
+        // A REST call hides the credential it would send (the environment's own, when it has one).
+        const credential = restCall ? restCall.credential : await ctx.connections.peekCredential(owner, connection.id);
+        const secrets = credential ? credentialSecrets(credential) : [];
+        argsSealed = await sealApprovalArguments(ctx, approvalOwner, bound, boundDigest, secrets);
+        // The gateway sends the call itself once approved (ADR 0053), but only one the person can read
+        // on the page, and never one an upstream's view asked for.
+        if (argsSealed !== undefined && !shared && via.view === undefined) {
+          // Without a key the gateway added: the call is given the same one again when it runs.
+          callSealed = await sealHeldCall(ctx, principal, { ...input, arguments: callerArguments });
+        }
+      } catch {
+        argsSealed = undefined;
+        callSealed = undefined;
       }
-    } catch {
-      argsSealed = undefined;
-      callSealed = undefined;
-    }
     const sealedArgs = argsSealed;
     const sealedCall = callSealed;
     // Another call took the key since it was looked up: say so before a person is asked.
@@ -1236,6 +1272,7 @@ async function governedInvoke(
   // approval and no view handle may be answered from it or stored, and only under a reviewed rule.
   let cachePlan: CachePlan | null = null;
   if (
+    !database &&
     ctx.config.gatewayResponseCacheEnabled &&
     !via.unattended &&
     !shared &&
@@ -1397,7 +1434,7 @@ async function governedInvoke(
     };
   };
   try {
-    const progressToken = request.mcpReq._meta?.progressToken;
+    const progressToken = database ? undefined : request.mcpReq._meta?.progressToken;
     let result: CallToolResult;
     if (restCall) {
       used = restCall.credential;
@@ -1414,9 +1451,23 @@ async function governedInvoke(
       // Reading an MCP credential can itself renew an OAuth grant.
       if (via.unattended) await checkDispatch(via.unattended);
       upstream = await targetFor(ctx, connection, budget, principal, { trace, parent: span.span }, timeoutMs);
-      used = upstream.credential;
+      const grant = upstream.credential;
+      used = grant;
+      const send = duringRun(span.instrumentFetch(upstream.fetch));
+      let sent = false;
+      const guardedSend: UpstreamTarget['fetch'] = async (url, init) => {
+        if (!isToolCallRequest(init?.body)) return send(url, init);
+        if (sent) throw new Error('A database operation cannot be replayed');
+        sent = true;
+        const revision = await traceStep(trace, 'database authorize', () =>
+          databaseDispatch(ctx, principal, tool, approvalId !== undefined, grant, { ...channel, ...detail }),
+        );
+        const headers = new Headers(init?.headers);
+        headers.set('X-AgentKit-Database-Revision', revision);
+        return traceStep(trace, 'database execute', () => send(url, { ...init, headers }));
+      };
       result = await callTool(
-        { ...upstream, fetch: duringRun(span.instrumentFetch(upstream.fetch)) },
+        { ...upstream, fetch: database ? guardedSend : send },
         { name: tool.name, arguments: input.arguments },
         {
           signal: request.mcpReq.signal,
@@ -1446,6 +1497,12 @@ async function governedInvoke(
       );
     }
     via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
+    if (database) {
+      result = {
+        ...result,
+        _meta: { ...result._meta, invocationId, ...(callTraceId ? { traceId: callTraceId } : {}) },
+      };
+    }
     // Settled before the bookkeeping below, which may fail. An error the caller may try again under
     // the same key is not kept: the upstream refused the request, or it takes the key itself.
     const status = restCall ? resultStatus(result) : undefined;
@@ -1491,6 +1548,7 @@ async function governedInvoke(
         durationMs,
         upstreamRequests: budget.used(),
         upstreamError: !!result.isError,
+        ...(database ? databaseOutcome(result) : {}),
         ...(cached ? { cache: cached.outcome } : {}),
       },
     });

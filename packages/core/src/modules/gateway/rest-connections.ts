@@ -28,6 +28,7 @@ import { dryRunAnswer, dryRunParam } from './api-vault-dry-run.js';
 import { ShownBaseUrl } from './api-vault-schemas.js';
 import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
+import { validRunnerCredential } from './database.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { forgetConnectionStatements } from './response-cache-store.js';
 import {
@@ -70,6 +71,7 @@ export const CONNECTION_FIELDS = Object.keys(ConnectionView.shape);
 
 export const NewConnectionBody = z
   .object({
+    kind: z.literal('database').optional().describe('A registered, read-only AgentKit database runner'),
     name: z.string().max(32),
     url: z.string().max(2048),
     // Validated by parseCredential; kept opaque here so schema errors never echo values.
@@ -278,11 +280,30 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     }
     const credential = credentialFrom(body.data.credential);
     if ('error' in credential) return refuse(c, action, credential);
+    if (body.data.kind === 'database') {
+      const url = URL.parse(body.data.url);
+      if (
+        !url ||
+        !validRunnerCredential(credential) ||
+        url.protocol !== 'https:' ||
+        url.search ||
+        url.hash ||
+        url.username ||
+        url.password
+      ) {
+        return refuse(c, action, {
+          status: 400,
+          error: 'invalid_request',
+          message:
+            'Use the HTTPS runner endpoint without query parameters and a bearer grant in the Authorization header.',
+        });
+      }
+    }
     let created: UpstreamConnection;
     try {
       created = await gateway.connections.add(
         principal.subject,
-        { name: body.data.name, url: body.data.url, credential },
+        { name: body.data.name, url: body.data.url, credential, ...(body.data.kind ? { kind: body.data.kind } : {}) },
         scope,
       );
     } catch (error) {
@@ -302,8 +323,8 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const fields = fieldsParam(c, CONNECTION_FIELDS);
     if (fields instanceof Response) return fields;
     const kind = c.req.query('kind');
-    if (kind !== undefined && kind !== 'mcp' && kind !== 'rest') {
-      return apiError(c, 400, 'invalid_request', 'kind must be "mcp" or "rest"');
+    if (kind !== undefined && kind !== 'mcp' && kind !== 'rest' && kind !== 'database') {
+      return apiError(c, 400, 'invalid_request', 'kind must be "mcp", "database" or "rest"');
     }
     const listed = await c.var.gateway.connections.list(c.var.principal.subject);
     const all = kind === undefined ? listed : listed.filter((connection) => connection.kind === kind);
@@ -364,6 +385,26 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     let connection = await gateway.connections.get(principal.subject, id);
     if (!connection) return refuse(c, action, missing, id);
     const { enabled, trustAnnotations, autoApproveContent, appsFederation, baseUrl } = body.data;
+    if (
+      connection.kind === 'database' &&
+      ((credential && !validRunnerCredential(credential)) ||
+        appsFederation ||
+        autoApproveContent ||
+        trustAnnotations ||
+        baseUrl)
+    ) {
+      return refuse(
+        c,
+        action,
+        {
+          status: 400,
+          error: 'invalid_request',
+          message:
+            'Database runners accept only explicit tool review, an Authorization bearer grant and a fixed endpoint.',
+        },
+        id,
+      );
+    }
     // A REST connection's credential is entered for the host of its active environment (ADR 0034).
     const placement =
       credential && connection.kind === 'rest'
@@ -438,6 +479,17 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       if (connection.authType === 'oauth') revoked = await revokeConnectionGrant(gateway, principal.subject, id);
       const origin = placement?.active ? originOf(placement.active.baseUrl) : null;
       statements.push(...(await gateway.connections.credentialStatements(principal.subject, id, credential, origin)));
+      if (connection.kind === 'database') {
+        // Rotation can switch tenant. Invalidate held calls and require fresh catalog review.
+        statements.push(
+          createApiVaultStore(gateway.db, gateway.now).voidApprovals(principal.subject, id),
+          gateway.db
+            .prepare(
+              "UPDATE catalog_tools SET approved_fingerprint=NULL,state='quarantined' WHERE owner=? AND connection_id=? AND approved_fingerprint=fingerprint",
+            )
+            .bind(principal.subject, id),
+        );
+      }
       // A REST connection's approvals were decided for calls sent with the replaced credential
       // (ADR 0034): every one still usable is voided with the replacement, in the same batch.
       // The replacement may also move where the credential travels (its type or header names, which

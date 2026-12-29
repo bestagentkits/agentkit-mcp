@@ -410,11 +410,9 @@ export const ConnectionView = z.object({
   id: z.string(),
   name: z.string(),
   kind: z
-    .literal('rest')
+    .enum(['rest', 'database'])
     .optional()
-    .describe(
-      'Present only on a REST connection (API_VAULT_ENABLED, ADR 0033): its tools are built from stored operations and each call sends one HTTP request. Absent on an MCP connection',
-    ),
+    .describe('Present on a REST collection or a read-only database runner. Absent on a regular MCP connection'),
   url: z.string().describe('Stored URL, with credential-like query values redacted'),
   authType: z.enum(['none', 'api_key', 'headers', 'oauth', 'protocol']),
   status: z.enum(['pending', 'connected', 'auth_required', 'error']),

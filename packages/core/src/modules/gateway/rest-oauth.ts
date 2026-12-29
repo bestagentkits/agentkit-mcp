@@ -116,6 +116,8 @@ export function registerOAuthRoutes(api: Hono<ApiEnv>): void {
     if (!connection) return refuse(404, 'not_found', 'No such connection');
     // A REST connection (ADR 0033) is authorized with OAuth only where the `oauth` protocol is
     // staged (ADR 0044); its resource is the active environment's base URL.
+    if (connection.kind === 'database')
+      return refuse(409, 'oauth_not_supported', 'Use a runner grant for database connections');
     let resourceUrl = connection.url;
     if (connection.kind === 'rest') {
       if (!gateway.config.apiVaultEnabled || !gateway.config.apiVaultProtocols.includes('oauth')) {

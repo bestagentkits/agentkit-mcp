@@ -1,0 +1,193 @@
+/** Only the operator can register sources. A source never comes from tool arguments. */
+export interface DatabaseSource {
+  engine: 'postgres' | 'supabase' | 'mysql' | 'sqlite' | 'mongodb' | 'd1';
+  url: string;
+  token?: string;
+}
+type Primitive = string | number | boolean;
+type Field = 'string' | 'number' | 'boolean';
+export interface DatabaseRead {
+  object: string;
+  tenantField: string;
+  tenant: string;
+  fields: Record<string, Field>;
+  filters: Record<string, Primitive>;
+  limit: number;
+  groupBy?: string;
+}
+export interface DatabaseResult {
+  rows: Record<string, Primitive | null>[];
+  truncated: boolean;
+}
+export class DatabaseError extends Error {
+  constructor(
+    readonly code:
+      | 'schema_changed'
+      | 'query_timeout'
+      | 'cancelled'
+      | 'invalid_query'
+      | 'invalid_source'
+      | 'result_too_large'
+      | 'query_failed'
+      | 'source_busy',
+  ) {
+    super(code);
+  }
+}
+
+export const MAX_BYTES = 128 * 1024;
+export const TIMEOUT = 5000;
+const identifier = (key: string) =>
+  /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key);
+
+function validScalar(value: unknown) {
+  if (typeof value === 'number')
+    return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
+  if (typeof value === 'string')
+    return value.length <= 4096 && !/[\uD800-\uDFFF]/u.test(value) && !value.includes('\0');
+  return typeof value === 'boolean';
+}
+
+/** Tenant scope cannot be overridden by operation parameters. Reject case collisions on case-insensitive engines. */
+export function validatePlan(q: DatabaseRead) {
+  const names = Object.keys(q.fields);
+  const filters = Object.keys(q.filters);
+  const referenced = new Set([...names, ...filters, q.tenantField]);
+  if (
+    !identifier(q.object) ||
+    ![...referenced].every(identifier) ||
+    new Set([...referenced].map((k) => k.toLowerCase())).size !== referenced.size ||
+    !Number.isInteger(q.limit) ||
+    q.limit < 1 ||
+    q.limit > 200 ||
+    !names.length ||
+    names.length > 32 ||
+    filters.length > 32 ||
+    names.includes(q.tenantField) ||
+    filters.includes(q.tenantField) ||
+    typeof q.tenant !== 'string' ||
+    !q.tenant ||
+    !validScalar(q.tenant) ||
+    (q.groupBy !== undefined && (!Object.hasOwn(q.fields, q.groupBy) || q.groupBy === 'count')) ||
+    !Object.values(q.fields).every((f) => ['string', 'number', 'boolean'].includes(f)) ||
+    !Object.entries(q.filters).every(
+      ([key, v]) => validScalar(v) && (!Object.hasOwn(q.fields, key) || q.fields[key] === typeof v),
+    )
+  )
+    throw new DatabaseError('invalid_query');
+}
+
+type SqlDialect = 'postgres' | 'mysql' | 'sqlite';
+export function sqlPlan(q: DatabaseRead, dialect: SqlDialect) {
+  validatePlan(q);
+  const pg = dialect === 'postgres';
+  const quote = (key: string) => (pg ? `"${key}"` : `\`${key}\``);
+  const object = (pg ? 'public.' : '') + quote(q.object);
+  const conditions: [string, Primitive][] = [[q.tenantField, q.tenant], ...Object.entries(q.filters)];
+  const values = conditions.map(([, v]) => (dialect === 'sqlite' && typeof v === 'boolean' ? Number(v) : v));
+  const where = conditions
+    .map(([name, value], i) => {
+      const bind = pg ? `$${i + 1}` : '?';
+      const field = quote(name);
+      if (typeof value === 'string') {
+        // The tenant comparison must be exact even on a case-insensitive database.
+        if (dialect === 'mysql') return `CAST(${field} AS BINARY) = CAST(${bind} AS BINARY)`;
+        if (pg) return `${field}::text COLLATE "C" = ${bind}`;
+        return `${field} COLLATE BINARY = ${bind}`;
+      }
+      return `${field} = ${bind}`;
+    })
+    .join(' AND ');
+  const columns = q.groupBy ? [q.groupBy] : Object.keys(q.fields);
+  const aggregate = q.groupBy ? `, COUNT(*) AS ${quote('count')}` : '';
+  const grouping = q.groupBy ? ` GROUP BY ${quote(q.groupBy)}` : '';
+  // Bound the entire row before a driver buffers it. Keep a separate marker for
+  // legitimate nulls, and calculate the byte size once in the inner projection.
+  const length = (key: string) =>
+    dialect === 'sqlite'
+      ? `length(CAST(${quote(key)} AS BLOB))`
+      : pg
+        ? `octet_length(${quote(key)}::text)::bigint`
+        : `OCTET_LENGTH(${quote(key)})`;
+  const bytes = columns.map((k) => `COALESCE(${length(k)}, 0)`).join(' + ');
+  const marker = quote('_ak.tooBig');
+  const inner = `SELECT ${columns.map(quote).join(', ')}${aggregate}, CASE WHEN ${bytes} > ${MAX_BYTES} THEN 1 ELSE 0 END AS ${marker} FROM ${object} WHERE ${where}${grouping} LIMIT ${q.limit + 1}`;
+  const projection = columns.map((k) => `CASE WHEN ${marker} = 1 THEN NULL ELSE ${quote(k)} END AS ${quote(k)}`);
+  if (q.groupBy) projection.push(quote('count'));
+  const select = `SELECT ${projection.join(', ')}, ${marker} FROM (${inner}) AS ak_read`;
+  if (pg)
+    return {
+      select,
+      values,
+      schema:
+        "SELECT column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1",
+      schemaValues: [q.object],
+    };
+  if (dialect === 'mysql')
+    return {
+      select,
+      values,
+      schema:
+        'SELECT COLUMN_NAME AS name, COLUMN_TYPE AS type FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+      schemaValues: [q.object],
+    };
+  return { select, values, schema: `PRAGMA table_info(${quote(q.object)})`, schemaValues: [] };
+}
+
+export function checkSchema(q: DatabaseRead, columns: Record<string, unknown>[], dialect: SqlDialect) {
+  const types = new Map(columns.map((c) => [c.name, String(c.type).toLowerCase().trim()]));
+  const expected = {
+    ...Object.fromEntries(Object.entries(q.filters).map(([k, v]) => [k, typeof v])),
+    ...q.fields,
+    [q.tenantField]: 'string',
+  };
+  for (const [field, want] of Object.entries(expected)) {
+    const type = types.get(field) ?? '';
+    // Fixed decimals stay exact in PostgreSQL and MySQL. SQLite uses numeric
+    // affinity instead. Reject unknown declarations, including untyped views.
+    let actual: Field | undefined;
+    if (/^(boolean|bool|tinyint\(1\))$/.test(type)) actual = 'boolean';
+    else if (/^(numeric|decimal)(?:\(\d+(?:,\d+)?\))?(?: unsigned)?$/.test(type))
+      actual = dialect === 'sqlite' ? 'number' : 'string';
+    else if (
+      /^(tinyint|smallint|int|integer|bigint|mediumint|float|real|double|double precision)(?:\(\d+(?:,\d+)?\))?(?: unsigned)?$/.test(
+        type,
+      )
+    )
+      actual = 'number';
+    else if (
+      /^(text|tinytext|mediumtext|longtext|uuid|character varying|varchar|nvarchar|char|character|date|timestamp|timestamp with time zone|timestamp without time zone|datetime)(?:\(\d+\))?$/.test(
+        type,
+      )
+    )
+      actual = 'string';
+    if (actual !== want) throw new DatabaseError('schema_changed');
+  }
+}
+
+export function finish(q: DatabaseRead, rows: Record<string, unknown>[], sql = true): DatabaseResult {
+  const fields = q.groupBy ? { [q.groupBy]: q.fields[q.groupBy], count: 'number' } : q.fields;
+  const output: DatabaseResult = { rows: [], truncated: rows.length > q.limit };
+  let remaining = MAX_BYTES - 64;
+  for (const raw of rows.slice(0, q.limit)) {
+    if (sql && Number(raw['_ak.tooBig']) !== 0) throw new DatabaseError('result_too_large');
+    const row: DatabaseResult['rows'][number] = {};
+    for (const [name, type] of Object.entries(fields)) {
+      let v = raw[name];
+      if (sql && type === 'boolean' && (v === 0 || v === 1)) v = !!v;
+      if (sql && type === 'number' && typeof v === 'string' && /^-?\d+$/.test(v)) v = Number(v);
+      if (type === 'string' && v instanceof Date) v = v.toISOString();
+      if (v !== null && (typeof v !== type || (typeof v === 'number' && !validScalar(v))))
+        throw new DatabaseError('schema_changed');
+      row[name] = v as Primitive | null;
+    }
+    remaining -= Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (remaining < 0) {
+      if (output.rows.length === 0) throw new DatabaseError('result_too_large');
+      output.truncated = true;
+      break;
+    }
+    output.rows.push(row);
+  }
+  return output;
+}
