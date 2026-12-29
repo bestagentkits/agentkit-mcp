@@ -80,6 +80,8 @@ describe('API Vault pages', () => {
           baseUrl: 'https://dev.example.test',
           hasCredential: true,
           secretRef: 'environment:e2',
+          credentialQuery: 'apikey',
+          variables: { region: 'never read' },
         },
         {
           id: 'e3',
@@ -96,6 +98,7 @@ describe('API Vault pages', () => {
       ['moved', false, false, false],
     ]);
     expect(view.items.map(credentialLabel)).toEqual(["the collection's", 'own, set', 'needed for this host']);
+    expect(view.items[1]).toMatchObject({ credentialQuery: 'apikey', variableNames: ['region'] });
     expect(JSON.stringify(view)).not.toContain('never read');
   });
 
@@ -140,6 +143,10 @@ describe('API Vault pages', () => {
 
   it('builds a credential body from the form and refuses a malformed one', () => {
     const value = `v${Date.now()}`;
+    expect(credentialBody('basic', ` ${value} `, undefined, 'admin')).toEqual({
+      body: { credential: { type: 'basic', username: 'admin', password: ` ${value} ` } },
+    });
+    expect(credentialBody('basic', value, undefined, 'bad:name')).toEqual({ problem: expect.any(String) });
     expect(credentialBody('bearer', ` ${value} `)).toEqual({ body: { credential: { type: 'bearer', token: value } } });
     expect(credentialBody('api_key', value, 'X-Key')).toEqual({
       body: { credential: { type: 'api_key', headers: { 'X-Key': value } } },

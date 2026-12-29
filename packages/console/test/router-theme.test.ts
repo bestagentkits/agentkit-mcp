@@ -4,7 +4,8 @@ import { parseTheme } from '../src/app/theme.js';
 
 describe('parseRoute', () => {
   it('maps every page to one path', () => {
-    expect(parseRoute('/console/cloudflare')).toEqual({ page: 'workers_ai' });
+    expect(parseRoute('/console/cloudflare')).toEqual({ page: 'swarm_cloudflare' });
+    expect(parseRoute('/console/swarm/cloudflare')).toEqual({ page: 'swarm_cloudflare' });
     expect(parseRoute('/console/cloudflare/other')).toEqual({ page: 'not_found' });
     expect(parseRoute('/console')).toEqual({ page: 'overview' });
     expect(parseRoute('/console/')).toEqual({ page: 'overview' });

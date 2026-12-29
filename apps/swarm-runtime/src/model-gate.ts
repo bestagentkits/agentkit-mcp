@@ -21,6 +21,22 @@ type Send = Provider['streamSimple'];
 /** Fixed text: it carries no provider output and does not read as something to retry. */
 const STOPPED = 'Stopped by the runtime';
 
+/** Pi 1.10 calls atob on the JWT payload to find its account header. Normalize that copy only. */
+function codexRequest(access: string, send: typeof fetch) {
+  const parts = access.split('.');
+  if (parts[1]) parts[1] = parts[1].replaceAll('-', '+').replaceAll('_', '/');
+  const request: typeof fetch = (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url !== 'https://chatgpt.com/backend-api/codex/responses') throw new Error('Unexpected Codex destination');
+    const headers = new Headers(init?.headers);
+    // The bearer must be byte-for-byte the signed token returned by OpenAI.
+    headers.set('authorization', `Bearer ${access}`);
+    return send(input, { ...init, headers, redirect: 'manual' });
+  };
+  // Auto transport could send the internal copy over a WebSocket or retry within a reservation.
+  return { apiKey: parts.join('.'), transport: 'sse' as const, fetch: request };
+}
+
 /**
  * Reserves before every provider request and settles after it. A request goes out at most once, and
  * nothing the provider says about a failure is passed on. Providers may use a tool call id again, in
@@ -54,7 +70,8 @@ export function meteredProvider(
         const key = options.personalKey
           ? await cutOff(Math.min(timeoutMs, 10_000), own?.signal, options.personalKey).catch(() => null)
           : null;
-        if (options.personalKey && !key) {
+        const codex = model.api === 'openai-codex-responses';
+        if ((options.personalKey || codex) && !key) {
           if (own?.signal?.aborted) return end('aborted');
           meter.fail(swarmError('credential_missing', 'The personal model key is unavailable'));
           return end('error');
@@ -74,7 +91,9 @@ export function meteredProvider(
           sent = signal;
           const source = send(model, context, {
             ...own,
-            ...(key && { apiKey: key }),
+            ...(codex && key
+              ? codexRequest(key, options.fetch ?? fetch)
+              : { ...(key && { apiKey: key }), ...(options.fetch && { fetch: options.fetch }) }),
             headers,
             signal,
             timeoutMs,
@@ -84,7 +103,6 @@ export function meteredProvider(
               reply.status = response.status;
               reply.retryAfterMs = delayIn(response.headers['retry-after']);
             },
-            ...(options.fetch ? { fetch: options.fetch } : {}),
           });
           for await (const event of source) {
             if (signal.aborted) return null;

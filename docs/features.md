@@ -784,8 +784,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
   collection or environment, cURL commands, dotenv lines or its own export, through a read-only
   preview (diff, breaking changes, conflicts, omissions and a digest) and an apply bound to that
   digest that merges selectively (include lists, per-item `keep`, `replace` or `rename`, explicit
-  removals). Documents are bounded, only local `#/` references are resolved and nothing is fetched;
-  secrets in a document are dropped and listed as omissions, and a credential is sealed only from
+  removals). The console and management API also accept a direct public HTTPS OpenAPI URL
+  (`openapiUrl`). Each preview and apply reads it afresh without credentials or redirects.
+  Parsing is bounded and only local `#/` references are resolved. Recognized secrets in a document
+  are dropped and listed as omissions, and a credential is sealed only from
   the request's separate `credentials` field. `GET /connections/{id}/export?format=openapi` exports
   OpenAPI 3.1. Every definition change keeps an immutable version (the last 50) that can be diffed
   and rolled back; a rollback keeps credentials, variables and policy bindings and quarantines the

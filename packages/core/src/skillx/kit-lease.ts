@@ -395,6 +395,9 @@ export class KitLeaseClient {
         ...(kit.refusal === 'renewal_required' ? { refusal: 'renewal_required' } : {}),
       });
     }
+    if (body.kits.length && !kits.length) {
+      throw new KitLeaseError('lease_unavailable', 'The kit listing contained no usable account records');
+    }
     return kits;
   }
 
@@ -474,6 +477,23 @@ export class KitLeaseClient {
     return response;
   }
 
+  /** The leased directory is advisory. Only boundReleases can authorize a file read. */
+  async bindings(lease: VerifiedLease, pkg: LeasePackage): Promise<NonNullable<BindingsAnswer['bindings']>> {
+    if (!lease.packages.some((p) => samePackage(p, pkg))) {
+      throw new KitLeaseError('entitlement_required', 'The lease does not name the requested kit release');
+    }
+    if (!KIT_ID.test(pkg.id) || !DIGEST.test(pkg.digest)) {
+      throw new KitLeaseError('not_found', 'Not a kit release');
+    }
+    const answer = (await (
+      await this.skillxGet(lease, `/api/v1/agentkit/kit-releases/${pkg.id}/${pkg.digest}/bindings`)
+    ).json()) as BindingsAnswer;
+    if (answer.kit !== pkg.id || answer.kitReleaseDigest !== pkg.digest || !Array.isArray(answer.bindings)) {
+      throw new KitLeaseError('lease_unavailable', 'SkillX answered bindings for another kit release');
+    }
+    return answer.bindings;
+  }
+
   /**
    * Releases bound to `pkg` that the lease covers, each with its verified manifest and binding. A
    * binding that fails verification or does not cover the lease package is dropped.
@@ -497,22 +517,11 @@ export class KitLeaseClient {
      */
     skip?: (identity: string, releaseDigest: string, state: string) => boolean,
   ): Promise<BoundRelease[]> {
-    if (!lease.packages.some((p) => samePackage(p, pkg))) {
-      throw new KitLeaseError('entitlement_required', 'The lease does not name the requested kit release');
-    }
-    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(pkg.id) || !DIGEST.test(pkg.digest)) {
-      throw new KitLeaseError('not_found', 'Not a kit release');
-    }
-    const answer = (await (
-      await this.skillxGet(lease, `/api/v1/agentkit/kit-releases/${pkg.id}/${pkg.digest}/bindings`)
-    ).json()) as BindingsAnswer;
-    if (answer.kit !== pkg.id || answer.kitReleaseDigest !== pkg.digest || !Array.isArray(answer.bindings)) {
-      throw new KitLeaseError('lease_unavailable', 'SkillX answered bindings for another kit release');
-    }
+    const bindings = await this.bindings(lease, pkg);
     const out: BoundRelease[] = [];
     const reservePerRead = Math.max(0, budget?.reservePerRead ?? 0);
     let reserved = 0;
-    for (const entry of answer.bindings) {
+    for (const entry of bindings) {
       if (typeof entry?.binding !== 'string' || !DIGEST.test(String(entry.releaseDigest))) continue;
       let manifest = known?.(entry.identity, entry.releaseDigest) ?? null;
       if (!manifest) {

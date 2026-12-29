@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Production infrastructure only. The gateway, its flags, DNS, routes and credentials are managed separately.
 // --dry-run validates the checkout. --check reads Cloudflare and checks the serving versions without deploying.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -126,35 +126,78 @@ export function validateConfig(configs) {
 
 // Neither stdout nor stderr of a child is safe to print. Wrangler metadata may contain plaintext variables,
 // and even a failed command can include the account, private registry names or other operator settings.
-function wrangler(worker, args, read = false) {
+// Only these fixed messages reach CI. Never interpolate a match or a child error.
+function diagnosis(tail) {
+  if (/\[code: 10000\]|authentication error|unauthorized/i.test(tail)) return 'Authentication failed.';
+  if (/\[code: 10001\]|forbidden|insufficient permissions/i.test(tail)) return 'Check deployment permissions.';
+  if (/too many requests|rate limit exceeded/i.test(tail)) return 'Rate limit reached.';
+  if (/no space left on device/i.test(tail)) return 'Runner disk full.';
+  if (/cannot connect to the docker daemon/i.test(tail)) return 'Docker unavailable.';
+  if (/failed to solve|failed to build|failed to compute cache key/i.test(tail)) return 'Container image build failed.';
+  if (/failed to push|failed to upload image/i.test(tail)) return 'Image registry upload failed.';
+  if (/ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND/i.test(tail)) return 'Network failure.';
+  return 'Check Cloudflare access and Worker status.';
+}
+
+async function deployWorker(worker) {
+  // Drain both streams even for large Docker builds. Only retain a bounded tail in memory.
+  let tail = '';
+  const status = await new Promise((resolve) => {
+    const child = spawn(
+      'npx',
+      [
+        '--no-install',
+        'wrangler',
+        'deploy',
+        '--env',
+        'production',
+        '--config',
+        'wrangler.jsonc',
+        ...(worker.name === github && process.env.SWARM_APP_FILE ? ['--secrets-file', process.env.SWARM_APP_FILE] : []),
+      ],
+      {
+        cwd: join(root, worker.dir),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on('data', (chunk) => {
+        tail = (tail + chunk.toString()).slice(-16384);
+      });
+    }
+    child.once('error', () => resolve(null));
+    child.once('close', resolve);
+  });
+  if (status !== 0) throw new Refusal(`${worker.name} failed during deploy. ${diagnosis(tail)}`);
+}
+
+function wrangler(worker, args) {
   const result = spawnSync('npx', ['--no-install', 'wrangler', ...args], {
     cwd: join(root, worker.dir),
     encoding: 'utf8',
-    stdio: read ? ['ignore', 'pipe', 'ignore'] : 'ignore',
+    stdio: ['ignore', 'pipe', 'ignore'],
     maxBuffer: 16 * 1024 * 1024,
   });
   requireSafe(
     result.status === 0,
     `${worker.name} failed during ${args[0]}. Check Cloudflare access and Worker status.`,
   );
-  if (read) {
-    try {
-      return JSON.parse(result.stdout);
-    } catch {
-      throw new Refusal(`Could not read Cloudflare metadata for ${worker.name}.`);
-    }
+  try {
+    return JSON.parse(result.stdout);
+  } catch {
+    throw new Refusal(`Could not read Cloudflare metadata for ${worker.name}.`);
   }
 }
 
 function checkServing(worker) {
   const options = ['--name', worker.name, '--json'];
-  const { versions } = wrangler(worker, ['deployments', 'status', ...options], true);
+  const { versions } = wrangler(worker, ['deployments', 'status', ...options]);
   // A traffic split can leave one version without the required entrypoint.
   requireSafe(
     versions?.length === 1 && versions[0].percentage === 100 && /^[a-f0-9-]{36}$/i.test(versions[0].version_id),
     `${worker.name} needs one serving version at 100%.`,
   );
-  const version = wrangler(worker, ['versions', 'view', versions[0].version_id, ...options], true);
+  const version = wrangler(worker, ['versions', 'view', versions[0].version_id, ...options]);
   const state = readVersion(version);
   for (const name of worker.entrypoints) {
     requireSafe(state.entrypoints.includes(name), `${worker.name} is missing entrypoint ${name}.`);
@@ -178,7 +221,7 @@ function checkServing(worker) {
   console.log(`Verified ${worker.name}.`);
 }
 
-function main(args) {
+async function main(args) {
   const [mode] = args;
   requireSafe(
     !args.length || (args.length === 1 && ['--dry-run', '--check'].includes(mode)),
@@ -210,7 +253,7 @@ function main(args) {
   for (const worker of workers) {
     if (deploy) {
       console.log(`Deploying ${worker.name}.`);
-      wrangler(worker, ['deploy', '--env', 'production', '--config', 'wrangler.jsonc']);
+      await deployWorker(worker);
     }
     checkServing(worker);
   }
@@ -218,7 +261,7 @@ function main(args) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    main(process.argv.slice(2));
+    await main(process.argv.slice(2));
   } catch (error) {
     console.error(error instanceof Refusal ? error.message : 'Cannot verify the production Worker configuration.');
     process.exitCode = 1;

@@ -1,9 +1,52 @@
-import type { SqlDatabase } from '../store/sql.js';
+import { batchChanges, type ChangeCommit, plainCommit, type SqlDatabase } from '../store/sql.js';
 
 /** The kit ID of the marker row that records an owner was checked and owns no kit. */
 export const NO_KIT_MARKER = '';
 /** Most kit entries one owner holds; a kit carries far fewer skills. */
 export const MAX_KIT_ENTRIES_PER_OWNER = 500;
+
+/** No row retains automatic sync. An explicitly empty set hides every paid skill. */
+export async function readKitSelection(db: SqlDatabase, owner: string) {
+  const row = await db
+    .prepare('SELECT revision, selected FROM kit_skill_selection WHERE owner = ?')
+    .bind(owner)
+    .first<{ revision: number; selected: string }>();
+  return { revision: row?.revision ?? 0, selected: row ? new Set<string>(JSON.parse(row.selected)) : null };
+}
+
+export async function writeKitSelection(
+  db: SqlDatabase,
+  owner: string,
+  revision: number,
+  selected: Set<string>,
+  commit: ChangeCommit = plainCommit(db),
+): Promise<boolean> {
+  const value = JSON.stringify([...selected].sort());
+  const statement =
+    revision === 0
+      ? db
+          .prepare(
+            'INSERT INTO kit_skill_selection (owner, revision, selected) VALUES (?, 1, ?) ON CONFLICT (owner) DO NOTHING',
+          )
+          .bind(owner, value)
+      : db
+          .prepare(
+            'UPDATE kit_skill_selection SET selected = ?, revision = revision + 1 WHERE owner = ? AND revision = ?',
+          )
+          .bind(value, owner, revision);
+  const applied = (results: readonly unknown[]) => batchChanges(results[0]) === 1;
+  return applied(
+    await commit([statement], {
+      before: true,
+      guard: {
+        sql: 'COALESCE((SELECT revision FROM kit_skill_selection WHERE owner = ?), 0) = ?',
+        params: [owner, revision],
+      },
+      detail: { skills: selected.size, revision: revision + 1 },
+      applied,
+    }),
+  );
+}
 
 /** One owner's synced kit release: the lease named `kitDigest` when `syncedAt` confirmed it. */
 export interface KitSync {
@@ -92,7 +135,10 @@ export async function listFreshKitEntries(db: SqlDatabase, owner: string, since:
     .prepare(
       `SELECT e.entry AS entry FROM kit_skill_entries e
          JOIN kit_skill_syncs s ON s.owner = e.owner AND s.kit_id = e.kit_id
-       WHERE e.owner = ? AND s.synced_at >= ? ORDER BY e.identity LIMIT ?`,
+         LEFT JOIN kit_skill_selection p ON p.owner = e.owner
+       WHERE e.owner = ? AND s.synced_at >= ?
+         AND (p.owner IS NULL OR e.kit_id || '/' || e.identity IN (SELECT value FROM json_each(p.selected)))
+       ORDER BY e.identity LIMIT ?`,
     )
     .bind(owner, since, MAX_KIT_ENTRIES_PER_OWNER)
     .all<{ entry: string }>();
@@ -102,7 +148,10 @@ export async function listFreshKitEntries(db: SqlDatabase, owner: string, since:
 export async function findKitEntry(db: SqlDatabase, owner: string, identity: string): Promise<KitEntryRow | null> {
   const row = await db
     .prepare(
-      'SELECT identity, kit_id, version, release_digest, manifest, entry FROM kit_skill_entries WHERE owner = ? AND identity = ?',
+      `SELECT e.identity, e.kit_id, e.version, e.release_digest, e.manifest, e.entry
+         FROM kit_skill_entries e LEFT JOIN kit_skill_selection p ON p.owner = e.owner
+        WHERE e.owner = ? AND e.identity = ?
+          AND (p.owner IS NULL OR e.kit_id || '/' || e.identity IN (SELECT value FROM json_each(p.selected)))`,
     )
     .bind(owner, identity)
     .first<EntryRow>();
@@ -122,31 +171,39 @@ export async function saveKitSync(
   owner: string,
   sync: KitSync,
   entries: { keep: readonly string[]; add: readonly KitEntryRow[] },
+  revision: number,
 ): Promise<void> {
+  // A different isolate can finish a newer selection while this one is fetching its files.
+  const current = 'COALESCE((SELECT revision FROM kit_skill_selection WHERE owner = ?), 0) = ?';
   const statements = [
     db
       .prepare(
-        `INSERT INTO kit_skill_syncs (owner, kit_id, channel, version, kit_digest, synced_at) VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO kit_skill_syncs (owner, kit_id, channel, version, kit_digest, synced_at) SELECT ?, ?, ?, ?, ?, ? WHERE ${current}
          ON CONFLICT (owner, kit_id) DO UPDATE SET channel = excluded.channel, version = excluded.version,
            kit_digest = excluded.kit_digest, synced_at = excluded.synced_at`,
       )
-      .bind(owner, sync.kitId, sync.channel, sync.version, sync.kitDigest, sync.syncedAt),
+      .bind(owner, sync.kitId, sync.channel, sync.version, sync.kitDigest, sync.syncedAt, owner, revision),
     db
       .prepare(
         `DELETE FROM kit_skill_entries WHERE owner = ? AND kit_id = ?
-           AND identity NOT IN (SELECT value FROM json_each(?))`,
+           AND identity NOT IN (SELECT value FROM json_each(?)) AND ${current}`,
       )
-      .bind(owner, sync.kitId, JSON.stringify([...entries.keep, ...entries.add.map((e) => e.identity)])),
+      .bind(
+        owner,
+        sync.kitId,
+        JSON.stringify([...entries.keep, ...entries.add.map((e) => e.identity)]),
+        owner,
+        revision,
+      ),
     ...entries.add.map((e) =>
       db
         .prepare(
           `INSERT INTO kit_skill_entries (owner, identity, kit_id, version, release_digest, manifest, entry)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (owner, identity) DO UPDATE SET version = excluded.version,
-             release_digest = excluded.release_digest, manifest = excluded.manifest, entry = excluded.entry
-           WHERE kit_skill_entries.kit_id = excluded.kit_id`,
+           SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${current}
+           ON CONFLICT (owner, identity) DO UPDATE SET kit_id = excluded.kit_id, version = excluded.version,
+             release_digest = excluded.release_digest, manifest = excluded.manifest, entry = excluded.entry`,
         )
-        .bind(owner, e.identity, e.kitId, e.version, e.releaseDigest, e.manifest, e.entry),
+        .bind(owner, e.identity, e.kitId, e.version, e.releaseDigest, e.manifest, e.entry, owner, revision),
     ),
   ];
   await db.batch(statements);

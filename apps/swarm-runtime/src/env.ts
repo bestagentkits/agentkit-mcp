@@ -53,6 +53,8 @@ export interface Env {
    */
   GATEWAY?: {
     call(call: ToolCall): Promise<ToolAnswer>;
+    /** The gateway resolves the run's authority itself. No credential travels with an MCP message. */
+    swarmMcp(request: { runId: string; assignmentId: string; message: unknown }): Promise<unknown>;
     swarmModelCredential?(request: {
       owner: string;
       runId: string;

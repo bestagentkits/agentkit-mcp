@@ -4,7 +4,7 @@
 // Same inputs give the same output (esbuild is deterministic and keys are written sorted).
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 
@@ -44,7 +44,7 @@ export async function buildConsole({ outFile = ASSETS_MODULE, log = console.log 
   let script;
   let style;
   for (const output of result.outputFiles) {
-    const name = output.path.slice(output.path.lastIndexOf('/') + 1);
+    const name = basename(output.path);
     const ext = name.slice(name.lastIndexOf('.'));
     const contentType = CONTENT_TYPES[ext];
     if (!contentType) throw new Error(`Unexpected console build output: ${name}`);

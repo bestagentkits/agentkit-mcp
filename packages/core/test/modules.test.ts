@@ -569,6 +569,9 @@ describe('schema migrations', () => {
       '0086_swarm_project_limits',
       '0087_swarm_operator_stops',
       '0088_swarm_model_credentials',
+      '0089_kit_skill_selection',
+      '0090_swarm_chatgpt',
+      '0091_swarm_cloudflare',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     // Indexes on columns this test drops would block the drop; the migration recreates them.

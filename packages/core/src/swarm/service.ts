@@ -12,6 +12,7 @@ import {
   type SwarmError,
   type SwarmEvent,
   type SwarmRuntime,
+  swarmError,
   WEB_PRICE_VERSION,
   type WebAccess,
   webSearchMicros,
@@ -147,6 +148,7 @@ export interface SwarmServiceDeps {
   db: SqlDatabase;
   audit: AuditSink;
   runtime: SwarmRuntime;
+  cloudFor?: (owner: string) => Promise<{ id: string; runtime: SwarmRuntime } | undefined>;
   now(): number;
   /** The OAuth client of the console: the only one a person may decide from. */
   deciderClientId: string;
@@ -449,7 +451,7 @@ export interface EventsPage {
 }
 
 /** What the runtime says it can reach on the web now; null for one that cannot say. */
-type WebNow = (Result<WebAccess> & { personal?: ModelPreset }) | null;
+type WebNow = (Result<WebAccess> & { personal?: ModelPreset; cloudId?: string }) | null;
 
 interface Viewer {
   owner: string;
@@ -488,9 +490,33 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     deps.openCodeOwner && owner === deps.openCodeOwner ? [SWARM_OPENCODE_PRESET, preset] : [preset];
   /** Asked once for each request, so that what a person reads and what their terms say agree. */
   const webNow = async (owner?: string): Promise<WebNow> => {
+    const cloud = owner && (await deps.cloudFor?.(owner));
+    if (cloud) {
+      const web = await cloud.runtime.web?.();
+      // Cloud credentials are not transferable. The dedicated runtime supplies its own model.
+      if (!web?.ok || !web.directModelConfigured)
+        return {
+          ok: false,
+          error: swarmError('runtime_unavailable', 'Check the model and signing key on your Cloudflare runtime.'),
+          cloudId: cloud.id,
+        };
+      return { ...web, personal: SWARM_MODEL_PRESET, personalModels: false, cloudId: cloud.id };
+    }
     const [web, personal] = await Promise.all([runtime.web?.() ?? null, owner ? personalPreset(db, owner) : undefined]);
     return personal ? { ...(web ?? { ok: true as const, search: null }), personal } : web;
   };
+  // The runtime advertises review feedback only when GitHubDelivery is bound.
+  function dedicatedRefusal(web: WebNow, input: WorkInput) {
+    if (!web?.cloudId) return;
+    if (!web.ok) return failWith(web.error);
+    if (github && input.repository && !web.reviewFeedback)
+      return fail(
+        'coding_unavailable',
+        'Connect GitHub delivery to your Cloudflare runtime before starting repository work.',
+      );
+    if (input.tools?.length || input.skills?.length)
+      return fail('runtime_unavailable', 'Connected tools and gateway skills require the gateway runtime.');
+  }
   /**
    * The presets as a new run would get them now. The price list that counts paid searches only where
    * search is configured: a runtime from before it refuses every run under a list it does not know.
@@ -503,9 +529,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   };
   // A subscription is never a fallback for the public provider. Require a signed, positive
   // capability response before asking for consent, recording a run or reserving any budget.
-  const needsModel = (owner: string, web: WebNow, model: ModelPreset['model']) =>
+  const needsModel = (web: WebNow, model: ModelPreset['model']) =>
     model.credentialId
-      ? !(web?.ok && web.personalModels) || (model.provider === 'opencode-go' && owner !== deps.openCodeOwner)
+      ? !(web?.ok && web.personalModels)
       : deps.requireDirectModel && model.provider !== 'opencode-go' && !(web?.ok && web.directModelConfigured);
   const noModel = 'The model provider is not available on this gateway. Nothing was started or reserved.';
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
@@ -785,6 +811,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     input: WorkInput,
     terms: SwarmTerms,
     auto: boolean,
+    web: WebNow,
   ): Promise<SwarmResult<{ terms: SwarmTerms; bundles: SkillBundle[] }>> {
     const asked = input.skills;
     const without = ok({ terms, bundles: [] });
@@ -802,6 +829,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         found.push(bundle.value);
       }
     } else if (auto) {
+      // A trigger, a delegated grant or explicit snapshot selection cannot opt an owner into live reads.
+      if (
+        web?.ok &&
+        web.agentkitMcp &&
+        !terms.tools &&
+        principal.kind === 'user' &&
+        hasScope(principal, SCOPES.skillsRead) &&
+        principal.expiresAt * 1000 > now()
+      )
+        terms = { ...terms, agentkitMcp: true };
       const { config } = await readDecisionConfig(db, principal.subject);
       found = await pickSkills(skills, principal, `${input.goal}\n\n${input.instructions ?? ''}`, config);
     }
@@ -959,6 +996,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     principal: Principal,
     input: { work: WorkStart; origin: JobOrigin; ready: Ready; asked: SpendApproval | null; allowance: Allowance },
     checkingAt: number,
+    cloudId?: string,
   ): Promise<boolean> {
     const { work, ready, asked, allowance } = input;
     const { terms, approval } = ready;
@@ -973,10 +1011,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       { runId, principal: jobPrincipal(principal), approvalId: approval?.id ?? null, github: ready.github },
       at,
     );
+    if (terms.agentkitMcp)
+      request.agentkitMcp = { expiresAt: Math.min(principal.expiresAt * 1000, request.deadlineAt) };
     return store.insertRun(
       {
         request,
         digest,
+        cloudId,
         key: work.idempotencyKey,
         origin: input.origin,
         leaseId: crypto.randomUUID(),
@@ -1203,6 +1244,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const allowance = await store.allowance(viewer.owner, now(), operator, '', principal?.clientId);
       const plan = planStart(allowance, input.capMicros, leastOf(input));
       if (!plan.ok) return stopped ?? plan;
+      const web = await webNow(viewer.owner);
+      const blocked = dedicatedRefusal(web, input);
+      if (blocked) return blocked;
       const found = await handover.gather(
         viewer.filter,
         jobPrincipal(principal),
@@ -1213,7 +1257,6 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const pins = await pinsOf(principal, input, found.value.work.repository, found.value.work.installationId, true);
       if (!pins.ok) return stopped ?? pins;
       const { work, files } = found.value;
-      const web = await webNow(viewer.owner);
       const today = presetsNow(viewer.owner, web)[0] ?? preset;
       const allowed =
         forRule || !input.repository ? offered : await forConnection(viewer.owner, web, !!plan.value.asks);
@@ -1222,7 +1265,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         input,
         termsOf(input, work, files, retention, today, found.value.capMicros, allowed, pins.value),
         // A rule runs on text of other people, which must not choose what an agent reads.
-        !forRule,
+        !forRule && !web?.cloudId,
+        web,
       );
       if (!chosen.ok) return stopped ?? chosen;
       const { terms } = chosen.value;
@@ -1230,7 +1274,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const shownTerms = termsView(terms, false);
       // A run with tools reaches no web, so nothing is said about searching it.
       const lines = [
-        ...(needsModel(viewer.owner, web, today.model) ? [noModel] : []),
+        ...(web?.cloudId ? ['This session uses your Cloudflare deployment and its own model credentials.'] : []),
+        ...(needsModel(web, today.model) ? [noModel] : []),
         ...(shownTerms.plan ?? []),
         ...(terms.tools ? [] : webLines(input.profile, terms.priceVersion, web)),
       ];
@@ -1245,7 +1290,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           ? stopped.error.code === 'app_stopped'
             ? 'app_stopped'
             : 'emergency_stopped'
-          : needsModel(viewer.owner, web, today.model)
+          : needsModel(web, today.model)
             ? 'runtime_unavailable'
             : full
               ? 'run_limit'
@@ -1338,11 +1383,27 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             asked = (await store.approvalByKey(self, key)) ?? asked;
           }
           const web = await webNow(owner);
+          if (
+            asked?.terms.agentkitMcp &&
+            (!deps.skills ||
+              !web?.ok ||
+              !web.agentkitMcp ||
+              principal.kind !== 'user' ||
+              !hasScope(principal, SCOPES.skillsRead) ||
+              principal.expiresAt * 1000 <= now())
+          )
+            return fail('approval_mismatch', 'AgentKit MCP access changed. Request a new run.');
+          if (asked && asked.terms.cloudId !== web?.cloudId)
+            return fail('approval_mismatch', 'The runtime changed. Request a new run.');
+          const blocked = dedicatedRefusal(web, input);
+          if (blocked) return blocked;
+          if (web?.cloudId && (asked?.terms.tools?.length || asked?.terms.files.some((file) => file.kind === 'skill')))
+            return fail('runtime_unavailable', 'Connected tools and gateway skills require the gateway runtime.');
           const selected = web?.personal?.model ?? presetsOf(owner)[0].model;
           if (asked && asked.terms.model.credentialId !== selected.credentialId) {
             return fail('approval_mismatch', 'Your model key selection has changed. Request a new run.');
           }
-          if (needsModel(owner, web, asked?.terms.model ?? selected)) return fail('runtime_unavailable', noModel);
+          if (needsModel(web, asked?.terms.model ?? selected)) return fail('runtime_unavailable', noModel);
           // Without the answer nobody can tell whether the approved prices are still those of today.
           if (asked && web && !web.ok && now() < asked.expiresAt) return failWith(web.error);
           const useless = asked && uselessReason(asked, allowance.owner.version, web);
@@ -1413,7 +1474,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
                 : offered;
             ready = await freshTerms(principal, viewer, input, plan.value.capMicros, web, allowed);
             if (!ready.ok) return ready;
-            const chosen = await withSkills(principal, input, ready.value.terms, !unattended);
+            const chosen = await withSkills(principal, input, ready.value.terms, !unattended && !web?.cloudId, web);
             if (!chosen.ok) return chosen;
             if (unattended && !fitsRule(unattended, ready.value)) {
               return fail(
@@ -1438,7 +1499,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
                   id,
                   key,
                   digest,
-                  terms,
+                  terms: web?.cloudId ? { ...terms, cloudId: web.cloudId } : terms,
                   installationId,
                   checkingAt,
                   limitsVersion: allowance.owner.version,
@@ -1467,6 +1528,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             principal,
             { work: input, origin, ready: ready.value, asked, allowance },
             checkingAt,
+            web?.cloudId,
           );
           if (created) named(ready.value.terms.files);
           const run = await store.runByKey(self, key);
@@ -2336,7 +2398,14 @@ function moveRefused(error: SwarmError): SwarmResult<never> {
 
 /** Terms and plan of a request. Titles and quoted issues are text of other people. */
 function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'terms' | 'plan'> {
-  const { tasks, drafts, tools, model, ...plain } = terms;
+  const { tasks, drafts, tools, model, cloudId, agentkitMcp, ...plain } = terms;
+  const runtime = cloudId
+    ? ['This session uses your Cloudflare deployment and its own model credentials.']
+    : agentkitMcp
+      ? [
+          'Pi can use AgentKit MCP to read built-in, installed and verified public Store skills. Search keywords go to SkillX. Guidance goes to the model.',
+        ]
+      : [];
   const rest = {
     ...plain,
     model: { provider: model.provider, model: model.model },
@@ -2354,6 +2423,7 @@ function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'ter
   };
   if (!tasks) {
     const lines = [
+      ...runtime,
       ...laterLines(terms.later, terms.repository !== null),
       ...draftLines(drafts ?? []),
       ...skillLines(terms),
@@ -2363,7 +2433,12 @@ function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'ter
   }
   return {
     terms: { ...rest, tasks: forDecider ? tasks : tasks.map(({ instructions: _, ...task }) => task) },
-    plan: [...planLines({ ...plain, tasks, ...(drafts ? { drafts } : {}) }), ...skillLines(terms), ...toolLines(terms)],
+    plan: [
+      ...runtime,
+      ...planLines({ ...plain, tasks, ...(drafts ? { drafts } : {}) }),
+      ...skillLines(terms),
+      ...toolLines(terms),
+    ],
   };
 }
 

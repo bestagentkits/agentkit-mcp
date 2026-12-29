@@ -1137,6 +1137,26 @@ export const KitSyncView = z.object({
     .describe('The kit skills served to the caller, each read under a fresh entitlement lease'),
 });
 export const KitSyncList = z.object({ kits: z.array(KitSyncView) });
+export const KitCatalog = z.object({
+  revision: z
+    .number()
+    .int()
+    .min(0)
+    .describe('Zero while automatic sync is in effect. Send this revision when choosing skills.'),
+  kits: z.array(
+    z.object({
+      kit: z.string(),
+      state: z.enum(['available', 'renewal_required', 'unpublished']),
+      skills: z.array(
+        z.object({
+          identity: z.string(),
+          selected: z.boolean().describe('Selected by the owner, or already synced in automatic mode.'),
+          ready: z.boolean().describe('Verified and ready to serve under an entitlement lease.'),
+        }),
+      ),
+    }),
+  ),
+});
 export const ArtifactUploadResult = z.object({ artifact: ArtifactView, upload: TransferTarget });
 export const ArtifactFinalizeResult = z.object({
   artifact: ArtifactView,

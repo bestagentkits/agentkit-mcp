@@ -47,6 +47,7 @@ export interface SwarmRuntime {
 }
 
 export interface WebAccess {
+  agentkitMcp?: true | undefined;
   /** Presence of a direct provider credential, never its value. Older runtimes omit this. */
   directModelConfigured?: boolean | undefined;
   /** This deployment understands gateway-bound personal model credentials. */
@@ -213,6 +214,7 @@ export interface AttemptDispatch extends AttemptRef {
   installationId: number | null;
   /** The connected tools of the run; present only with the capability `tools.read`. */
   tools?: RunRequest['tools'];
+  agentkitMcp?: true;
   /** What the attempt may read of the owner's files. It asks the coordinator before each reading. */
   inputs: readonly RunInput[];
   /**

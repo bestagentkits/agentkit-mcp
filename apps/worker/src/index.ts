@@ -472,6 +472,11 @@ export async function callSwarmTool(env: Env, call: unknown, ctx?: WaitUntil): P
   return withRequestContext(ctx, () => swarmModuleFor(env, config).callTool(services, call));
 }
 
+export async function callSwarmMcp(env: Env, request: unknown, ctx?: WaitUntil) {
+  if (!env.DB || !env.SWARM_RUNTIME) return null;
+  return withRequestContext(ctx, async () => (await appFor(env)).swarmMcp(request));
+}
+
 /** A single provider request over the runtime binding. Never expose a database or decryption error. */
 export async function getSwarmModelCredential(env: Env, request: Parameters<typeof swarmModelCredential>[2]) {
   try {

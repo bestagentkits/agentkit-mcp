@@ -24,10 +24,11 @@ import {
   ResolveLimitRepositoryBody,
   SetLimitsBody,
 } from '../modules/swarm/schemas.js';
+import { CloudflareBody, CloudflareView } from '../swarm/cloudflare.js';
 import { type SwarmFailureCode, statusOf } from '../swarm/failure.js';
 import { GITHUB_SIGN_IN_TTL_MS, type GitHubView, type LimitRepository } from '../swarm/github-access.js';
 import { SWARM_LIMITS } from '../swarm/limits.js';
-import { ProviderBody } from '../swarm/providers.js';
+import { ProviderBody, SwarmProviders } from '../swarm/providers.js';
 import type {
   ApprovalView,
   ControlsView,
@@ -84,7 +85,10 @@ const SwarmTerms = z.object({
   acceptanceChecks: z.string().optional().describe('Checks requested of each coding agent before delivery'),
   profile,
   capabilities: z.array(z.enum(CAPABILITIES)),
-  model: z.object({ provider: z.enum(['deepseek', 'opencode-go']), model: z.string() }),
+  model: z.object({
+    provider: z.enum(['deepseek', 'opencode-go', 'openai-codex']),
+    model: z.string(),
+  }),
   privacy,
   files: z.array(
     z.object({
@@ -492,13 +496,10 @@ export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmGitHubConnectRequest: GitHubConnectBody,
   SwarmGitHubSignInRequest: GitHubSignInBody,
   SwarmEmptyRequest: EmptyBody,
+  SwarmCloudflareRequest: CloudflareBody,
+  SwarmCloudflare: CloudflareView,
   SwarmProviderRequest: ProviderBody,
-  SwarmProviders: z.object({
-    selected: z.enum(['default', 'deepseek', 'opencode-go']),
-    openCodeAllowed: z.boolean(),
-    deepseek: z.boolean(),
-    openCodeGo: z.boolean(),
-  }),
+  SwarmProviders,
   SwarmTriggerRequest: TriggerInput,
 };
 const triggerKinds = z.enum(TRIGGER_KINDS);
@@ -700,9 +701,29 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
   {
     ...person,
     method: 'get',
+    path: '/swarm/cloudflare',
+    operationId: 'getSwarmCloudflare',
+    summary: 'Show the owner’s Cloudflare deployment without credentials',
+    ok: { 200: 'SwarmCloudflare' },
+    errors: { 503: ['provider_unavailable'] },
+  },
+  {
+    ...person,
+    method: 'post',
+    path: '/swarm/cloudflare',
+    operationId: 'changeSwarmCloudflare',
+    summary: 'Verify, connect or remove a Swarm Durable Objects and Containers deployment',
+    body: 'SwarmCloudflareRequest',
+    ok: { 200: 'SwarmCloudflare' },
+    buckets: ['api_mutation'],
+    errors: { 502: ['provider_unavailable'], 503: ['provider_unavailable'] },
+  },
+  {
+    ...person,
+    method: 'get',
     path: '/swarm/providers',
     operationId: 'getSwarmProviders',
-    summary: 'Show the selected provider and which personal keys are saved, without returning any key',
+    summary: 'Show the selected provider and personal connections without returning credentials',
     ok: { 200: 'SwarmProviders' },
   },
   {
@@ -710,9 +731,9 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     method: 'post',
     path: '/swarm/providers',
     operationId: 'changeSwarmProvider',
-    summary: 'Verify and save, test, select or remove a personal Swarm model key',
+    summary: 'Manage personal Swarm model keys and ChatGPT sign-in',
     description:
-      'Only the console owner can manage their keys. Saving selects the verified key. OpenCode Go requires the configured subscriber. Selecting default restores the deployment preset. Replacing or removing a key invalidates existing references.',
+      'Only the console owner can manage their connections. Save a verified DeepSeek or OpenCode Go key, or connect ChatGPT and poll with the returned loginId until the device field disappears. Cancel abandons that login. Saving or connecting selects that provider. Default restores the deployment preset. Replacing or removing credentials invalidates existing references.',
     body: 'SwarmProviderRequest',
     ok: { 200: 'SwarmProviders' },
     buckets: ['api_mutation'],

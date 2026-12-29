@@ -1,10 +1,47 @@
 import { describe, expect, it } from 'vitest';
 import { createClient } from '../src/app/api.js';
 import { claudeCommand } from '../src/app/pages/client-setup.js';
+import { coreSkills } from '../src/app/pages/kit-skills.js';
 import { readLibrary, skillPath } from '../src/app/pages/skill-library.js';
 import { searchLink } from '../src/app/pages/skills.js';
 
 describe('Console skill navigation', () => {
+  it('groups shared Core skills once, preferring a ready kit over an unselected copy', () => {
+    const shared = { identity: '@agentkit/plan', selected: false, ready: false };
+    const other = { ...shared, identity: '@agentkit/synthetic-child' };
+    const ready = { ...shared, selected: true, ready: true };
+    expect(
+      coreSkills([
+        { kit: 'first', state: 'available', skills: [shared, other] },
+        { kit: 'second', state: 'available', skills: [ready] },
+      ]),
+    ).toEqual([{ kit: 'second', skill: ready }]);
+    expect(coreSkills([])).toEqual([]);
+  });
+
+  it('sends purchase checks and owner selections through the console proxy with the current revision and CSRF', async () => {
+    const calls: { path: string; method: string; csrf: string | null; body: unknown }[] = [];
+    const client = createClient({
+      csrf: () => 'session-csrf',
+      fetch: async (path, init) => {
+        calls.push({
+          path,
+          method: init?.method ?? 'GET',
+          csrf: new Headers(init?.headers).get('x-console-csrf'),
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        });
+        return Response.json({ revision: 1, kits: [] });
+      },
+    });
+    await client.get('GET /skills/kits');
+    const body = { revision: 1, kit: 'synthetic', identity: '@agentkit/example', enabled: true };
+    await client.patch('PATCH /skills/kits', {}, body);
+    expect(calls).toEqual([
+      { path: '/console/api/v1/skills/kits', method: 'GET', csrf: null, body: null },
+      { path: '/console/api/v1/skills/kits', method: 'PATCH', csrf: 'session-csrf', body },
+    ]);
+  });
+
   it('preserves canonical resource URLs in the quoted client command', () => {
     expect(claudeCommand('http://[::1]:8787/team%20mcp')).toBe(
       "claude mcp add --transport http agentkit 'http://[::1]:8787/team%20mcp'",

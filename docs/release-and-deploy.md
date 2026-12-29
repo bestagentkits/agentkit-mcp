@@ -66,10 +66,15 @@ the runtime or sandbox, disable connected tools and let affected runs finish or 
 
 ## Swarm on production
 
-The protected `deploy-production` job on `main` runs `pnpm deploy:production`. The account server must
+The protected `deploy-production` job on `main` uses [the hosted deploy wrapper](../scripts/deploy-hosted.mjs) around the production deploy. The account server must
 already advertise `swarm:read` and `swarm:run`. Its registered public console client must match the gateway
 and have the sole redirect `https://mcp.agentkit.best/console/callback`. Only that client can ask for
 `swarm:manage`. Check a fresh console sign-in after deployment. Existing agent grants need fresh consent.
+
+If a dependency deployment fails, the job names the Worker and stops before updating the gateway.
+CI reports only fixed hints for recognized errors. Raw Wrangler output can contain private settings.
+Check the serving versions and active runs before retrying the failed job. Even with unchanged source,
+the image or bindings may have drifted, so the job verifies all four Workers on every deploy.
 
 Run `pnpm deploy:production --dry-run` to validate the targets offline. On release, CI checks OAuth discovery
 and the gateway's existing `SwarmGatewayTools` entrypoint, records the usual database bookmark before
@@ -88,12 +93,18 @@ same value on both sides after any restore. The deployment can only inspect secr
   the credential is configured, a plan reports `blockedBy: runtime_unavailable`. New starts are refused
   before approval, reservation or dispatch. This check makes no provider call. The subscriber's OpenCode
   Go credential is never shared. Private work still requires a separately approved model.
-- For GitHub, use the [production App setup](../apps/swarm-github/README.md) on
-  `agentkit-swarm-github-production`. Set the App and client IDs and the two secrets there. Without all
-  four bindings the deploy disables GitHub connections, draft publishing and automatic CI repair. Redeploy
-  after provisioning. Verify access loss with a signed webhook on the production gateway before enabling
-  [issue triggers](adr/0070-github-events-start-swarm-runs.md). Issue starts require a reviewed flag change
-  and the production webhook secret. A GitHub connection never authorizes a trigger by itself.
+- Self-hosted gateways keep the [operator App setup](../apps/swarm-github/README.md).
+  The hosted App callback is `https://mcp.agentkit.best/console/swarm/github` and its JSON
+  webhook is `https://mcp.agentkit.best/webhooks/github/swarm`. The protected production
+  environment supplies `SWARM_GITHUB_APP_PRIVATE_KEY`, `SWARM_GITHUB_APP_CLIENT_SECRET`
+  and `SWARM_GITHUB_WEBHOOK_SECRET`. Rotate these from the matching production vault
+  entries by piping each through `ak secrets run --stdin` to `gh secret set` with
+  `--env production`. Do not paste their values in a command or log.
+  The wrapper verifies the App and destination before deploying, passes the App credentials
+  only to the GitHub Worker and the webhook secret only to the gateway, then checks a signed
+  ping. To roll back, restore the previous secrets from the vault and deploy the previous
+  reviewed configuration. Keep the migration bookmark. Issue triggers remain opt-in and
+  require a separate rule and a reviewed flag change.
 - For search, configure [the runtime](../apps/swarm-runtime/README.md) only after accepting the provider terms.
   For previews, use a new isolated domain, route and independent label key on both the runtime and preview
   Worker. Never route production traffic to the staging domain. Follow the [preview guide](../apps/swarm-preview/README.md).

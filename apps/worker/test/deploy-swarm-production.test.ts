@@ -133,7 +133,7 @@ function run(
 echo "\${PWD##*/} $*" >> "$CALLS"
 echo "${canary}" >&2
 case "$*" in
-  *'wrangler deploy '*) echo "${canary}"; if [ "\${PWD##*/}" = "$FAIL" ]; then exit 1; fi;;
+  *'wrangler deploy '*) echo "${canary}"; if [ "\${PWD##*/}" = "$FAIL" ]; then echo "$HINT" >&2; exit 1; fi;;
   *'deployments status '*) echo '{"versions":[{"percentage":'"\${WEIGHT:-100}"',"version_id":"11111111-1111-4111-8111-111111111111"}]}';;
   ${responses.join('\n  ')}
   *) exit 1;;
@@ -213,6 +213,27 @@ describe('the production command', () => {
     const failed = run([], { FAIL: 'swarm-sandbox' });
     expect(failed.status).toBe(1);
     expect(failed.deploys).toEqual(result.deploys.slice(0, 2));
+  });
+
+  it('passes App bindings only to the isolated GitHub Worker', () => {
+    const result = run([], { SWARM_APP_FILE: '/tmp/app.json', SWARM_WEBHOOK_FILE: '/tmp/hook.json' });
+    expect(result.status).toBe(0);
+    expect(result.deploys[0]).toContain('swarm-github --no-install wrangler deploy');
+    expect(result.deploys[0]).toContain('--secrets-file /tmp/app.json');
+    expect(result.deploys.slice(1).join(' ')).not.toContain('--secrets-file');
+    expect(result.log.join(' ')).not.toContain('hook.json');
+  });
+
+  it.each([
+    ['failed to solve', 'Container image build failed.'],
+    ['[code: 10000]', 'Authentication failed.'],
+    ['ECONNRESET', 'Network failure.'],
+    ['unknown failure', 'Check Cloudflare access and Worker status.'],
+  ])('only emits a fixed diagnosis for %s', (hint, message) => {
+    const result = run([], { FAIL: 'swarm-sandbox', HINT: hint + ' ' + canary });
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('failed during deploy. ' + message);
+    expect(result.deploys).toHaveLength(2);
   });
 
   it('checks all live dependencies without requiring CI, Docker or provisioned credentials on the Workers', () => {
