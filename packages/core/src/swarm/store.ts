@@ -299,17 +299,16 @@ const allowed = (owner: string, client: string) =>
 
 // The same live run must authorize both reservation and dispatch. Releasing a stop never clears
 // ending on an already revoked run, even if the runtime has not been notified yet.
+// A client pause changes state without setting owner_paused. Both must block live work.
 const LIVE_RUN = `owner = ?1 AND ${WORKING} AND submitted_at IS NOT NULL
   AND state NOT IN (${TERMINAL_RUN_STATES.map((state) => `'${state}'`).join(', ')})
-  AND ending IS NULL AND owner_paused = 0 AND withheld = 0 AND deadline_at > ?3
+  AND ending IS NULL AND owner_paused = 0 AND state <> 'paused' AND withheld = 0 AND deadline_at > ?3
     AND ${allowed('?1', 'swarm_runs.client_id')}`;
 const ACTIVE_CALL = `id = ?2 AND ${LIVE_RUN}`;
 /** Hosted standard runs without connected tools. */
 export const LIVE_STANDARD_RUN = `${LIVE_RUN} AND cloud_id IS NULL AND content_state = 'open'
   AND connected_tools IS NULL AND COALESCE(json_array_length(request, '$.tools'),0)=0
   AND json_extract(request, '$.privacy') = 'standard'`;
-/** Client pauses change state without setting owner_paused. Recheck each member on live channel operations. */
-export const LIVE_CHANNEL_RUN = `${LIVE_STANDARD_RUN} AND state <> 'paused'`;
 const CALLABLE = `${ACTIVE_CALL} AND connected_tools IS NOT NULL`;
 const MCP_READ = `${ACTIVE_CALL} AND cloud_id IS NULL AND json_extract(request, '$.agentkitMcp.expiresAt') > ?3`;
 

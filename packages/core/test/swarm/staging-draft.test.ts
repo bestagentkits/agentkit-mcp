@@ -54,6 +54,27 @@ it('creates only an authorized private draft and reconciles a lost response with
   expect((await inbox.approve(proof, input)).ok).toBe(false);
   expect((await inbox.create(proof, input)).ok).toBe(false);
 });
+it('requires an unpaused run at approval and again when the draft is written', async () => {
+  const { h, input, proof, options, inbox } = await setup();
+  const state = (value: string) =>
+    h.db.prepare('UPDATE swarm_runs SET state=? WHERE id=?').bind(value, input.runId).run();
+  await state('paused');
+  expect((await inbox.approve(proof, input)).ok).toBe(false);
+  await state('active');
+  expect((await inbox.approve(proof, input)).ok).toBe(true);
+  const interrupted = await stagingDraftInbox({
+    ...options,
+    seal: async () => {
+      await state('paused');
+      return 'opaque';
+    },
+  });
+  expect((await interrupted.create(proof, input)).ok).toBe(false);
+  expect(await h.rows('SELECT state, sealed FROM swarm_trial_draft')).toEqual([{ state: 'approved', sealed: null }]);
+  await state('active');
+  expect((await inbox.create(proof, input)).ok).toBe(true);
+});
+
 it('fails closed for another owner, a concurrent run stop, and expiry', async () => {
   const { inbox, input, decision, proof, h, options } = await setup();
   decision.owner = 'other';

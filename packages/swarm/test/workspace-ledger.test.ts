@@ -351,6 +351,46 @@ describe('settling workspace time', () => {
     expect(slices(t)).toEqual([SLICE]);
   });
 
+  it('requires a matching final meter after a pinned workspace reported uncertain zero usage', async () => {
+    const t = setup();
+    const priceVersion = workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-1', `sha256:${'c'.repeat(64)}`);
+    await t.start(priceVersion, 1_000_000);
+    const ref = t.ref();
+    expect(code(buy(t, ref, 1))).toBe('ok');
+    expect(code(t.runtime.settleWorkspace(ref, final(0, { priceVersion, complete: false })))).toBe('ok');
+    const resumed = setup(t.sql).runtime;
+    expect(code(resumed.settleWorkspace(ref, final(0)))).toBe('state_conflict');
+    expect(slices(t)).toEqual(['unknown']);
+    expect(code(resumed.settleWorkspace(ref, final(0, { priceVersion })))).toBe('ok');
+    expect(slices(t)).toEqual(['released']);
+  });
+
+  it.each(['baseline', 'pinned'])('retains partial %s usage across restart, purge and stale receipts', async (rate) => {
+    const t = setup();
+    const pinned = workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-1', `sha256:${'c'.repeat(64)}`);
+    const binding = rate === 'pinned' ? { priceVersion: pinned } : {};
+    await t.start(binding.priceVersion ?? WORKSPACE_PRICE_VERSION, 1_000_000);
+    const ref = t.ref();
+    expect(code(buy(t, ref, 1))).toBe('ok');
+    expect(code(t.runtime.settleWorkspace(ref, meter(3, binding)))).toBe('ok');
+    const resumed = setup(t.sql).runtime;
+    expect(code(resumed.settleWorkspace(ref, meter(1, binding)))).toBe('ok');
+    expect(code(resumed.settleWorkspace(ref, final(0)))).toBe('state_conflict');
+    expect(code(resumed.settleWorkspace(ref, final(2, binding)))).toBe('state_conflict');
+    expect(slices(t)).toEqual(['held']);
+    expect(code(resumed.settleWorkspace(ref, final(0, { ...binding, complete: false })))).toBe('ok');
+    expect(slices(t)).toEqual(['unknown']);
+    resumed.finish(ref, { status: 'succeeded', summary: 'Done' });
+    expect(code(resumed.forget(OWNER, RUN_ID))).toBe('ok');
+    const afterPurge = setup(t.sql).runtime;
+    expect(code(afterPurge.settleWorkspace(ref, final(2, binding)))).toBe('state_conflict');
+    expect(code(afterPurge.settleWorkspace(ref, final(4, { ...binding, complete: false })))).toBe('ok');
+    expect(code(afterPurge.settleWorkspace(ref, final(3, binding)))).toBe('state_conflict');
+    expect(slices(t)).toEqual(['unknown']);
+    expect(code(afterPurge.settleWorkspace(ref, final(4, binding)))).toBe('ok');
+    expect(slices(t)).toEqual([Math.ceil((SLICE * 4) / 5)]);
+  });
+
   it('settles after the content of the run was deleted, and writes no content back', async () => {
     const t = await metered(1_000_000);
     for (const n of [1, 2]) buy(t, t.ref(), n);

@@ -716,8 +716,12 @@ export class SwarmCoordinator implements SwarmRuntime {
   }
 
   /** Whether the attempt may use this capability right now. Ask before every tool run. */
-  authorize(ref: AttemptRef, capability: Capability): Result<object> {
-    return this.asWorker(ref, capability, () => DONE);
+  authorize(ref: AttemptRef, capability: Capability): Result<{ authorityUntil?: number }> {
+    return this.asWorker<{ authorityUntil?: number }>(ref, capability, (run) =>
+      capability === 'sandbox.exec' && workspaceProfile(this.request(run).budget.priceVersion)
+        ? { ok: true, authorityUntil: run.authority_until }
+        : DONE,
+    );
   }
 
   /** Whether the attempt may read the attached file of this name now, and which file that is. */
@@ -1210,7 +1214,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   settleWorkspace(ref: AttemptRef, meter: WorkspaceMeter): Result<object> {
     const parsed = WorkspaceMeterSchema.safeParse(meter);
     if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
-    const { usedMs, platformMs, final, complete } = parsed.data;
+    const { final, complete } = parsed.data;
     return this.change(() => {
       // Absent once the content was deleted. Then only the ledger names it, and there is no fence to compare.
       const attempt = this.attempt(ref.attemptId);
@@ -1218,16 +1222,34 @@ export class SwarmCoordinator implements SwarmRuntime {
       const slices = this.slices(ref.attemptId);
       const first = slices[0];
       const priceVersion: string | undefined = first?.usage ? JSON.parse(first.usage).priceVersion : undefined;
+      // Receipts are cumulative, including on baseline workspaces without an image binding.
+      // A lost or out-of-order meter cannot undo time observed before a restart or a purge.
+      let usedMs = parsed.data.usedMs;
+      let platformMs = parsed.data.platformMs;
+      let uncertain = false;
+      for (const slice of slices) {
+        if (!slice.usage) continue;
+        const observed = JSON.parse(slice.usage);
+        usedMs = Math.max(usedMs, observed.usedMs ?? 0);
+        platformMs = Math.max(platformMs, observed.platformMs ?? 0);
+        if (observed.complete === false) uncertain = true;
+      }
+      if (
+        final &&
+        complete &&
+        parsed.data.usedMs < usedMs &&
+        slices.some((s) => s.state === 'held' || s.state === 'unknown')
+      )
+        return refuse('state_conflict', 'The final workspace meter cannot decrease observed time');
       // Only a failed allocation can legitimately have no meter identity and zero time.
       const neverStarted =
         parsed.data.priceVersion === undefined &&
+        !uncertain &&
         usedMs === 0 &&
         platformMs === 0 &&
         final &&
         complete &&
-        slices.every((s) => s.state !== 'settled' && !(s.usage && JSON.parse(s.usage).usedMs));
-      if (priceVersion && slices.some((s) => s.state === 'unknown' && s.usage && JSON.parse(s.usage).usedMs > usedMs))
-        return refuse('state_conflict', 'The workspace meter cannot decrease after an uncertain receipt');
+        slices.every((s) => s.state !== 'settled');
       if (first && parsed.data.priceVersion !== priceVersion && !neverStarted)
         return refuse('state_conflict', 'The meter is not for the approved workspace');
       const overruns: { call: CallRow; actual: number }[] = [];
@@ -1237,22 +1259,28 @@ export class SwarmCoordinator implements SwarmRuntime {
         const isLast = index === slices.length - 1;
         const left = Math.max(0, usedMs - index * WORKSPACE_SLICE_MS);
         const isFull = left >= WORKSPACE_SLICE_MS;
-        if (!final && (isLast || !isFull)) continue;
-        const state = !isFull && !complete ? 'unknown' : left > 0 ? 'settled' : 'released';
-        // A purge can already have marked this receipt unknown. Keep the maximum observed
-        // usage in the ledger even if there is no state transition or new charge.
-        if (
-          state === slice.state &&
-          !(priceVersion && state === 'unknown' && usedMs > (slice.usage ? (JSON.parse(slice.usage).usedMs ?? 0) : 0))
-        )
-          continue;
+        let state: CallRow['state'];
+        if (!final && (isLast || !isFull)) state = slice.state;
+        else if (!isFull && !complete) state = 'unknown';
+        else state = left > 0 ? 'settled' : 'released';
+        // Keep the latest partial count on the last open slice without charging it.
+        if (state === slice.state) {
+          if (!isLast) continue;
+          const prior = slice.usage ? JSON.parse(slice.usage) : null;
+          if (
+            usedMs <= (prior?.usedMs ?? 0) &&
+            platformMs <= (prior?.platformMs ?? 0) &&
+            (complete || prior?.complete === false)
+          )
+            continue;
+        }
         const used = isLast ? left : Math.min(left, WORKSPACE_SLICE_MS);
         const actual = state === 'settled' ? Math.ceil((slice.reserved * used) / WORKSPACE_SLICE_MS) : 0;
         this.sql.all(
           'UPDATE swarm_call SET state = ?, actual = ?, usage = ? WHERE run_id = ? AND call_id = ?',
           state,
           actual,
-          JSON.stringify({ usedMs, platformMs, complete, priceVersion }),
+          JSON.stringify({ usedMs, platformMs, complete: complete && state !== 'unknown', priceVersion }),
           slice.run_id,
           slice.call_id,
         );

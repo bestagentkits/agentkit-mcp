@@ -13,7 +13,7 @@ const total = (k: keyof (typeof batches)[number]) => batches.reduce((s, b) => s 
 const hour = 3600000;
 const round = (n: number) => Math.round(n * 100) / 100;
 
-export function project(teams: number, continuous = true, cacheRatio?: number) {
+function estimate(teams: number, continuous: boolean, cacheRatio?: number) {
   if (!TRIAL_STEPS.some((s) => s === teams) || (cacheRatio !== undefined && !(cacheRatio >= 0 && cacheRatio <= 1)))
     throw new RangeError('Invalid projection');
   const k = continuous ? (teams * hour) / total('ms') : teams / batches.length;
@@ -28,11 +28,23 @@ export function project(teams: number, continuous = true, cacheRatio?: number) {
     coefficient: k,
     cacheRatio: hit / input,
     estimatedCalls: Math.round(total('calls') * k),
-    modelPeak: round(model),
-    workspace: round(workspace),
-    do: round(duration),
-    peak: round(model + workspace + duration),
-    offPeak: round(model / 2 + workspace + duration),
+    modelPeak: model,
+    workspace,
+    do: duration,
+    peak: model + workspace + duration,
+    offPeak: model / 2 + workspace + duration,
+  };
+}
+
+export function project(teams: number, continuous = true, cacheRatio?: number) {
+  const cost = estimate(teams, continuous, cacheRatio);
+  return {
+    ...cost,
+    modelPeak: round(cost.modelPeak),
+    workspace: round(cost.workspace),
+    do: round(cost.do),
+    peak: round(cost.peak),
+    offPeak: round(cost.offPeak),
   };
 }
 
@@ -109,8 +121,15 @@ export function preflight(windows: readonly TrialWindow[], profile: TrialProfile
   )
     return 'quota';
   const duration = windows.length === 4 ? hour : 300000;
-  if (profile.expires - Math.max(profile.start, free.now) < duration) return 'duration';
-  const forecast = Math.ceil((project(profile.slots).peak * 1.2 * 1e6 * (duration + (profile.setupMs ?? 0))) / hour);
+  const setup = profile.setupMs ?? 0;
+  if (free.now < profile.start || profile.expires - Math.max(profile.start + setup, free.now) < duration)
+    return 'duration';
+  // Earlier probes can raise the forecast, never lower it. Round only once, to whole micro-USD.
+  const ratio = Math.min(
+    total('hit') / (total('hit') + total('miss')),
+    ...windows.map((w) => w.hit / (w.hit + w.miss)),
+  );
+  const forecast = Math.ceil((estimate(profile.slots, true, ratio).peak * 1.2 * 1e6 * (duration + setup)) / hour);
   if (
     profile.perRunMicros !== 3_000_000 ||
     profile.cleanupMicros <= 0 ||

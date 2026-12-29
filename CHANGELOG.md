@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Swarm checks client pauses before connected reads and draft creation, screens extracted
+  document text before encoding, and protects workspace charges across interruption.
+  Priced builds keep their approved verification window. Trial forecasts account for measured
+  cache misses. See [#515](https://github.com/bestagentkits/agentkit-mcp/issues/515).
+
 - Swarm Channels respects client pauses, checks the original recipient before delivering a reply
   and finds replies beyond the first page of messages. The Console keeps drafts through temporary
   refresh failures. See [#508](https://github.com/bestagentkits/agentkit-mcp/issues/508).

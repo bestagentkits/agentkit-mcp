@@ -207,6 +207,8 @@ export class TrialPool {
       r.createdAt < p.start ||
       r.createdAt > now ||
       r.deadlineAt > p.expires ||
+      // Reject early deletion instead of extending a submitted retention policy.
+      r.expiresAt <= p.expires ||
       r.authorityUntil <= now ||
       r.budget.priceVersion !== p.priceVersion ||
       cap === null ||
@@ -227,13 +229,21 @@ export class TrialPool {
     // Only trusted synthetic fixture requests may enter this short-lived queue.
     const [ticket] = this.sql.all<Ticket>('SELECT * FROM trial_queue WHERE id=?', r.runId);
     if (ticket && ticket.body !== body) return refuse('idempotency_conflict', 'Trial queue entry changed');
-    const rows = this.sql.all<{ state: RunState; cap: number; open: number; spent: number }>(`SELECT r.state,r.cap,
+    const rows = this.sql.all<{
+      state: RunState;
+      purged: number;
+      cap: number;
+      open: number;
+      spent: number;
+    }>(`SELECT r.state,r.purged,r.cap,
       SUM(CASE WHEN c.state IN ('held','unknown') THEN 1 ELSE 0 END) + EXISTS (SELECT 1 FROM swarm_outbox o WHERE o.run_id=r.run_id AND o.kind='terminate') AS open, COALESCE(SUM(c.actual),0) AS spent
       FROM swarm_run r LEFT JOIN swarm_call c ON c.run_id=r.run_id GROUP BY r.run_id`);
     let occupied = 0,
       used = 0;
     for (const row of rows) {
-      if (isTerminalRunState(row.state) && !row.open) used += row.spent;
+      // Older databases may have purged an active run before its terminal transition.
+      // Its actual charges still count, and unresolved receipts or teardown retain the slot.
+      if ((row.purged || isTerminalRunState(row.state)) && !row.open) used += row.spent;
       else {
         occupied++;
         used += Math.max(row.cap, row.spent);

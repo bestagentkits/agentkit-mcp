@@ -61,16 +61,21 @@ resume still require separate evidence. The live capacity and release verdict re
    Match the profile to the signed nbf and exp. Reserve the isolated daily limits before signing.
    Run `preflight` on the verified profile, trusted clock and net account quotas before each probe.
    For a complete hour, explicitly sign up to five additional minutes of `setupMs` before the
-   measurement. The forecast includes this allowance. The $200 ceiling and expiry never move. Pin the image of the actual executor. Never supply the simulation's fake grant or fallback to a
-   subscription. An unreadable authorization must deny work.
+   measurement. Wait until the signed start. Allow enough time for setup and the full measurement
+   before expiry. Each submitted run must retain its evidence beyond the grant's end. Admission
+   rejects shorter retention without extending the owner's policy. The $200 ceiling and expiry
+   never move. Pin the actual image and direct account. Reject missing or invalid authorization.
 3. Keep 10 assignments plus review, 3 concurrent agents, 200 turns and 2 attempts. Hold $3 per run **including**
    the $0.50 review reserve. A full start holds $300 against independent gateway and owner ceilings of at most
    $500 each. Lower repo or client ceilings still bind. The whole pool retains its allowance across midnight.
    A distinct $200 experiment limit includes settled spend, pending or unknown operations, the worst case for
-   the next operation and explicit cleanup headroom. The peak projection plus 20% is $173.86. At 90% cache,
-   stop and reforecast. Never raise the limit to finish a test.
+   the next operation and explicit cleanup headroom. Use the lower of the archived input cache hit ratio
+   and the lowest ratio observed in the probes. Include setup and a 20% margin before rounding to
+   micro-USD. The reference hour alone with margin is $173.86. At 95% hits it exceeds $204 before
+   cleanup, so a $200 trial must stop even at that threshold. Never raise the limit to finish a test.
 4. Retry the identical queued request in FIFO order within one minute. Only its digest is retained in the
-   ticket. A terminal run retains the slot through termination acknowledgments and uncertain billing. Retain
+   ticket. Terminal and previously purged runs retain their slots through termination acknowledgments
+   and uncertain billing. Actual charges still count after the slot is released. Retain
    the pinned database until reconciliation. Do not reopen a stopped grant or alter a tariff to resume it.
 5. Use [assess](../packages/swarm/src/trial-replay.ts) in order at 10, 25, 50 and 100, for at least five
    minutes and 500 requests each. Use bounded backoff with Retry-After and at most three retries within
@@ -103,6 +108,10 @@ assumes full CPU at $0.074016 per standard-1 hour. [DO duration](https://develop
 assumes $0.00576 per active object-hour. Base fees, network, storage, extra workers and allowances vary.
 
 ## Connected reads and drafts
+
+A client pause blocks new reservations, tool dispatch, delivery of late replies and draft creation.
+Resuming restores access only while the run, sources and approvals are still valid. Owner history
+stays readable during a pause.
 
 The normal limit is ten tools and 100 connected calls per run. On a compatible runtime with GATEWAY,
 `SWARM_EXTENDED_READS=on` advertises support. Only then enable `SWARM_TOOLS_EXTENDED_ENABLED=true` on a
