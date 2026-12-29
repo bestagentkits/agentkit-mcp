@@ -280,7 +280,7 @@ const modulesFor = (env: Env, config: GatewayConfig) => {
 type App = ReturnType<typeof createGatewayApp>;
 let cached: { key: string; app: Promise<App> } | undefined;
 /** One provider for each set of built-in skills: with the Swarm skill, and without it. */
-const skillProviders = new Map<boolean, Promise<SkillProvider>>();
+const skillProviders = new Map<string, Promise<SkillProvider>>();
 
 /** Parse the string variables; bindings are never part of the configuration. */
 function configFor(env: Env): GatewayConfig {
@@ -298,13 +298,14 @@ function configFor(env: Env): GatewayConfig {
 }
 
 function builtinSkillsFor(config: GatewayConfig): Promise<SkillProvider> {
-  const known = skillProviders.get(config.swarmEnabled);
+  const key = [config.swarmEnabled, config.enabledModules.includes('ssh')].join('/');
+  const known = skillProviders.get(key);
   if (known) return known;
   const provider = createStaticSkillProvider(builtinSkillFiles(config)).catch((error: unknown) => {
-    skillProviders.delete(config.swarmEnabled); // let the next request retry instead of failing forever
+    skillProviders.delete(key); // let the next request retry instead of failing forever
     throw error;
   });
-  skillProviders.set(config.swarmEnabled, provider);
+  skillProviders.set(key, provider);
   return provider;
 }
 

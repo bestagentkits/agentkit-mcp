@@ -1,0 +1,3 @@
+ARG BASE=debian:bookworm-slim
+FROM ${BASE}
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssh-server && rm -f /etc/ssh/ssh_host_* && rm -rf /var/lib/apt/lists/*

@@ -1,4 +1,5 @@
 import type * as T from '@agentkit-mcp/core/console-api';
+import type { SshView } from './ssh.js';
 
 export interface CloudflareView {
   connected: boolean;
@@ -19,6 +20,12 @@ export type SwarmChannelData = T.SwarmChannelData;
  * `/api/v1` with the session's token, so the browser never holds a token.
  */
 export interface Endpoints {
+  'GET /ssh': SshView;
+  'POST /ssh/pair': { code: string; expiresAt: number };
+  'POST /ssh/runners': { ok: true };
+  'POST /ssh/grants': { ok: true };
+  'POST /ssh/revoke': { ok: true };
+  'POST /ssh/decide': { ok: true };
   'GET /tools': T.ToolCatalogList;
   'DELETE /connections/{id}': null;
   'GET /skills/library': T.SkillInstallationList;
@@ -190,6 +197,12 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'PUT /decisions/provider',
   'DELETE /decisions/provider',
   'GET /capabilities',
+  'GET /ssh',
+  'POST /ssh/pair',
+  'POST /ssh/runners',
+  'POST /ssh/grants',
+  'POST /ssh/revoke',
+  'POST /ssh/decide',
   'GET /connections',
   'POST /connections',
   'POST /connections/import/preview',

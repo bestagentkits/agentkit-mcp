@@ -1,0 +1,19 @@
+{
+  "gateway": "https://gateway.example.org",
+  "targets": [{
+    "targetId": "staging",
+    "alias": "Checkout",
+    "environment": "staging",
+    "os": "Linux",
+    "address": "192.0.2.1:22",
+    "hostKey": "SHA256:REPLACE_WITH_VERIFIED_FINGERPRINT",
+    "roots": [{"rootId": "inbox", "read": true, "export": true, "write": true}],
+    "sftp": {"inbox": {"user": "transfer", "identityFile": "/etc/agentkit/transfer"}},
+    "helper": {"user": "operations", "identityFile": "/etc/agentkit/operations"},
+    "actions": [
+      {"actionId": "system.summary"},
+      {"actionId": "disk.usage"},
+      {"actionId": "service.status", "services": ["checkout"]}
+    ]
+  }]
+}

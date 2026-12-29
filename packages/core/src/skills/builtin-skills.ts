@@ -1,3 +1,4 @@
+import { SSH_SKILL_FILES } from './ssh-skill-files.js';
 import { SWARM_SKILL_FILES } from './swarm-skill-files.js';
 
 /**
@@ -102,6 +103,10 @@ license: Apache-2.0
  * The built-in skills this configuration serves. The Swarm skill teaches the `swarm_*` tools, so it
  * is listed only where they exist.
  */
-export function builtinSkillFiles(config: { swarmEnabled: boolean }): Readonly<Record<string, string>> {
-  return config.swarmEnabled ? { ...BUILTIN_SKILL_FILES, ...SWARM_SKILL_FILES } : BUILTIN_SKILL_FILES;
+export function builtinSkillFiles(config: {
+  swarmEnabled: boolean;
+  enabledModules?: string[];
+}): Readonly<Record<string, string>> {
+  const files = config.swarmEnabled ? { ...BUILTIN_SKILL_FILES, ...SWARM_SKILL_FILES } : BUILTIN_SKILL_FILES;
+  return config.enabledModules?.includes('ssh') ? { ...files, ...SSH_SKILL_FILES } : files;
 }
