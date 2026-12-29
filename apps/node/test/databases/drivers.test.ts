@@ -1,0 +1,226 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { type DatabaseRead, type DatabaseSource, readDatabase } from '../../src/databases/driver.js';
+import { mongoPlan } from '../../src/databases/mongo.js';
+import { checkSchema, finish, sqlPlan } from '../../src/databases/plan.js';
+import { sqlConnection } from '../../src/databases/sql.js';
+
+const q: DatabaseRead = {
+  object: 'orders',
+  tenantField: 'tenant',
+  tenant: 'shop-A',
+  fields: { status: 'string', qty: 'number', paid: 'boolean' },
+  filters: { ref: 'A123' },
+  limit: 10,
+};
+const paid = { status: 'paid', qty: 3, paid: true };
+const model = `CREATE TABLE orders(tenant TEXT COLLATE NOCASE,ref TEXT,status TEXT,qty INTEGER,paid BOOLEAN);
+INSERT INTO orders VALUES ('shop-A','A123','paid',3,1),('shop-a','A123','hidden',4,0),('shop-A','A124','paid',3,1),('shop-A','A125','pending',2,0);`;
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const fn of cleanups.splice(0)) fn();
+  vi.unstubAllGlobals();
+});
+function sqlite() {
+  const tmp = mkdtempSync(join(tmpdir(), 'ak-db-'));
+  cleanups.push(() => rmSync(tmp, { recursive: true, force: true }));
+  const url = join(tmp, 'test.db');
+  const db = new DatabaseSync(url);
+  db.exec(model);
+  db.close();
+  return { engine: 'sqlite', url } as const;
+}
+async function exercise(source: DatabaseSource) {
+  expect(await readDatabase(source, q)).toEqual({ rows: [paid], truncated: false });
+  expect(await readDatabase(source, { ...q, tenant: 'shop-a', fields: { status: 'string' } })).toEqual({
+    rows: [{ status: 'hidden' }],
+    truncated: false,
+  });
+  expect((await readDatabase(source, { ...q, tenant: 'shop-B' })).rows).toEqual([]);
+  expect((await readDatabase(source, { ...q, filters: {}, limit: 1 })).truncated).toBe(true);
+  expect((await readDatabase(source, { ...q, filters: {}, groupBy: 'status' })).rows).toEqual(
+    expect.arrayContaining([
+      { status: 'paid', count: 2 },
+      { status: 'pending', count: 1 },
+    ]),
+  );
+  expect((await readDatabase(source, { ...q, filters: { ref: "A123'" } })).rows).toEqual([]);
+  await expect(readDatabase(source, { ...q, fields: { status: 'number' } })).rejects.toMatchObject({
+    code: 'schema_changed',
+  });
+}
+
+describe('scoped database drivers', () => {
+  it('reads an actual SQLite snapshot, isolates tenants, truncates and rejects drift', async () => {
+    const source = sqlite();
+    await exercise(source);
+    const db = new DatabaseSync(source.url);
+    db.exec('ALTER TABLE orders DROP COLUMN paid');
+    db.close();
+    await expect(readDatabase(source, { ...q, filters: { ref: 'missing' } })).rejects.toMatchObject({
+      code: 'schema_changed',
+    });
+  }, 20000);
+
+  it('rejects oversized SQLite values and requires a registered absolute path', async () => {
+    const source = sqlite();
+    const db = new DatabaseSync(source.url);
+    db.prepare('UPDATE orders SET status=?').run('x'.repeat(150000));
+    db.close();
+    await expect(readDatabase(source, q)).rejects.toMatchObject({ code: 'result_too_large' });
+    await expect(readDatabase({ ...source, url: 'relative.db' }, q)).rejects.toMatchObject({ code: 'invalid_source' });
+  });
+  it('rejects ambiguous scopes, non-scalar values and excessive requests before connecting', async () => {
+    for (const changes of [
+      { tenant: '' },
+      { tenantField: 'status' },
+      { fields: { Tenant: 'string' } },
+      { filters: { tenant: 'shop-a' } },
+      { filters: { status: { $eq: 'pending' } } },
+      { object: 'other.orders' },
+      { groupBy: 'other' },
+      { limit: 201 },
+      { limit: -1 },
+      { fields: {} },
+    ]) {
+      await expect(
+        readDatabase({ engine: 'sqlite', url: 'unused' }, { ...q, ...changes } as DatabaseRead),
+      ).rejects.toMatchObject({ code: 'invalid_query' });
+    }
+    await expect(readDatabase({ engine: 'mysql', url: 'unused' }, q, AbortSignal.abort())).rejects.toMatchObject({
+      code: 'cancelled',
+    });
+  });
+  it('requires validated TLS for Supabase and remote SQL, rejecting arbitrary driver options', () => {
+    const url = 'postgresql://reader@127.0.0.1:6543/postgres';
+    expect(sqlConnection({ engine: 'supabase', url })).toMatchObject({ port: 6543, ssl: { rejectUnauthorized: true } });
+    expect(sqlConnection({ engine: 'postgres', url }).ssl).toBeUndefined();
+    expect(sqlConnection({ engine: 'mysql', url: 'mysql://reader@db.example.invalid/shop' }).ssl).toMatchObject({
+      rejectUnauthorized: true,
+      verifyIdentity: true,
+    });
+    expect(() => sqlConnection({ engine: 'supabase', url: `${url}?sslmode=disable` })).toThrow('invalid_source');
+  });
+  it('binds all dialects and returns only declared scalar outputs', () => {
+    for (const dialect of ['postgres', 'mysql', 'sqlite'] as const) {
+      const plan = sqlPlan(q, dialect);
+      expect(plan.values).toEqual(['shop-A', 'A123']);
+      expect(plan.select).not.toContain('shop-A');
+      expect(plan.select).not.toContain('A123');
+      expect(plan.select).toContain('LIMIT 11');
+    }
+    expect(finish(q, [{ ...paid, secret: 'hidden' }], false).rows).toEqual([paid]);
+    expect(() => finish(q, [{ ...paid, qty: 2 ** 54 }], false)).toThrow('schema_changed');
+    expect(
+      finish(
+        q,
+        [
+          { ...paid, status: 'x'.repeat(70000) },
+          { ...paid, status: 'x'.repeat(70000) },
+        ],
+        false,
+      ).truncated,
+    ).toBe(true);
+  });
+  it('keeps fixed decimals as text without rounding away precision', () => {
+    const money: DatabaseRead = { ...q, fields: { amount: 'string' } };
+    for (const dialect of ['postgres', 'mysql'] as const) {
+      const columns = [
+        { name: 'tenant', type: 'text' },
+        { name: 'ref', type: 'text' },
+        { name: 'amount', type: dialect === 'postgres' ? 'numeric' : 'decimal(28,2)' },
+      ];
+      checkSchema(money, columns, dialect);
+      expect(() => checkSchema({ ...money, fields: { amount: 'number' } }, columns, dialect)).toThrow('schema_changed');
+    }
+    const amount = '12345678901234567890.55';
+    expect(finish(money, [{ amount, '_ak.tooBig': 0 }]).rows).toEqual([{ amount }]);
+  });
+  it('matches exact tenant and parameter literals in MongoDB without projection of hidden fields', () => {
+    const plan = mongoPlan({ ...q, filters: { ref: '$status' } });
+    expect(plan.projection).toEqual({ _id: 0, status: 1, qty: 1, paid: 1 });
+    expect(plan.filter).toEqual({
+      $expr: { $and: [{ $eq: ['$tenant', { $literal: q.tenant }] }, { $eq: ['$ref', { $literal: '$status' }] }] },
+    });
+  });
+  const d1: DatabaseSource = {
+    engine: 'd1',
+    url: `https://api.cloudflare.com/client/v4/accounts/${'a'.repeat(32)}/d1/database/${crypto.randomUUID()}/query`,
+    token: crypto.randomUUID(),
+  };
+  it('executes the D1 HTTPS adapter SQL on a local Miniflare D1 database', async ({ onTestFinished }) => {
+    const mf = new Miniflare(
+      convertV4MiniflareOptions({
+        cf: false,
+        modules: true,
+        script: 'export default { fetch() { return new Response(null); } }',
+        d1Databases: ['DB'],
+        compatibilityDate: '2025-09-01',
+      }),
+    );
+    onTestFinished(async () => {
+      vi.unstubAllGlobals();
+      await mf.dispose();
+    });
+    const db = await mf.getD1Database('DB');
+    await db.exec(model);
+    const send = vi.fn(async (_url: string, init: RequestInit) => {
+      const { sql, params } = JSON.parse(String(init.body));
+      const result = await db
+        .prepare(sql)
+        .bind(...params)
+        .all();
+      return Response.json({ success: true, result: [result] });
+    });
+    vi.stubGlobal('fetch', send);
+    await exercise(d1);
+    expect(send.mock.calls[1]?.[0]).toBe(d1.url);
+    expect(send.mock.calls[1]?.[1].redirect).toBe('error');
+    await expect(
+      readDatabase({ ...d1, url: d1.url.replace('api.cloudflare.com', 'example.invalid') }, q),
+    ).rejects.toMatchObject({ code: 'invalid_source' });
+  }, 30000);
+  it('redacts provider errors and refuses unexpected D1 response shapes', async () => {
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('private error');
+    });
+    await expect(readDatabase(d1, q)).rejects.toThrow(/^query_failed$/);
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ success: true, result: [{ success: true, results: [], meta: { rows_written: 1 } }] }),
+    );
+    await expect(readDatabase(d1, q)).rejects.toThrow(/^query_failed$/);
+  });
+  it('caps concurrency and aborts in-flight reads', async () => {
+    vi.stubGlobal(
+      'fetch',
+      (_url: string, init: RequestInit) =>
+        new Promise((_, reject) => init.signal?.addEventListener('abort', () => reject(new Error('stopped')))),
+    );
+    const controller = new AbortController();
+    const reads = Promise.allSettled([readDatabase(d1, q, controller.signal), readDatabase(d1, q, controller.signal)]);
+    await expect(readDatabase(d1, q)).rejects.toMatchObject({ code: 'source_busy' });
+    controller.abort();
+    expect(await reads).toEqual(
+      Array.from({ length: 2 }, () =>
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ code: 'cancelled' }) }),
+      ),
+    );
+  });
+  // Optional local conformance fixtures only. The tests never provision or write remote data.
+  for (const engine of ['postgres', 'mysql', 'mongodb'] as const) {
+    const url = process.env[`AK_TEST_${engine.toUpperCase()}_URL`];
+    it.skipIf(!url)(
+      `checks the local ${engine} fixture`,
+      async () => {
+        if (!url || new URL(url).hostname !== '127.0.0.1') throw new Error('A loopback fixture is required');
+        await exercise({ engine, url });
+      },
+      30000,
+    );
+  }
+});

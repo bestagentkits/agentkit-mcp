@@ -1,6 +1,32 @@
+import { WORKSPACE_PRICE_VERSION, workspaceVersion } from '@agentkit-mcp/swarm';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import { expect, it, vi } from 'vitest';
+import type { Env } from '../src/env.js';
+import type { RunPort } from '../src/run-port.js';
 import { installTools, type ToolHost } from '../src/tools.js';
+import { buyTime, START_AHEAD_MS } from '../src/workspace-time.js';
+
+it('does not reserve slices on a peer that cannot register a priced meter', async () => {
+  const priceVersion = workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-1', 'sha256:' + 'a'.repeat(64));
+  const fund = vi.fn(async () => ({ ok: false, error: { code: 'not_found', message: 'No meter' } }));
+  const beginCall = vi.fn(async () => ({ ok: true }));
+  const asking = vi.fn();
+  await expect(
+    buyTime({
+      env: { SANDBOX: { fund } } as unknown as Env,
+      run: { beginCall } as unknown as RunPort,
+      ref: { attemptId: 'fixture', fence: 1 },
+      price: 6168,
+      priceVersion,
+      aheadMs: START_AHEAD_MS,
+      ended: false,
+      asking,
+    }),
+  ).rejects.toBeInstanceOf(SandboxError);
+  expect(fund).toHaveBeenCalledExactlyOnceWith('fixture', 0, priceVersion);
+  expect(asking).not.toHaveBeenCalled();
+  expect(beginCall).not.toHaveBeenCalled();
+});
 
 type Tool = {
   name: string;
@@ -13,6 +39,7 @@ type Tool = {
 
 it('keeps the writer fence across a lost start reply, late status, missing logs and feature rollback', async () => {
   let enabled = true;
+  let authorityUntil: number | undefined;
   let logsReady = false;
   let pending: { id: string; mark: string } | undefined;
   const jobs = {
@@ -32,7 +59,10 @@ it('keeps the writer fence across a lost start reply, late status, missing logs 
   const host = {
     builds: {
       canStart: () => enabled,
-      access: () => jobs,
+      access: (bound?: number) => {
+        if (bound) expect(bound).toBe(authorityUntil);
+        return jobs;
+      },
       pending: () => pending,
       start: (id: string, mark: string) => {
         pending = { id, mark };
@@ -43,7 +73,7 @@ it('keeps the writer fence across a lost start reply, late status, missing logs 
     },
     workspace: async () => ({ jobs }),
     openMs: 1_000,
-    allow: async () => ({ ok: true }),
+    allow: async () => ({ ok: true, authorityUntil }),
     count: async () => ({ ok: true }),
     checkpoint: vi.fn(async () => ({ ok: true })),
     observe: vi.fn(),
@@ -74,8 +104,13 @@ it('keeps the writer fence across a lost start reply, late status, missing logs 
   };
   const original = install();
   const start = { id: 'demo', action: 'start', command: 'build' };
+  // An older coordinator knows the capability but cannot bind a job to an expiry.
   expect((await original('build_job', start)).isError).toBe(true);
-  expect(host.checkpoint).toHaveBeenCalledTimes(1);
+  expect(jobs.start).not.toHaveBeenCalled();
+  expect(pending).toBeUndefined();
+  authorityUntil = Date.now() + 10_000;
+  expect((await original('build_job', start)).isError).toBe(true);
+  expect(host.checkpoint).toHaveBeenCalledTimes(2);
   expect(pending).toEqual({ id: 'demo', mark: 'writer' });
   const restored = install();
   for (const action of ['status', 'logs']) {

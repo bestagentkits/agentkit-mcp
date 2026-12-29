@@ -20,6 +20,7 @@ import { OverviewPage } from './pages/overview.js';
 import { PermissionPage } from './pages/permission.js';
 import { SetupPage } from './pages/setup.js';
 import { MySkillsPage, SkillStorePage } from './pages/skills.js';
+import { SshPage } from './pages/ssh.js';
 import { StopAgents } from './pages/stop-agents.js';
 import { SubscriptionAccountPage } from './pages/subscription-account.js';
 import { SubscriptionIntentPage, SubscriptionPairingPage } from './pages/subscription-decision.js';
@@ -107,6 +108,7 @@ export const NAV: readonly { area: NavArea; label: string; icon: IconName; items
         scope: MANAGE,
         icon: 'server',
       },
+      { label: 'SSH', path: '/ssh', pages: ['ssh'], scope: 'ssh:manage', icon: 'server', module: 'ssh' },
       { label: 'All tools', path: '/tools', pages: ['tools'], scope: MANAGE, icon: 'tools' },
       { label: 'Discover', path: '/discover', pages: ['discover'], scope: MANAGE, icon: 'discover' },
     ],
@@ -202,6 +204,7 @@ export function navListed(item: NavItem, modules: Capabilities['modules'] | unde
 }
 
 export const TITLES: Record<Route['page'], string> = {
+  ssh: 'SSH servers',
   tools: 'All tools',
   discover: 'Discover',
   store: 'Skill Store',
@@ -533,7 +536,7 @@ function namedByView(route: Route, query: URLSearchParams): NavItem | undefined 
 
 export function renewLink(item: NavItem, lock: string | null, renewable: readonly string[]) {
   if (
-    (item.scope !== MANAGE_SWARM && item.scope !== MANAGE_SUBSCRIPTIONS) ||
+    (item.scope !== MANAGE_SWARM && item.scope !== MANAGE_SUBSCRIPTIONS && item.scope !== 'ssh:manage') ||
     lock !== `needs ${item.scope}` ||
     !renewable.includes(item.scope)
   )
@@ -543,6 +546,8 @@ export function renewLink(item: NavItem, lock: string | null, renewable: readonl
 
 function Page({ route, query }: { route: Route; query: URLSearchParams }): ComponentChildren {
   switch (route.page) {
+    case 'ssh':
+      return <SshPage />;
     case 'tools':
       return <ToolExplorerPage query={query} />;
     case 'discover':

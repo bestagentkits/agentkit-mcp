@@ -125,7 +125,10 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
     ? `${toolsOffset + toolRows.length}${tools.result.data.nextOffset !== null ? '+' : ''}`
     : null;
   const sentence = rulesSentence(toolRows, ownerPolicies);
-  const access = item ? <OAuthPanel key={`oauth-${id}`} connection={item} onChanged={reloadAccess} /> : null;
+  const access =
+    item && item.kind !== 'database' ? (
+      <OAuthPanel key={`oauth-${id}`} connection={item} onChanged={reloadAccess} />
+    ) : null;
 
   return (
     <>

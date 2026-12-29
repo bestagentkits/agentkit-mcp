@@ -1,3 +1,5 @@
+import { DATABASE_SKILL_FILES } from './database-skills.js';
+import { SSH_SKILL_FILES } from './ssh-skill-files.js';
 import { SWARM_SKILL_FILES } from './swarm-skill-files.js';
 
 /**
@@ -98,10 +100,15 @@ license: Apache-2.0
 `,
 };
 
-/**
- * The built-in skills this configuration serves. The Swarm skill teaches the `swarm_*` tools, so it
- * is listed only where they exist.
- */
-export function builtinSkillFiles(config: { swarmEnabled: boolean }): Readonly<Record<string, string>> {
-  return config.swarmEnabled ? { ...BUILTIN_SKILL_FILES, ...SWARM_SKILL_FILES } : BUILTIN_SKILL_FILES;
+/** Publish instructions for optional tools only where those modules are available. */
+export function builtinSkillFiles(config: {
+  swarmEnabled: boolean;
+  enabledModules?: readonly string[];
+}): Readonly<Record<string, string>> {
+  return {
+    ...BUILTIN_SKILL_FILES,
+    ...(config.enabledModules?.includes('gateway') && DATABASE_SKILL_FILES),
+    ...(config.swarmEnabled && SWARM_SKILL_FILES),
+    ...(config.enabledModules?.includes('ssh') && SSH_SKILL_FILES),
+  };
 }

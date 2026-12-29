@@ -34,6 +34,8 @@ export const DocumentSourceSchema = z
   );
 export type DocumentSource = z.infer<typeof DocumentSourceSchema>;
 export type DocumentGrant = {
+  /** Opt into a temporary refusal while gateway and coordinator converge on pause or resume. */
+  reportPause?: true;
   owner: string;
   runId: string;
   model: { provider: string; model: string; credentialId?: string | undefined };

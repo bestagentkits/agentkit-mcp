@@ -7,7 +7,7 @@ import {
 } from '@agentkit-mcp/swarm';
 import { type JobCommand, SandboxError } from './protocol.js';
 
-type Start = Extract<JobCommand, { action: 'start' }>;
+type Start = Extract<JobCommand, { action: 'start-v2' }>;
 type Terminal = Exclude<WorkspaceJob['state'], 'running'>;
 interface RecordOfJob {
   attempt: string;
@@ -69,11 +69,13 @@ export class Jobs {
 
   async handle(action: JobCommand, prepare: (request: Start) => Promise<Started>): Promise<WorkspaceJob> {
     const { id } = action;
+    if (action.action !== 'start-v2' && action.action !== 'status' && action.action !== 'cancel')
+      throw new SandboxError('capability_denied', 'The build requires a current authority grant');
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id)) throw new SandboxError('invalid_request', 'Invalid job id');
     const known = await this.ctx.storage.get<RecordOfJob>(receipt(id));
     // A delayed start must not survive an earlier cancellation. Keep tombstones until destruction.
     const count = known ? 0 : ((await this.ctx.storage.get<number>('jobCount')) ?? 0);
-    if (!known && action.action === 'start' && count >= 100)
+    if (!known && action.action === 'start-v2' && count >= 100)
       throw new SandboxError('limit_reached', 'The build receipt limit was reached');
     if (!known && action.action === 'cancel') {
       const job: WorkspaceJob = { id, state: 'cancelled', deadlineAt: Date.now(), exitCode: null, truncated: false };
@@ -82,7 +84,7 @@ export class Jobs {
       await this.ctx.storage.put({ jobCount: count + 1, [receipt(id)]: { job, digest: '' } });
       return job;
     }
-    if (action.action === 'start') {
+    if (action.action === 'start-v2') {
       const digest = Array.from(
         new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(action.command)))),
         (b) => b.toString(16).padStart(2, '0'),
@@ -92,6 +94,9 @@ export class Jobs {
         if (known.job.state === 'running') await this.check();
         return (await this.ctx.storage.get<RecordOfJob>(receipt(id)))?.job ?? known.job;
       }
+      // A replay returns its first receipt, even if the owner has since renewed authority.
+      if (!Number.isSafeInteger(action.authorityUntil) || action.authorityUntil <= Date.now())
+        throw new SandboxError('authority_lapsed', 'The build needs an active grant');
       await this.idle();
       const { timeoutMs, maxOutputBytes, argv } = action.command;
       if (
@@ -108,7 +113,8 @@ export class Jobs {
         throw new SandboxError('invalid_request', 'Invalid command or job limits');
       const start = await prepare(action);
       const now = Date.now();
-      const deadlineAt = Math.min(start.deadlineAt, now + timeoutMs);
+      if (action.authorityUntil <= now) throw new SandboxError('authority_lapsed', 'The build grant expired');
+      const deadlineAt = Math.min(start.deadlineAt, action.authorityUntil, now + timeoutMs);
       if (deadlineAt <= now) throw new SandboxError('budget_exhausted', 'The job has no time left');
       const generation = crypto.randomUUID();
       const record: RecordOfJob = {

@@ -66,7 +66,7 @@
         "ACCOUNT_API_AUDIENCE": "https://staging.agentkit.best/api/account",
         "AUTH_MODE": "required",
         "DEPLOY_ENV": "staging",
-        "MODULES": "gateway,build_with_ak",
+        "MODULES": "gateway,build_with_ak,ssh",
         // Advertises the MCP Tasks extension and serves catalog refreshes as tasks (see README).
         "MCP_TASKS_ENABLED": "true",
         // Mounts the MCP Events webhook subscriptions under /api/v1/events and delivers signed

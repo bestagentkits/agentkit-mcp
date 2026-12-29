@@ -21,6 +21,7 @@ import {
 } from '../../upstream/upstream-client.js';
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
+import { checkRunner, runnerTransport, validRunnerCredential } from './database.js';
 import { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS } from './limits.js';
 import { assertReadableToolList } from './monitoring-refresh.js';
 
@@ -51,7 +52,7 @@ export async function targetFor(
 ): Promise<UpstreamTarget> {
   // A REST connection (ADR 0033) has no MCP server behind it: every MCP operation on it (a call,
   // listing, content read or health check through this path) fails closed before anything is sent.
-  if (connection.kind !== 'mcp') {
+  if (connection.kind !== 'mcp' && connection.kind !== 'database') {
     throw new UpstreamError(
       'protocol_error',
       'A REST connection has no MCP server; it is called through its operations',
@@ -74,6 +75,17 @@ export async function targetFor(
   if (!credential) throw new UpstreamError('auth_required', 'The connection has no stored credential; set one');
   const headerNames = describeCredential(credential).headerNames;
   const time = timeoutMs === undefined ? {} : { timeoutMs };
+  if (connection.kind === 'database') {
+    if (!validRunnerCredential(credential))
+      throw new UpstreamError('auth_required', 'A database runner grant is required');
+    const send = ctx.upstreamFetch(headerNames, { maxRedirects: 0, ...time });
+    return {
+      url: connection.url,
+      credential,
+      fetch: runnerTransport(budget ? budget.wrap(send) : send),
+      protocolVersion: connection.negotiatedVersion,
+    };
+  }
   const fetch = budget
     ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: budget.maxRedirects, ...time }))
     : ctx.upstreamFetch(headerNames, time);
@@ -273,6 +285,7 @@ export async function testUpstream(
   try {
     target = await targetFor(ctx, connection, undefined, by, { trace, parent: span.span });
     const result = await testConnection({ ...target, fetch: span.instrumentFetch(target.fetch) });
+    if (connection.kind === 'database') checkRunner(result);
     span.end('success');
     const updated = await ctx.connections.update(connection.owner, connection.id, {
       status: 'connected',
@@ -368,6 +381,7 @@ export async function refreshConnection(
         catalogLists: { maxItems: MAX_CATALOG_ITEMS_PER_LIST, beforeLists: (count) => budget?.allow(count) },
       },
     );
+    if (connection.kind === 'database') checkRunner(listed);
     // Connection monitoring: an unreadable tool list fails the refresh instead of emptying the catalog.
     if (ctx.config.gatewayMonitoringEnabled) assertReadableToolList(listed.tools);
     const items = await catalogItemStatements(
@@ -382,10 +396,10 @@ export async function refreshConnection(
       { requireApproval: ctx.config.upstreamRequireToolApproval || !connection.autoApproveContent },
     );
     const summary = await ctx.catalog.refresh(connection.owner, connection.id, listed.tools, {
-      requireApprovalForNewTools: ctx.config.upstreamRequireToolApproval,
+      requireApprovalForNewTools: connection.kind === 'database' || ctx.config.upstreamRequireToolApproval,
       alsoRun: items,
       // An account in automatic mode keeps an approved tool running through a compatible change (ADR 0054).
-      ...(ctx.config.upstreamRequireToolApproval
+      ...(connection.kind === 'database' || ctx.config.upstreamRequireToolApproval
         ? {}
         : {
             keepCompatible: {

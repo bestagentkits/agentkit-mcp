@@ -1,6 +1,12 @@
 import { generateKeyPair, SignJWT } from 'jose';
 import { expect, it } from 'vitest';
-import { reviewReserve, SwarmCoordinator, type TrialProfile, WORKSPACE_PRICE_VERSION } from '../src/index.js';
+import {
+  reviewReserve,
+  SwarmCoordinator,
+  type TrialProfile,
+  WORKSPACE_PRICE_VERSION,
+  workspaceSliceId,
+} from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { exampleAssignment, exampleRun, ScriptedExecutor } from '../src/testing.js';
 import { verifyTrialGrant } from '../src/trial.js';
@@ -88,7 +94,7 @@ it('verifies a distinct operator grant, image, pinned profile and expiry and rec
   expect(authority.active(authority.profile)).toBe(false);
 });
 
-it('requires a verified direct account and free quota at every step of a paid plan', () => {
+function preflightInputs() {
   const available = {
     availableInstances: 30,
     applicationSlots: 30,
@@ -103,7 +109,6 @@ it('requires a verified direct account and free quota at every step of a paid pl
     cleanupFunded: true,
     now: start,
   };
-  expect(preflight([], profile, available)).toBe('ready');
   const probes = [10, 25, 50, 100].map((minTeams) => ({
     durationMs: 300000,
     minTeams,
@@ -126,10 +131,21 @@ it('requires a verified direct account and free quota at every step of a paid pl
     diskGB: 2400,
     now: start + 5000,
   };
+  return { available, probes, free };
+}
+
+it('requires a verified direct account and free quota at every step of a paid plan', () => {
+  const { available, probes, free } = preflightInputs();
+  expect(preflight([], profile, available)).toBe('ready');
   const hourProfile = { ...profile, slots: 100 as const, expires: profile.expires + 300000 };
   expect(preflight(probes, { ...profile, slots: 100 }, free)).toBe('duration');
   expect(preflight(probes, hourProfile, free)).toBe('unverified');
   expect(preflight(probes, { ...hourProfile, setupMs: 300000 }, free)).toBe('ready');
+  expect
+    .soft(preflight(probes, { ...hourProfile, setupMs: 300000, expires: hourProfile.expires - 1 }, free))
+    .toBe('duration');
+  expect(preflight(probes, { ...hourProfile, setupMs: 300000 }, { ...free, now: start + 300001 })).toBe('duration');
+  expect(preflight([], profile, { ...available, now: start - 1 })).toBe('duration');
   expect(preflight([], profile, { ...available, now: profile.expires })).toBe('duration');
   expect(preflight([], { ...profile, spendMicros: profile.cleanupMicros + 1 }, available)).toBe('budget');
   for (const key of ['availableInstances', 'applicationSlots', 'providerConcurrency', 'vCPU', 'memoryGiB', 'diskGB'])
@@ -140,6 +156,18 @@ it('requires a verified direct account and free quota at every step of a paid pl
   expect(preflight([], { ...profile, slots: 100 }, available)).toBe('step');
   expect(preflight([], { ...profile, clientMicros: 100 }, available)).toBe('budget');
   expect(preflight([], { ...profile, expires: start + 200000 }, available)).toBe('duration');
+});
+
+it('funds the hour at the worst observed cache ratio and never discounts the archived forecast', () => {
+  const { probes, free } = preflightInputs();
+  free.now = start;
+  const grant = { ...profile, slots: 100 as const };
+  // The unrounded reference projection plus 20% costs 173,858,034 micro-USD.
+  const funds = profile.cleanupMicros + 173858034;
+  expect.soft(preflight(probes, { ...grant, spendMicros: funds - 1 }, free)).toBe('budget');
+  expect(preflight(probes, { ...grant, spendMicros: funds }, free)).toBe('ready');
+  const costly = probes.map((p) => (p.minTeams === 25 ? { ...p, hit: 95, miss: 5 } : p));
+  expect(preflight(costly, grant, free)).toBe('budget');
 });
 
 function pool(extra: Partial<TrialProfile> = {}) {
@@ -183,6 +211,70 @@ it('survives midnight and restart without releasing uncertain spend or granting 
   );
   sql.close();
 });
+it('keeps the last trial funds reserved across restart until observed workspace time is reconciled', async () => {
+  const { sql, open, runtime, executor } = pool({ spendMicros: profile.cleanupMicros + 6168 });
+  await Promise.all([runtime.submit(run(1)), runtime.submit(run(2))]);
+  await runtime.tick();
+  const [a, b] = executor.dispatched;
+  if (!a || !b) throw new Error('missing attempts');
+  const slice = { callId: workspaceSliceId(a.attemptId, 1), kind: 'compute' as const, worstMicros: 6168 };
+  expect(runtime.beginCall(a, slice).ok).toBe(true);
+  const meter = { final: true, complete: false, usedMs: 120000, platformMs: 0 };
+  expect(runtime.settleWorkspace(a, meter).ok).toBe(true);
+  const resumed = open();
+  expect(resumed.settleWorkspace(a, { ...meter, usedMs: 0, complete: true })).toMatchObject({
+    error: { code: 'state_conflict' },
+  });
+  const op = { callId: 'last', kind: 'model' as const, worstMicros: 6168 };
+  expect(resumed.beginCall(b, op)).toMatchObject({ error: { code: 'budget_exhausted' } });
+  expect(sql.all('SELECT settled,pending FROM trial_profile')).toEqual([{ settled: 0, pending: 6168 }]);
+  expect(resumed.settleWorkspace(a, { ...meter, complete: true }).ok).toBe(true);
+  expect(sql.all('SELECT settled,pending FROM trial_profile')).toEqual([{ settled: 2468, pending: 0 }]);
+  expect(resumed.beginCall(b, { ...op, worstMicros: 3700 }).ok).toBe(true);
+  sql.close();
+});
+
+it('refuses work whose retention can expire during the grant without changing retention', async () => {
+  const { runtime, sql } = pool();
+  const short = { ...run(1), deadlineAt: start + 5000, expiresAt: start + 5000 };
+  expect(await runtime.submit(short)).toMatchObject({ error: { code: 'capability_denied' } });
+  expect(await runtime.submit({ ...short, expiresAt: profile.expires })).toMatchObject({
+    error: { code: 'capability_denied' },
+  });
+  expect(sql.all('SELECT * FROM swarm_run')).toEqual([]);
+  sql.close();
+});
+
+it.each(['settled', 'unknown'] as const)('rechecks legacy purged holds after cleanup with %s spend', async (status) => {
+  const { sql, state, executor, runtime, open } = pool({ ownerMicros: 3000100 });
+  expect((await runtime.submit(run(1))).ok).toBe(true);
+  await runtime.tick();
+  const a = executor.dispatched[0];
+  if (!a) throw new Error('missing attempt');
+  expect(runtime.beginCall(a, { kind: 'model', callId: 'm', worstMicros: 100 }).ok).toBe(true);
+  expect(runtime.settleCall(a, 'm', status === 'settled' ? { status, actualMicros: 100 } : { status }).ok).toBe(true);
+  // Reopen a database admitted under the previous policy, with an early expiry.
+  sql.all('UPDATE swarm_run SET expires_at = ?, deadline_at = ?', start + 5000, start + 5000);
+  state.now += 5001;
+  const resumed = open();
+  const terminate = executor.terminate.bind(executor);
+  executor.terminate = async () => {
+    throw new Error('cleanup delayed');
+  };
+  await resumed.tick();
+  expect(sql.all('SELECT purged,request FROM swarm_run')).toEqual([{ purged: 1, request: '' }]);
+  expect((await resumed.submit(run(2))).ok).toBe(false);
+  executor.terminate = terminate;
+  state.now += 1000;
+  await resumed.tick();
+  expect(executor.terminated).toHaveLength(1);
+  expect((await resumed.submit(run(2))).ok).toBe(status === 'settled');
+  expect(sql.all('SELECT pending,settled FROM trial_profile')).toEqual([
+    status === 'settled' ? { pending: 0, settled: 100 } : { pending: 100, settled: 0 },
+  ]);
+  sql.close();
+});
+
 it('serializes the final slot and preserves FIFO across retries', async () => {
   const { runtime: r, sql } = pool();
   for (let i = 0; i < 9; i++) expect((await r.submit(run(i))).ok).toBe(true);

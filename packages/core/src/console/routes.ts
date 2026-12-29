@@ -10,7 +10,7 @@ import type { GatewayConfig } from '../config.js';
 import { MAX_BODY_BYTES, readCappedText } from '../modules/gateway/rest-helpers.js';
 import type { ManagementChargeDecision } from '../modules/module.js';
 import { logFailure } from '../observability/log-line.js';
-import { BUILTIN_SKILL_FILES } from '../skills/builtin-skills.js';
+import { builtinSkillFiles } from '../skills/builtin-skills.js';
 import { accountLabel } from './account-label.js';
 import { CONSOLE_ASSET_NAME, type ConsoleAssets } from './assets.js';
 import {
@@ -347,6 +347,17 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     fields: ['approve', 'accountId'],
   },
   { method: 'DELETE', path: /^\/api\/v1\/subscriptions\/devices\/pairings\/[^/]+$/ },
+  // The owner may pair runners, constrain access and decide pending requests. Runner transport
+  // and file transfer endpoints are deliberately absent from the browser change allowlist.
+  { method: 'POST', path: /^\/api\/v1\/ssh\/pair$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/ssh\/runners$/, fields: ['runnerId', 'action'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/ssh\/grants$/,
+    fields: ['targetId', 'clientId', 'actions', 'services', 'read', 'write', 'export', 'expiresAt'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/ssh\/revoke$/, fields: ['grantId'] },
+  { method: 'POST', path: /^\/api\/v1\/ssh\/decide$/, fields: ['jobId', 'decision'] },
   // Swarm: control a run, answer it, raise its cap, decide a start, lower a limit, stop an app or
   // everything and lift that. The route itself refuses to raise or remove a limit, and the one that
   // can is left out on purpose.
@@ -538,7 +549,7 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
   resourceUrl: config.resourceUrl,
   ...(session.scopes.includes(SCOPES.mcpManage) && {
     sharedSkills: {
-      builtin: Object.keys(BUILTIN_SKILL_FILES)
+      builtin: Object.keys(builtinSkillFiles(config))
         .filter((path) => path.endsWith('/SKILL.md'))
         .map((path) => path.split('/')[0] as string),
       configured: (config.skillx?.packages ?? []).map((pin) => pin.split('@sha256:')[0] as string),
@@ -595,7 +606,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
   const subscriptions = config.subscriptionsEnabled;
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
   const loginScopes = [
-    ...consoleOAuthScopes(subscriptions, config.swarmEnabled),
+    ...consoleOAuthScopes(subscriptions, config.swarmEnabled, config.enabledModules.includes('ssh')),
     ...(config.gatewayClient && config.accountApiAudience ? [SCOPES.accountRead] : []),
     ...(config.gatewayClient && config.kitSkills ? [SCOPES.skillsRead] : []),
   ];
@@ -842,6 +853,13 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
           'Sign in with a token issued to you directly; service, delegated and enterprise tokens cannot open a console session',
       };
     }
+    if (principal.scopes.some((scope) => scope === SCOPES.sshRun || scope.startsWith('ssh:files:'))) {
+      return {
+        status: 403,
+        error: 'separation_of_duties',
+        message: 'Use a console token without SSH execution or file access',
+      };
+    }
     if (principal.scopes.includes(SCOPES.mcpInvoke)) {
       return {
         status: 403,
@@ -851,7 +869,12 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     }
     // With subscriptions on, a token holding only subscriptions:manage opens a session too: the
     // owner's decision surface needs nothing else.
-    const enough = [SCOPES.mcpManage, SCOPES.observabilityRead, ...(subscriptions ? [SCOPES.subscriptionsManage] : [])];
+    const enough = [
+      SCOPES.mcpManage,
+      SCOPES.observabilityRead,
+      ...(config.enabledModules.includes('ssh') ? [SCOPES.sshManage] : []),
+      ...(subscriptions ? [SCOPES.subscriptionsManage] : []),
+    ];
     if (!enough.some((scope) => principal.scopes.includes(scope))) {
       return {
         status: 403,

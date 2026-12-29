@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Worker checks now verify the exact SSH scope lists for the staging console, hosted agents
+  and production discovery. See [#523](https://github.com/bestagentkits/agentkit-mcp/issues/523).
+
+- The opt-in SSH preview adds nine scoped tools, a private Go runner, a restricted helper,
+  two Skills and console approvals. Owners can inspect registered targets, transfer files,
+  review change receipts and recover after interruption. See [#517](https://github.com/bestagentkits/agentkit-mcp/issues/517)
+  and the [local setup](docs/ssh-self-hosting.md).
+
+- Swarm checks client pauses before connected reads and draft creation, screens extracted
+  document text before encoding, and protects workspace charges across interruption.
+  Priced builds keep their approved verification window. Trial forecasts account for measured
+  cache misses. See [#515](https://github.com/bestagentkits/agentkit-mcp/issues/515).
+
+- Connect a read-only database runner, review its operations and trace foreground queries through the gateway. See [#518](https://github.com/bestagentkits/agentkit-mcp/issues/518).
+
 - Swarm Channels respects client pauses, checks the original recipient before delivering a reply
   and finds replies beyond the first page of messages. The Console keeps drafts through temporary
   refresh failures. See [#508](https://github.com/bestagentkits/agentkit-mcp/issues/508).

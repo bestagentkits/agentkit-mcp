@@ -267,6 +267,27 @@ try {
     'an import preview refuses a local command and stores no connection',
   );
 
+  await page.getByRole('combobox', { name: /^Credential/ }).selectOption('database');
+  await page.getByLabel('Name', { exact: true }).fill('orders');
+  await page.getByLabel('Database runner HTTPS URL').fill('https://runner.test/mcp');
+  const runnerGrant = randomUUID();
+  await page.getByLabel('Runner grant', { exact: true }).fill(runnerGrant);
+  await page.getByRole('button', { name: 'Review', exact: true }).press('Enter');
+  const dbReview = page.getByRole('region', { name: 'Review the new connection' });
+  await dbReview.waitFor();
+  check(!(await dbReview.textContent())?.includes(runnerGrant), 'the database review hides the grant');
+  for (const theme of ['Light', 'Dark']) {
+    await chooseTheme(theme);
+    for (const width of [390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      check(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        `database form fits ${width} px (${theme})`,
+      );
+    }
+  }
+  await chooseTheme('System');
+  await page.reload();
   await page.getByLabel('Name', { exact: true }).fill('smoke');
   await page.getByLabel('Streamable HTTP URL', { exact: true }).fill('https://127.0.0.1/mcp');
   await page.getByRole('combobox', { name: /^Credential/ }).selectOption('api_key');

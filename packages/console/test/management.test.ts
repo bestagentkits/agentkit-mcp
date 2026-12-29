@@ -33,6 +33,21 @@ import { addFormProblem, credentialOf, importOnly } from '../src/app/pages/conne
 import { changeProfile } from '../src/app/pages/exposure.js';
 import { CONFIRMATION_CODE } from '../src/app/pages/oauth.js';
 
+it('registers a runner grant only on a fixed HTTPS endpoint', () => {
+  const grant = crypto.randomUUID();
+  const form = {
+    name: 'sales',
+    auth: 'database' as const,
+    url: 'https://upstream.test/mcp',
+    headerName: 'ignored',
+    headerValue: grant,
+  };
+  expect(addFormProblem(form)).toBeNull();
+  expect(credentialOf(form)).toEqual({ type: 'api_key', headers: { Authorization: `Bearer ${grant}` } });
+  expect(addFormProblem({ ...form, url: 'https://upstream.test/mcp?q=x' })).toMatch(/HTTPS/);
+  expect(addFormProblem({ ...form, headerValue: '' })).toMatch(/runner grant/);
+});
+
 const ok = <T>(data: T): ApiResult<T> => ({ ok: true, data, status: 200, receivedAt: 1 });
 const failed: Failure = { ok: false, kind: 'offline', status: null, code: 'no_answer', message: 'down', receivedAt: 1 };
 

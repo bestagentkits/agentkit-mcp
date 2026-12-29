@@ -5,6 +5,13 @@ import type { Principal } from './principal.js';
  * only once the module that enforces it is enabled.
  */
 export const SCOPES = {
+  sshDiscover: 'ssh:discover',
+  sshRun: 'ssh:run',
+  sshRead: 'ssh:files:read',
+  sshWrite: 'ssh:files:write',
+  sshExport: 'ssh:files:export',
+  sshManage: 'ssh:manage',
+  sshApprove: 'ssh:approve',
   /** Read skills (native Skills over MCP and the compatibility tools). */
   skillsRead: 'skills:read',
   /** Search and inspect the caller's authorized upstream tool catalog. */

@@ -226,6 +226,7 @@ describe('stopping every agent: Swarm', () => {
   const contextOf = (h: Awaited<ReturnType<typeof createSwarmHarness>>) =>
     ({
       db: h.db,
+      config: { issuer: 'https://as.test' },
       audit: sqlAuditSink(h.db),
       now: () => h.clock.now,
       endStoppedWork: (owner: string) => h.service.endStopped(owner),

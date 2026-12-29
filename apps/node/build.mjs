@@ -10,6 +10,9 @@ await build({
   // its own (src/sandbox-threads.ts); main.ts starts it from next to itself.
   entryPoints: {
     main: 'src/main.ts',
+    'database-portable': 'src/database-runner/portable-main.ts',
+    'database-runner': 'src/database-runner-main.ts',
+    'database-worker': 'src/databases/worker.mjs',
     healthcheck: 'src/healthcheck-main.ts',
     'sandbox-thread': 'src/sandbox-thread-main.ts',
   },

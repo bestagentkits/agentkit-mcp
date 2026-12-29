@@ -1,0 +1,2 @@
+FROM quay.io/centos/centos:stream9
+RUN --mount=type=secret,id=cacerts,target=/etc/pki/tls/certs/ca-bundle.crt dnf --disablerepo="*" --enablerepo=baseos --setopt=baseos.metalink= --setopt=baseos.baseurl=https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/os/ install -y openssh-server && dnf clean all

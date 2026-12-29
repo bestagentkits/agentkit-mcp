@@ -458,6 +458,7 @@ import {
  */
 
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
+
 /**
  * `manage`: mcp:manage gate; `observability`: observability:read gate; `public`; `intent`: transfer
  * intent; `subscriptions`: a bearer token for the subscription routes (`scopes` names the scopes it
@@ -465,7 +466,18 @@ type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
  * kind and grants per call. A `manage` operation under `/observability` sits behind the observability
  * flag too. `swarm`: a bearer token for the Swarm routes, where the service decides what it may do.
  */
-type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions' | 'device' | 'swarm';
+import { SSH_OPERATIONS, SSH_REQUEST_SCHEMAS, SSH_RESPONSE_SCHEMAS } from './ssh-operations.js';
+
+type Access =
+  | 'ssh'
+  | 'ssh-proof'
+  | 'manage'
+  | 'observability'
+  | 'public'
+  | 'intent'
+  | 'subscriptions'
+  | 'device'
+  | 'swarm';
 
 export interface Operation {
   method: Method;
@@ -506,6 +518,7 @@ const ref = (name: string) => ({ $ref: `${COMPONENT_PREFIX}${name}` });
 
 /** Request bodies: the route validators themselves, with documentation-only refinements. */
 const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
+  ...SSH_REQUEST_SCHEMAS,
   ...SWARM_REQUEST_SCHEMAS,
   CredentialInput: S.CredentialInput,
   NewConnectionRequest: NewConnectionBody.safeExtend({ credential: S.CredentialInput.optional() }),
@@ -629,6 +642,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
+  ...SSH_RESPONSE_SCHEMAS,
   ...SWARM_RESPONSE_SCHEMAS,
   ErrorCode: S.ErrorCode,
   ErrorEnvelope: S.ErrorEnvelope,
@@ -5474,6 +5488,7 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
 ];
 
 const ALL_OPERATIONS: readonly Operation[] = [
+  ...SSH_OPERATIONS,
   ...OPERATIONS,
   ...DECISION_OPERATIONS,
   ...EMA_OPERATIONS,
@@ -5794,7 +5809,7 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     description: 'Only connections of this kind (`rest` is a REST collection)',
-    schema: { type: 'string', enum: ['mcp', 'rest'] },
+    schema: { type: 'string', enum: ['mcp', 'rest', 'database'] },
   },
   proposalState: {
     name: 'status',
@@ -6385,8 +6400,18 @@ function operationObject(op: Operation) {
   for (const [status, codes] of Object.entries(errorTable(op)).sort(([a], [b]) => Number(a) - Number(b))) {
     responses[status] = shared(Number(status), codes) ?? errorResponse(op, Number(status), codes);
   }
+  if (op.tag === 'ssh') {
+    responses.default = {
+      description: 'Access denied, invalid proof, invalid input, expired or unavailable state',
+      content: { 'application/json': { schema: ref('SshRefusal') } },
+    };
+    if (op.access === 'ssh') responses['401'] = { $ref: '#/components/responses/Unauthorized' };
+  }
   const parameters = [
     ...pathParameters(op.path),
+    ...(op.access === 'ssh-proof' ? ['Key', 'Time', 'Nonce'] : op.operationId === 'sshStageFile' ? ['Target'] : []).map(
+      (header) => ({ name: `X-SSH-${header}`, in: 'header', required: true, schema: { type: 'string' } }),
+    ),
     ...[...(op.query ?? []), ...(op.fields ? ['fields'] : []), ...(op.dryRun ? ['dryRun'] : [])].map(
       (name) => QUERY_PARAMETERS[name],
     ),
@@ -6411,11 +6436,14 @@ function operationObject(op: Operation) {
     tags: [op.tag],
     summary: op.summary,
     ...(op.description ? { description: op.description } : {}),
-    security: alternatives
-      ? alternatives.map((scope) => ({ bearerAuth: [scope] }))
-      : required
-        ? [{ bearerAuth: [...required] }]
-        : [],
+    security:
+      op.access === 'ssh-proof'
+        ? [{ sshProof: [] }]
+        : alternatives
+          ? alternatives.map((scope) => ({ bearerAuth: [scope] }))
+          : required
+            ? [{ bearerAuth: [...required] }]
+            : [],
     ...(op.actionScopes ? { 'x-action-scopes': op.actionScopes } : {}),
     ...(parameters.length > 0 ? { parameters } : {}),
     ...(op.body ? { requestBody: requestBody(op.body) } : {}),
@@ -6606,11 +6634,19 @@ export function buildOpenApiDocument() {
         name: 'ema-public',
         description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG",
       },
+      { name: 'ssh', description: 'Optional owner-authorized jobs and transfers through a pinned SSH runner' },
       ...SWARM_TAGS,
     ],
     paths,
     components: {
       securitySchemes: {
+        sshProof: {
+          type: 'apiKey',
+          in: 'header',
+          name: 'X-SSH-Signature',
+          description:
+            'Ed25519 proof over ak-ssh-v1, operation, timestamp, nonce and exact UTF-8 JSON separated by LF. See ADR 0079.',
+        },
         bearerAuth: {
           type: 'http',
           scheme: 'bearer',

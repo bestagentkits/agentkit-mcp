@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 
 /** The console's pages; each has one path under `/console`, so every view is a deep link. */
 export type Route =
+  | { page: 'ssh' }
   | { page: 'tools' }
   | { page: 'discover' }
   | { page: 'store' }
@@ -54,6 +55,7 @@ export const areaHome = (pathname: string): string | undefined => AREA_HOMES[pat
 /** Parse a console pathname. Unknown paths are `not_found`, never another page. */
 export function parseRoute(pathname: string): Route {
   const path = pathname.replace(/\/+$/, '');
+  if (path === `${BASE}/ssh`) return { page: 'ssh' };
   if (path === `${BASE}/tools`) return { page: 'tools' };
   if (path === `${BASE}/settings/permission`) return { page: 'permission' };
   if (path === `${BASE}/discover`) return { page: 'discover' };

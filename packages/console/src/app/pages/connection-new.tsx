@@ -19,7 +19,7 @@ export const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/;
 export interface AddForm {
   name: string;
   url: string;
-  auth: 'none' | 'api_key';
+  auth: 'none' | 'api_key' | 'database';
   headerName: string;
   headerValue: string;
 }
@@ -38,6 +38,10 @@ export function addFormProblem(form: AddForm): string | null {
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'The URL must use https.';
   if (url.username || url.password || url.hash)
     return 'Remove credentials and fragments from the URL. Use a header for secrets.';
+  if (form.auth === 'database') {
+    if (url.protocol !== 'https:' || url.search) return 'Use an HTTPS runner URL without query parameters.';
+    if (!/^[A-Za-z0-9_-]{32,256}$/.test(form.headerValue)) return 'Enter the runner grant from your administrator.';
+  }
   if (form.auth === 'api_key') {
     if (!HEADER_NAME.test(form.headerName)) return 'Name the header that carries the key, for example Authorization.';
     if (form.headerValue.trim() === '') return 'Enter the key or token the header carries.';
@@ -47,6 +51,7 @@ export function addFormProblem(form: AddForm): string | null {
 
 /** The credential the add request carries. Built only when sending, never kept or shown. */
 export function credentialOf(form: AddForm): CredentialInput {
+  if (form.auth === 'database') return { type: 'api_key', headers: { Authorization: `Bearer ${form.headerValue}` } };
   return form.auth === 'api_key'
     ? { type: 'api_key', headers: { [form.headerName]: form.headerValue } }
     : { type: 'none' };
@@ -111,7 +116,12 @@ export function AddOne({
 
   const reviewed = reviewing && !problem ? new URL(form.url) : null;
   const submit = async () => {
-    const body = { name: form.name, url: form.url, credential: credentialOf(form) };
+    const body = {
+      name: form.name,
+      url: form.url,
+      credential: credentialOf(form),
+      ...(form.auth === 'database' ? { kind: 'database' } : {}),
+    };
     // The secret leaves the page with this request; the form forgets it whatever the answer.
     setForm({ ...form, headerValue: '' });
     setReviewing(false);
@@ -142,7 +152,7 @@ export function AddOne({
             />
           </label>
           <label class="field field-wide">
-            Streamable HTTP URL
+            {form.auth === 'database' ? 'Database runner HTTPS URL' : 'Streamable HTTP URL'}
             <input
               type="url"
               value={form.url}
@@ -158,13 +168,36 @@ export function AddOne({
             <select
               value={form.auth}
               onChange={(event: InputEvent) =>
-                set({ auth: event.currentTarget.value === 'api_key' ? 'api_key' : 'none', headerValue: '' })
+                set({
+                  auth:
+                    event.currentTarget.value === 'database'
+                      ? 'database'
+                      : event.currentTarget.value === 'api_key'
+                        ? 'api_key'
+                        : 'none',
+                  headerValue: '',
+                })
               }
             >
               <option value="none">None, or OAuth after adding</option>
               <option value="api_key">One header (API key or token)</option>
+              <option value="database">Database runner</option>
             </select>
           </label>
+          {form.auth === 'database' ? (
+            <label class="field">
+              Runner grant
+              <input
+                type="password"
+                required
+                value={form.headerValue}
+                maxLength={4089}
+                autocomplete="off"
+                spellcheck={false}
+                onInput={(event: InputEvent) => set({ headerValue: event.currentTarget.value })}
+              />
+            </label>
+          ) : null}
           {form.auth === 'api_key' ? (
             <>
               <label class="field">
@@ -191,11 +224,18 @@ export function AddOne({
             </>
           ) : null}
         </div>
-        <p class="meta">
-          The gateway seals the credential when it stores it and never returns it; nothing here shows it again. For
-          OAuth servers choose None, then sign in from the server’s page. For several headers,{' '}
-          <a href={href('/connections/new')}>import a client configuration</a>.
-        </p>
+        {form.auth === 'database' ? (
+          <p class="notice">
+            Enter the grant for one tenant. Keep the database password on the runner. Query results travel through the
+            gateway to your agent. Review the allowed tools on the server’s page before use.
+          </p>
+        ) : (
+          <p class="meta">
+            The gateway seals the credential when it stores it and never returns it; nothing here shows it again. For
+            OAuth servers choose None, then authorize from the server’s page. For several headers,{' '}
+            <a href={href('/connections/new')}>import a client configuration</a>.
+          </p>
+        )}
         {duplicate ? (
           <p class="notice" role="status">
             {existing ? 'This endpoint is already saved.' : 'A server uses this name.'}{' '}
@@ -227,7 +267,9 @@ export function AddOne({
               ],
               [
                 'Credential',
-                form.auth === 'api_key' ? (
+                form.auth === 'database' ? (
+                  'Database runner grant (hidden, sealed on the gateway)'
+                ) : form.auth === 'api_key' ? (
                   <>
                     one header, <code>{form.headerName}</code> (value hidden, sealed on the gateway)
                   </>

@@ -1292,3 +1292,28 @@ Paid AgentKit kit skills are synced per person and read under signed entitlement
 | I: the person's token leaks to SkillX                                    | The token goes only to the token endpoint for exchange; SkillX receives only the lease as `AgentKit-Lease`, never as a Bearer token                                                                                                                                                                                                                                                                                                                                                                     | Mitigated                                      |
 | E: content keeps serving after a refund or revocation                    | Every read needs a lease agentkit.best issues at that moment (or one held for at most 15 minutes after `iat`); a sync is re-confirmed every 15 minutes; a refused lease drops the kit at once; the scheduled sweep drops syncs whose lease was revoked. Before reusing a held lease, every isolate checks the revoked IDs the sweep records. Metadata (skill names and descriptions) stays listed for at most 15 minutes after the entitlement ended, or 30 minutes while re-confirmation keeps failing | Partial: bounded by the 15-minute lease window |
 | T: tampered manifest, binding or file                                    | Manifests and kit bindings are verified against SkillX signing keys, files against the signed manifest's sha256 and size, on every read                                                                                                                                                                                                                                                                                                                                                                 | Mitigated                                      |
+
+## Database runner trust
+
+[ADR 0078](adr/0078-databases-over-mcp.md) covers the database connection. Treat a runner grant as direct read access to its scoped data. A trusted operator limits the database role, network, tenant column, fields and allowed filters. The gateway verifies the owner, reviews fingerprints and records dispatch before sending. The runner independently checks the bound revision and builds the query. A compromised runner, a misleading view or a grant shared with the wrong owner can disclose data. Use separate owners and test two tenants with the same reference. Disable connections and revoke grants at both ends. Treat schema and rows as untrusted. Check proxy, database and client logging separately.
+
+## SSH preview
+
+An MCP host, returned file content, directory names and target observations are untrusted.
+The [runner protocol](adr/0079-ssh-over-mcp.md) places SSH credentials and destination selection
+on a dedicated Linux host. Pin host keys through a trusted channel. Enforce outbound firewall
+rules, separate restricted accounts, server-side forced commands and one isolated SFTP jail
+per root. Never grant network administration, general shell access or broad service-control
+rights to the helper. Keep higher-risk targets on a separate runner.
+
+Pairing codes and console sessions are sensitive. A paired runner can report false observations
+for its own targets. A compromised gateway can request operations within the locally configured
+policy. The helper and OS ACLs remain the backstop. Never place untrusted writers or hard links
+to outside data in a file root. Disable the root if its jail cannot enforce this. Service output
+and snippets may be supplied to an external model. Explain this before granting read access.
+
+Audit events and sampled traces contain stable IDs and classifications. Encrypted plans may
+include paths, and encrypted results can include file fragments for one hour. Artifact bytes
+are kept separately in a private local store or R2. Protect all three stores and their backups.
+Stopping a dispatched change cannot guarantee that it had no effect. Treat an unknown outcome
+as requiring investigation and retain the original receipt.

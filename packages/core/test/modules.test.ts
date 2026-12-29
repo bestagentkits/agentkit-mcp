@@ -573,6 +573,8 @@ describe('schema migrations', () => {
       '0090_swarm_chatgpt',
       '0091_swarm_cloudflare',
       '0092_swarm_channels',
+      '0093_swarm_client_pause',
+      '0094_ssh',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     // Indexes on columns this test drops would block the drop; the migration recreates them.
@@ -630,6 +632,7 @@ describe('schema migrations', () => {
     for (const table of ['catalog_tools', 'upstream_connections', 'subscription_grants', 'audit_events']) {
       expect(await columnsOf(db, table)).toEqual(await columnsOf(fresh, table));
     }
+    for (const database of [db, fresh]) expect(await columnsOf(database, 'swarm_runs')).toContain('client_pause_id');
     expect(await columnsOf(fresh, 'subscription_grants')).toContain('session_id');
     expect(await columnsOf(fresh, 'catalog_tools')).toEqual(expect.arrayContaining(['ui_view', 'ui_base_fingerprint']));
     fresh.close();
