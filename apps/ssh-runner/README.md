@@ -94,7 +94,7 @@ is a service manager observation, not independent application health.
 The sibling `runner.json.state` directory holds the local runner seed and durable per-job replay
 markers. Protect this directory as strictly as the credentials. Keep one instance per identity.
 Never erase a live marker or restore a stale state directory. A changed SSH host key blocks access
-and suspends that target locally. A changed runner configuration or SSH public key requires
+and suspends that target locally. A signed mismatch report also suspends the paired runner in the gateway and revokes its grants. A changed runner configuration or SSH public key requires
 re-pairing. Revoke the old runner and its grants, independently verify the new host pins and
 credentials, and pair with a fresh state directory. If credentials might have leaked, revoke
 the target SSH keys as well. On loss of a reply, inspect the existing job and request a read
@@ -117,6 +117,14 @@ bash testdata/integration.sh debian ubuntu centos
 
 Debian 12, Ubuntu 24.04 and CentOS Stream 9 fixtures exercise read-only preflight, pin mismatch, forced helper,
 missing systemd, denied restart, SFTP chroot, symlink refusal, stale version, create-only 1 MiB upload,
-conflicting create and verified download. These containers do not exercise successful service
-restart, SELinux enforcement, or a real Windows Server. Windows cross-compilation only checks build
-compatibility. Gate those capabilities on real target verification before rollout.
+conflicting create and verified download. The containers exercise missing systemd and denial.
+They do not establish SELinux behavior on a production host.
+
+For positive restart verification, use a **disposable Ubuntu 24.04 systemd VM** with
+OpenSSH, Go, polkitd and sudo. Run `AK_SSH_DISPOSABLE_VM=1 bash testdata/systemd.sh`.
+The test creates a temporary service and SSH account. It checks that the account can
+restart only the test unit among the tested operations. A local TLS gateway fixture
+refuses a dispatch and then authorizes one. The test verifies that probing and the
+refusal leave the original process intact, and that approval changes its PID with a
+verified before/after receipt. The fixture removes its service, policy, account and
+temporary data on exit. See [the Ubuntu run](https://github.com/bestagentkits/agentkit-mcp/actions/runs/52557942730/job/162617276426).
