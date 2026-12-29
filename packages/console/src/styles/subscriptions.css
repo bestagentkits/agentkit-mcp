@@ -1,0 +1,88 @@
+/* Subscriptions: destructive actions, confirmations and quota meters */
+button.danger {
+  border-color: var(--ak-color-error);
+  background: transparent;
+  color: var(--ak-color-error);
+}
+
+button.danger:hover:not(:disabled) {
+  background: var(--ak-color-error-bg);
+  color: var(--ak-color-error);
+}
+
+.confirm-panel {
+  display: grid;
+  margin: 0;
+  min-width: 0;
+  gap: var(--ak-space-2);
+  max-width: 36rem;
+  padding: var(--ak-space-3);
+  border: 1px solid var(--ak-color-error);
+  border-radius: var(--ak-radius-sm);
+  background: var(--ak-color-error-bg);
+}
+
+/* Above the page's own heading, on every page. */
+.stop-question {
+  margin-bottom: var(--ak-space-4);
+}
+
+.stopped-banner .primary {
+  margin-top: var(--ak-space-2);
+}
+
+.confirm-panel legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.confirm-panel ul {
+  margin: 0;
+  padding-left: var(--ak-space-4);
+}
+
+.remaining {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-2);
+}
+
+.remaining meter {
+  width: 6rem;
+  height: 0.75rem;
+}
+
+.decision {
+  margin-top: var(--ak-space-4);
+}
+
+.decision fieldset {
+  display: grid;
+  gap: var(--ak-space-2);
+  margin: 0 0 var(--ak-space-3);
+  padding: var(--ak-space-3);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-sm);
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-1);
+  min-height: var(--ak-control-height);
+}
+
+/* Quota history: one small line per window, the figures beside it in text. */
+.history-series {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: var(--ak-space-3);
+}
+
+.sparkline {
+  vertical-align: middle;
+  color: var(--ak-color-accent);
+}

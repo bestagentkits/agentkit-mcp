@@ -205,11 +205,11 @@ describe('Swarm navigation', () => {
   it('opens for its owner scope, which the instance never advertises', () => {
     expect(navLock(item, ['mcp:manage'], ['swarm:read'])).toBe('needs swarm:manage');
     expect(navLock(item, ['swarm:manage'], ['swarm:read'])).toBeNull();
-    expect(TITLES.swarm).toBe('Swarm');
+    expect(TITLES.swarm).toBe('Sessions');
   });
 
-  it('leaves every other entry listed, on or off', () => {
-    const others = NAV.flatMap((section) => section.items).filter((entry) => entry !== item);
+  it('leaves every entry of another module listed, on or off', () => {
+    const others = NAV.flatMap((section) => section.items).filter((entry) => !entry.module);
     expect(others.every((entry) => navListed(entry, []))).toBe(true);
   });
 });

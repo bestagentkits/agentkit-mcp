@@ -1,0 +1,175 @@
+/* Content */
+main {
+  min-width: 0;
+  padding: var(--ak-space-8);
+}
+
+main:focus,
+.swarm-github:focus {
+  outline: none;
+}
+
+h1,
+h2,
+h3 {
+  color: var(--ak-color-text);
+  letter-spacing: var(--ak-tracking-tight);
+  line-height: var(--ak-leading-tight);
+}
+
+h1 {
+  font-size: var(--ak-text-xl);
+  font-weight: var(--ak-weight-bold);
+  margin: 0 0 var(--ak-space-6);
+}
+
+h2 {
+  font-size: var(--ak-text-md);
+  font-weight: var(--ak-weight-semibold);
+  margin: 0;
+}
+
+h3 {
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-semibold);
+  margin: var(--ak-space-4) 0 var(--ak-space-2);
+}
+
+/* The page header: the title, then the page's actions on the right. */
+.panel {
+  min-width: 0;
+  margin-bottom: var(--ak-space-6);
+  padding: var(--ak-space-5) var(--ak-space-6);
+  background: var(--ak-color-surface);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-lg);
+  box-shadow: var(--ak-shadow-sm);
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-2) var(--ak-space-3);
+  margin-bottom: var(--ak-space-4);
+}
+
+.panel-head > h1,
+.panel-head > h2 {
+  margin: 0 auto 0 0;
+}
+
+main > .panel-head {
+  margin-bottom: var(--ak-space-6);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--ak-space-6);
+  margin-bottom: var(--ak-space-6);
+}
+
+.grid > .panel {
+  margin-bottom: 0;
+}
+
+.panel-head > a {
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
+  text-decoration: none;
+}
+
+.panel-head > a:hover {
+  text-decoration: underline;
+}
+
+.meta {
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+}
+
+.empty-state + .panel,
+.empty-state + .swarm-github {
+  margin-top: var(--ak-space-6);
+}
+
+.empty-state {
+  margin: 0;
+  padding: var(--ak-space-6) var(--ak-space-4);
+  border: 1px dashed var(--ak-color-border-strong);
+  border-radius: var(--ak-radius-md);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+  text-align: center;
+}
+
+/* Status: a dot plus the word, so color is never the only signal. */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.0625rem var(--ak-space-2);
+  border-radius: var(--ak-radius-full);
+  font-size: var(--ak-text-xs);
+  font-weight: var(--ak-weight-semibold);
+  line-height: 1.5;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.status::before {
+  content: "";
+  flex: none;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: var(--ak-radius-full);
+  background: currentColor;
+}
+
+.status-ok {
+  color: var(--ak-color-ok);
+  background: var(--ak-color-ok-bg);
+}
+
+.status-warn {
+  color: var(--ak-color-warn);
+  background: var(--ak-color-warn-bg);
+}
+
+.status-error {
+  color: var(--ak-color-error);
+  background: var(--ak-color-error-bg);
+}
+
+.status-unknown {
+  color: var(--ak-color-unknown);
+  background: var(--ak-color-unknown-bg);
+}
+
+/* Notices: a tinted callout; failures keep their own title line. */
+.notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ak-space-1);
+  margin-bottom: var(--ak-space-4);
+  padding: var(--ak-space-3) var(--ak-space-4);
+  border: 1px solid var(--ak-color-border);
+  border-left: 3px solid var(--ak-color-info);
+  border-radius: var(--ak-radius-md);
+  background: var(--ak-color-info-bg);
+  font-size: var(--ak-text-sm);
+}
+
+.notice-error {
+  border-color: var(--ak-color-error-bg);
+  border-left-color: var(--ak-color-error);
+  background: var(--ak-color-error-bg);
+}
+
+.notice-warn {
+  border-color: var(--ak-color-warn-bg);
+  border-left-color: var(--ak-color-warn);
+  background: var(--ak-color-warn-bg);
+}

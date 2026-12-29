@@ -1284,7 +1284,8 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     }
     secure(c, IMMUTABLE);
     c.header('Content-Type', file.contentType);
-    return c.body(file.body);
+    if (file.encoding !== 'base64') return c.body(file.body);
+    return c.body(Uint8Array.from(atob(file.body), (char) => char.charCodeAt(0)));
   });
 
   const shell = (c: Context) => {

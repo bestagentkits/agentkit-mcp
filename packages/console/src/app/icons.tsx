@@ -2,6 +2,8 @@
  * The console's icon set: 16px line icons on a 24-unit grid, one stroke width, drawn in currentColor.
  * Icons are decoration next to a visible label, so each one is hidden from assistive technology.
  */
+import logo from '../assets/agentkit-logo.png';
+
 export type IconName =
   | 'overview'
   | 'audit'
@@ -19,7 +21,19 @@ export type IconName =
   | 'devices'
   | 'swarm'
   | 'menu'
-  | 'sign-out';
+  | 'sign-out'
+  | 'home'
+  | 'inbox'
+  | 'server'
+  | 'key'
+  | 'activity'
+  | 'settings'
+  | 'search'
+  | 'sun'
+  | 'moon'
+  | 'monitor'
+  | 'stop'
+  | 'more';
 
 const PATHS: Record<IconName, string> = {
   store: 'M3 10l2-7h14l2 7a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0M5 13v8h14v-8M10 21v-5h4v5',
@@ -41,6 +55,18 @@ const PATHS: Record<IconName, string> = {
     'M12 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM5 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM10.5 8.6L6.5 15.4M13.5 8.6l4 6.8M8 18h8',
   menu: 'M4 7h16M4 12h16M4 17h16',
   'sign-out': 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
+  home: 'M4 11l8-7 8 7v9h-5v-6H9v6H4z',
+  inbox: 'M4 13l3-8h10l3 8v6H4zM4 13h5l1 3h4l1-3h5',
+  server: 'M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01',
+  key: 'M14 4a6 6 0 1 0-1.5 11.8L11 17.5H9v2H7v2H3v-4l7.200-7.2A6 6 0 0 1 14 4zM16 8h.01',
+  activity: 'M3 12h4l3-7 4 14 3-7h4',
+  settings: 'M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5',
+  sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6L7 7M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4',
+  moon: 'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z',
+  monitor: 'M3 5h18v11H3zM9 20h6M12 16v4',
+  stop: 'M7 7h10v10H7z',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
 };
 
 export function Icon({ name }: { name: IconName }) {
@@ -63,11 +89,7 @@ export function Icon({ name }: { name: IconName }) {
   );
 }
 
-/** The AgentKit mark: the monogram on the brand gradient. Decorative; the product name sits beside it. */
+/** The AgentKit logo (from the AgentKit repository). Decorative; the product name sits beside it. */
 export function BrandMark() {
-  return (
-    <span class="brand-mark" aria-hidden="true">
-      AK
-    </span>
-  );
+  return <img class="brand-mark" src={logo} alt="" width="28" height="28" />;
 }

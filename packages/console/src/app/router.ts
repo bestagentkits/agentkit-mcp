@@ -32,6 +32,7 @@ export type Route =
   | { page: 'swarm_triggers' }
   | { page: 'swarm_run'; id: string; files?: true }
   | { page: 'swarm_preview'; id: string; assignmentId: string }
+  | { page: 'permission' }
   | { page: 'not_found' };
 
 export const BASE = '/console';
@@ -44,6 +45,7 @@ export const GITHUB_INTERRUPTED_PATH = `${GITHUB_PATH}/interrupted`;
 export function parseRoute(pathname: string): Route {
   const path = pathname.replace(/\/+$/, '');
   if (path === `${BASE}/tools`) return { page: 'tools' };
+  if (path === `${BASE}/settings/permission`) return { page: 'permission' };
   if (path === `${BASE}/discover`) return { page: 'discover' };
   if (path === `${BASE}/skills/store`) return { page: 'store' };
   if (path === `${BASE}/skills/library`) return { page: 'library' };
