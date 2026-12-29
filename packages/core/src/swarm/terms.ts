@@ -42,10 +42,7 @@ const work = {
     .enum(['research', 'coding'])
     .default('research')
     .describe('research reads the web; coding needs `repository`.'),
-  workspace: z
-    .enum(['standard-1', 'standard-3', 'standard-4'])
-    .optional()
-    .describe('Optional pinned build size for a coding run. Preview to see the rate and supported image.'),
+  workspace: z.enum(['standard-1', 'standard-3', 'standard-4']).optional().describe('Coding size. Preview the rate.'),
   repository: RepositoryTargetSchema.optional().describe('Coding only.'),
   tasks: z
     .array(z.object({ task: z.string().trim().min(1).max(CONTRACT_LIMITS.goalChars), after }).strict())
@@ -53,12 +50,7 @@ const work = {
     .max(LISTED)
     .optional()
     .describe('Research only: one agent each. `after`: positions (from 1) it needs.'),
-  fileReading: z
-    .literal('text-v1')
-    .optional()
-    .describe(
-      'Coding only. Permit offline PDF text and screenshot OCR from your uploads. The model receives cited text.',
-    ),
+  fileReading: z.literal('text-v1').optional().describe('Coding. Send extracted PDF or image text to the model.'),
   files: z
     .array(z.string().max(64))
     .max(CONTRACT_LIMITS.inputs)

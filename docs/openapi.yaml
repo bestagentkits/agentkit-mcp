@@ -51481,7 +51481,7 @@ components:
             - research
             - coding
         workspace:
-          description: "Optional pinned build size for a coding run. Preview to see the rate and supported image."
+          description: "Coding size. Preview the rate."
           type: string
           enum:
             - standard-1
@@ -51593,7 +51593,7 @@ components:
               - task
             additionalProperties: false
         fileReading:
-          description: "Coding only. Permit offline PDF text and screenshot OCR from your uploads. The model receives cited text."
+          description: "Coding. Send extracted PDF or image text to the model."
           type: string
           const: text-v1
         files:
@@ -51682,7 +51682,7 @@ components:
             - research
             - coding
         workspace:
-          description: "Optional pinned build size for a coding run. Preview to see the rate and supported image."
+          description: "Coding size. Preview the rate."
           type: string
           enum:
             - standard-1
@@ -51794,7 +51794,7 @@ components:
               - task
             additionalProperties: false
         fileReading:
-          description: "Coding only. Permit offline PDF text and screenshot OCR from your uploads. The model receives cited text."
+          description: "Coding. Send extracted PDF or image text to the model."
           type: string
           const: text-v1
         files:

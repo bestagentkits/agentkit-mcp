@@ -62,12 +62,14 @@ These are small local samples with no network latency. Setup order, process warm
 
 The fixture ran the same npm project and browser assertions inside disposable networkless Docker containers with the listed CPU and memory limits. The image build used the repository's pinned targets and tool versions. The executor required HTTPS transport and its build-time CA for the same Debian snapshot. Each container had a read-only root and 384 MiB workspace tmpfs. Workspace disk values below measure files in that tmpfs at exit. They do not qualify Cloudflare's disk capacity.
 
-| Profile | Check | Startup including local queue, ms | Total ms | CPU s | Peak MiB | Workspace KiB | Estimated µUSD |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| standard-1 | npm | 94,412 | 106,823 | 3.74 | 57.9 | 24 | 2,197 |
-| standard-1 | Browser | 65,021 | 99,903 | 15.06 | 127.2 | 0 | 2,055 |
-| standard-3 | npm | 31,388 | 36,425 | 2.75 | 57.8 | 24 | 2,227 |
-| standard-3 | Browser | 24,422 | 34,648 | 9.28 | 127.7 | 0 | 2,118 |
+| Profile    | Check   | Startup including local queue, ms | Total ms | CPU s | Peak MiB | Workspace KiB | Estimated µUSD |
+| ---------- | ------- | --------------------------------: | -------: | ----: | -------: | ------------: | -------------: |
+| standard-1 | npm     |                            94,412 |  106,823 |  3.74 |     57.9 |            24 |          2,197 |
+| standard-1 | Browser |                            65,021 |   99,903 | 15.06 |    127.2 |             0 |          2,055 |
+| standard-3 | npm     |                            31,388 |   36,425 |  2.75 |     57.8 |            24 |          2,227 |
+| standard-3 | Browser |                            24,422 |   34,648 |  9.28 |    127.7 |             0 |          2,118 |
+| standard-4 | npm     |                            49,089 |   54,743 |  2.56 |     58.1 |            24 |          6,099 |
+| standard-4 | Browser |                            66,790 |   76,556 |  9.23 |    128.1 |             0 |          8,529 |
 
 Docker launched each pair serially. Local VFS copies under concurrent test load dominated elapsed time. The first pass overran the test harness clock for the smallest profile and the Docker launch clock for the largest. The matrix allows 180 seconds per Docker invocation while the guest program remains capped at 75 seconds. Estimates apply the profile ceiling to total local wall time including image preparation. These measurements do not support a hosted speed or cost ranking.
 
