@@ -51,7 +51,8 @@ export function tokensModule(css) {
     '/** The AgentKit MCP design tokens shared with the web console (Apache-2.0, this repository). */',
     declaration('DESIGN_TOKENS_SOURCE', SOURCE),
     '/** The first 16 hex digits of the SHA-256 of the minified tokens; it changes with every token change. */',
-    declaration('DESIGN_TOKENS_VERSION', version),
+    // A digest of public CSS, which the secret scan would otherwise read as an API key.
+    `${declaration('DESIGN_TOKENS_VERSION', version)} // gitleaks:allow`,
     '/** The token stylesheet, minified, inlined into every view style. */',
     declaration('DESIGN_TOKENS_CSS', minified),
     '',
