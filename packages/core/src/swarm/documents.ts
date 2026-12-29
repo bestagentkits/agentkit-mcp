@@ -88,9 +88,15 @@ export async function documentTranscript(reader: DocumentReader, record: Origina
 }
 
 /** Called only by the runtime's private binding. Authorize against the stored run, never a caller's file list. */
-export async function swarmDocuments(db: SqlDatabase, grant: DocumentGrant, now = Date.now()): Promise<boolean> {
+export async function swarmDocuments(
+  db: SqlDatabase,
+  grant: DocumentGrant,
+  now = Date.now(),
+): Promise<boolean | 'paused'> {
   try {
-    const run = await createSwarmStore(db).activeDocumentRun(grant.owner, grant.runId, now);
+    const { run, paused } = await createSwarmStore(db).documentAccess(grant.owner, grant.runId, now);
+    // A pause may be temporary. Older peers only understand a boolean refusal.
+    if (paused && grant.reportPause) return 'paused';
     if (
       !run ||
       !['running', 'starting'].includes(run.phase) ||

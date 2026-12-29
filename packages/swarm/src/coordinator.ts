@@ -1224,22 +1224,19 @@ export class SwarmCoordinator implements SwarmRuntime {
       const priceVersion: string | undefined = first?.usage ? JSON.parse(first.usage).priceVersion : undefined;
       // Receipts are cumulative, including on baseline workspaces without an image binding.
       // A lost or out-of-order meter cannot undo time observed before a restart or a purge.
-      let usedMs = parsed.data.usedMs;
+      let observedMs = 0;
       let platformMs = parsed.data.platformMs;
       let uncertain = false;
       for (const slice of slices) {
         if (!slice.usage) continue;
         const observed = JSON.parse(slice.usage);
-        usedMs = Math.max(usedMs, observed.usedMs ?? 0);
+        observedMs = Math.max(observedMs, observed.usedMs ?? 0);
         platformMs = Math.max(platformMs, observed.platformMs ?? 0);
         if (observed.complete === false) uncertain = true;
       }
-      if (
-        final &&
-        complete &&
-        parsed.data.usedMs < usedMs &&
-        slices.some((s) => s.state === 'held' || s.state === 'unknown')
-      )
+      const usedMs = Math.max(parsed.data.usedMs, observedMs);
+      const hasOpen = slices.some((s) => s.state === 'held' || s.state === 'unknown');
+      if (final && complete && parsed.data.usedMs < observedMs && hasOpen)
         return refuse('state_conflict', 'The final workspace meter cannot decrease observed time');
       // Only a failed allocation can legitimately have no meter identity and zero time.
       const neverStarted =
@@ -1254,6 +1251,16 @@ export class SwarmCoordinator implements SwarmRuntime {
         return refuse('state_conflict', 'The meter is not for the approved workspace');
       const overruns: { call: CallRow; actual: number }[] = [];
       let runId: string | null = null;
+      // A complete final count covers earlier full slices too. Confirm their time without charging
+      // them again. Once all slices are closed only the exact charged duration can be confirmed.
+      if (first && uncertain && final && complete && (hasOpen || parsed.data.usedMs === observedMs)) {
+        this.sql.all(
+          `UPDATE swarm_call SET usage = json_set(usage, '$.complete', json('true'))
+           WHERE attempt_id = ? AND kind = 'compute' AND state = 'settled' AND json_extract(usage, '$.complete') = 0`,
+          ref.attemptId,
+        );
+        runId = first.run_id;
+      }
       for (const [index, slice] of slices.entries()) {
         if (slice.state === 'settled' || slice.state === 'released') continue;
         const isLast = index === slices.length - 1;

@@ -67,7 +67,7 @@ export interface Env {
    * owner's credentials. Without it a run that names tools is refused.
    */
   GATEWAY?: {
-    swarmDocuments?(grant: DocumentGrant): Promise<boolean>;
+    swarmDocuments?(grant: DocumentGrant): Promise<boolean | 'paused'>;
     call(call: ToolCall): Promise<ToolAnswer>;
     /** The gateway resolves the run's authority itself. No credential travels with an MCP message. */
     swarmMcp(request: { runId: string; assignmentId: string; message: unknown }): Promise<unknown>;
@@ -87,7 +87,7 @@ export async function destroyWorkspace({ SANDBOX: service }: Env, key: string): 
   if (service) await createSandboxProvider({ service, loadPatch: async () => null }).destroy(key);
 }
 
-/** Pays for workspace time up to `paidMs` in total; 0 only reads. Throws when the sandbox cannot do that. */
+/** Pays up to a cumulative total. Zero pins the supplied tariff, or only reads if no version is supplied. */
 export async function fundWorkspace(
   { SANDBOX: service }: Env,
   key: string,

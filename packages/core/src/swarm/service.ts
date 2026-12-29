@@ -1886,8 +1886,20 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       if (input.action === 'pause' && viewer.decides) await store.setOwnerPaused(run, true);
       if (!(await store.mayCommand(run))) return fail('state_conflict', 'The run is not running');
+      const pausing = input.action === 'pause' && !viewer.decides;
+      const pauseId = pausing ? crypto.randomUUID() : run.clientPauseId;
+      if (pausing && !(await store.clientPause(run, run.clientPauseId, pauseId)))
+        return fail('state_conflict', 'The run changed during the pause. Check its status and retry.');
       const answer = await runtime.command(viewer.access, runId, command);
-      if (!answer.ok) return input.action === 'move_issue' ? moveRefused(answer.error) : failWith(answer.error);
+      if (!answer.ok) {
+        // A missing reply may hide a committed pause. Keep the fence until a successful retry or resume.
+        if (
+          pausing &&
+          ['invalid_request', 'idempotency_conflict', 'state_conflict', 'capability_denied'].includes(answer.error.code)
+        )
+          await store.clientPause(run, pauseId, run.clientPauseId);
+        return input.action === 'move_issue' ? moveRefused(answer.error) : failWith(answer.error);
+      }
       if (input.action === 'resume' && viewer.decides) await store.setOwnerPaused(run, false);
       if (input.action === 'resume' && !viewer.decides && (await store.run(viewer.filter, runId))?.ownerPaused) {
         // The owner paused while this request was on its way, and the owner's pause wins.
@@ -1899,8 +1911,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         await observe(run, paused.run);
         return fail('owner_paused', 'The owner paused this run');
       }
-      await recorded();
+      const changedPause = input.action === 'pause' || input.action === 'resume';
+      if (!changedPause) await recorded();
       const view = shown(await observe(run, answer.run), viewer);
+      if (changedPause) {
+        if (pauseId) await store.clientPause(run, pauseId, undefined);
+        await recorded();
+      }
       if (input.action === 'stop_issue') return ok({ ...view, message: stoppedMessage(run, view, input.issue) });
       return ok(input.action === 'move_issue' ? { ...view, message: orderMessage(view) } : view);
     },

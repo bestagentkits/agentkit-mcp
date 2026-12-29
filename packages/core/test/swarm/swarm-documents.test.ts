@@ -139,6 +139,7 @@ describe('approved document references', () => {
     const grant = { runId, owner: request.principal.owner, model: request.model, inputs };
     value(await h.service.control(agent(), runId, { action: 'pause' }));
     expect(await swarmDocuments(h.db, grant, h.clock.now)).toBe(false);
+    expect(await swarmDocuments(h.db, { ...grant, reportPause: true }, h.clock.now)).toBe('paused');
     value(await h.service.control(agent(), runId, { action: 'resume' }));
     expect(await swarmDocuments(h.db, grant, h.clock.now)).toBe(true);
   });

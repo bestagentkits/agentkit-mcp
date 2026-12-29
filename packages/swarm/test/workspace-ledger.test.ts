@@ -436,6 +436,58 @@ describe('settling workspace time', () => {
   describe('when a container may have run without being counted', () => {
     const uncounted = { complete: false };
 
+    it.each(['baseline', 'pinned'])('reconciles a full and partial %s slice from the final count', async (rate) => {
+      const t = setup();
+      const pinned = workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-1', `sha256:${'d'.repeat(64)}`);
+      const binding = rate === 'pinned' ? { priceVersion: pinned } : {};
+      await t.start(binding.priceVersion ?? WORKSPACE_PRICE_VERSION, 1_000_000, {
+        ...agents(1),
+        github: { installationId: 1, userId: 1 },
+      });
+      const ref = t.ref();
+      for (const n of [1, 2]) expect(code(buy(t, ref, n))).toBe('ok');
+      const partial = final(6, { ...binding, complete: false });
+      expect(code(t.runtime.settleWorkspace(ref, partial))).toBe('ok');
+      const resumed = setup(t.sql).runtime;
+      const wrong = rate === 'pinned' ? {} : { priceVersion: pinned };
+      expect(code(resumed.settleWorkspace(ref, final(6, wrong)))).toBe('state_conflict');
+      expect(code(resumed.settleWorkspace(ref, final(0, { ...binding, usedMs: 74_000 })))).toBe('state_conflict');
+      expect(slices(t)).toEqual([SLICE, 'unknown']);
+      expect((await t.run()).usage?.[0]).toMatchObject({
+        workspace: { usedMs: 360_000, isComplete: false },
+        openMicros: SLICE,
+      });
+      expect(resumed.publishTerms(ref)).toMatchObject({ isCostKnown: false });
+      const receipt = final(0, { ...binding, usedMs: 362_000 });
+      expect(code(resumed.settleWorkspace(ref, receipt))).toBe('ok');
+      const last = Math.ceil((SLICE * 62_000) / WORKSPACE_SLICE_MS);
+      const actualMicros = SLICE + last;
+      expect(slices(t)).toEqual([SLICE, last]);
+      const reconciled = await t.run();
+      expect(reconciled.spend).toMatchObject({ actualMicros, heldMicros: 0, unknownMicros: 0 });
+      expect(reconciled.usage?.[0]).toMatchObject({
+        workspace: { usedMs: 362_000, isComplete: true, actualMicros },
+        openMicros: 0,
+      });
+      expect(resumed.publishTerms(ref)).toMatchObject({ isCostKnown: true, actualMicros });
+      for (const replay of [partial, receipt]) expect(code(resumed.settleWorkspace(ref, replay))).toBe('ok');
+      expect(await t.run()).toEqual(reconciled);
+    });
+
+    it('can confirm an already charged full slice only with a matching final count', async () => {
+      const t = await metered(1_000_000);
+      const ref = t.ref();
+      buy(t, ref, 1);
+      t.runtime.settleWorkspace(ref, final(5, uncounted));
+      for (const mismatch of [meter(5), final(4), final(6)]) {
+        t.runtime.settleWorkspace(ref, mismatch);
+        expect((await t.run()).usage?.[0]?.workspace).toMatchObject({ usedMs: 5 * MINUTE, isComplete: false });
+      }
+      expect(code(t.runtime.settleWorkspace(ref, final(5)))).toBe('ok');
+      expect(slices(t)).toEqual([SLICE]);
+      expect((await t.run()).usage?.[0]?.workspace).toMatchObject({ usedMs: 5 * MINUTE, isComplete: true });
+    });
+
     it.each([
       ['nothing was counted', 0, ['unknown', 'unknown', 'unknown'], 0],
       ['a part was counted', 7, [SLICE, 'unknown', 'unknown'], SLICE],

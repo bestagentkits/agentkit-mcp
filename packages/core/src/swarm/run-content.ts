@@ -912,7 +912,7 @@ export function createRunContent(deps: RunContentDeps) {
           )
             return denied;
           // A deletion or cancellation can arrive during extraction. Do not transfer its transcript.
-          if (!(await createSwarmStore(db).activeDocumentRun(principal.owner, run.id, now()))) return denied;
+          if (!(await createSwarmStore(db).documentAccess(principal.owner, run.id, now())).run) return denied;
           bytes = doc.transcript;
         } else if (rawDocument(record.mimeType, bytes)) {
           // Previously approved requests skip attach(). Never upgrade that consent to extraction.

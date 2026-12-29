@@ -90,6 +90,8 @@ export interface StoredRun {
   /** `fail` is the gateway's own: the run ended before it could be submitted. */
   ending: 'cancel' | 'revoke' | 'fail' | null;
   ownerPaused: boolean;
+  /** Gateway fence while a client pause is in transit or awaiting reconciliation. */
+  clientPauseId?: string;
   checkedAt: number;
   createdAt: number;
   updatedAt: number;
@@ -138,6 +140,7 @@ export interface RunRow {
   notice_percent: number;
   ending: StoredRun['ending'];
   owner_paused: number;
+  client_pause_id: string | null;
   checked_at: number;
   created_at: number;
   updated_at: number;
@@ -180,6 +183,7 @@ export function toRun(row: RunRow): StoredRun {
     noticePercent: row.notice_percent,
     ending: row.ending,
     ownerPaused: row.owner_paused === 1,
+    ...(row.client_pause_id && { clientPauseId: row.client_pause_id }),
     checkedAt: row.checked_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -300,10 +304,12 @@ const allowed = (owner: string, client: string) =>
 // The same live run must authorize both reservation and dispatch. Releasing a stop never clears
 // ending on an already revoked run, even if the runtime has not been notified yet.
 // A client pause changes state without setting owner_paused. Both must block live work.
-const LIVE_RUN = `owner = ?1 AND ${WORKING} AND submitted_at IS NOT NULL
+const ELIGIBLE_RUN = `owner = ?1 AND ${WORKING} AND submitted_at IS NOT NULL
   AND state NOT IN (${TERMINAL_RUN_STATES.map((state) => `'${state}'`).join(', ')})
-  AND ending IS NULL AND owner_paused = 0 AND state <> 'paused' AND withheld = 0 AND deadline_at > ?3
+  AND ending IS NULL AND withheld = 0 AND deadline_at > ?3
     AND ${allowed('?1', 'swarm_runs.client_id')}`;
+const UNPAUSED = "owner_paused = 0 AND client_pause_id IS NULL AND state <> 'paused'";
+const LIVE_RUN = `${ELIGIBLE_RUN} AND ${UNPAUSED}`;
 const ACTIVE_CALL = `id = ?2 AND ${LIVE_RUN}`;
 /** Hosted standard runs without connected tools. */
 export const LIVE_STANDARD_RUN = `${LIVE_RUN} AND cloud_id IS NULL AND content_state = 'open'
@@ -425,9 +431,9 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; o
     },
 
     /** One read fences all referenced uploads and every stop against the same live run. */
-    async activeDocumentRun(owner: string, id: string, now: number) {
+    async documentAccess(owner: string, id: string, now: number) {
       const row = await db
-        .prepare(`SELECT * FROM swarm_runs WHERE ${ACTIVE_CALL}
+        .prepare(`SELECT *, (${UNPAUSED}) AS unpaused FROM swarm_runs WHERE id = ?2 AND ${ELIGIBLE_RUN}
         AND content_state='open' AND cloud_id IS NULL AND json_extract(request,'$.privacy')='standard'
         AND NOT EXISTS (
           SELECT 1 FROM json_each(swarm_runs.request,'$.inputs') f
@@ -443,8 +449,8 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; o
           )
         )`)
         .bind(owner, id, now)
-        .first<RunRow>();
-      return row ? toRun(row) : null;
+        .first<RunRow & { unpaused: number }>();
+      return { run: row?.unpaused === 1 ? toRun(row) : null, paused: row?.unpaused === 0 };
     },
 
     async allowSkillMcp(owner: string, id: string, at: number, count: boolean) {
@@ -859,6 +865,17 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; o
         .prepare(`UPDATE swarm_runs SET cap_micros = ?1 WHERE owner = ?2 AND id = ?3 AND cap_micros < ?1`)
         .bind(capMicros, run.owner, run.id)
         .run();
+    },
+
+    /** Fence gateway effects before dispatch. An older reply cannot clear a more recent pause. */
+    async clientPause(run: StoredRun, from: string | undefined, to: string | undefined): Promise<boolean> {
+      const result = await db
+        .prepare(
+          "UPDATE swarm_runs SET client_pause_id = ? WHERE owner = ? AND id = ? AND client_pause_id IS ? AND phase = 'running' AND ending IS NULL",
+        )
+        .bind(to ?? null, run.owner, run.id, from ?? null)
+        .run();
+      return result.meta.changes > 0;
     },
 
     async setOwnerPaused(run: StoredRun, paused: boolean): Promise<void> {

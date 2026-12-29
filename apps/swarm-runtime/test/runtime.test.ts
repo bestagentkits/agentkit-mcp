@@ -7453,6 +7453,21 @@ describe('files', () => {
       expect(world.requests).toHaveLength(1);
       expect(done.spend.heldMicros).toBe(0);
     });
+    it('waits for the gateway pause to clear on resume before sending a document', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      let checks = 0;
+      world.gateway.documents = async () => (++checks === 1 ? 'paused' : true);
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = () => say('Done');
+      await submit({ ...run, inputs: [input] });
+      const done = await ended(run.runId);
+      expect(done.state).toBe('completed');
+      expect(checks).toBe(2);
+      expect(world.requests).toHaveLength(1);
+      expect(done.spend).toMatchObject({ heldMicros: 0, unknownMicros: 0 });
+    });
+
     it('parks on a document refusal after client pause before stop delivery and rechecks on resume', async () => {
       const run = coding();
       const { input, content } = await document(run);
@@ -8438,10 +8453,15 @@ describe('workspace time', () => {
     expect(await undecided(runId)).toEqual([0, 0]);
   });
 
-  it.each([true, false])(
-    'rechecks the saved patch before resuming a priced final check (changed=%s)',
-    async (changed) => {
-      const { runId, test, commands } = await verifying();
+  it.each([
+    ['text', true],
+    ['text', false],
+    ['finish', true],
+    ['finish', false],
+  ] as const)(
+    'rechecks the saved patch before resuming a priced final check (%s, changed=%s)',
+    async (ending, changed) => {
+      const { runId, test, commands } = await verifying(ending);
       await command(runId, { kind: 'pause' });
       await inState(runId, 'paused');
       expect(world.onCancel).toHaveBeenCalledOnce();
@@ -8456,11 +8476,14 @@ describe('workspace time', () => {
       const resumed = await ended(runId);
       if (changed) {
         expect(resumed.assignments[0]?.reason?.code).toBe('no_progress');
+        expect((await patchOf(resumed)).get('a.txt')).not.toBe('unexpected');
         expect(commands).toEqual([300_000]);
       } else {
         expect(resumed.assignments[0]?.summary).toContain('TEST_PASSED');
+        expect((await patchOf(resumed)).get('a.txt')).toBe('fix');
         expect(commands).toEqual([300_000, 300_000, 600_000]);
       }
+      expect(world.requests).toHaveLength(2);
       expect(await undecided(runId)).toEqual([0, 0]);
     },
   );

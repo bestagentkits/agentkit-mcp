@@ -109,7 +109,11 @@ assumes $0.00576 per active object-hour. Base fees, network, storage, extra work
 
 ## Connected reads and drafts
 
-A client pause blocks new reservations, tool dispatch, delivery of late replies and draft creation.
+Migration `0093_swarm_client_pause` adds a nullable gateway marker before the client pause RPC.
+It blocks new reservations, tool dispatch, delivery of late replies and draft creation.
+If a pause reply is lost, retry the command with the original request ID or resume explicitly.
+A confirmed pause also blocks access after the marker clears. An older reply cannot remove a newer marker.
+Keep the column on rollback. Older gateway code cannot enforce the marker, so drain pending pauses before reverting.
 Resuming restores access only while the run, sources and approvals are still valid. Owner history
 stays readable during a pause.
 

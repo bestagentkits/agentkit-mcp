@@ -846,7 +846,13 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       }
       await this.observe();
       if (paidMs || priceVersion !== undefined) {
-        if ((await this.ctx.storage.get('destroying')) || this.meter?.final) throw removed();
+        // A repeated payment can still read its final receipt. Never register a new tariff or
+        // increase a payment once teardown starts.
+        if (
+          (!paidMs || paidMs > (this.meter?.paidMs ?? 0)) &&
+          (this.meter?.final || (await this.ctx.storage.get('destroying')))
+        )
+          throw removed();
         if (this.meter && this.meter.priceVersion !== priceVersion && !(this.meter.refusedImage && priceVersion))
           throw new SandboxError('state_conflict', 'Cannot resize a workspace in place');
       }

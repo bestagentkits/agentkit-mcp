@@ -1101,9 +1101,9 @@ export class SwarmAgent extends DurableObject<Env> {
       current.privacy === 'standard' &&
       this.env.SWARM_DOCUMENTS === 'on' &&
       gateway?.swarmDocuments &&
-      (await cutOff(5000, undefined, async () => gateway.swarmDocuments?.({ owner, model, runId, inputs })).catch(
-        () => false,
-      ));
+      (await cutOff(5000, undefined, async () =>
+        gateway.swarmDocuments?.({ owner, model, runId, inputs, reportPause: true }),
+      ).catch(() => false));
     const stale = () =>
       this.terminated() ||
       this.attempt()?.dispatchId !== current.dispatchId ||
@@ -1121,6 +1121,11 @@ export class SwarmAgent extends DurableObject<Env> {
     if (!live.ok || live.stop) {
       if (!live.ok) this.end({ do: 'leave' });
       this.ctx.storage.kv.put(`stop:${current.dispatchId}`, true);
+      return false;
+    }
+    if (authorized === 'paused') {
+      // The gateway may already be pausing or still saving a resume. Retry with a fresh check.
+      this.end(pause(2000));
       return false;
     }
     if (authorized !== true || inputs.some(({ source }) => source.expiresAt <= Date.now())) {
@@ -1238,7 +1243,7 @@ export class SwarmAgent extends DurableObject<Env> {
   /** A crash between a repository command and its postcondition leaves this fence in storage. */
   private async verifySource(attempt: AttemptDispatch, box?: Sandbox): Promise<boolean | 'stopped'> {
     const kv = this.ctx.storage.kv;
-    const fence = kv.get<{ hash: string | null; id: string }>('verify:fence');
+    const fence = kv.get<{ hash: string | null; id: string; phase?: Phase['phase'] }>('verify:fence');
     if (!fence) return !kv.get('verify:unsafe');
     const stale = () =>
       this.terminated() || this.attempt()?.dispatchId !== attempt.dispatchId || this.stopping(attempt);
@@ -1255,11 +1260,15 @@ export class SwarmAgent extends DurableObject<Env> {
       return false;
     }
     const actual = await (async () => {
-      // A pause parks the VM. Only reopen for an interrupted final check with the exact saved
-      // patch to compare against. An unsaved checkout must still be present to prove its identity.
-      const saved = kv.get<Checkpoint>('checkpoint')?.patch?.sha256;
-      const recover = fence.hash === saved;
-      return patchHash(box ?? (await this.opened(attempt, !recover)));
+      if (box) return patchHash(box);
+      if (this.sandbox) return patchHash(await this.sandbox);
+      // The finish tool checks the patch before its final save. A pause may leave that change
+      // only in the parked workspace. Never substitute a fresh checkout or an older checkpoint.
+      const saved = fence.hash === kv.get<Checkpoint>('checkpoint')?.patch?.sha256;
+      const parked = fence.phase === 'patch' && fence.hash !== null && !!workspaceProfile(attempt.priceVersion);
+      const sandbox = await this.opened(attempt, !saved && !parked);
+      if (!saved && sandbox.origin !== 'attached' && sandbox.origin !== 'parked') return undefined;
+      return patchHash(sandbox);
     })().catch(() => undefined);
     if (stale()) return 'stopped';
     if (kv.get<{ id: string }>('verify:fence')?.id !== fence.id) return false;
@@ -1306,7 +1315,7 @@ export class SwarmAgent extends DurableObject<Env> {
     const active = crypto.randomUUID();
     const initial = await patchHash(sandbox).catch(() => undefined);
     if (initial === undefined || !current()) return skip(phase, target.baseSha, 'No authorized source identity.');
-    kv.put('verify:fence', { id: active, hash: initial });
+    kv.put('verify:fence', { id: active, hash: initial, phase });
     kv.put('verify:active', active);
     kv.delete(key);
     const valid = () => current() && kv.get('verify:active') === active;
