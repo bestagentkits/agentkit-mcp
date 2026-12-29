@@ -1914,6 +1914,26 @@ describe('the provider', () => {
 
   const personal = { provider: 'deepseek', model: 'deepseek-flash', credentialId: 'credential-123' };
 
+  // An ended run can already be wiping its agent. Inspect real stored state before the
+  // coordinator accepts the finish, then release it even when the inspection fails.
+  async function inspectBeforeCleanup(run: RunRequest) {
+    const held = gate();
+    let finishing = false;
+    world.onFinish = () => {
+      finishing = true;
+      return held.wait();
+    };
+    try {
+      await submit(run);
+      await until(() => finishing, Boolean, 'the agent reporting completion');
+      const stored = await dump(await agentStub(run.runId));
+      expect(stored.includes(run.runId)).toBe(true);
+      return stored;
+    } finally {
+      held.open();
+    }
+  }
+
   it('redeems a personal model key on each turn without persisting it or using an operator key', async () => {
     world.providerKey = false;
     const run = request({ model: personal });
@@ -1927,7 +1947,7 @@ describe('the provider', () => {
       expect(await out.text()).not.toContain(personal.credentialId);
       return sent.length === 1 ? streamed({ name: 'read_messages', args: {} }) : streamed('Done');
     };
-    await submit(run);
+    const stored = await inspectBeforeCleanup(run);
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Done');
     expect(lookup).toHaveBeenCalledTimes(2);
     expect(lookup).toHaveBeenCalledWith({
@@ -1937,12 +1957,7 @@ describe('the provider', () => {
       provider: personal.provider,
     });
     expect(sent).toEqual(['Bearer personal-example', 'Bearer personal-example']);
-    const kept = [
-      JSON.stringify(await events(run.runId)),
-      await dump(runStub(run.runId)),
-      await dump(await agentStub(run.runId)),
-      logged.join('\n'),
-    ];
+    const kept = [JSON.stringify(await events(run.runId)), await dump(runStub(run.runId)), stored, logged.join('\n')];
     for (const place of kept) expect(place).not.toContain('personal-example');
   });
 
@@ -2021,7 +2036,7 @@ describe('the provider', () => {
         headers: { 'content-type': 'text/event-stream' },
       });
     };
-    await submit(run);
+    const stored = await inspectBeforeCleanup(run);
     const done = await ended(run.runId);
     expect(requests.length).toBe(1);
     const [out] = requests;
@@ -2032,7 +2047,7 @@ describe('the provider', () => {
     expect(body).toMatchObject({ model: model.model, max_output_tokens: 32768, store: false });
     expect(done.assignments[0]?.summary).toBe('Done');
     expect(done.spend.actualMicros).toBe(42);
-    expect(await dump(await agentStub(run.runId))).not.toContain(access);
+    expect(stored).not.toContain(access);
     expect(await dump(runStub(run.runId))).not.toContain(access);
   });
 
