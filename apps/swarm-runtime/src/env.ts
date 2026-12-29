@@ -1,4 +1,11 @@
-import type { LiveOutput, OutputCursor, ToolAnswer, ToolCall } from '@agentkit-mcp/swarm';
+import type {
+  LiveOutput,
+  OutputCursor,
+  SwarmChannelInput,
+  SwarmChannelResult,
+  ToolAnswer,
+  ToolCall,
+} from '@agentkit-mcp/swarm';
 import type { GitHubDeliveryRpc } from '@agentkit-mcp/swarm-github/client';
 import {
   createSandboxProvider,
@@ -55,6 +62,8 @@ export interface Env {
     call(call: ToolCall): Promise<ToolAnswer>;
     /** The gateway resolves the run's authority itself. No credential travels with an MCP message. */
     swarmMcp(request: { runId: string; assignmentId: string; message: unknown }): Promise<unknown>;
+    /** Private service binding. Only the runtime supplies these identities. */
+    swarmChannel?(owner: string, runId: string, input: SwarmChannelInput): Promise<SwarmChannelResult>;
     swarmModelCredential?(request: {
       owner: string;
       runId: string;

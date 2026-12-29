@@ -145,6 +145,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       previewDomain: config.swarmPreviewDomain,
       ciFix: config.swarmCiFixEnabled,
       g2Limits: config.swarmG2LimitsEnabled === true,
+      channelSlots: config.environment === 'production' && config.resourceUrl === 'https://mcp.agentkit.best/mcp',
       openCodeOwner: config.swarmOpenCodeOwner,
       ownerOnly: config.swarmOwnerOnly,
       ...(options.preset ? { preset: options.preset } : {}),

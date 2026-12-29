@@ -5,6 +5,7 @@ import { useConsole, useResource } from '../state.js';
 import { describeEvent, proseOf, runStatus, runTitle, type SwarmEvent, timelineRows, titleOf } from '../swarm.js';
 import { readRuns } from '../swarm-feed.js';
 import { canSteer, type Task } from '../swarm-tasks.js';
+import { SessionChannels } from './swarm-channels.js';
 import { Ago } from './swarm-parts.js';
 
 interface Props {
@@ -21,6 +22,7 @@ interface Props {
 export function SwarmChat({ run, events, tasks, result, now, busy, expired, steer }: Props) {
   const { client } = useConsole();
   const sessions = useResource(() => readRuns(client), [], 30000);
+  const [channels, setChannels] = useState(false);
   const [selected, setSelected] = useState('');
   const [draft, setDraft] = useState('');
   const [shown, setShown] = useState(40);
@@ -37,7 +39,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
   useLayoutEffect(() => {
     const log = list.current;
     if (log && follows.current) log.scrollTop = log.scrollHeight;
-  }, [last, answers.length]);
+  }, [last, answers.length, channels]);
   const send = async () => {
     const text = draft.trim();
     if (!target || busy || !text) return;
@@ -70,12 +72,26 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
       </nav>
       <div class="swarm-thread">
         <div class="panel-head">
-          <h2>Conversation</h2>
+          <h2>{channels ? 'Session channels' : 'Conversation'}</h2>
+          {run.privacy !== 'private' && (
+            <button type="button" onClick={() => setChannels(!channels)}>
+              {channels ? 'Back to conversation' : 'Session channels'}
+            </button>
+          )}
           <a data-native href="#swarm-about">
             Run controls
           </a>
         </div>
+        {channels && (
+          <SessionChannels
+            run={run}
+            sessions={sessions.result?.ok ? sessions.result.data.runs : []}
+            now={now}
+            refreshPeers={sessions.reload}
+          />
+        )}
         <div
+          hidden={channels}
           class="swarm-messages"
           role="log"
           aria-label="Session messages"
@@ -119,6 +135,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
         </div>
         {choices.length > 0 ? (
           <form
+            hidden={channels}
             class="swarm-compose"
             onSubmit={(e) => {
               e.preventDefault();
@@ -161,7 +178,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
             </div>
           </form>
         ) : (
-          <p class="meta">
+          <p class="meta" hidden={channels}>
             {run.finished ? 'Session ended. This conversation is read-only.' : 'No agent is ready for directions.'}
           </p>
         )}

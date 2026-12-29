@@ -121,6 +121,7 @@ export interface World {
     calls: ToolCall[];
     answer: (call: ToolCall) => ToolAnswer;
     mcp?: NonNullable<Env['GATEWAY']>['swarmMcp'];
+    channel?: NonNullable<Env['GATEWAY']>['swarmChannel'];
   };
   github: {
     connected: boolean;
@@ -617,6 +618,10 @@ export class FakeSandbox
 
 /** The gateway's side of connected tools. */
 export class FakeGateway extends WorkerEntrypoint {
+  async swarmChannel(...args: Parameters<NonNullable<NonNullable<Env['GATEWAY']>['swarmChannel']>>) {
+    return world.gateway.channel?.(...args) ?? { ok: true, channels: [] };
+  }
+
   async swarmMcp(request: Parameters<NonNullable<Env['GATEWAY']>['swarmMcp']>[0]) {
     return world.gateway.mcp?.(request) ?? null;
   }

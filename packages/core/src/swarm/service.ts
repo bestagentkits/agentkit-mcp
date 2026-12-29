@@ -29,6 +29,7 @@ import { logFailure } from '../observability/log-line.js';
 import type { SkillProvider } from '../skills/skill-provider.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { JobOrigin } from '../tasks/job-store.js';
+import { type ChannelInput, channelOperation } from './channels.js';
 import type { ConnectedTools } from './connected-tools.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
 import {
@@ -171,6 +172,8 @@ export interface SwarmServiceDeps {
   /** How many issues or tasks one request may hold. The operator's setting. */
   issuesPerRun?: number;
   g2Limits?: boolean;
+  /** Hosted channels allow a second run without raising the attempt or duration limits. */
+  channelSlots?: boolean;
   /** The model of new requests. Defaults to the shipped preset. */
   preset?: ModelPreset;
   /** The one owner whose runs use their own OpenCode Go subscription. Personal data: never log or answer it. */
@@ -247,6 +250,8 @@ export interface RunView {
   profile: SwarmTerms['profile'];
   /** Only for the owner on the console, who decides over the run's content. */
   privacy?: SwarmTerms['privacy'];
+  /** A Console hint about isolation. The write still checks live access to every session. */
+  channelEligible?: boolean;
   /** Only for the person, while the run works: its agent may show them a private preview. */
   mayPreview?: true;
   repository: string | null;
@@ -479,8 +484,8 @@ interface Viewer {
 export function createSwarmService(deps: SwarmServiceDeps) {
   const { db, audit, runtime, now } = deps;
   const g2Limits = deps.g2Limits === true;
-  const ownerSlots = runningRunsPerOwner(g2Limits);
-  const store = createSwarmStore(db, { events: deps.events === true, g2Limits });
+  const ownerSlots = runningRunsPerOwner(g2Limits || deps.channelSlots);
+  const store = createSwarmStore(db, { events: deps.events === true, ownerSlots });
   const github = deps.github && createGitHubAccess(db, now, deps.github);
   const billing = deps.billing ?? new SimulatedLedger(db, now);
   const retention = deps.retention ?? DEFAULT_RETENTION;
@@ -559,7 +564,21 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   /** A run for a caller, without content it may not see any more. */
   const shown = (run: StoredRun, viewer: { decides: boolean }): RunView => ({
     ...viewOf(content.served(run, viewer.decides)),
-    ...(viewer.decides ? { privacy: run.request.privacy } : {}),
+    ...(viewer.decides
+      ? {
+          privacy: run.request.privacy,
+          channelEligible:
+            run.request.privacy === 'standard' &&
+            !run.dedicatedCloud &&
+            !run.connectedTools &&
+            !run.request.tools?.length &&
+            !run.withheld &&
+            !isFinished(run) &&
+            !run.ending &&
+            !run.ownerPaused &&
+            run.deadlineAt > now(),
+        }
+      : {}),
     ...(viewer.decides && hasPreviews && !isFinished(run) && mayPreview(run) ? { mayPreview: true as const } : {}),
   });
   const { reconcile, observe } = createReconciler({
@@ -1222,6 +1241,19 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   return {
+    async channel(principal: Principal | undefined, input: ChannelInput) {
+      const read = input.action === 'read' || input.action === 'wait';
+      const viewer = viewerOf(principal, read ? SCOPES.swarmRead : SCOPES.swarmRun);
+      if ('ok' in viewer) return refused(principal, 'channel', viewer);
+      const result = await channelOperation(db, viewer.filter, input, now);
+      await audit.record(principal, {
+        action: `swarm.channel.${input.action}`,
+        outcome: result.ok ? 'success' : 'denied',
+        detail: { reason: result.ok ? null : result.error.code },
+      });
+      return result;
+    },
+
     /** What a run would do, and its cap. Stores nothing and spends nothing. */
     async preview(
       principal: Principal | undefined,

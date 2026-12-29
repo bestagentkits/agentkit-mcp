@@ -16,6 +16,7 @@ import {
   type RunRequest,
   type RunSnapshot,
   SETUP_VERSIONS,
+  type SwarmChannelMessage,
   type SwarmRuntime,
   WORKSPACE_PRICE_VERSION,
   WORKSPACE_SLICE_MS,
@@ -6224,6 +6225,148 @@ describe('the closing review', () => {
     expect(world.github.opened).toBe(0);
     expect(part(done, 'issue-1')).toMatchObject({ state: 'cancelled', effects: [] });
     expect(part(done, 'issue-1')?.reason?.message).toContain('What was saved is kept');
+  });
+});
+
+describe('Swarm Channels', () => {
+  const channelId = `sch_${'1'.repeat(32)}`;
+  const names = ['swarm_message_read', 'swarm_message_send', 'swarm_message_wait'];
+  const tools = (context: TranscriptContext | undefined) => toolsOf(context).filter((name) => names.includes(name));
+
+  it('links two already running solo sessions and delivers a question and reply in their original attempts', async () => {
+    const first = request({ goal: 'Ask about the database' });
+    const second = request({ goal: 'Choose a database' });
+    const held = gate();
+    let linked = false;
+    const messages: SwarmChannelMessage[] = [];
+    const senders: string[] = [];
+    const calls = new Set<string>();
+    world.gateway.channel = async (owner, runId, input) => {
+      if (!linked) return { ok: true, channels: [] };
+      if (input.action === 'read') {
+        if (!input.channelId)
+          return {
+            ok: true,
+            channels: [
+              {
+                channelId,
+                name: 'Untrusted channel name',
+                runIds: [first.runId, second.runId],
+                latest: messages.length,
+              },
+            ],
+          };
+        return { ok: true, messages: messages.filter(({ seq }) => seq > (input.after ?? 0)) };
+      }
+      senders.push(owner);
+      calls.add(input.requestId);
+      const id = `msg-${messages.length + 1}`;
+      messages.push({
+        id,
+        seq: messages.length + 1,
+        from: runId,
+        kind: input.kind ?? 'finding',
+        text: input.text,
+        to: input.to ?? first.runId,
+        replyTo: input.replyTo ?? null,
+        at: Date.now(),
+      });
+      return { ok: true, messageId: id };
+    };
+    const left: TranscriptContext[] = [];
+    const right: TranscriptContext[] = [];
+    world.model = async (context) => {
+      const agent = transcript(context).includes(first.goal) ? left : right;
+      agent.push(context);
+      if (agent.length === 1) {
+        await held.wait();
+        return use('web_search', { query: 'persistence' });
+      }
+      if (agent.length === 2) return use('swarm_message_read', {});
+      if (agent.length === 3)
+        return agent === left
+          ? use('swarm_message_send', { channelId, to: second.runId, kind: 'question', text: 'Which database?' })
+          : use('swarm_message_wait', { channelId });
+      if (agent.length === 4)
+        return agent === left
+          ? use('swarm_message_wait', { channelId, replyTo: 'msg-1' })
+          : use('swarm_message_send', { channelId, kind: 'reply', replyTo: 'msg-1', text: 'Use SQLite.' });
+      return say('Completed');
+    };
+
+    await submit(first);
+    await submit(second);
+    await asked(2);
+    const attempts = [await lastAttempt(first.runId), await lastAttempt(second.runId)];
+    linked = true;
+    held.open();
+    expect((await ended(first.runId)).state).toBe('completed');
+    expect((await ended(second.runId)).state).toBe('completed');
+    for (const [index, run] of [first, second].entries())
+      expect(await attemptIds(run.runId)).toEqual([attempts[index]]);
+    for (const requests of [left, right]) {
+      expect(tools(requests[0])).toEqual([]);
+      expect(tools(requests[1])).toEqual(names);
+      expect(transcript(requests[1])).toContain(channelId);
+      expect(transcript(requests[1])).not.toContain('Untrusted channel name');
+      expect(transcript(requests[2])).toContain(channelId);
+    }
+    expect(senders).toEqual([first.principal.owner, second.principal.owner]);
+    expect(calls.size).toBe(2);
+    expect(messages).toMatchObject([
+      { from: first.runId, to: second.runId, kind: 'question' },
+      { from: second.runId, to: first.runId, kind: 'reply', replyTo: 'msg-1' },
+    ]);
+    expect(transcript(right[3])).toContain('Which database?');
+    expect(transcript(left[4])).toContain('Untrusted session data');
+    expect(transcript(left[4])).toContain('Use SQLite.');
+    expect(JSON.stringify(await events(first.runId))).not.toContain('Use SQLite.');
+  });
+
+  it('times out on unrelated traffic and loses the channel on unlink without ending the session', async () => {
+    const run = request();
+    let linked = true;
+    world.gateway.channel = async (_owner, _run, input) => {
+      if (!linked) return { ok: true, channels: [] };
+      if (!input.channelId)
+        return { ok: true, channels: [{ channelId, name: 'Inbox', runIds: [run.runId], latest: 8 }] };
+      linked = false;
+      return {
+        ok: true,
+        messages: [
+          {
+            id: 'other',
+            seq: 8,
+            at: 1,
+            from: 'peer',
+            to: run.runId,
+            text: 'Other traffic',
+            replyTo: 'elsewhere',
+            kind: 'reply',
+          },
+        ],
+      };
+    };
+    world.model = (context) =>
+      toolResult(context) ? say('Went on') : use('swarm_message_wait', { channelId, replyTo: 'wanted', timeoutMs: 0 });
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(tools(world.requests[0])).toEqual(names);
+    expect(tools(world.requests[1])).toEqual([]);
+    expect(transcript(world.requests[1])).toContain('timedOut');
+    expect(transcript(world.requests[1])).not.toContain('Other traffic');
+  });
+
+  it('keeps a failed discovery private and leaves unrelated work running', async () => {
+    world.gateway.channel = async () => {
+      throw new Error('private binding failure');
+    };
+    world.model = () => say('Completed');
+    const run = request();
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(tools(world.requests[0])).toEqual([]);
+    expect(transcript(world.requests[0])).not.toContain('private binding failure');
   });
 });
 

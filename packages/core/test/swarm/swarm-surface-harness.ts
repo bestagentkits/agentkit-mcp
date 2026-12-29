@@ -6,6 +6,10 @@ import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness } from '../gateway/gateway-harness.js';
 import { APPROVED_PRESET, CONSOLE, FINISH, flaky, type OutputFile, SWARM_ON, text } from './swarm-harness.js';
 
+// The seven original tools and the five channel tools each have a fixed share of the context.
+export const RUN_LISTING_TOKENS = 2_500;
+export const CHANNEL_LISTING_TOKENS = 675;
+
 const PATCH = { kind: 'patch', mediaType: 'text/x-diff', content: text('+ one line\n') } as const;
 export const WORK = { idempotencyKey: 'key-1', goal: 'Compare three sources' };
 

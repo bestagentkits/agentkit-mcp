@@ -603,6 +603,7 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/subscriptions/owner/clients/revoke'],
       ['POST', '/api/v1/subscriptions/devices/pairings/sd_1/decision'],
       ['DELETE', '/api/v1/subscriptions/devices/pairings/sd_1'],
+      ['POST', '/api/v1/swarm/channels'],
       ['POST', '/api/v1/swarm/runs/r1/commands'],
       ['POST', '/api/v1/swarm/approvals/a1/decision'],
       ['POST', '/api/v1/swarm/controls/stop'],
@@ -842,6 +843,8 @@ describe('console API proxy', () => {
 
     const { runId } = (await h.api('POST', '/swarm/runs', agent, work)).json.run;
     expect((await get('/runs')).runs).toHaveLength(1);
+    expect((await post('/channels', { action: 'read', runId })).json).toEqual({ channels: [] });
+    expect((await post('/channels', { action: 'send', runId, from: runId })).json.error).toBe('field_not_allowed');
     const later = (await get(`/runs/${runId}/events?after=1`)).events as { seq: number }[];
     expect(later.every(({ seq }) => seq > 1)).toBe(true);
     expect((await post(`/runs/${runId}/commands`, { action: 'pause' })).json).toMatchObject({ pausedByOwner: true });

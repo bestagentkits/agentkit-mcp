@@ -111,6 +111,8 @@ export interface StoredRun {
   installationId: number | null;
   /** What the calls of connected tools are made from. Never part of an answer. */
   connectedTools: string | null;
+  /** The worker selected at submission stays pinned for the lifetime of a run. */
+  dedicatedCloud?: boolean;
 }
 
 export interface RunRow {
@@ -150,6 +152,7 @@ export interface RunRow {
   withheld: number;
   installation_id: number | null;
   connected_tools: string | null;
+  cloud_id?: string | null;
 }
 
 export function toRun(row: RunRow): StoredRun {
@@ -191,6 +194,7 @@ export function toRun(row: RunRow): StoredRun {
     withheld: row.withheld === 1,
     installationId: row.installation_id,
     connectedTools: row.connected_tools ?? null,
+    dedicatedCloud: row.cloud_id != null,
   };
 }
 
@@ -295,10 +299,15 @@ const allowed = (owner: string, client: string) =>
 
 // The same live run must authorize both reservation and dispatch. Releasing a stop never clears
 // ending on an already revoked run, even if the runtime has not been notified yet.
-const ACTIVE_CALL = `owner = ?1 AND id = ?2 AND ${WORKING} AND submitted_at IS NOT NULL
+const LIVE_RUN = `owner = ?1 AND ${WORKING} AND submitted_at IS NOT NULL
   AND state NOT IN (${TERMINAL_RUN_STATES.map((state) => `'${state}'`).join(', ')})
   AND ending IS NULL AND owner_paused = 0 AND withheld = 0 AND deadline_at > ?3
     AND ${allowed('?1', 'swarm_runs.client_id')}`;
+const ACTIVE_CALL = `id = ?2 AND ${LIVE_RUN}`;
+/** Recheck every addressed member in the same statement that links, delivers or reads. */
+export const LIVE_CHANNEL_RUN = `${LIVE_RUN} AND cloud_id IS NULL AND content_state = 'open'
+  AND connected_tools IS NULL AND COALESCE(json_array_length(request, '$.tools'),0)=0
+  AND json_extract(request, '$.privacy') = 'standard'`;
 const CALLABLE = `${ACTIVE_CALL} AND connected_tools IS NOT NULL`;
 const MCP_READ = `${ACTIVE_CALL} AND cloud_id IS NULL AND json_extract(request, '$.agentkitMcp.expiresAt') > ?3`;
 
@@ -349,7 +358,7 @@ export function stopRunsStatements(
 }
 
 /** SQL for runs, approvals and the emergency stop. Every statement names the owner it acts for. */
-export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; g2Limits?: boolean } = {}) {
+export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; ownerSlots?: number } = {}) {
   /**
    * The statements that tell the owner's webhooks about a run about to move, for the same batch and
    * before the update; none while MCP Events are off. The scheduled run delivers them.
@@ -620,7 +629,7 @@ export function createSwarmStore(db: SqlDatabase, options: { events?: boolean; g
               run.installationId,
               approval?.termsDigest ?? null,
               own.version,
-              runningRunsPerOwner(options.g2Limits),
+              options.ownerSlots ?? runningRunsPerOwner(),
               own.perRunMicros,
               day.from,
               day.to,

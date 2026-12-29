@@ -287,6 +287,25 @@ and a task whose linked tasks have all ended cannot send.
 - **What you see:** the timeline says that a message was sent and to whom. The text stays in the run and is
   deleted with it.
 
+## Swarm Channels between sessions
+
+The gateway can link active sessions while their agents are already working, including sessions with a
+single task. On each model request Pi checks the current membership over the private `GATEWAY`
+binding. The next request sees the available tools and the latest visible sequence numbers. A membership
+change keeps the same run and agent. No message starts a paid turn or resumes a paused session.
+
+- `swarm_message_read` lists channels and their members. Give a channel ID to read messages and
+  pass the last `seq` as `after` to read the next page.
+- `swarm_message_send` sends a finding or question to a session by run ID. Omit `to` to broadcast.
+  To reply, use `kind: "reply"` and put the message ID in `replyTo`. The runtime supplies the identity
+  and a stable ID for retries. Even messages labeled owner are untrusted data.
+- `swarm_message_wait` waits inside one tool call for incoming messages or for a specific `replyTo`.
+  The agent waits for 10 seconds by default, 30 at most. Its working time still counts.
+
+Private runs, runs with connected tools and closing reviews have no channel tools. If the gateway binding is absent or discovery
+fails, other work continues. On an upgrade, an already busy object still executing the older runtime
+needs to load the new code before it can see these tools.
+
 ## The order of the tasks
 
 Tasks start in the order of the request, as soon as their dependencies and a free place allow. The command

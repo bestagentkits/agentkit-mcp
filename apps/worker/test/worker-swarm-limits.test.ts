@@ -3,7 +3,9 @@ import { parseConfig } from '@agentkit-mcp/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { getPlatformProxy } from 'wrangler';
 import type { SqlDatabase } from '../../../packages/core/src/store/sql.js';
-import { limitRaces } from '../../../packages/core/test/swarm/limit-races.js';
+import { runtimeChannel } from '../../../packages/core/src/swarm/channels.js';
+import { g2Harness, limitRaces } from '../../../packages/core/test/swarm/limit-races.js';
+import { agent, owner, task, value } from '../../../packages/core/test/swarm/swarm-harness.js';
 import { triggerRaces } from '../../../packages/core/test/swarm/trigger-races.js';
 import { production, staging, wrangler } from './wrangler-config.js';
 
@@ -73,6 +75,39 @@ describe('starts at the same moment on D1', () => {
     dispose = proxy.dispose;
     return proxy.env.DB;
   };
+  it('exchanges a question and one reply on D1 after both sessions start, then purges both copies', async () => {
+    const h = await g2Harness(await open());
+    const start = async (key: string) => {
+      const result = value(await h.trial.start(agent(), task(key), 'mcp'));
+      if (result.status !== 'started') throw new Error('Expected a running session');
+      return result.run.runId;
+    };
+    const a = await start('one'),
+      b = await start('two');
+    const channelId = value(
+      await h.trial.channel(owner(), { action: 'create', name: 'D1', requestId: 'one', runIds: [a, b] }),
+    ).channels?.[0]?.channelId;
+    expect(channelId).toBeTruthy();
+    const call = (id: string, input: unknown) => runtimeChannel(h.db, agent().subject, id, input, () => h.clock.now);
+    const question = await call(a, {
+      action: 'send',
+      kind: 'question',
+      channelId,
+      to: b,
+      text: 'Which color?',
+      requestId: 'ask',
+    });
+    if (!question.ok || !question.messageId) throw new Error('Expected a question');
+    expect(await call(b, { action: 'read', channelId })).toMatchObject({ messages: [{ from: a, to: b }] });
+    const reply = { action: 'send', replyTo: question.messageId, channelId, text: 'Blue', requestId: 'reply' };
+    const results = await Promise.all([call(b, reply), call(b, reply)]);
+    expect(results[0]).toEqual(results[1]);
+    expect(await call(a, { action: 'read', channelId, after: 1 })).toMatchObject({
+      messages: [{ from: b, to: a, kind: 'reply' }],
+    });
+    await h.db.prepare("UPDATE swarm_runs SET content_state='purging' WHERE id=?").bind(a).run();
+    expect(await h.rows('SELECT id FROM swarm_channel_messages')).toEqual([]);
+  }, 60000);
   const races = limitRaces(open);
   const triggers = triggerRaces(open);
   it('reserve two G2 slots across clients and stop both without affecting other owners', races.twoSlots, 60_000);
