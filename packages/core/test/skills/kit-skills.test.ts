@@ -212,6 +212,9 @@ async function setup(options: Options = {}) {
     }
     if (url.toString() === leaseApiResource(ISSUER)) {
       const body = JSON.parse(String(init?.body)) as { packages: [{ id: string; digest: string }] };
+      // The issuer rejects extra package fields before it evaluates ownership.
+      if (Object.keys(body.packages[0]).some((key) => key !== 'id' && key !== 'digest'))
+        return Response.json({ code: 'invalid_request' }, { status: 400 });
       const status = options.leaseStatus?.(body.packages[0]);
       if (status) return Response.json({ code: 'not_licensed' }, { status });
       leaseNo++;
