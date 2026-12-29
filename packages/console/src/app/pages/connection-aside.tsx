@@ -1,7 +1,8 @@
 import type { ConnectionHealth, ConnectionView, PermissionsView } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { KeyValues, Resource, Status, Time } from '../components.js';
-import { connectionTone } from '../format.js';
+import { useDismiss } from '../dismiss.js';
+import { codeLabel, connectionTone, plainSentence, serverStatus } from '../format.js';
 import { safeExternalUrl } from '../links.js';
 import { href } from '../router.js';
 import type { ResourceState } from '../state.js';
@@ -38,24 +39,36 @@ export function ConnectionAside({
 }) {
   // Turning views off cannot be undone here, so the switch asks first.
   const [confirmOff, setConfirmOff] = useState(false);
+  const [quarantineOpen, setQuarantineOpen] = useState(false);
+  const viewsSwitch = useRef<HTMLInputElement>(null);
+  const confirmation = useDismiss<HTMLDivElement>(confirmOff, () => setConfirmOff(false), {
+    busy,
+    returnTo: () => viewsSwitch.current,
+  });
+  const quarantineSummary = useRef<HTMLElement>(null);
+  const quarantine = useDismiss<HTMLDetailsElement>(
+    quarantineOpen,
+    () => {
+      if (quarantine.current) quarantine.current.open = false;
+    },
+    { busy: quarantining, returnTo: () => quarantineSummary.current },
+  );
   return (
     <aside class="aside server-aside" aria-label="About this server">
       <section aria-labelledby="connection-title">
-        <h2 id="connection-title">Connection</h2>
+        <h2 id="connection-title">Server</h2>
         <KeyValues
           items={[
             [
               'Status',
-              <Status tone={connectionTone(connection.status, connection.enabled)}>
-                {connection.enabled ? connection.status : 'disabled'}
-              </Status>,
+              <Status tone={connectionTone(connection.status, connection.enabled)}>{serverStatus(connection)}</Status>,
             ],
             ['URL', <code>{connection.url}</code>],
             ['Sign-in', AUTH_LABELS[connection.authType]],
             ['Protocol', connection.negotiatedVersion],
             ['Trusts annotations', connection.trustAnnotations ? 'yes' : 'no'],
             ['Auto-approves content', connection.autoApproveContent ? 'yes' : 'no'],
-            ['Last error', connection.lastError],
+            ['Last error', connection.lastError ? plainSentence(connection.lastError) : 'None'],
             ['Refreshed', <Time value={connection.lastRefreshedAt} now={now} />],
             ['Created', <Time value={connection.createdAt} now={now} />],
           ]}
@@ -63,13 +76,20 @@ export function ConnectionAside({
       </section>
       <section aria-labelledby="health-title">
         <h2 id="health-title">Health</h2>
-        <Resource state={health} now={now} label="connection health">
+        <Resource state={health} now={now} label="server health">
           {(data) => (
             <KeyValues
               items={[
                 ['Last success', <Time value={data.health.lastSuccessAt} now={now} />],
-                ['Last error', <Time value={data.health.lastErrorAt} now={now} />],
-                ['Error code', data.health.lastErrorCode],
+                ['Last error', data.health.lastErrorAt ? <Time value={data.health.lastErrorAt} now={now} /> : 'None'],
+                [
+                  'Error',
+                  data.health.lastErrorCode ? (
+                    <span title={data.health.lastErrorCode}>{codeLabel(data.health.lastErrorCode)}</span>
+                  ) : (
+                    'None'
+                  ),
+                ],
                 [
                   'OAuth grant',
                   data.health.auth.oauth ? (
@@ -115,6 +135,7 @@ export function ConnectionAside({
             <p class="meta">Show this server’s own views in chat.</p>
           </div>
           <input
+            ref={viewsSwitch}
             type="checkbox"
             role="switch"
             class="switch"
@@ -136,7 +157,7 @@ export function ConnectionAside({
           </p>
         ) : null}
         {confirmOff && connection.appsFederation ? (
-          <div class="actions">
+          <div class="actions" ref={confirmation}>
             <button
               type="button"
               class="danger"
@@ -148,7 +169,13 @@ export function ConnectionAside({
             >
               Turn views off
             </button>
-            <button type="button" onClick={() => setConfirmOff(false)}>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmOff(false);
+                viewsSwitch.current?.focus();
+              }}
+            >
               Keep them on
             </button>
           </div>
@@ -167,18 +194,22 @@ export function ConnectionAside({
         <button type="button" onClick={() => onEnable(!connection.enabled)} disabled={busy}>
           {connection.enabled ? 'Disable' : 'Enable'}
         </button>
-        <details class="quarantine">
-          <summary>Quarantine this connection</summary>
+        <details
+          class="quarantine"
+          ref={quarantine}
+          onToggle={(event) => setQuarantineOpen((event.currentTarget as HTMLDetailsElement).open)}
+        >
+          <summary ref={quarantineSummary}>Quarantine this server</summary>
           <p class="meta">
-            Quarantining holds every tool, resource and prompt of this connection back from agents and turns off
+            Quarantining holds every tool, resource and prompt of this server back from agents and turns off
             auto-approval of new content. While any of its tools stays held, tools the server lists for the first time
-            are held too; once you released every held tool, or when the connection had no tools yet, new tools follow
-            the instance's approval rule again. Nothing is deleted and the connection stays enabled. Approve each
-            reviewed definition to release it; the gateway never releases a definition nobody reviewed. To stop a single
-            tool, quarantine it from its detail.
+            are held too; once you released every held tool, or when the server had no tools yet, new tools follow the
+            instance's approval rule again. Nothing is deleted and the server stays on. Approve each reviewed definition
+            to release it; the gateway never releases a definition nobody reviewed. To stop a single tool, quarantine it
+            from its detail.
           </p>
           <button type="button" class="danger" onClick={onQuarantine} disabled={busy} aria-busy={quarantining}>
-            {quarantining ? 'Quarantining…' : 'Quarantine connection'}
+            {quarantining ? 'Quarantining…' : 'Quarantine server'}
           </button>
         </details>
       </section>

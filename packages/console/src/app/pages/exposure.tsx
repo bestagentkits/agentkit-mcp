@@ -237,14 +237,14 @@ export function ExposureSettings({ profiles }: { profiles: ResourceState<Profile
               {data.effective.builtIn
                 ? ' Saving stores a default profile named "default" with these values; MCP requests use it from then on.'
                 : ''}{' '}
-              The connection scope and tool allow list are changed through the management API.
+              Which servers and tools are in scope is changed through the management API.
             </p>
             <h3>Pinned tools</h3>
             <DataTable
               caption="Tools hybrid mode always exposes"
               rows={data.effective.pinned}
               rowKey={(ref) => ref}
-              empty="No tool is pinned. Pin tools from a connection’s tool list."
+              empty="No tool is pinned. Pin tools from a server’s tool list."
               columns={[
                 { header: 'Tool', render: (ref) => <code>{ref}</code> },
                 {
@@ -307,7 +307,7 @@ export function ConnectionExposure({
                   </>,
                 ],
                 [
-                  'This connection',
+                  'This server',
                   inScope ? (
                     <Status tone="ok">in scope</Status>
                   ) : (
@@ -325,7 +325,7 @@ export function ConnectionExposure({
           const rows = policiesFor(data.items, connectionId);
           return (
             <>
-              <PolicyTable rows={rows} caption="Your policies for this connection and its tools" />
+              <PolicyTable rows={rows} caption="Your policies for this server and its tools" />
               {!data.complete ? (
                 <p class="meta">You have more policies than the console reads; this list may be incomplete.</p>
               ) : null}

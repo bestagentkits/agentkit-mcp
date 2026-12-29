@@ -409,7 +409,10 @@ export function buildPath(template: string, params: Readonly<Record<string, stri
 /** Read the error envelope of either shape the gateway answers with. */
 function errorOf(body: unknown): { code: string; message: string } {
   if (typeof body === 'object' && body !== null) {
-    const { error, message, error_description: description } = body as Record<string, unknown>;
+    const { error, code, message, error_description: description } = body as Record<string, unknown>;
+    if (error === undefined && typeof code === 'string') {
+      return { code, message: typeof message === 'string' ? message : code };
+    }
     if (typeof error === 'string') {
       return { code: error, message: typeof message === 'string' ? message : String(description ?? error) };
     }

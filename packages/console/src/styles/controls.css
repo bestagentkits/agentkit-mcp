@@ -106,6 +106,8 @@ textarea {
   border-radius: var(--ak-radius-md);
   background-color: var(--ak-color-surface);
   font-size: var(--ak-text-sm);
+  /* Typed and chosen values read as text, also inside a heavier label. */
+  font-weight: 400;
   transition:
     border-color var(--ak-duration-fast) var(--ak-ease-out),
     box-shadow var(--ak-duration-fast) var(--ak-ease-out);
@@ -174,6 +176,13 @@ textarea::placeholder {
   background: var(--ak-color-surface);
   border: 1px solid var(--ak-color-border);
   border-radius: var(--ak-radius-lg);
+}
+
+/* A long action in a narrow row breaks its label instead of widening the page. */
+.filters > :where(button, .button) {
+  max-width: 100%;
+  line-height: 1.25;
+  white-space: normal;
 }
 
 .panel .filters {

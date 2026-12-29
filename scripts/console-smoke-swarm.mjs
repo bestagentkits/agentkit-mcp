@@ -691,7 +691,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     check(reads === closed, 'a closed section reads nothing');
 
     // A preview: announced on the run and in the list, opened in a new tab, closed by the person.
-    const runUrl = page.url();
+    const runUrl = page.url().split('?')[0]; // without the open tab, which the address also names
     await part(/^Preview/);
     await pane().getByText('May open a private preview for you.', { exact: false }).waitFor();
     gateway.stdin.write('preview\n');
@@ -743,7 +743,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('link', { name: 'Open preview' }).waitFor({ state: 'detached', timeout: 15_000 });
     check(true, 'a closed preview offers no way in');
     await pressed('Approve');
-    await page.getByLabel('New limit in dollars').first().waitFor();
+    await page.getByLabel('New limit in dollars').filter({ visible: true }).first().waitFor();
     await page.getByText('The next step could cost more', { exact: false }).waitFor();
     await shoot('swarm-run-budget');
     await pressed('Raise the limit to $2.00');
@@ -922,7 +922,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       },
     };
     await page.route(resultOf, (route) => route.fulfill({ json: settled }));
-    await page.reload();
+    await page.goto(runUrl); // a reload would keep the open tab
     await page.getByText('Cost and run details').click();
     await page.locator('.swarm-amounts').getByText('$1.23', { exact: true }).waitFor();
     check(true, 'the budget of a finished run shows the cost that settled after its end');
@@ -935,7 +935,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.unroute(resultOf);
     const unlimited = { ...ended.spend, capMicros: null, remainingMicros: null };
     await page.route(resultOf, (route) => route.fulfill({ json: { ...ended, spend: unlimited, spendSettled: false } }));
-    await page.reload();
+    await page.goto(runUrl); // a reload would keep the open tab
     await page.getByText('Cost and run details').click();
     await page.locator('.swarm-amounts').getByText('No limit', { exact: true }).waitFor();
     check(
@@ -978,6 +978,17 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       .getByText('Leave out providers without a free plan.')
       .waitFor();
     await shoot('swarm-run-steer');
+    // With several agents the composer also names a recipient: a long task title narrows with it.
+    await page.locator('.swarm-compose-bar').evaluate((bar) => {
+      const label = document.createElement('label');
+      label.id = 'long-recipient';
+      label.textContent = 'Send to ';
+      const select = label.appendChild(document.createElement('select'));
+      select.appendChild(new Option('Keep every receipt on the day it was paid, '.repeat(4)));
+      bar.prepend(label);
+    });
+    await shoot('swarm-run-recipient', ['light']);
+    await page.locator('#long-recipient').evaluate((label) => label.remove());
     await pressed('Stop this run');
     check(await focused('Keep it running'), 'a confirmation puts the focus on the way out');
     await shoot('swarm-run-confirm', ['light']);

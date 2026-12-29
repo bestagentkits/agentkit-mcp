@@ -197,39 +197,8 @@ main > .panel-head .confirm-panel {
   flex-basis: 5.5rem;
 }
 
-/* One line for each session where there is room; the title gives way last. */
+/* One line for each session where there is room. What does not fit wraps: nothing is cut. */
 @media (min-width: 64.01rem) {
-  .swarm-rows .swarm-row-main {
-    flex-wrap: nowrap;
-  }
-
-  .swarm-rows .swarm-row-main > * {
-    flex: 0 8 auto;
-    min-width: 3rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .swarm-rows .swarm-row-main > :first-child {
-    flex-shrink: 1;
-    min-width: 8rem;
-  }
-
-  /* The state is the word that must always be whole. */
-  .swarm-rows .swarm-row-main > .swarm-state {
-    flex-shrink: 0;
-  }
-
-  /* The hint repeats the state in other words, so it gives way first; the repository stays readable. */
-  .swarm-rows .swarm-row-main > .meta:not(:last-child) {
-    flex-shrink: 40;
-  }
-
-  .swarm-rows .swarm-row-main > :last-child:not(:first-child) {
-    min-width: 6rem;
-  }
-
   .swarm-rows .swarm-cell {
     white-space: nowrap;
   }
@@ -241,11 +210,11 @@ main > .panel-head .confirm-panel {
   .swarm-rows .swarm-cell:nth-of-type(2):not(:empty) {
     flex-basis: 8.5rem;
   }
+}
 
-  .swarm-rows .swarm-row-main h3 {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
+/* The state is the word that must always be whole. */
+.swarm-row-main > .swarm-state {
+  flex: none;
 }
 
 .swarm-terms {
@@ -267,65 +236,41 @@ main > .panel-head .confirm-panel {
   color: var(--ak-color-text);
 }
 
-/* One session: tabs, the conversation and the facts beside it. */
+/* One session: tabs, the conversation and the facts beside it. The page scrolls and the composer stays
+   at the foot of the screen. Only a wide and tall window fits the session into itself (below). */
 .swarm-main {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 0;
-}
-
-/* The session fills the window, so the composer stays under the conversation and covers nothing. */
-main:has(> .swarm-run) {
-  padding-bottom: var(--ak-space-4);
 }
 
 .swarm-run {
-  grid-template-rows: minmax(0, 1fr);
   align-items: stretch;
-  height: calc(100dvh - 7.5rem);
-  min-height: 34rem;
 }
 
+/* The column divider reaches the foot of the card; the columns keep their own room below. */
+main:has(> .swarm-run) {
+  padding-bottom: 0;
+}
+
+.swarm-main,
 .swarm-run > .swarm-aside {
-  overflow-y: auto;
-}
-
-.swarm-main > .swarm-tablist,
-.swarm-main > .meta,
-.swarm-main > .notice {
-  flex: none;
+  padding-bottom: var(--ak-space-4);
 }
 
 /* What needs the person stays above every tab. */
 .swarm-main > .panel {
   flex: none;
-  max-height: 45%;
   margin-bottom: var(--ak-space-3);
   padding: var(--ak-space-3) var(--ak-space-4);
-  overflow-y: auto;
 }
 
-.swarm-main > .swarm-pane {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-#swarm-pane-chat:not([hidden]) {
-  display: flex;
-  flex-direction: column;
-}
-
-#swarm-pane-chat > * {
-  flex: none;
-}
-
-#swarm-pane-chat > .swarm-workspace {
-  display: flex;
-  flex: 1 0 0;
-  flex-direction: column;
-  min-height: 18rem;
+/* The composer sticks to the foot of the screen over the whole column, so the boxes between it and the
+   column are not laid out themselves. */
+#swarm-pane-chat:not([hidden]),
+#swarm-pane-chat > .swarm-workspace,
+.swarm-thread {
+  display: contents;
 }
 
 .swarm-tablist {
@@ -351,24 +296,10 @@ main:has(> .swarm-run) {
   font-size: var(--ak-text-xs);
 }
 
-.swarm-thread {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
-
-.swarm-thread > .swarm-messages {
-  flex: 1;
-  min-height: 0;
-  max-height: none;
-}
-
-.swarm-thread > .swarm-channels {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+.swarm-main > .swarm-tablist,
+.swarm-main > .meta,
+.swarm-main > .notice {
+  flex: none;
 }
 
 .swarm-channels > * {
@@ -382,10 +313,28 @@ main:has(> .swarm-run) {
   padding-right: var(--ak-space-2);
 }
 
+.swarm-thread > .swarm-messages {
+  min-height: 0;
+  max-height: none;
+  overflow: visible;
+}
+
 .swarm-messages article {
   max-width: 44rem;
   margin: var(--ak-space-4) 0;
   overflow-wrap: anywhere;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+
+.swarm-messages article strong {
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-semibold);
+}
+
+.swarm-messages article .meta {
+  font-size: 0.8125rem;
+  line-height: var(--ak-leading);
 }
 
 .swarm-messages article p {
@@ -395,9 +344,20 @@ main:has(> .swarm-run) {
 
 .swarm-messages article header {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   gap: var(--ak-space-3);
+}
+
+/* A task can be named by its whole goal; as an author it takes one line. */
+.swarm-messages article header strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-messages article header time {
+  flex: none;
 }
 
 .swarm-messages time {
@@ -416,16 +376,38 @@ main:has(> .swarm-run) {
 }
 
 .swarm-compose {
+  position: sticky;
+  bottom: var(--ak-space-3);
+  z-index: 3;
   flex: none;
   margin-top: var(--ak-space-3);
   padding: var(--ak-space-2) var(--ak-space-3);
   border: 1px solid var(--ak-color-border-input);
   border-radius: var(--ak-radius-lg);
   background: var(--ak-color-surface);
+  /* Hides what scrolls by around its corners and in the gap under it. */
+  box-shadow: 0 0 0 var(--ak-space-3) var(--ak-color-surface);
+}
+
+/* A control that takes the focus stays clear of the composer. */
+html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
+  scroll-padding-bottom: 8rem;
 }
 
 .swarm-compose:focus-within {
   border-color: var(--ak-color-focus);
+}
+
+/* On a short screen a composer that stays put would cover the request waiting above it. */
+@media (max-height: 36rem) {
+  .swarm-compose {
+    position: static;
+    box-shadow: none;
+  }
+
+  html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
+    scroll-padding-bottom: 0;
+  }
 }
 
 .swarm-compose textarea {
@@ -434,9 +416,15 @@ main:has(> .swarm-run) {
   min-height: 3.5rem;
   margin: 0;
   border: 0;
-  resize: vertical;
+  resize: none;
   background: transparent;
   font-family: var(--ak-font-sans);
+}
+
+/* While a message is on its way the field keeps the focus and takes no typing. */
+.swarm-compose textarea:read-only {
+  opacity: 0.6;
+  cursor: progress;
 }
 
 .swarm-compose-bar {
@@ -445,6 +433,17 @@ main:has(> .swarm-run) {
   align-items: center;
   justify-content: flex-end;
   gap: var(--ak-space-2) var(--ak-space-3);
+}
+
+/* A long task title narrows with the composer instead of pushing Send off the screen. */
+.swarm-compose .field,
+.swarm-compose-bar {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.swarm-compose select {
+  max-width: 100%;
 }
 
 .swarm-compose-bar label {
@@ -456,6 +455,14 @@ main:has(> .swarm-run) {
 .swarm-compose-bar small {
   margin-right: auto;
   color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-xs);
+}
+
+/* Beside the conversation the run's controls are already in sight. */
+@media (min-width: 64.01rem) {
+  .swarm-run-controls {
+    display: none;
+  }
 }
 
 .swarm-aside .panel {
@@ -524,6 +531,10 @@ main:has(> .swarm-run) {
   display: block;
 }
 
+.swarm-glance {
+  display: none;
+}
+
 .swarm-aside-tasks {
   padding-bottom: var(--ak-space-4);
   border-bottom: 1px solid var(--ak-color-border);
@@ -580,7 +591,6 @@ main:has(> .swarm-run) {
 .swarm-settings {
   width: 100%;
   max-width: 42.5rem;
-  margin: 0 auto;
 }
 
 .swarm-block {
@@ -860,7 +870,75 @@ main:has(> .swarm-run) {
   }
 }
 
-@media (max-width: 64rem) {
+@media (min-width: 48.01rem) and (min-height: 50.01rem) {
+  .swarm-run {
+    grid-template-rows: minmax(0, 1fr);
+    height: calc(100dvh - 5.875rem);
+    min-height: 35rem;
+  }
+
+  .swarm-run > .swarm-aside {
+    overflow-y: auto;
+  }
+
+  .swarm-main {
+    min-height: 0;
+  }
+
+  .swarm-main > .panel {
+    max-height: 45%;
+    overflow-y: auto;
+  }
+
+  .swarm-main > .swarm-pane {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  #swarm-pane-chat:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  #swarm-pane-chat > * {
+    flex: none;
+  }
+
+  #swarm-pane-chat > .swarm-workspace {
+    display: flex;
+    flex: 1 0 0;
+    flex-direction: column;
+    min-height: 18rem;
+  }
+
+  .swarm-thread {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .swarm-thread > .swarm-messages {
+    flex: 1;
+    overflow: auto;
+  }
+
+  .swarm-thread > .swarm-channels {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .swarm-compose {
+    bottom: 0;
+    box-shadow: none;
+  }
+}
+
+/* One column: the facts follow the session, which still fills the window. */
+@media (min-width: 48.01rem) and (max-width: 64rem) and (min-height: 50.01rem) {
   .swarm-run {
     grid-template-rows: auto;
     height: auto;
@@ -868,15 +946,19 @@ main:has(> .swarm-run) {
   }
 
   .swarm-main {
-    height: calc(100dvh - 7.5rem);
-    min-height: 34rem;
+    height: calc(100dvh - 5.875rem);
+    min-height: 35rem;
   }
 }
 
 @media (max-width: 48rem) {
-  .swarm-main {
-    height: calc(100dvh - var(--ak-topbar-height) - var(--ak-tabbar-height) - 6rem);
-    min-height: 28rem;
+  .swarm-compose {
+    bottom: calc(var(--ak-tabbar-height) + var(--ak-space-2));
+    box-shadow: 0 0 0 var(--ak-space-2) var(--ak-color-surface);
+  }
+
+  html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
+    scroll-padding-bottom: calc(var(--ak-tabbar-height) + 8rem);
   }
 
   main:has(> .swarm-run) > .swarm-run-head {
@@ -887,6 +969,24 @@ main:has(> .swarm-run) {
 
   main:has(> .swarm-run) {
     padding-top: var(--ak-space-3);
+  }
+
+  .swarm-glance {
+    display: block;
+    flex: none;
+    margin-bottom: var(--ak-space-3);
+  }
+
+  .swarm-glance .swarm-bar {
+    margin-bottom: 0;
+  }
+
+  .swarm-glance p {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--ak-space-3);
+    margin: var(--ak-space-2) 0 0;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Back, title and state in one row with the controls as icons. */
@@ -903,7 +1003,7 @@ main:has(> .swarm-run) {
     grid-row: span 2;
     place-items: center;
     align-self: center;
-    width: 2rem;
+    width: var(--ak-control-height-lg);
     height: var(--ak-control-height-lg);
   }
 
@@ -954,13 +1054,12 @@ main:has(> .swarm-run) {
     flex-wrap: wrap;
   }
 
+  /* Every tab stays in sight: what does not fit one row takes a second. */
   .swarm-tablist {
     flex: none;
-    flex-wrap: nowrap;
     gap: 2px;
     margin-bottom: var(--ak-space-3);
     padding: 2px;
-    overflow-x: auto;
     border-radius: var(--ak-radius-md);
     background: var(--ak-color-surface-muted);
   }
@@ -988,10 +1087,13 @@ main:has(> .swarm-run) {
   }
 
   .swarm-compose textarea {
-    flex: 1 1 12rem;
+    flex: 1 1 10rem;
     width: auto;
     min-height: var(--ak-control-height-lg);
+    max-height: 8rem;
     resize: none;
+    /* One line until more is typed, where the browser can size a field by its content. */
+    field-sizing: content;
   }
 
   .swarm-compose-bar {
@@ -1017,6 +1119,25 @@ main:has(> .swarm-run) {
   .swarm-provider > .actions,
   .swarm-provider-body {
     grid-column: 2;
+  }
+}
+
+/* The narrowest phones: tighter tabs, so five still make one row. */
+@media (max-width: 24rem) {
+  .swarm-tablist button {
+    padding: 0 var(--ak-space-1);
+    font-size: 0.8125rem;
+  }
+}
+
+@media (max-width: 21rem) {
+  .swarm-tablist {
+    gap: 0;
+  }
+
+  .swarm-tablist button {
+    padding: 0 2px;
+    font-size: var(--ak-text-xs);
   }
 }
 

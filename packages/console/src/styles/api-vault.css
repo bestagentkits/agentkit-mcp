@@ -48,13 +48,20 @@ a.vault-active {
   margin-bottom: 0;
 }
 
-.vault-nav + * {
+/* Not a dialog: its margins are what centre it. */
+.vault-nav + :not(dialog) {
   margin-top: 0;
 }
 
+.vault-rule-line {
+  margin-top: var(--ak-space-3);
+}
+
 .vault-intro {
+  /* The line under it runs the full width; the words keep a readable measure. */
+  max-width: none;
   margin-bottom: 0;
-  padding: var(--ak-space-4) var(--ak-space-6);
+  padding: var(--ak-space-4) max(var(--ak-space-6), calc(100% - 44rem)) var(--ak-space-4) var(--ak-space-6);
   border-bottom: 1px solid var(--ak-color-border);
   color: var(--ak-color-text-muted);
   font-size: var(--ak-text-sm);
@@ -561,8 +568,6 @@ dialog.vault-editor {
 }
 
 .vault-editor summary {
-  display: list-item;
-  list-style-position: inside;
   padding: var(--ak-space-2) 0;
   color: var(--ak-color-text-muted);
   font-weight: var(--ak-weight-medium);
@@ -698,11 +703,11 @@ dialog.vault-editor {
     padding-inline: var(--ak-space-4);
   }
 
-  main > .panel-head .actions {
+  main > .vault-head .actions {
     gap: var(--ak-space-1);
   }
 
-  main > .panel-head button {
+  main > .vault-head button {
     padding: 0 var(--ak-space-3);
   }
 

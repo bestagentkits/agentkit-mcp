@@ -4,6 +4,7 @@ import type {
   DiagnosticsExportArtifact,
   DiagnosticsExportJob,
   ShareEnvelope,
+  SharePage,
   ShareView,
 } from '@agentkit-mcp/core/console-api';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -16,7 +17,6 @@ import {
   KeyValues,
   Locked,
   Panel,
-  Resource,
   Status,
   Time,
   useNow,
@@ -40,10 +40,12 @@ import {
   sameOriginTarget,
   shareBody,
 } from '../diagnostics.js';
-import { holds, WINDOW_PRESETS } from '../format.js';
+import { codeLabel, countOf, holds, sentence, WINDOW_PRESETS } from '../format.js';
+import { type Outage, outageOf, Section } from '../outage.js';
 import { href, navigate } from '../router.js';
 import { saveFile } from '../save-file.js';
-import { useChange, useConsole, useResource } from '../state.js';
+import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
+import { ServerFilter, useServerNames } from './audit-table.js';
 import { AuditTable } from './overview.js';
 
 const MANAGE = 'mcp:manage';
@@ -89,10 +91,15 @@ async function downloadArtifact(
 }
 
 export function DiagnosticsPage({ query }: { query: URLSearchParams }) {
-  const { session } = useConsole();
-  const allowed = holds(session.scopes, MANAGE) && holds(session.scopes, READ);
+  const { client, session } = useConsole();
+  const read = holds(session.scopes, READ);
+  const allowed = holds(session.scopes, MANAGE) && read;
   const filters = readDiagnosticsFilters(query);
   const shareId = query.get('share');
+  const shares = (role: 'owned' | 'received') => () => client.get('GET /observability/shares', {}, { role, limit: 50 });
+  const owned = useResource(allowed ? shares('owned') : null, [allowed]);
+  const received = useResource(read ? shares('received') : null, [read]);
+  const outage = outageOf([owned, received]);
 
   if (!allowed) {
     return (
@@ -101,7 +108,7 @@ export function DiagnosticsPage({ query }: { query: URLSearchParams }) {
           <h1>Export and share</h1>
         </div>
         <Locked scope={`${MANAGE} and ${READ}`} what="Exporting and sharing diagnostics" />
-        <div class="flat">{holds(session.scopes, READ) ? <ReceivedShares shareId={shareId} /> : null}</div>
+        <div class="flat">{read ? <ReceivedShares shareId={shareId} received={received} outage={outage} /> : null}</div>
       </>
     );
   }
@@ -116,17 +123,19 @@ export function DiagnosticsPage({ query }: { query: URLSearchParams }) {
         never tool arguments, results, prompts or credentials. Each one is recorded in your audit trail and counts
         against your query limit in proportion to its window.
       </p>
+      {outage.notices}
       <div class="flat">
         <FilterForm filters={filters} />
         <ExportPanel filters={filters} />
-        <SharePanel filters={filters} />
-        <ReceivedShares shareId={shareId} />
+        <SharePanel filters={filters} owned={owned} outage={outage} />
+        <ReceivedShares shareId={shareId} received={received} outage={outage} />
       </div>
     </>
   );
 }
 
 function FilterForm({ filters }: { filters: DiagnosticsFilters }) {
+  const names = useServerNames();
   const [draft, setDraft] = useState(filters);
   const key = JSON.stringify(filters);
   useEffect(() => setDraft(filters), [key]);
@@ -178,10 +187,10 @@ function FilterForm({ filters }: { filters: DiagnosticsFilters }) {
             <label class="field">
               Outcome
               <select value={draft.outcome} onChange={set('outcome')}>
-                <option value="">any</option>
+                <option value="">Any</option>
                 {OUTCOMES.map((value) => (
                   <option key={value} value={value}>
-                    {value}
+                    {codeLabel(value)}
                   </option>
                 ))}
               </select>
@@ -189,10 +198,10 @@ function FilterForm({ filters }: { filters: DiagnosticsFilters }) {
             <label class="field">
               Severity
               <select value={draft.severity} onChange={set('severity')}>
-                <option value="">any</option>
+                <option value="">Any</option>
                 {SEVERITIES.map((value) => (
                   <option key={value} value={value}>
-                    {value}
+                    {sentence(value)}
                   </option>
                 ))}
               </select>
@@ -202,19 +211,16 @@ function FilterForm({ filters }: { filters: DiagnosticsFilters }) {
               <input value={draft.action} onInput={set('action')} maxLength={100} placeholder="gateway.tool.*" />
             </label>
             <label class="field">
-              Error code
+              Error code (optional)
               <input value={draft.errorCode} onInput={set('errorCode')} maxLength={64} />
             </label>
           </>
         ) : null}
-        <label class="field">
-          Connection id
-          <input value={draft.connectionId} onInput={set('connectionId')} maxLength={128} />
-        </label>
+        <ServerFilter names={names} value={draft.connectionId} onInput={set('connectionId')} />
         <button type="submit">Apply</button>
       </form>
       <p class="meta">
-        The window is fixed when you export or share. A traces export applies the window and connection only.{' '}
+        The window is fixed when you export or share. A traces export applies the window and server only.{' '}
         <a href={href('/observability/audit', { hours: String(filters.hours), connectionId: filters.connectionId })}>
           Review these records in Audit
         </a>
@@ -399,14 +405,21 @@ function ExportJob({
   );
 }
 
-function SharePanel({ filters }: { filters: DiagnosticsFilters }) {
+function SharePanel({
+  filters,
+  owned,
+  outage,
+}: {
+  filters: DiagnosticsFilters;
+  owned: ResourceState<SharePage>;
+  outage: Outage;
+}) {
   const { client, session } = useConsole();
   const now = useNow();
   const [recipients, setRecipients] = useState('');
   const [duration, setDuration] = useState(SHARE_DURATIONS[1]?.seconds ?? 86_400);
   const sharing = useChange<ShareEnvelope>();
   const revoking = useChange<ShareEnvelope>();
-  const owned = useResource(() => client.get('GET /observability/shares', {}, { role: 'owned', limit: 50 }), []);
   const parsed = parseRecipients(recipients, session.subject);
 
   const share = async () => {
@@ -476,8 +489,9 @@ function SharePanel({ filters }: { filters: DiagnosticsFilters }) {
           result={sharing.last.result}
           success={(data) => (
             <>
-              <Status tone="ok">shared</Status> {data.share.recordCount} records with{' '}
-              {data.share.recipients?.length ?? 0} people, until <Time value={data.share.expiresAt} now={now} exact />.
+              <Status tone="ok">shared</Status> {countOf(data.share.recordCount, 'record')} with{' '}
+              {countOf(data.share.recipients?.length ?? 0, 'person', 'people')}. The share ends{' '}
+              <Time value={data.share.expiresAt} now={now} exact />.
             </>
           )}
         />
@@ -494,7 +508,7 @@ function SharePanel({ filters }: { filters: DiagnosticsFilters }) {
         />
       ) : null}
       <h3>Your shares</h3>
-      <Resource state={owned} now={now} label="your shares">
+      <Section outage={outage} state={owned} now={now} label="your shares">
         {(data) => (
           <DataTable
             caption="Shares you created, newest first; ended ones stay listed for a while"
@@ -538,22 +552,29 @@ function SharePanel({ filters }: { filters: DiagnosticsFilters }) {
             ]}
           />
         )}
-      </Resource>
+      </Section>
     </Panel>
   );
 }
 
 /** Active shares naming this person, and the one opened from the list (an audited read). */
-function ReceivedShares({ shareId }: { shareId: string | null }) {
+function ReceivedShares({
+  shareId,
+  received,
+  outage,
+}: {
+  shareId: string | null;
+  received: ResourceState<SharePage>;
+  outage: Outage;
+}) {
   const { client } = useConsole();
   const now = useNow();
-  const received = useResource(() => client.get('GET /observability/shares', {}, { role: 'received', limit: 50 }), []);
   const opened = useResource(shareId ? () => client.get('GET /observability/shares/{id}', { id: shareId }) : null, [
     shareId,
   ]);
   return (
     <Panel title="Shared with you" id="received">
-      <Resource state={received} now={now} label="shares for you">
+      <Section outage={outage} state={received} now={now} label="shares for you">
         {(data) => (
           <DataTable
             caption="Active shares naming you"
@@ -572,9 +593,9 @@ function ReceivedShares({ shareId }: { shareId: string | null }) {
             ]}
           />
         )}
-      </Resource>
+      </Section>
       {shareId ? (
-        <Resource state={opened} now={now} label="the share">
+        <Section outage={outage} state={opened} now={now} label="the share">
           {(data) =>
             data.snapshot ? (
               <section aria-label="Shared snapshot">
@@ -595,7 +616,10 @@ function ReceivedShares({ shareId }: { shareId: string | null }) {
                     columns={[
                       { header: 'Started', render: (trace) => <Time value={trace.startTime} now={now} /> },
                       { header: 'Request', render: (trace) => <code>{trace.name}</code> },
-                      { header: 'Outcome', render: (trace) => trace.outcome ?? 'unclassified' },
+                      {
+                        header: 'Outcome',
+                        render: (trace) => (trace.outcome ? codeLabel(trace.outcome) : 'Not classified'),
+                      },
                       { header: 'Duration', numeric: true, render: (trace) => `${trace.durationMs} ms` },
                     ]}
                   />
@@ -617,7 +641,7 @@ function ReceivedShares({ shareId }: { shareId: string | null }) {
               <p class="meta">This share no longer holds a snapshot.</p>
             )
           }
-        </Resource>
+        </Section>
       ) : null}
     </Panel>
   );

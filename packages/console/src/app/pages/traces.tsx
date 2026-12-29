@@ -14,10 +14,11 @@ import {
   Time,
   useNow,
 } from '../components.js';
-import { barGeometry, formatDuration, holds, sinceFor, WINDOW_PRESETS } from '../format.js';
+import { barGeometry, codeLabel, formatDuration, holds, sinceFor, WINDOW_PRESETS } from '../format.js';
 import { href, navigate, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { ExplorerHeader } from './activity-header.js';
+import { ServerFilter, useServerNames } from './audit-table.js';
 import { AuditTable } from './overview.js';
 
 const READ = 'observability:read';
@@ -53,10 +54,21 @@ export function traceQuery(filters: TraceFilters, now: number): Query {
 
 const statusTone = (trace: TraceSummary) => (trace.error ? 'error' : trace.status === 'ok' ? 'ok' : 'unknown');
 
+/** A request's result in words, with the reported code where an operator hovers. */
+const outcomeOf = (trace: TraceSummary) => {
+  const code = trace.outcome ?? trace.status;
+  return (
+    <Status tone={statusTone(trace)}>
+      <span title={code}>{codeLabel(code)}</span>
+    </Status>
+  );
+};
+
 export function TracesPage({ query }: { query: URLSearchParams }) {
   const { client, session } = useConsole();
   const now = useNow();
   const read = holds(session.scopes, READ);
+  const names = useServerNames();
   const filters = readTraceFilters(query);
   const filterKey = JSON.stringify(filters);
   const [draft, setDraft] = useState(filters);
@@ -139,14 +151,11 @@ export function TracesPage({ query }: { query: URLSearchParams }) {
             }
           />
         </label>
-        <label class="field">
-          Connection id
-          <input
-            value={draft.connectionId}
-            maxLength={128}
-            onInput={(event: InputEvent) => setDraft({ ...draft, connectionId: event.currentTarget.value })}
-          />
-        </label>
+        <ServerFilter
+          names={names}
+          value={draft.connectionId}
+          onInput={(event: InputEvent) => setDraft({ ...draft, connectionId: event.currentTarget.value })}
+        />
         <label class="field field-check">
           <input
             type="checkbox"
@@ -174,6 +183,7 @@ export function TracesPage({ query }: { query: URLSearchParams }) {
                   {data.partial ? ` Partial answer: ${data.partialReasons.join(', ')}.` : ''}
                 </p>
                 <DataTable
+                  stack
                   caption={`${rows.length} stored requests, newest first`}
                   rows={rows}
                   rowKey={(row) => `${row.traceId}:${row.spanId}`}
@@ -184,12 +194,9 @@ export function TracesPage({ query }: { query: URLSearchParams }) {
                       header: 'Request',
                       render: (row) => <a href={href(`/observability/traces/${segment(row.traceId)}`)}>{row.name}</a>,
                     },
-                    {
-                      header: 'Outcome',
-                      render: (row) => <Status tone={statusTone(row)}>{row.outcome ?? row.status}</Status>,
-                    },
+                    { header: 'Outcome', render: outcomeOf },
                     { header: 'Duration', numeric: true, render: (row) => formatDuration(row.durationMs) },
-                    { header: 'Kept because', render: (row) => row.kept },
+                    { header: 'Kept because', render: (row) => codeLabel(row.kept) },
                     {
                       header: 'Spans',
                       numeric: true,
@@ -216,6 +223,7 @@ export function TracePage({ traceId }: { traceId: string }) {
   const { client, session } = useConsole();
   const now = useNow();
   const read = holds(session.scopes, READ);
+  const names = useServerNames();
   const trace = useResource(read ? () => client.get('GET /observability/traces/{traceId}', { traceId }) : null, [
     read,
     traceId,
@@ -246,16 +254,14 @@ export function TracePage({ traceId }: { traceId: string }) {
               <>
                 <Panel title="Requests" id="requests">
                   <DataTable
+                    stack
                     caption="Your requests in this trace, oldest first"
                     rows={data.requests}
                     rowKey={(row) => row.spanId}
                     empty="No request."
                     columns={[
                       { header: 'Request', render: (row) => row.name },
-                      {
-                        header: 'Outcome',
-                        render: (row) => <Status tone={statusTone(row)}>{row.outcome ?? row.status}</Status>,
-                      },
+                      { header: 'Outcome', render: outcomeOf },
                       { header: 'Duration', numeric: true, render: (row) => formatDuration(row.durationMs) },
                       { header: 'Upstream', numeric: true, render: (row) => formatDuration(row.timing.upstreamMs) },
                       { header: 'Waiting', numeric: true, render: (row) => formatDuration(row.timing.waitMs) },
@@ -276,7 +282,7 @@ export function TracePage({ traceId }: { traceId: string }) {
                           <span
                             class="track"
                             role="img"
-                            aria-label={`${span.name}: starts at ${formatDuration(span.offsetMs)}, takes ${formatDuration(span.durationMs)}, status ${span.status}`}
+                            aria-label={`${span.name}: starts at ${formatDuration(span.offsetMs)}, takes ${formatDuration(span.durationMs)}, status ${codeLabel(span.status)}`}
                           >
                             <span
                               class={span.status === 'error' ? 'bar bar-error' : 'bar'}
@@ -298,10 +304,10 @@ export function TracePage({ traceId }: { traceId: string }) {
                     <KeyValues
                       items={[
                         [
-                          'Connections',
+                          'Servers',
                           data.related.connectionIds.map((id) => (
-                            <a key={id} href={href(`/connections/${segment(id)}`)}>
-                              {id}{' '}
+                            <a key={id} href={href(`/connections/${segment(id)}`)} title={id}>
+                              {names.get(id) ?? id}{' '}
                             </a>
                           )),
                         ],

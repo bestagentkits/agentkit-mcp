@@ -5,8 +5,9 @@ import type {
   ObservabilityOverviewView,
 } from '@agentkit-mcp/core/console-api';
 import type { ConsoleClient } from '../api.js';
-import { DataTable, KeyValues, Locked, Panel, Resource, Status, Time } from '../components.js';
-import { connectionTone, holds } from '../format.js';
+import { DataTable, KeyValues, Locked, Panel, Status, Time } from '../components.js';
+import { codeLabel, connectionTone, holds, serverStatus } from '../format.js';
+import { type Outage, Section } from '../outage.js';
 import { href, segment } from '../router.js';
 import { useShellData } from '../shell/data.js';
 import { type ResourceState, useConsole } from '../state.js';
@@ -26,7 +27,7 @@ export interface HealthReads {
 }
 
 /** The gateway's own state, shown with the other gateway details below what concerns the person. */
-export function HomeHealth({ now, reads }: { now: number; reads: HealthReads }) {
+export function HomeHealth({ now, reads, outage }: { now: number; reads: HealthReads; outage: Outage }) {
   const { session, capabilities } = useConsole();
   const { connections } = useShellData();
   const { healthz, health, overview, audit } = reads;
@@ -35,45 +36,44 @@ export function HomeHealth({ now, reads }: { now: number; reads: HealthReads }) 
   const observabilityOn = capabilities?.auth.scopesSupported.includes(READ);
   return (
     <>
-      <Panel
-        title="Connections health"
-        id="connections-health"
-        actions={<a href={href('/connections')}>All connections</a>}
-      >
+      <Panel title="Server health" id="connections-health" actions={<a href={href('/connections')}>All servers</a>}>
         {read ? (
-          <Resource state={health} now={now} label="connection health">
+          <Section outage={outage} state={health} now={now} label="server health">
             {(data) => (
               <>
                 <p class="meta">
-                  {data.connections.total} connections: {data.connections.healthy} healthy, {data.connections.unhealthy}{' '}
-                  unhealthy, {data.connections.disabled} disabled. Checked <Time value={data.checkedAt} now={now} />.
-                  The gateway never contacts an upstream for this view; states come from the last test or refresh.
+                  {data.connections.total} servers: {data.connections.healthy} healthy, {data.connections.unhealthy}{' '}
+                  unhealthy, {data.connections.disabled} off. Checked <Time value={data.checkedAt} now={now} />. The
+                  gateway never contacts a server for this view; states come from the last test or refresh.
                 </p>
                 <DataTable
-                  caption="Connection health"
+                  caption="Server health"
                   rows={data.connections.items}
                   rowKey={(item) => item.id}
-                  empty="No connections yet."
+                  empty="No servers yet."
                   columns={[
                     {
-                      header: 'Connection',
+                      header: 'Server',
                       render: (item) => <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>,
                     },
                     {
                       header: 'Health',
                       render: (item) =>
-                        !item.enabled ? (
-                          <Status tone="unknown">disabled</Status>
-                        ) : item.healthy ? (
-                          <Status tone="ok">healthy</Status>
+                        item.enabled && item.healthy ? (
+                          <Status tone="ok">Healthy</Status>
                         ) : (
-                          <Status tone={connectionTone(item.status, item.enabled)}>{item.status}</Status>
+                          <Status tone={connectionTone(item.status, item.enabled)}>{serverStatus(item)}</Status>
                         ),
                     },
                     { header: 'Last success', render: (item) => <Time value={item.lastSuccessAt} now={now} /> },
                     {
                       header: 'Last error',
-                      render: (item) => item.lastErrorCode ?? <span class="meta">none</span>,
+                      render: (item) =>
+                        item.lastErrorCode ? (
+                          <span title={item.lastErrorCode}>{codeLabel(item.lastErrorCode)}</span>
+                        ) : (
+                          <span class="meta">none</span>
+                        ),
                     },
                     {
                       header: 'Stale since',
@@ -88,33 +88,31 @@ export function HomeHealth({ now, reads }: { now: number; reads: HealthReads }) 
                 />
               </>
             )}
-          </Resource>
+          </Section>
         ) : manage ? (
-          <Resource state={connections} now={now} label="connections">
+          <Section outage={outage} state={connections} now={now} label="servers">
             {(data) => (
               <DataTable
-                caption="Connections (status from the last test or refresh)"
+                caption="Servers (status from the last test or refresh)"
                 rows={data.items}
                 rowKey={(item: ConnectionView) => item.id}
-                empty="No connections yet."
+                empty="No servers yet."
                 columns={[
                   {
-                    header: 'Connection',
+                    header: 'Server',
                     render: (item) => <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>,
                   },
                   {
                     header: 'Status',
                     render: (item) => (
-                      <Status tone={connectionTone(item.status, item.enabled)}>
-                        {item.enabled ? item.status : 'disabled'}
-                      </Status>
+                      <Status tone={connectionTone(item.status, item.enabled)}>{serverStatus(item)}</Status>
                     ),
                   },
                   { header: 'Last refreshed', render: (item) => <Time value={item.lastRefreshedAt} now={now} /> },
                 ]}
               />
             )}
-          </Resource>
+          </Section>
         ) : (
           <Locked scope={`${MANAGE} or ${READ}`} what="Connection health" />
         )}
@@ -124,7 +122,7 @@ export function HomeHealth({ now, reads }: { now: number; reads: HealthReads }) 
         {!read ? (
           <Locked scope={READ} what="Request and error summaries" />
         ) : (
-          <Resource state={overview} now={now} label="activity">
+          <Section outage={outage} state={overview} now={now} label="activity">
             {(data) => (
               <>
                 <KeyValues
@@ -141,13 +139,13 @@ export function HomeHealth({ now, reads }: { now: number; reads: HealthReads }) 
                 {data.partial ? <p class="meta">Partial answer: {data.partialReasons.join(', ')}.</p> : null}
               </>
             )}
-          </Resource>
+          </Section>
         )}
       </Panel>
 
       <div class="grid">
         <Panel title="Gateway" id="gateway">
-          <Resource state={healthz} now={now} label="gateway status">
+          <Section outage={outage} state={healthz} now={now} label="gateway status">
             {(data, checkedAt) => (
               <KeyValues
                 items={[
@@ -161,7 +159,7 @@ export function HomeHealth({ now, reads }: { now: number; reads: HealthReads }) 
                 ]}
               />
             )}
-          </Resource>
+          </Section>
         </Panel>
 
         <Panel title="Capabilities" id="capabilities">
@@ -198,9 +196,9 @@ export function HomeHealth({ now, reads }: { now: number; reads: HealthReads }) 
         {!read ? (
           <Locked scope={READ} what="Recent activity" />
         ) : (
-          <Resource state={audit} now={now} label="recent audit records">
+          <Section outage={outage} state={audit} now={now} label="recent audit records">
             {(data) => <AuditTable rows={data.items} now={now} caption="The 10 most recent audit records" />}
-          </Resource>
+          </Section>
         )}
       </Panel>
     </>

@@ -1,6 +1,7 @@
 import type { StopEnvelope } from '@agentkit-mcp/core/console-api';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { FailureNotice, useNow } from '../components.js';
+import { Dismissable } from '../dismiss.js';
 import { holds } from '../format.js';
 import { useLocation } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
@@ -22,10 +23,13 @@ export function endedLabel({ tasks, swarmRuns }: Pick<StopEnvelope, 'tasks' | 's
 export function StopAgents({
   asking,
   onClose,
+  opener,
   onKnown,
 }: {
   asking: boolean;
   onClose: () => void;
+  /** The button that asked, when a button did. */
+  opener: () => HTMLElement | null;
   onKnown: (state: 'working' | 'stopped' | 'unknown') => void;
 }) {
   const { client, session } = useConsole();
@@ -70,7 +74,7 @@ export function StopAgents({
   // person who went on to something else meanwhile keeps their place.
   useEffect(() => {
     const at = document.activeElement;
-    if (done && (!at || at === document.body || at.closest('[data-stop-agents]')))
+    if (done && (!at || at === document.body || at.id === 'main' || at.closest('[data-stop-agents]')))
       (done.stoppedAt === null ? resumed : banner).current?.focus();
   }, [done]);
 
@@ -94,13 +98,16 @@ export function StopAgents({
   return (
     <>
       {asking && state !== 'stopped' ? (
-        <fieldset
+        <Dismissable
+          tag="fieldset"
           class="confirm-panel stop-question"
-          onKeyDown={(event: KeyboardEvent) => {
-            if (event.key === 'Escape') onClose();
-          }}
+          aria-labelledby="stop-question-title"
+          onDismiss={onClose}
+          returnTo={opener}
         >
-          <legend>Stop all agents?</legend>
+          <h2 class="confirm-title" id="stop-question-title">
+            Stop all agents?
+          </h2>
           <div>
             Every new call is refused at once, and background tasks and Swarm runs end. They do not continue later. Your
             permission settings stay as they are.
@@ -113,7 +120,7 @@ export function StopAgents({
               Keep working
             </button>
           </div>
-        </fieldset>
+        </Dismissable>
       ) : null}
       {stopFailure ? (
         <>

@@ -80,14 +80,20 @@ main > .panel-head {
   margin-bottom: 0;
 }
 
-.panel-head > a {
+/* A header's text links; a link drawn as a button keeps the button's own look. */
+.panel-head > a:not(.button, .button-primary) {
   font-size: var(--ak-text-sm);
   font-weight: var(--ak-weight-medium);
   text-decoration: none;
 }
 
-.panel-head > a:hover {
+.panel-head > a:not(.button, .button-primary):hover {
   text-decoration: underline;
+}
+
+/* Running text stays readable on a wide screen; boxes that span the page say so themselves. */
+:where(main) p:where(:not(.empty-state, .settings-path, .crumbs, .inbox-goal)) {
+  max-width: 75ch;
 }
 
 .meta {
@@ -110,15 +116,13 @@ main > .panel-head {
   text-align: center;
 }
 
-/* Status: a dot plus the word, so color is never the only signal. */
+/* Status: a small dot plus a plain word, so color is never the only signal. Only a problem colors the
+   word; the dot of an unknown or switched-off state is a ring. */
 .status {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
-  padding: 0.0625rem var(--ak-space-2);
-  border-radius: var(--ak-radius-full);
-  font-size: var(--ak-text-xs);
-  font-weight: var(--ak-weight-semibold);
+  gap: 0.5rem;
+  font-size: var(--ak-text-sm);
   line-height: 1.5;
   white-space: nowrap;
   vertical-align: middle;
@@ -127,30 +131,36 @@ main > .panel-head {
 .status::before {
   content: "";
   flex: none;
-  width: 0.375rem;
-  height: 0.375rem;
+  width: 0.4375rem;
+  height: 0.4375rem;
   border-radius: var(--ak-radius-full);
-  background: currentColor;
+  background: var(--ak-status-dot, currentColor);
 }
 
 .status-ok {
-  color: var(--ak-color-ok);
-  background: var(--ak-color-ok-bg);
+  --ak-status-dot: var(--ak-color-signal);
+
+  color: var(--ak-color-text-muted);
 }
 
 .status-warn {
+  --ak-status-dot: var(--ak-color-signal-warn);
+
   color: var(--ak-color-warn);
-  background: var(--ak-color-warn-bg);
 }
 
 .status-error {
   color: var(--ak-color-error);
-  background: var(--ak-color-error-bg);
 }
 
 .status-unknown {
-  color: var(--ak-color-unknown);
-  background: var(--ak-color-unknown-bg);
+  --ak-status-dot: transparent;
+
+  color: var(--ak-color-text-subtle);
+}
+
+.status-unknown::before {
+  box-shadow: inset 0 0 0 1.5px var(--ak-color-border-input);
 }
 
 /* Notices: a tinted callout; failures keep their own title line. */
@@ -290,6 +300,19 @@ main > .panel-head > h1 {
   }
 }
 
+/* Where columns sit side by side their divider reaches the foot of the card. */
+@media (min-width: 64.01rem) {
+  main:has(> .inbox),
+  main:has(> .settings-layout) {
+    padding-bottom: 0;
+  }
+
+  .settings-layout > .settings-content,
+  .inbox > .inbox-detail {
+    padding-bottom: var(--ak-space-10);
+  }
+}
+
 /* A first-use or nothing-here screen: what this is, how to start, one or two actions. */
 .empty-hero {
   display: flex;
@@ -376,4 +399,9 @@ input[type="checkbox"].switch:checked::after {
 input[type="checkbox"].switch:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+/* A long state wraps inside a narrow detail list instead of widening the page. */
+.kv dd .status {
+  white-space: normal;
 }

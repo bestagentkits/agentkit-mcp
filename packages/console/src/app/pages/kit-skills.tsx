@@ -99,14 +99,15 @@ export function useKitSkills(enabled: boolean, readOnly: boolean) {
     );
     if (answer?.ok) setSaved(answer.data);
   };
-  return { result, change, data, kits: data?.kits ?? [], busy, disabled, filter, setFilter, refresh, apply };
+  const off = result?.ok === false && result.status === 404 && result.code === 'kit_skills_unavailable';
+  return { result, off, change, data, kits: data?.kits ?? [], busy, disabled, filter, setFilter, refresh, apply };
 }
 
 export type KitState = ReturnType<typeof useKitSkills>;
 
 /** What is being checked, saved or refused, above whichever skills are on show. */
 export function KitMessages({ state }: { state: KitState }) {
-  const { busy, change, result, data, kits } = state;
+  const { busy, change, result, off, data, kits } = state;
   const skills = kits.flatMap((kit) => kit.skills);
   return (
     <>
@@ -117,11 +118,7 @@ export function KitMessages({ state }: { state: KitState }) {
       )}
       {result &&
         !result.ok &&
-        (result.status === 404 && result.code === 'kit_skills_unavailable' ? (
-          <p class="meta">This gateway has AgentKit kits turned off.</p>
-        ) : (
-          <FailureNotice failure={result} />
-        ))}
+        (off ? <p class="meta">This gateway has AgentKit kits turned off.</p> : <FailureNotice failure={result} />)}
       {change.last && (
         <ChangeOutcome
           {...change.last}

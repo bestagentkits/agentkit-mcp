@@ -6,6 +6,38 @@ import { type Task, taskStatus } from '../swarm-tasks.js';
 import { Ago, Budget, StopApp } from './swarm-parts.js';
 import { anchorOf } from './swarm-tasks.js';
 
+/** One segment a task, in the color of its state. */
+function TaskBar({ rows }: { rows: { task: Task; tone: string }[] }) {
+  return (
+    <div class="swarm-bar" aria-hidden="true">
+      {rows.map(({ task, tone }) => (
+        <span key={task.id} class={`swarm-bar-part tone-${task.state === 'pending' ? 'unknown' : tone}`} />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The phone's line under the title: how far the work is and what it has cost. The side panel says both
+ * on a wider screen, and is below the chat on a phone.
+ */
+export function RunGlance({ run, tasks, spend }: Pick<AsideProps, 'run' | 'tasks' | 'spend'>) {
+  const done = tasks.filter(({ state }) => state === 'succeeded').length;
+  const several = tasks.length > 1;
+  return (
+    <div class="swarm-glance">
+      {several ? <TaskBar rows={tasks.map((task) => ({ task, ...taskStatus(task, tasks, run) }))} /> : null}
+      <p class="meta">
+        <span>{several ? `${done} of ${tasks.length} finished` : null}</span>
+        <span>
+          {budgetMoney(simulatedCharge(spend))}
+          {spend.capMicros === null ? ' spent' : ` of ${budgetMoney(spend.capMicros)}`}
+        </span>
+      </p>
+    </div>
+  );
+}
+
 /** How far the tasks of a run are, at a glance; each leads to its card. */
 function TaskSummary({ run, tasks }: { run: SwarmRunView; tasks: Task[] }) {
   const done = tasks.filter(({ state }) => state === 'succeeded').length;
@@ -18,11 +50,7 @@ function TaskSummary({ run, tasks }: { run: SwarmRunView; tasks: Task[] }) {
           {done} of {tasks.length}
         </span>
       </div>
-      <div class="swarm-bar" aria-hidden="true">
-        {rows.map(({ task, tone }) => (
-          <span key={task.id} class={`swarm-bar-part tone-${task.state === 'pending' ? 'unknown' : tone}`} />
-        ))}
-      </div>
+      <TaskBar rows={rows} />
       <ul>
         {rows.map(({ task, tone, label }) => (
           <li key={task.id}>

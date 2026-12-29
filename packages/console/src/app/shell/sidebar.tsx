@@ -1,8 +1,9 @@
 import { NAV, type NavArea, type NavItem, navListed, navLock, renewLink } from '../app.js';
 import { BrandMark, Icon } from '../icons.js';
+import { IncidentBadge } from '../pages/activity-header.js';
 import { href, type Route, viewOf } from '../router.js';
 import { useConsole } from '../state.js';
-import { budgetMoney, runTitle } from '../swarm.js';
+import { budgetMoney, neededFrom, runStatus, runTitle } from '../swarm.js';
 import { AccountMenu, StopButton } from './account-menu.js';
 import { useShellData } from './data.js';
 
@@ -150,6 +151,17 @@ function WorkLinks({ route, query, renewable, supported }: ShellProps) {
   );
 }
 
+/** What a recent session's mark says: it waits for the person, works, is done, failed or ended short. */
+export function sessionMark(run: Parameters<typeof runStatus>[0]): 'needs' | 'live' | 'done' | 'failed' | 'ended' {
+  if (neededFrom(run)) return 'needs';
+  if (!run.finished) return 'live';
+  if (run.state === 'completed') return 'done';
+  return runStatus(run).tone === 'error' ? 'failed' : 'ended';
+}
+
+/** The keys that open search, as this computer names them. */
+export const searchKeys = (platform: string): string => (/Mac|iPhone|iPad|iPod/.test(platform) ? '⌘K' : 'Ctrl K');
+
 function RecentSessions() {
   const data = useShellData();
   const runs = data.runs.last?.data.runs.slice(0, 3) ?? [];
@@ -160,16 +172,24 @@ function RecentSessions() {
         Recent sessions
       </p>
       <ul aria-labelledby="recent-title">
-        {runs.map((run) => (
-          <li key={run.runId}>
-            <a class="nav-link" href={href(`/swarm/${encodeURIComponent(run.runId)}`)}>
-              <span class={`run-dot ${run.finished ? 'done' : 'live'}`} aria-hidden="true" />
-              <span class="nav-label one-line" dir="auto">
-                {runTitle(run, Date.now())}
-              </span>
-            </a>
-          </li>
-        ))}
+        {runs.map((run) => {
+          const mark = sessionMark(run);
+          const { label } = runStatus(run);
+          const title = runTitle(run, Date.now());
+          return (
+            <li key={run.runId}>
+              <a class="nav-link" href={href(`/swarm/${encodeURIComponent(run.runId)}`)} title={`${title}: ${label}`}>
+                <span class={`run-mark ${mark}`} aria-hidden="true">
+                  {mark === 'done' ? <Icon name="check-circle" /> : null}
+                </span>
+                <span class="nav-label one-line" dir="auto">
+                  {title}
+                </span>
+                <span class="visually-hidden">: {label}</span>
+              </a>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -213,7 +233,7 @@ export function Sidebar(props: ShellProps & { onSearch: () => void; onNavigate: 
       <button type="button" class="search-button" onClick={props.onSearch} aria-keyshortcuts="Control+K Meta+K">
         <Icon name="search" />
         <span>Search</span>
-        <kbd>⌘K</kbd>
+        <kbd>{searchKeys(navigator.platform || navigator.userAgent)}</kbd>
       </button>
       <div class="sidenav-scroll">
         <WorkLinks {...props} />
@@ -241,7 +261,7 @@ export function TopBar(props: ShellProps & { menuOpen: boolean; onMenu: () => vo
           <Icon name="search" />
           <span class="visually-hidden">Search</span>
         </button>
-        <StopButton {...props} iconOnly />
+        <StopButton {...props} />
       </div>
     </header>
   );
@@ -289,7 +309,13 @@ export function AreaTabs({ area, route, query, renewable, supported }: ShellProp
       <ul>
         {entries.map(({ item, lock }) => (
           <li key={item.path}>
-            <NavLink item={item} current={isCurrent(item, route, query)} lock={lock} renewable={renewable} />
+            <NavLink
+              item={item}
+              current={isCurrent(item, route, query)}
+              lock={lock}
+              renewable={renewable}
+              badge={item.path === '/observability/health' ? <IncidentBadge /> : undefined}
+            />
           </li>
         ))}
       </ul>

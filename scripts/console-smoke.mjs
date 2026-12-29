@@ -81,6 +81,7 @@ const gateway = spawn(process.execPath, ['--disable-warning=ExperimentalWarning'
     DATA_ENCRYPTION_KEYS: JSON.stringify({ smoke: randomBytes(32).toString('base64') }),
     OBSERVABILITY_ENABLED: 'true',
     CONSOLE_ENABLED: 'true',
+    API_VAULT_ENABLED: 'true',
   },
 });
 let gatewayLog = '';
@@ -245,13 +246,13 @@ try {
   // First-run onboarding reads what the gateway reports: with no connection, adding one is next.
   await page.getByRole('heading', { name: 'Get started' }).waitFor();
   check(
-    (await page.locator('section[aria-labelledby="get-started-title"]').textContent())?.includes('Add a connection'),
-    'onboarding points at adding a connection',
+    (await page.locator('section[aria-labelledby="get-started-title"]').textContent())?.includes('Add a server'),
+    'onboarding points at adding a server',
   );
 
   // Management changes go through the proxy with the CSRF header; each answer is shown, never resent.
   await page.goto(`${origin}/console/connections/new`);
-  await page.getByRole('heading', { name: 'Add a connection', level: 1 }).waitFor();
+  await page.getByRole('heading', { name: 'Add a server', level: 1 }).waitFor();
   await page
     .getByLabel('Configuration JSON')
     .fill(JSON.stringify({ mcpServers: { local: { command: 'npx', args: ['server'] } } }));
@@ -272,7 +273,7 @@ try {
   const runnerGrant = randomUUID();
   await page.getByLabel('Runner grant', { exact: true }).fill(runnerGrant);
   await page.getByRole('button', { name: 'Review', exact: true }).press('Enter');
-  const dbReview = page.getByRole('region', { name: 'Review the new connection' });
+  const dbReview = page.getByRole('region', { name: 'Review the new server' });
   await dbReview.waitFor();
   check(!(await dbReview.textContent())?.includes(runnerGrant), 'the database review hides the grant');
   for (const theme of ['Light', 'Dark']) {
@@ -292,10 +293,10 @@ try {
   await page.getByRole('combobox', { name: /^Credential/ }).selectOption('api_key');
   await page.getByLabel('Header value', { exact: true }).fill('smoke-secret-value');
   await page.getByRole('button', { name: 'Review', exact: true }).click();
-  const review = page.getByRole('region', { name: 'Review the new connection' });
+  const review = page.getByRole('region', { name: 'Review the new server' });
   await review.waitFor();
   check(!(await review.textContent())?.includes('smoke-secret-value'), 'the review never shows the credential value');
-  await review.getByRole('button', { name: 'Add connection' }).click();
+  await review.getByRole('button', { name: 'Add server' }).click();
   await page.getByText('blocked_destination', { exact: false }).first().waitFor();
   check(
     (await page.getByLabel('Header value', { exact: true }).inputValue()) === '',
@@ -316,10 +317,10 @@ try {
   );
 
   await page.goto(`${origin}/console/observability/health`);
-  await page.getByRole('button', { name: 'Edit approval_waiting' }).click();
+  await page.getByRole('button', { name: 'Edit Approval waiting' }).click();
   await page.getByLabel(/^Threshold/).fill('15');
   await page.getByRole('button', { name: 'Save rule' }).click();
-  await page.getByText('approval_waiting updated', { exact: false }).waitFor();
+  await page.getByText('“Approval waiting” updated', { exact: false }).waitFor();
   const rules = await gatewayRead('/observability/attention/rules');
   check(
     rules?.items.find((item) => item.rule === 'approval_waiting')?.threshold === 15,
@@ -351,9 +352,10 @@ try {
   await question.waitFor();
   await asked();
   check(true, 'the question about stopping starts on the harmless answer');
-  const fitsAt = async (name) => {
+  const fitsAt = async (name, reopen) => {
     for (const theme of ['Light', 'Dark']) {
       await chooseTheme(theme);
+      await reopen?.();
       for (const width of [390, 768, 1024, 1440]) {
         await page.setViewportSize({ width, height: 800 });
         check(
@@ -367,10 +369,19 @@ try {
     }
     await chooseTheme('System');
   };
-  await fitsAt('stop-question');
+  await fitsAt('stop-question', async () => {
+    await question.waitFor({ state: 'detached' });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await stopButton.press('Enter');
+    await asked();
+  });
+  await stopButton.press('Enter');
+  await asked();
   await question.getByRole('button', { name: 'Keep working' }).focus();
   await page.keyboard.press('Escape');
   await question.waitFor({ state: 'detached' });
+  // The focus goes back a tick after the question is gone.
+  await page.waitForFunction(() => document.activeElement?.hasAttribute('data-stop-agents'), null, { timeout: 2000 });
   check(
     (await page.evaluate(() => document.activeElement?.hasAttribute('data-stop-agents') === true)) &&
       (await gatewayRead('/permissions'))?.stoppedAt === null,
@@ -480,6 +491,65 @@ try {
   await page.goBack();
   await page.getByRole('heading', { name: /Home/, level: 1 }).waitFor();
   await page.setViewportSize({ width: 1280, height: 800 });
+
+  for (const path of [
+    '',
+    '/approvals',
+    '/connections',
+    '/connections/new',
+    '/tools',
+    '/discover',
+    '/skills/store',
+    '/skills/library',
+    '/api-vault',
+    '/observability/audit',
+    '/observability/traces',
+    '/observability/telemetry',
+    '/observability/health',
+    '/observability/diagnostics',
+    '/settings/permission',
+  ]) {
+    await page.goto(`${origin}/console${path}`);
+    await page.locator('main h1').first().waitFor();
+    await page.waitForLoadState('networkidle');
+    const wide = [];
+    for (const width of [390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) wide.push(width);
+    }
+    check(wide.length === 0, `${path || '/home'} fits 390 to 1440 px (too wide at: ${wide.join(', ') || 'none'})`);
+    await page.setViewportSize({ width: 1280, height: 800 });
+  }
+
+  // What lies over the page closes on a press outside it and on Escape, and the focus is not lost.
+  const overlays = async (name, open, shown) => {
+    for (const [how, close] of [
+      ['a press outside', () => page.mouse.click(1275, 795)],
+      ['Escape', () => page.keyboard.press('Escape')],
+    ]) {
+      await open();
+      await shown.waitFor({ state: 'visible' });
+      // A <details> reports that it opened a task later; a person is never that fast.
+      await page.waitForTimeout(100);
+      await close();
+      await shown.waitFor({ state: 'hidden', timeout: 3000 });
+      check(true, `${name} closes on ${how}`);
+      await page.waitForTimeout(50);
+      check(
+        await page.evaluate(() => document.activeElement !== document.body),
+        `${name} keeps the focus after ${how}`,
+      );
+    }
+  };
+  await page.goto(`${origin}/console/api-vault`);
+  const newCollection = page.getByRole('button', { name: 'New collection' });
+  await overlays('the new collection dialog', () => newCollection.press('Enter'), page.locator('dialog[open]'));
+  await overlays('search', () => page.keyboard.press('Control+k'), page.locator('dialog[open]'));
+  await overlays(
+    'the account menu',
+    () => page.locator('.account summary').press('Enter'),
+    page.getByRole('radio', { name: 'System' }),
+  );
 
   // The setup page an agent's one link opens. No real server can be reached from here, so the gateway's
   // answers are stood in for: one server of each kind of need, and the one change is recorded.

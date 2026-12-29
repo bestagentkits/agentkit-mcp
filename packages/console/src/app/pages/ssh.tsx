@@ -251,9 +251,19 @@ export function SshPage() {
     if (answer?.ok) state.reload();
     return answer?.ok === true;
   };
-  if (!manage) return <Locked what="SSH" scope="ssh:manage" />;
+  if (!manage) {
+    return (
+      <>
+        <h1>SSH servers</h1>
+        <Locked what="SSH" scope="ssh:manage" />
+      </>
+    );
+  }
   return (
     <div class="ssh-page">
+      <div class="panel-head">
+        <h1>SSH servers</h1>
+      </div>
       {change.last && <ChangeOutcome {...change.last} success={() => change.last?.label} />}
       <Resource state={{ ...state, last: undefined }} label="SSH servers" now={now}>
         {({ runners, grants, jobs }) => {

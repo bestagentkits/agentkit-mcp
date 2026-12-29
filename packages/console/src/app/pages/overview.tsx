@@ -1,11 +1,13 @@
 import type { DiagnosticRecord } from '@agentkit-mcp/core/console-api';
 import { useEffect, useState } from 'preact/hooks';
-import { DataTable, FailureNotice, Locked, Panel, Resource, Status, Time, useNow } from '../components.js';
-import { holds, outcomeTone } from '../format.js';
+import { DataTable, FailureNotice, Locked, Panel, Status, Time, useNow } from '../components.js';
+import { codeLabel, holds, outcomeTone } from '../format.js';
 import { Icon } from '../icons.js';
+import { outageOf, Section } from '../outage.js';
 import { href } from '../router.js';
 import { useShellData } from '../shell/data.js';
 import { useConsole, useResource } from '../state.js';
+import { actionLabel } from './audit-table.js';
 import { IncidentList } from './health.js';
 import { HomeHealth } from './home-health.js';
 import { HomeSessions, StartFromChat } from './home-sessions.js';
@@ -84,8 +86,12 @@ export function OverviewPage() {
   const onboarding = useOnboarding(generation);
 
   const sources = [...(shell.manage ? [approvals, connections] : []), ...(shell.swarm ? [swarmApprovals, runs] : [])];
+  // What waits has no section of its own here, so a source that fails alone still gets a notice.
+  const outage = outageOf([...sources, healthz, overview, health, audit, incidents], () => setGeneration((n) => n + 1));
   const failures = sources.flatMap((state, source) =>
-    state.result && !state.result.ok ? [{ source, failure: state.result, retry: state.reload }] : [],
+    state.result && !state.result.ok && !outage.covers(state)
+      ? [{ source, failure: state.result, retry: state.reload }]
+      : [],
   );
 
   const items = [
@@ -119,6 +125,7 @@ export function OverviewPage() {
           })}
         </p>
       </header>
+      {outage.notices}
       {failures.map(({ source, failure, retry }) => (
         <FailureNotice key={source} failure={failure} onRetry={retry} />
       ))}
@@ -131,7 +138,7 @@ export function OverviewPage() {
       ) : null}
       {shell.swarm ? (
         <>
-          <HomeSessions runs={runs} now={now} />
+          <HomeSessions runs={outage.quiet(runs)} now={now} />
           <StartFromChat />
         </>
       ) : null}
@@ -144,35 +151,40 @@ export function OverviewPage() {
             ? ` · ${shell.troubled.length === 1 ? '1 server needs' : `${shell.troubled.length} servers need`} a look`
             : ''}
         </summary>
-        <RunSummaryPanel
-          generation={generation}
-          listed={[
-            ...(shell.manage ? ['approval', 'sign_in'] : []),
-            ...(shell.swarm ? ['swarm_approval', 'swarm_budget'] : []),
-          ]}
-        />
+        {/* These read on their own; during an outage they would only repeat it. */}
+        {outage.active ? null : (
+          <RunSummaryPanel
+            generation={generation}
+            listed={[
+              ...(shell.manage ? ['approval', 'sign_in'] : []),
+              ...(shell.swarm ? ['swarm_approval', 'swarm_budget'] : []),
+            ]}
+          />
+        )}
         <Panel title="Attention inbox" id="incidents" actions={<a href={href('/observability/health')}>Health</a>}>
           {!read ? (
             <Locked scope={READ} what="The attention inbox" />
           ) : (
-            <Resource state={incidents} now={now} label="incidents">
+            <Section outage={outage} state={incidents} now={now} label="incidents">
               {(data) => <IncidentList data={data} now={now} />}
-            </Resource>
+            </Section>
           )}
         </Panel>
-        <WorkspaceSummary
-          generation={generation}
-          pending={pending}
-          verified={onboarding.complete}
-          connected={onboarding.connected}
-        />
-        {onboarding.incomplete ? null : (
+        {outage.active ? null : (
+          <WorkspaceSummary
+            generation={generation}
+            pending={pending}
+            verified={onboarding.complete}
+            connected={onboarding.connected}
+          />
+        )}
+        {onboarding.incomplete || outage.active ? null : (
           <details class="setup-guide">
             <summary>Server setup checklist</summary>
             <SetupChecklist onboarding={onboarding} />
           </details>
         )}
-        <HomeHealth now={now} reads={{ healthz, health, overview, audit }} />
+        <HomeHealth now={now} reads={{ healthz, health, overview, audit }} outage={outage} />
       </details>
     </div>
   );
@@ -197,10 +209,25 @@ export function AuditTable({
         { header: 'Time', render: (row) => <Time value={row.eventTime} now={now} /> },
         {
           header: 'Action',
-          render: (row) => <a href={href('/observability/audit', { record: row.id })}>{row.action}</a>,
+          render: (row) => (
+            <a href={href('/observability/audit', { record: row.id })} title={row.action}>
+              {actionLabel(row.action)}
+            </a>
+          ),
         },
-        { header: 'Outcome', render: (row) => <Status tone={outcomeTone(row.outcome)}>{row.outcome}</Status> },
-        { header: 'Error', render: (row) => row.errorCode ?? <span class="meta">none</span> },
+        {
+          header: 'Outcome',
+          render: (row) => <Status tone={outcomeTone(row.outcome)}>{codeLabel(row.outcome)}</Status>,
+        },
+        {
+          header: 'Error',
+          render: (row) =>
+            row.errorCode ? (
+              <span title={row.errorCode}>{codeLabel(row.errorCode)}</span>
+            ) : (
+              <span class="meta">none</span>
+            ),
+        },
         {
           header: 'Target',
           render: (row) => (row.target ? <code>{row.target}</code> : <span class="meta">none</span>),

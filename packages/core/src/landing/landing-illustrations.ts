@@ -47,28 +47,3 @@ export function chatMockup(mcpHost: string, lang: 'en' | 'vi' = 'en'): string {
 <div class="msg gate"><span class="who">${vi ? 'Cổng MCP' : 'Gateway'}</span><div><p><b>approval_required</b> ${vi ? 'Công cụ này cần bạn duyệt trước khi chạy. Mở liên kết và duyệt một lần để tiếp tục lượt gọi này.' : 'This tool waits for approval before it runs. Open the approval page from the link, decide once, and the call goes through.'}</p></div></div>
 </figure>`;
 }
-
-/** Console mockup: the approvals queue and connection health, with no invented figures. */
-export function consoleMockup(gatewayHost: string, lang: 'en' | 'vi' = 'en'): string {
-  const vi = lang === 'vi';
-  return `<div class="window" role="img" aria-label="${vi ? 'Minh họa bảng điều khiển với các yêu cầu chờ duyệt và trạng thái kết nối máy chủ' : 'Illustration of the web console: an approvals queue and upstream connection health'}">
-<div class="window-bar"><span class="dots"><i></i><i></i><i></i></span><span class="title">${gatewayHost}/console</span></div>
-<div class="console">
-<div class="console-nav" aria-hidden="true"><span>${vi ? 'Tổng quan' : 'Overview'}</span><span>${vi ? 'Kết nối' : 'Connections'}</span><span class="on">${vi ? 'Phê duyệt' : 'Approvals'}</span><span>${vi ? 'Nhật ký' : 'Audit'}</span><span>${vi ? 'Truy vết' : 'Traces'}</span><span>${vi ? 'Trạng thái' : 'Health'}</span></div>
-<div class="console-main">
-<h4>${vi ? 'Phê duyệt và kiểm tra công cụ' : 'Approvals and tool reviews'}</h4>
-<div class="rows">
-<div class="row"><span class="name">deploy<small>${vi ? 'đang chờ · xử lý trên trang phê duyệt' : 'held call · decided on the approval page'}</small></span><span class="mini-btns"><span class="yes">${vi ? 'Mở trang duyệt' : 'Open approval page'}</span></span></div>
-<div class="row"><span class="name">create_issue<small>${vi ? 'định nghĩa đã đổi · đang cách ly' : 'changed definition · quarantined'}</small></span><span class="mini-btns"><span>${vi ? 'Xem lại' : 'Review'}</span><span class="yes">${vi ? 'Duyệt mã nhận dạng' : 'Approve fingerprint'}</span></span></div>
-</div>
-<h4>${vi ? 'Kết nối' : 'Connections'}</h4>
-<div class="rows">
-<div class="row"><span class="name">issue-tracker<small>${vi ? 'OAuth · hiển thị kết hợp' : 'OAuth · hybrid profile'}</small></span><span class="pill pill-ok">${vi ? 'ổn định' : 'healthy'}</span></div>
-<div class="row"><span class="name">docs-search<small>${vi ? 'Khóa API · theo nhu cầu' : 'API key · on demand'}</small></span><span class="pill pill-ok">${vi ? 'ổn định' : 'healthy'}</span></div>
-<div class="row"><span class="name">deploy-bot<small>${vi ? 'OAuth · cần đăng nhập' : 'OAuth · sign-in needed'}</small></span><span class="pill pill-warn">${vi ? 'cần xử lý' : 'action needed'}</span></div>
-</div>
-</div>
-</div>
-</div>
-<p class="caption">${vi ? 'Hình minh họa dùng tên kết nối giả định.' : 'Illustration. Connection names are examples.'}</p>`;
-}

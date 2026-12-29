@@ -1,16 +1,7 @@
 import type { DiagnosticRecord } from '@agentkit-mcp/core/console-api';
-import { DataTable, Status, Time } from '../components.js';
-import { outcomeTone } from '../format.js';
-import { href } from '../router.js';
+import { DataTable, type InputEvent, Status, Time } from '../components.js';
+import { codeLabel, outcomeTone } from '../format.js';
 import { useConsole, useResource } from '../state.js';
-
-const RESULTS: Record<string, string> = {
-  success: 'Done',
-  allowed: 'Allowed',
-  approval_required: 'Needs approval',
-  denied: 'Refused',
-  error: 'Failed',
-};
 
 /** Anything that reads as an identifier rather than a name: a UUID or a long hex or digit run. */
 const IDENTIFIER = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,}/i;
@@ -46,13 +37,43 @@ export function useServerNames(): ReadonlyMap<string, string> {
   return new Map((list.last?.data.items ?? []).map((item) => [item.id, item.name]));
 }
 
+/** Picks a server by name where the API filters by connection id; nothing to pick without a list. */
+export function ServerFilter({
+  names,
+  value,
+  onInput,
+}: {
+  names: ReadonlyMap<string, string>;
+  value: string;
+  onInput: (event: InputEvent) => void;
+}) {
+  if (!names.size && !value) return null;
+  return (
+    <label class="field">
+      Server
+      <select value={value} onInput={onInput}>
+        <option value="">All servers</option>
+        {value && !names.has(value) ? <option value={value}>A server not in your list</option> : null}
+        {[...names].map(([id, name]) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 /** The Audit page's records. Identifiers stay in each record's detail, which the call opens. */
 export function AuditRecords({
   rows,
   names,
   now,
   caption,
+  open,
 }: {
+  /** The address that opens a record on the page as it is filtered now. */
+  open: (id: string) => string;
   rows: readonly DiagnosticRecord[];
   names: ReadonlyMap<string, string>;
   now: number;
@@ -72,11 +93,7 @@ export function AuditRecords({
             header: 'Call',
             render: (row) => {
               const call = callName(row);
-              return (
-                <a href={href('/observability/audit', { record: row.id })}>
-                  {call.tool ? <code>{call.text}</code> : call.text}
-                </a>
-              );
+              return <a href={open(row.id)}>{call.tool ? <code>{call.text}</code> : call.text}</a>;
             },
           },
           {
@@ -92,8 +109,12 @@ export function AuditRecords({
             header: 'Result',
             render: (row) => (
               <>
-                <Status tone={outcomeTone(row.outcome)}>{RESULTS[row.outcome] ?? row.outcome}</Status>
-                {row.errorCode ? <span class="meta audit-error">{row.errorCode}</span> : null}
+                <Status tone={outcomeTone(row.outcome)}>{codeLabel(row.outcome)}</Status>
+                {row.errorCode ? (
+                  <span class="meta audit-error" title={row.errorCode}>
+                    {codeLabel(row.errorCode)}
+                  </span>
+                ) : null}
               </>
             ),
           },

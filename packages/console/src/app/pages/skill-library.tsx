@@ -2,6 +2,7 @@ import type { SkillInstallationView as Skill } from '@agentkit-mcp/core/console-
 import { useState } from 'preact/hooks';
 import type { ApiResult, ConsoleClient } from '../api.js';
 import { ChangeOutcome, KeyValues, Time, useNow } from '../components.js';
+import { Dismissable } from '../dismiss.js';
 import { href, navigate } from '../router.js';
 import { useChange, useConsole } from '../state.js';
 
@@ -162,7 +163,7 @@ export function LibraryCards({
                 </button>
               </div>
               {remove?.identity === identity && remove.revision === revision && (
-                <div class="notice notice-warn">
+                <Dismissable tag="div" class="notice notice-warn" onDismiss={() => setRemove(null)}>
                   Remove {identity} and its rollback history from your library?
                   <div class="filters">
                     <button type="button" onClick={() => setRemove(null)}>
@@ -180,7 +181,7 @@ export function LibraryCards({
                       Confirm removal
                     </button>
                   </div>
-                </div>
+                </Dismissable>
               )}
             </li>
           );

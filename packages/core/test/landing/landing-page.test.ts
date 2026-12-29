@@ -1,9 +1,43 @@
 import { describe, expect, it } from 'vitest';
 import { LANDING_FILM } from '../../src/landing/landing-film.js';
-import { prefersHtml } from '../../src/landing/landing-page.js';
+import { prefersHtml, renderLandingPage } from '../../src/landing/landing-page.js';
 import { createTestApp, RESOURCE } from '../helpers.js';
 
 const BROWSER_ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+
+const URLS = { mcp: RESOURCE, issuer: 'https://issuer.test', consoleEnabled: true };
+const SHOTS = Object.fromEntries(
+  ['home', 'session', 'servers', 'phone'].flatMap((id) =>
+    ['light', 'dark'].map((theme) => [`${id}-${theme}`, `shot-${id}-${theme}-0a1b2c3d.webp`]),
+  ),
+);
+
+describe('console on the landing page', () => {
+  it.each(['en', 'vi'] as const)('offers the console in the header and shows its screenshots (%s)', (lang) => {
+    const html = renderLandingPage({ ...URLS, consoleShots: SHOTS }, lang);
+    const header = html.split('<header class="top">')[1]?.split('</header>')[0] ?? '';
+    expect(header).toContain('<a class="btn btn-ghost btn-sm nav-console" href="/console">Console</a>');
+    const section = html.split('<section id="console"')[1]?.split('</section>')[0] ?? '';
+    for (const name of Object.values(SHOTS)) expect(section).toContain(`/console/assets/${name}`);
+    // Every screenshot says what it shows and waits until it is near before it loads.
+    const images = section.match(/<img [^>]+>/g) ?? [];
+    expect(images).toHaveLength(4);
+    for (const image of images) expect(image).toMatch(/alt="[^"]+".*loading="lazy"/);
+  });
+
+  it('shows no screenshot and no console button where the console is off', () => {
+    const html = renderLandingPage({ ...URLS, consoleEnabled: false, consoleShots: SHOTS });
+    expect(html).not.toContain('/console/assets/');
+    expect(html).not.toContain('nav-console"');
+  });
+
+  it('leaves out a screenshot that lacks one of its themes', () => {
+    const { 'home-light': _, ...partial } = SHOTS;
+    const html = renderLandingPage({ ...URLS, consoleShots: partial });
+    expect(html).not.toContain('shot-home-');
+    expect(html).toContain('shot-session-dark-');
+  });
+});
 
 describe('root landing page', () => {
   it('serves HTML to a browser with a CSP that pins its only style', async () => {
@@ -17,9 +51,10 @@ describe('root landing page', () => {
     expect(csp).toMatch(/default-src 'none'/);
     expect(csp).toMatch(/style-src 'sha256-[A-Za-z0-9+/]+=*'/);
     expect(csp).not.toMatch(/script-src|unsafe-inline/);
-    // The product film and its poster are the only remote resources, both from the AgentKit CDN.
+    // The product film and its poster are the only remote resources, both from the AgentKit CDN;
+    // 'self' is for the console screenshots this instance serves.
     expect(csp).toContain(`media-src ${LANDING_FILM.origin}`);
-    expect(csp).toContain(`img-src ${LANDING_FILM.origin}`);
+    expect(csp).toContain(`img-src 'self' ${LANDING_FILM.origin}`);
     const html = await res.text();
     expect(html).toContain(`poster="${LANDING_FILM.poster}"`);
     expect(html).toContain(`<source src="${LANDING_FILM.src}" type="video/mp4">`);

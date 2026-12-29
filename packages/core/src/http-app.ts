@@ -712,7 +712,12 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       const lang = requested?.length === 1 && requested[0] === 'vi' ? 'vi' : 'en';
       return c.html(
         renderLandingPage(
-          { mcp: config.resourceUrl, issuer: config.issuer, consoleEnabled: config.consoleEnabled },
+          {
+            mcp: config.resourceUrl,
+            issuer: config.issuer,
+            consoleEnabled: config.consoleEnabled,
+            consoleShots: deps.consoleAssets?.shots,
+          },
           lang,
         ),
         200,

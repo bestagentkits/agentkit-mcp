@@ -4,7 +4,7 @@ main > .server-table > .table-wrap {
   margin: 0 calc(-1 * var(--ak-space-6));
   border: 0;
   border-radius: 0;
-  background: none;
+  background-color: transparent;
 }
 
 .server-table {
@@ -24,10 +24,25 @@ main > .server-table > .table-wrap {
   overflow-wrap: anywhere;
 }
 
+/* The name column keeps room for a name; the table scrolls or stacks before it gets thinner. */
+.server-table .server-cell {
+  min-width: 12rem;
+}
+
+@container (max-width: 44rem) {
+  .table-stack .server-cell {
+    min-width: 0;
+  }
+}
+
 .server-cell a {
   color: var(--ak-color-text);
   font-weight: var(--ak-weight-semibold);
   text-decoration: none;
+}
+
+.server-table td > a {
+  white-space: nowrap;
 }
 
 .server-cell a:hover {
@@ -46,6 +61,19 @@ main > .server-table > .table-wrap {
   font-size: var(--ak-text-xs);
   font-weight: var(--ak-weight-semibold);
   color: var(--ak-color-text-muted);
+}
+
+/* The letter tile stands beside the name and the address: a long address wraps under the name. */
+.server-cell:has(> .server-letter) {
+  position: relative;
+  min-height: 1.75rem;
+  padding-left: calc(1.75rem + var(--ak-space-3));
+}
+
+.server-cell > .server-letter {
+  position: absolute;
+  top: calc(50% - 0.875rem);
+  left: 0;
 }
 
 .server-table th:last-child,
@@ -314,10 +342,6 @@ main > .panel-head > .crumbs + h1 {
   .server-table .table-wrap,
   main > .server-table > .table-wrap {
     margin: 0 calc(-1 * var(--ak-space-4));
-  }
-
-  .server-table .server-cell {
-    min-width: 12rem;
   }
 
   .tool-rows li {

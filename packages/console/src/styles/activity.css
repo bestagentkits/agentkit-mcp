@@ -1,3 +1,27 @@
+/* A detail or form brought into view stops below the phone's top bar. */
+#record-title,
+#tool-inspector-title,
+#tool-title,
+.revealed {
+  scroll-margin-top: calc(var(--ak-topbar-height) + var(--ak-space-4));
+}
+
+/* A stacked table whose rows are named by a header cell: the name heads its block. */
+@media (max-width: 37.5rem) {
+  .table-stack th[scope="row"] {
+    display: block;
+    padding-inline: 0;
+    border: 0;
+    text-align: left;
+  }
+}
+
+/* The gateway's own next step, for the operator who wants it. */
+.operator-step summary {
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+}
+
 /* What your agents did: one line per run, opened for its details. */
 .run-list {
   list-style: none;
@@ -107,19 +131,6 @@
   padding-right: 0;
 }
 
-/* A state in a table or list is a dot and a word; only a problem is colored. */
-.flat td .status {
-  padding: 0;
-  background: none;
-  font-size: var(--ak-text-sm);
-  font-weight: var(--ak-weight-medium);
-}
-
-.flat td .status-ok,
-.flat td .status-unknown {
-  color: var(--ak-color-text-muted);
-}
-
 /* The explorers' filter form stays closed until asked for. */
 form.filters[hidden] {
   display: none;
@@ -178,10 +189,10 @@ form.filters[hidden] {
   background: var(--ak-color-error);
 }
 
+/* The viewBox follows the measured width, so nothing in the drawing is scaled. */
 .audit-chart svg {
   display: block;
   width: 100%;
-  height: auto;
 }
 
 .audit-chart line {
@@ -213,17 +224,6 @@ form.filters[hidden] {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-anchor: middle;
-}
-
-@media (max-width: 48rem) {
-  /* The drawing scales down with the page; keep its labels readable. */
-  .audit-chart text {
-    font-size: 26px;
-  }
-
-  .audit-chart g:nth-of-type(even) text {
-    display: none;
-  }
 }
 
 /* Audit records: every column fits the page; a long tool name wraps. */

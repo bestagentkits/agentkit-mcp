@@ -37,6 +37,7 @@ export type IconName =
   | 'play'
   | 'back'
   | 'more'
+  | 'branch'
   | 'check-circle';
 
 const PATHS: Record<IconName, string> = {
@@ -73,7 +74,10 @@ const PATHS: Record<IconName, string> = {
   pause: 'M8 5v14M16 5v14',
   play: 'M8 5l11 7-11 7z',
   back: 'M15 6l-6 6 6 6',
-  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  // Circles small enough that the stroke fills them: solid dots as heavy as the other icons.
+  more: 'M4 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M18 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
+  branch:
+    'M7 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM7 21a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM17 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM7 8v8M17 10c0 4-10 2-10 6',
   'check-circle': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
 };
 

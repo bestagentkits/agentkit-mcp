@@ -2,7 +2,8 @@ import type { Capabilities } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { createClient, type Failure, type SessionView } from './api.js';
-import { AuthFrame, FailureNotice } from './components.js';
+import { AuthFrame, FailureNotice, RenewSignIn } from './components.js';
+import { useDismiss } from './dismiss.js';
 import { holds } from './format.js';
 import type { IconName } from './icons.js';
 import { ApiCollectionPage, ApiVaultPage } from './pages/api-vault.js';
@@ -217,7 +218,7 @@ export const TITLES: Record<Route['page'], string> = {
   diagnostics: 'Export and share',
   connections: 'Servers',
   connection: 'Server',
-  connection_new: 'Add a connection',
+  connection_new: 'Add a server',
   setup: 'Finish setup',
   swarm_cloudflare: 'Cloudflare',
   api_vault: 'API Vault',
@@ -240,7 +241,8 @@ export const TITLES: Record<Route['page'], string> = {
 
 type Phase =
   | { kind: 'loading' }
-  | { kind: 'signed_out' }
+  /** `ended`: the session was lost while the console was open, not left or missing from the start. */
+  | { kind: 'signed_out'; ended: boolean }
   | { kind: 'failed'; failure: Failure }
   | { kind: 'ready'; session: SessionView };
 
@@ -248,14 +250,20 @@ export function App() {
   const csrf = useRef<string | undefined>(undefined);
   const client = useMemo(() => createClient({ csrf: () => csrf.current }), []);
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
+  /** Set while the person signs out, so that what is refused meanwhile is not called a lost session. */
+  const leaving = useRef(false);
 
   const signedIn = useCallback((session: SessionView) => {
     csrf.current = session.csrf;
+    leaving.current = false;
     setPhase({ kind: 'ready', session });
   }, []);
   const signedOut = useCallback(() => {
     csrf.current = undefined;
-    setPhase({ kind: 'signed_out' });
+    // The first answer that finds the session gone says why; later ones change nothing.
+    setPhase((now) =>
+      now.kind === 'signed_out' ? now : { kind: 'signed_out', ended: now.kind === 'ready' && !leaving.current },
+    );
   }, []);
   const check = useCallback(() => {
     setPhase({ kind: 'loading' });
@@ -289,18 +297,20 @@ export function App() {
       </AuthFrame>
     );
   }
-  if (phase.kind === 'signed_out') return <SignIn client={client} onSignedIn={signedIn} />;
-  return <Shell client={client} session={phase.session} onSignedOut={signedOut} />;
+  if (phase.kind === 'signed_out') return <SignIn client={client} ended={phase.ended} onSignedIn={signedIn} />;
+  return <Shell client={client} session={phase.session} onSignedOut={signedOut} leaving={leaving} />;
 }
 
 function Shell({
   client,
   session,
   onSignedOut,
+  leaving,
 }: {
   client: ConsoleContextValue['client'];
   session: SessionView;
   onSignedOut: () => void;
+  leaving: { current: boolean };
 }) {
   const [capabilities, setCapabilities] = useState<Capabilities | undefined>(undefined);
   const [capabilitiesState, setCapabilitiesState] = useState<CapabilitiesState>('loading');
@@ -331,7 +341,7 @@ function Shell({
   );
   return (
     <ConsoleContext.Provider value={context}>
-      <Frame capabilitiesState={capabilitiesState} />
+      <Frame capabilitiesState={capabilitiesState} leaving={leaving} />
     </ConsoleContext.Provider>
   );
 }
@@ -343,7 +353,13 @@ function dataPage(route: Route, query: URLSearchParams): DataPage {
   return route.page === 'swarm' && viewOf(query) === 'spending' ? 'spending' : null;
 }
 
-function Frame({ capabilitiesState }: { capabilitiesState: CapabilitiesState }) {
+function Frame({
+  capabilitiesState,
+  leaving,
+}: {
+  capabilitiesState: CapabilitiesState;
+  leaving: { current: boolean };
+}) {
   const { client, session, capabilities, onSignedOut } = useConsole();
   const { route, query, key } = useLocation();
   const identity =
@@ -368,27 +384,25 @@ function Frame({ capabilitiesState }: { capabilitiesState: CapabilitiesState }) 
     main.current?.focus();
   };
 
-  // The phone menu covers the page: focus goes into it, Escape leaves it, and a wider window drops it.
+  // The phone menu covers the page. A press on anything that is not it or its button puts it away.
+  useDismiss(
+    menuOpen,
+    () => {
+      release();
+      setMenuOpen(false);
+    },
+    { inside: '#sidenav, .tabbar > button', returnTo: () => document.querySelector<HTMLElement>('.tabbar > button') },
+  );
+  // Focus goes into the menu, and a wider window drops it.
   useEffect(() => {
     if (!menuOpen) return;
     document.querySelector<HTMLElement>('#sidenav a, #sidenav button')?.focus();
-    const onEscape = (event: KeyboardEvent) => {
-      // An open account menu or dialog takes Escape first.
-      if (event.key !== 'Escape' || document.querySelector('.account[open], dialog[open]')) return;
-      release();
-      setMenuOpen(false);
-      document.querySelector<HTMLElement>('.tabbar > button')?.focus();
-    };
     const narrow = window.matchMedia('(max-width: 48rem)');
     const widened = () => {
       if (!narrow.matches) setMenuOpen(false);
     };
-    document.addEventListener('keydown', onEscape, true);
     narrow.addEventListener('change', widened);
-    return () => {
-      document.removeEventListener('keydown', onEscape, true);
-      narrow.removeEventListener('change', widened);
-    };
+    return () => narrow.removeEventListener('change', widened);
   }, [menuOpen]);
 
   useEffect(() => {
@@ -435,9 +449,11 @@ function Frame({ capabilitiesState }: { capabilitiesState: CapabilitiesState }) 
     ['swarm', 'swarm_cloudflare', 'swarm_run', 'swarm_preview', 'swarm_github', 'swarm_triggers'].includes(route.page);
 
   const signOut = async () => {
+    leaving.current = true;
     const answer = await client.signOut();
-    if (answer.ok || answer.kind === 'signed_out') onSignedOut();
-    else setSignOutFailure(answer);
+    if (answer.ok || answer.kind === 'signed_out') return onSignedOut();
+    leaving.current = false;
+    setSignOutFailure(answer);
   };
   const askStop = (button: HTMLButtonElement | null) => {
     stopButton.current = button;
@@ -448,6 +464,10 @@ function Frame({ capabilitiesState }: { capabilitiesState: CapabilitiesState }) 
   const canStop = holds(session.scopes, 'mcp:manage') && agents !== 'stopped';
   const where = currentArea(route.page, query);
   const shell = { route, query, identity, renewable, supported, canStop, askStop, signOut };
+
+  /** The same offer the navigation makes for a locked page, for a page opened by its address. */
+  const renewSignIn = (scope: string) =>
+    (scope === MANAGE_SWARM || scope === MANAGE_SUBSCRIPTIONS) && renewable.includes(scope) ? loginHref() : null;
 
   return (
     <ShellDataContext.Provider value={{ ...data, agents }}>
@@ -466,35 +486,44 @@ function Frame({ capabilitiesState }: { capabilitiesState: CapabilitiesState }) 
           <main id="main" ref={main} tabIndex={-1} inert={menuOpen}>
             <StopAgents
               asking={askingToStop}
-              onClose={() => {
-                setAskingToStop(false);
-                stopButton.current?.focus();
-              }}
+              onClose={() => setAskingToStop(false)}
+              opener={() => stopButton.current}
               onKnown={setAgents}
             />
             {signOutFailure ? <FailureNotice failure={signOutFailure} onRetry={signOut} /> : null}
-            {where === 'settings' && !swarmOff ? (
-              <div class="settings-layout">
-                <p class="settings-path">
-                  Settings <span aria-hidden="true">›</span>{' '}
-                  <strong>{namedByView(route, query)?.label ?? TITLES[route.page]}</strong>
-                </p>
-                <SettingsNav {...shell} />
-                <div class="settings-content">
-                  <Page route={route} query={query} />
+            <RenewSignIn.Provider value={renewSignIn}>
+              {where === 'settings' && !swarmOff ? (
+                <div class="settings-layout">
+                  <p class="settings-path">
+                    Settings <span aria-hidden="true">›</span>{' '}
+                    <strong>{namedByView(route, query)?.label ?? TITLES[route.page]}</strong>
+                  </p>
+                  <SettingsNav {...shell} />
+                  <div class="settings-content">
+                    <Page route={route} query={query} />
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <>
-                <AreaTabs {...shell} area={where} />
-                <Page route={swarmOff ? { page: 'not_found' } : route} query={query} />
-              </>
-            )}
+              ) : (
+                <>
+                  <AreaTabs {...shell} area={where} />
+                  <Page route={swarmOff ? { page: 'not_found' } : route} query={query} />
+                </>
+              )}
+            </RenewSignIn.Provider>
           </main>
         </div>
         <TabBar {...shell} menuOpen={menuOpen} onMenu={() => setMenuOpen(!menuOpen)} />
       </div>
-      {searching ? <CommandPalette {...shell} onClose={() => setSearching(false)} /> : null}
+      {searching ? (
+        <CommandPalette
+          {...shell}
+          onClose={() => setSearching(false)}
+          onChoose={() => {
+            release();
+            setMenuOpen(false);
+          }}
+        />
+      ) : null}
     </ShellDataContext.Provider>
   );
 }

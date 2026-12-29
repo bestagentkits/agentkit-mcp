@@ -1,16 +1,17 @@
-import type { ToolDetail } from '@agentkit-mcp/core/console-api';
+import type { PermissionTightenEnvelope, ToolDetail } from '@agentkit-mcp/core/console-api';
 import { useState } from 'preact/hooks';
 import type { ApiResult } from '../api.js';
 import { ChangeOutcome, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { toolRef } from '../exposure.js';
 import { holds } from '../format.js';
+import { linkTo, useReveal } from '../reveal.js';
 import { href, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { CatalogItemsPanel } from './catalog-items.js';
 import { ConnectionAccess } from './connection-access.js';
 import { ConnectionAside } from './connection-aside.js';
 import { connectionMessage } from './connection-messages.js';
-import { rulesSentence, ToolList } from './connection-tools.js';
+import { rulesSentence, TightenedNote, ToolList } from './connection-tools.js';
 import { PAGE_SIZE, pageOffset } from './connections.js';
 import { ConnectionExposure, pinTool, usePolicies, useProfiles } from './exposure.js';
 import { OAuthPanel } from './oauth.js';
@@ -20,6 +21,10 @@ import { ToolView } from './tool-view.js';
 export { changeSummary, holdReason, pinState, toolNeedsReview, viewLinkHolds, viewSummary } from './tool-state.js';
 
 const MANAGE = 'mcp:manage';
+
+/** Only a tighten answers with the owner's permissions; the other tool changes answer with the tool. */
+const isTightening = (answer: unknown): answer is PermissionTightenEnvelope =>
+  typeof answer === 'object' && answer !== null && 'permissions' in answer;
 
 export function ConnectionPage({ id, query }: { id: string; query: URLSearchParams }) {
   const { client, session } = useConsole();
@@ -40,12 +45,21 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
   const toolChange = useChange<unknown>();
   // Where the sign-in panel sits is decided when the server is first read, so it never jumps mid-flow.
   const [signInFirst, setSignInFirst] = useState<boolean | null>(null);
+  const toolLink = (name?: string) =>
+    href(`/connections/${segment(id)}`, { tool: name, toolsOffset: toolsOffset ? String(toolsOffset) : undefined });
+  // The tool's detail opens above the list it was picked from, once its page of tools is loaded.
+  const shown = tools.result?.ok ? tools.result.data.items.find((row) => row.name === selectedTool)?.name : undefined;
+  useReveal(
+    shown,
+    () => document.getElementById('tool-title'),
+    (name) => linkTo(toolLink(name)),
+  );
 
   if (!manage) {
     return (
       <>
-        <h1>Connection</h1>
-        <Locked scope={MANAGE} what="Connection details" />
+        <h1>Server</h1>
+        <Locked scope={MANAGE} what="Server details" />
       </>
     );
   }
@@ -83,8 +97,6 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
   const ownerPolicies = policies.result?.ok ? policies.result.data : undefined;
   const toolRows = tools.result?.ok ? tools.result.data.items : [];
   const tool = selectedTool ? toolRows.find((row) => row.name === selectedTool) : undefined;
-  const toolLink = (name?: string) =>
-    href(`/connections/${segment(id)}`, { tool: name, toolsOffset: toolsOffset ? String(toolsOffset) : undefined });
 
   const setToolEnabled = (row: ToolDetail, enabled: boolean) =>
     runTool(`${enabled ? 'Enable' : 'Disable'} ${row.name}`, () =>
@@ -125,7 +137,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
           <a href={href('/connections')}>Servers</a>
           <span aria-hidden="true">›</span>
         </p>
-        <h1>{item?.name ?? 'Connection'}</h1>
+        <h1>{item?.name ?? 'Server'}</h1>
         {item ? (
           <>
             <button
@@ -143,7 +155,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
               }
               disabled={busy || !item.enabled}
               aria-busy={actions.busy === 'Refresh catalog'}
-              title={item.enabled ? undefined : 'Enable the connection before refreshing its catalog'}
+              title={item.enabled ? undefined : 'Enable the server before refreshing its catalog'}
             >
               {actions.busy === 'Refresh catalog' ? 'Refreshing…' : 'Refresh catalog'}
             </button>
@@ -179,11 +191,15 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
               <ChangeOutcome
                 label={toolChange.last.label}
                 result={toolChange.last.result}
-                success={() => (
-                  <>
-                    <Status tone="ok">done</Status> {toolChange.last?.label}.
-                  </>
-                )}
+                success={(answer) =>
+                  isTightening(answer) ? (
+                    <TightenedNote label={toolChange.last?.label ?? ''} data={answer} />
+                  ) : (
+                    <>
+                      <Status tone="ok">done</Status> {toolChange.last?.label}.
+                    </>
+                  )
+                }
               />
             ) : null}
             {signInFirst ? access : null}

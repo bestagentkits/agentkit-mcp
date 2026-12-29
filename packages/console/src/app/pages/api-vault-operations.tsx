@@ -4,6 +4,7 @@ import { type EnvironmentRow, type OperationRow, readOperations } from '../api-v
 import { KeyValues, Status } from '../components.js';
 import type { Tone } from '../format.js';
 import { Icon } from '../icons.js';
+import { capitalized } from './api-vault-browser.js';
 import { policyLabels } from './api-vault-environments.js';
 
 const stateTone = (state: string): Tone =>
@@ -190,7 +191,7 @@ export function OperationList({
                       {item.fingerprint ? (
                         <span class="vault-review">Review</span>
                       ) : item.state !== 'active' ? (
-                        <span class="meta">{item.state}</span>
+                        <span class="meta">{capitalized(item.state)}</span>
                       ) : null}
                     </button>
                   </li>
@@ -253,13 +254,19 @@ export function OperationList({
                 </button>
               </div>
             </div>
+            {/* Who edited it is not reported, so the rule is said here rather than found out by a refusal. */}
+            {row.fingerprint ? (
+              <p class="meta vault-rule-line">
+                This console cannot approve a change that only it made. Another sign-in of yours can.
+              </p>
+            ) : null}
             {stringValue(original.description) ? <p>{stringValue(original.description)}</p> : null}
             <KeyValues
               items={[
                 [
                   'State',
                   <Status key="state" tone={stateTone(row.state)}>
-                    {row.state}
+                    {capitalized(row.state)}
                   </Status>,
                 ],
                 ['Risk', riskLabels[row.risk] ?? row.risk],

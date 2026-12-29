@@ -1,8 +1,29 @@
 /* Tables */
 .table-wrap {
+  container-type: inline-size;
   overflow-x: auto;
   margin: 0 calc(-1 * var(--ak-space-6));
   border-radius: 0;
+  /* A shadow at an edge says there is more to scroll to; the covers move with the content and hide
+     the shadow where there is not. */
+  background-image:
+    linear-gradient(to right, var(--ak-color-surface) 40%, transparent),
+    linear-gradient(to left, var(--ak-color-surface) 40%, transparent),
+    linear-gradient(to right, var(--ak-color-border-strong), transparent),
+    linear-gradient(to left, var(--ak-color-border-strong), transparent);
+  background-position: left, right, left, right;
+  background-size:
+    2.5rem 100%,
+    2.5rem 100%,
+    0.75rem 100%,
+    0.75rem 100%;
+  background-repeat: no-repeat;
+  background-attachment: local, local, scroll, scroll;
+}
+
+/* A moment reads as one thing. */
+td time {
+  white-space: nowrap;
 }
 
 table {
@@ -70,7 +91,7 @@ th.num {
 main > .table-wrap,
 main > div > .table-wrap {
   margin: 0 0 var(--ak-space-6);
-  background: var(--ak-color-surface);
+  background-color: var(--ak-color-surface);
   border: 1px solid var(--ak-color-border);
   border-radius: var(--ak-radius-lg);
 }
@@ -110,8 +131,9 @@ dl.kv dd:last-of-type {
   border-bottom: none;
 }
 
-/* Phones: a table marked to stack shows each row as a block, every value under its column's name. */
-@media (max-width: 37.5rem) {
+/* Where the room is too small for its columns, a table marked to stack shows each row as a block, every
+   value beside its column's name. The room is the table's own: a side column narrows it on any screen. */
+@container (max-width: 44rem) {
   .table-wrap > table.table-stack,
   .table-stack tbody,
   .table-stack tr,
@@ -144,7 +166,8 @@ dl.kv dd:last-of-type {
     gap: var(--ak-space-3);
     padding: var(--ak-space-1) var(--ak-space-4);
     border: 0;
-    text-align: right;
+    /* A short value still sits at the right edge; prose that wraps reads from the left. */
+    text-align: left;
     overflow-wrap: anywhere;
   }
 
@@ -156,9 +179,15 @@ dl.kv dd:last-of-type {
     text-align: left;
   }
 
-  .table-wrap > table.table-stack td:first-child {
+  .table-wrap > table.table-stack td:first-child,
+  .table-wrap > table.table-stack th[scope="row"] {
     display: block;
     text-align: left;
+  }
+
+  .table-wrap > table.table-stack th[scope="row"] {
+    padding: var(--ak-space-1) var(--ak-space-4);
+    border: 0;
   }
 
   .table-wrap > table.table-stack td:first-child::before {
@@ -169,7 +198,8 @@ dl.kv dd:last-of-type {
     display: none;
   }
 
-  .flat .table-wrap > table.table-stack td {
+  .flat .table-wrap > table.table-stack td,
+  .flat .table-wrap > table.table-stack th[scope="row"] {
     padding-inline: 0;
   }
 }

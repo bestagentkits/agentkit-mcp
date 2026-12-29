@@ -14,6 +14,7 @@ import {
   REPOSITORY,
   useCasesSection,
 } from './landing-sections.js';
+import type { ConsoleShots } from './landing-shots.js';
 import { LANDING_CSS } from './landing-styles.js';
 
 /**
@@ -31,6 +32,8 @@ export interface LandingPageUrls {
   issuer: string;
   /** Whether this instance serves the web console under `/console`. */
   consoleEnabled: boolean;
+  /** The screenshots its console bundle carries; without them the page shows none. */
+  consoleShots?: ConsoleShots;
 }
 
 let styleDigest: Promise<string> | undefined;
@@ -62,7 +65,8 @@ export async function landingContentSecurityPolicy(): Promise<string> {
     "frame-ancestors 'none'",
     "object-src 'none'",
     `media-src ${LANDING_FILM.origin}`,
-    `img-src ${LANDING_FILM.origin}`,
+    // 'self' is the console screenshots; the film's poster comes from the CDN.
+    `img-src 'self' ${LANDING_FILM.origin}`,
   ].join('; ');
 }
 
@@ -76,6 +80,7 @@ export function renderLandingPage(urls: LandingPageUrls, lang: 'en' | 'vi' = 'en
     issuer: escapeHtml(urls.issuer),
     issuerHost: escapeHtml(hostOf(urls.issuer)),
     consoleEnabled: urls.consoleEnabled,
+    consoleShots: urls.consoleShots ?? {},
     claudeCode: escapeHtml(`claude mcp add --transport http agentkit ${urls.mcp}`),
     jsonConfig: escapeHtml(JSON.stringify({ mcpServers: { agentkit: { type: 'http', url: urls.mcp } } }, null, 2)),
   };
@@ -83,13 +88,13 @@ export function renderLandingPage(urls: LandingPageUrls, lang: 'en' | 'vi' = 'en
   const home = vi ? '/?lang=vi' : '/';
   const brand = `<a class="brand" href="${home}" aria-label="${vi ? 'Trang chủ AgentKit MCP' : 'AgentKit MCP home'}">${BRAND_MARK}<span class="brand-word">AgentKit</span><span class="brand-chip">MCP</span></a>`;
   const consoleLink = v.consoleEnabled ? `<a href="/console">${vi ? 'Bảng điều khiển' : 'Console'}</a>` : '';
-  const links = `<a href="#how">${vi ? 'Cách hoạt động' : 'How it works'}</a>
+  const consoleTop = v.consoleEnabled ? '<a class="btn btn-ghost btn-sm nav-console" href="/console">Console</a>' : '';
+  const sections = `<a href="#how">${vi ? 'Cách hoạt động' : 'How it works'}</a>
 <a href="#use-cases">${vi ? 'Ứng dụng' : 'Use cases'}</a>
 <a href="#connect">${vi ? 'Bắt đầu' : 'Get started'}</a>
 <a href="#features">${vi ? 'Tính năng' : 'Features'}</a>
-<a href="#faq">${vi ? 'Hỏi đáp' : 'FAQ'}</a>
-${consoleLink}
-<a href="${REPOSITORY}">GitHub</a>`;
+<a href="#faq">${vi ? 'Hỏi đáp' : 'FAQ'}</a>`;
+  const github = `<a href="${REPOSITORY}">GitHub</a>`;
   const menu = vi ? 'Danh mục' : 'Menu';
   const closeMenu = vi ? 'Đóng danh mục' : 'Close menu';
 
@@ -116,7 +121,8 @@ ${BRAND_SPRITE}
 <header class="top"><div class="wrap top-row">
 ${brand}
 <nav class="links" aria-label="${vi ? 'Điều hướng chính' : 'Primary'}">
-<div class="desktop-links">${links}</div>
+<div class="desktop-links">${sections}
+${github}</div>
 <div class="languages" role="group" aria-label="${vi ? 'Ngôn ngữ' : 'Language'}">
 <a href="/" lang="en" hreflang="en" aria-label="English"${vi ? '' : ' aria-current="page"'}>EN</a>
 <a href="/?lang=vi" lang="vi" hreflang="vi" aria-label="Tiếng Việt"${vi ? ' aria-current="page"' : ''}>VI</a>
@@ -124,7 +130,8 @@ ${brand}
 <div class="menu">
 <a class="menu-toggle" id="menu" href="#menu-button" aria-label="${closeMenu}" aria-controls="menu-panel" aria-expanded="true"><span>${vi ? 'Đóng' : 'Close'}</span><svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20"><path d="m5 5 10 10M15 5 5 15"/></svg></a>
 <a class="menu-toggle" id="menu-button" href="#menu" aria-label="${menu}" aria-controls="menu-panel" aria-expanded="false"><span>${menu}</span><svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20"><path d="M3 5h14M3 10h14M3 15h14"/></svg></a>
-<div class="menu-panel" id="menu-panel">${links}</div></div>
+<div class="menu-panel" id="menu-panel">${[sections, consoleLink, github].filter(Boolean).join('\n')}</div></div>
+${consoleTop}
 <a class="btn btn-primary btn-sm" href="#connect">${vi ? 'Kết nối' : 'Connect'}</a>
 </nav>
 </div></header>

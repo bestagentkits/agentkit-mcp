@@ -3,10 +3,9 @@ import { useState } from 'preact/hooks';
 import { type Draft, object, stringValue } from '../api-vault-draft.js';
 import { FailureNotice, Locked, RefreshButton, Resource, useNow } from '../components.js';
 import { holds } from '../format.js';
-import { Icon } from '../icons.js';
 import { href, navigate, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
-import { CollectionList } from './api-vault-browser.js';
+import { CollectionList, PlusIcon } from './api-vault-browser.js';
 import { VaultEditor } from './api-vault-editor.js';
 import { OffNotice } from './api-vault-off.js';
 import { PAGE_SIZE, pageOffset } from './connections.js';
@@ -47,7 +46,7 @@ export function ApiVaultPage({ query }: { query: URLSearchParams }) {
   const off = probe.result && !probe.result.ok && probe.result.status === 404;
   return (
     <>
-      <div class="panel-head">
+      <div class="panel-head vault-head">
         <h1>API Vault</h1>
         <RefreshButton
           busy={list.loading || probe.loading}
@@ -59,10 +58,10 @@ export function ApiVaultPage({ query }: { query: URLSearchParams }) {
         {!off && probe.result?.ok ? (
           <div class="actions">
             <button type="button" onClick={() => setDraft({ kind: 'import' })}>
-              <Icon name="export" /> Import
+              Import
             </button>
             <button class="primary" type="button" onClick={() => setDraft({ kind: 'create' })}>
-              New collection
+              <PlusIcon /> New collection
             </button>
           </div>
         ) : null}

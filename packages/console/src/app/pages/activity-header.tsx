@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
 import type { InputEvent } from '../components.js';
 import { WINDOW_PRESETS } from '../format.js';
 
@@ -43,4 +44,32 @@ export function ExplorerHeader({
       {children}
     </div>
   );
+}
+
+// The open incidents as the Health page last read them; unknown until it has.
+let openIncidents = 0;
+const watchers = new Set<(count: number) => void>();
+
+/** Tell the Health tab how many incidents the page's own answer holds. */
+export function publishIncidentCount(count: number) {
+  openIncidents = count;
+  for (const watch of watchers) watch(count);
+}
+
+/** The count beside the Health tab; nothing while none is known. */
+export function IncidentBadge() {
+  const [count, setCount] = useState(openIncidents);
+  useEffect(() => {
+    watchers.add(setCount);
+    setCount(openIncidents);
+    return () => {
+      watchers.delete(setCount);
+    };
+  }, []);
+  return count ? (
+    <span class="nav-badge">
+      {count}
+      <span class="visually-hidden"> open incidents</span>
+    </span>
+  ) : null;
 }

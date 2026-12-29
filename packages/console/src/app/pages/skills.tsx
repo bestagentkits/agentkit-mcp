@@ -2,6 +2,7 @@ import type { SkillInstallationView } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
 import { Locked, RefreshButton, Resource, useNow } from '../components.js';
 import { holds } from '../format.js';
+import { outageOf, Section } from '../outage.js';
 import { href, navigate } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { CoreView, coreSummary, KitMessages, type KitState, KitView, kitName, useKitSkills } from './kit-skills.js';
@@ -27,6 +28,8 @@ function Skills({ query, store }: Props & { store: boolean }) {
   const library = useResource(manage ? () => readLibrary(client) : null, [manage]);
   const kits = useKitSkills(manage && !store, readOnly);
   const title = store ? 'Skill Store' : 'Skills';
+  const kitsRead = { result: kits.result, reload: kits.refresh };
+  const outage = outageOf([library, kitsRead]);
   if (!manage)
     return (
       <>
@@ -41,7 +44,7 @@ function Skills({ query, store }: Props & { store: boolean }) {
           The skill library is turned off on this gateway. The operator can enable SKILL_LIBRARY_ENABLED.
         </p>
       ) : (
-        <Resource state={library} now={now} label="your skill library">
+        <Section outage={outage} state={library} now={now} label="your skill library">
           {(skills) => {
             const props = {
               query,
@@ -58,7 +61,7 @@ function Skills({ query, store }: Props & { store: boolean }) {
               <LibraryCards {...props} />
             );
           }}
-        </Resource>
+        </Section>
       )}
     </>
   );
@@ -72,7 +75,7 @@ function Skills({ query, store }: Props & { store: boolean }) {
           </p>
         )}
         <h1>{title}</h1>
-        {!store && (
+        {!store && !kits.off && (
           <button type="button" disabled={kits.busy} onClick={kits.refresh}>
             Check purchases
           </button>
@@ -81,12 +84,13 @@ function Skills({ query, store }: Props & { store: boolean }) {
       {readOnly && (
         <p class="notice notice-warn">Read only. To change your library, sign in with mcp:manage without mcp:invoke.</p>
       )}
+      {outage.notices}
       {store ? (
         skillx
       ) : (
         <SkillViews
           query={query}
-          kits={kits}
+          kits={outage.covers(kitsRead) ? { ...kits, result: undefined } : kits}
           library={library.last?.data}
           libraryFailed={library.result?.ok === false}
           reloadLibrary={library.reload}
@@ -192,18 +196,22 @@ function SkillViews({
           <section aria-label="Gateway examples and operator packages">
             <h2>Gateway examples</h2>
             <p>Included with Node and Worker gateways. Custom providers may serve a different set.</p>
-            <ul>
+            <ul class="kit-skills-list">
               {shared.builtin.map((name) => (
-                <li key={name}>{name}</li>
+                <li key={name} class="kit-skill-row">
+                  <span class="kit-skill-name">{name}</span>
+                </li>
               ))}
             </ul>
             <h2>Operator-provided</h2>
             {shared.configured.length ? (
               <>
                 <p>Configured packages. Availability depends on successful registry verification.</p>
-                <ul>
+                <ul class="kit-skills-list">
                   {shared.configured.map((pin) => (
-                    <li key={pin}>{pin}</li>
+                    <li key={pin} class="kit-skill-row">
+                      <span class="kit-skill-name">{pin}</span>
+                    </li>
                   ))}
                 </ul>
               </>
@@ -249,6 +257,9 @@ export function searchLink(input: string) {
   });
 }
 
+/** What the catalog answers when SkillX does not give a usable listing. */
+const UNREACHABLE = new Set(['registry_unavailable', 'not_found', 'release_unusable']);
+
 function Store({
   query,
   skills,
@@ -262,6 +273,7 @@ function Store({
   const q = query.get('q') ?? '';
   const cursor = query.get('cursor') ?? '';
   const filter = query.get('filter') ?? '';
+  const browsing = !identity && !q && !cursor;
   const catalog = useResource(
     () => client.skillCatalog(identity ? { identity, version } : { q, cursor }),
     [identity, version, q, cursor],
@@ -301,6 +313,15 @@ function Store({
       </p>
       {catalog.result && !catalog.result.ok && catalog.result.code === 'entitlement_required' ? (
         <p class="notice notice-warn">{catalog.result.message}</p>
+      ) : catalog.result && !catalog.result.ok && browsing && UNREACHABLE.has(catalog.result.code) ? (
+        // Nothing was typed, so the gateway's advice about a package name would not apply.
+        <div class="notice notice-warn" role="status">
+          <strong title={catalog.result.code}>The skill registry cannot be reached right now.</strong>
+          <div>There is nothing to browse until it answers.</div>
+          <button type="button" onClick={catalog.reload}>
+            Retry
+          </button>
+        </div>
       ) : (
         <Resource state={catalog} now={now} label="SkillX">
           {(data) =>

@@ -12,11 +12,11 @@ import {
   type InputEvent,
   Panel,
   RefreshButton,
-  Resource,
   Status,
   Time,
   useNow,
 } from '../components.js';
+import { outageOf, Section } from '../outage.js';
 import { href, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import {
@@ -27,6 +27,7 @@ import {
   intentTone,
   listedIntentStatus,
   lowestRemaining,
+  MANAGE_SUBSCRIPTIONS,
   newestObservation,
 } from '../subscriptions.js';
 import { allAccounts } from './subscription-decision.js';
@@ -41,11 +42,25 @@ const offsetOf = (query: URLSearchParams) => {
   return /^\d{1,6}$/.test(text) ? Number(text) : 0;
 };
 
+/**
+ * Whether this gateway serves subscriptions; undefined until that is known. A capability document
+ * that cannot be read leaves it to the routes to answer.
+ */
+function useSubscriptionsServed(): boolean | undefined {
+  const { client, capabilities } = useConsole();
+  const own = useResource(capabilities ? null : () => client.get('GET /capabilities'), [!capabilities]);
+  const document = capabilities ?? (own.result?.ok ? own.result.data : undefined);
+  if (document) return document.auth.scopesSupported.includes(MANAGE_SUBSCRIPTIONS);
+  return own.result ? true : undefined;
+}
+
 /** The owner's subscriptions: decisions waiting, accounts with quota, devices and client grants. */
 export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSearchParams; devicesOnly?: boolean }) {
   const { client, session } = useConsole();
   const now = useNow();
-  const allowed = deciderBlock(session.scopes) === null;
+  const served = useSubscriptionsServed();
+  // An instance with subscriptions off answers none of these routes, so none is asked.
+  const allowed = served === true && deciderBlock(session.scopes) === null;
   const offset = offsetOf(query);
   const usage = useResource(
     allowed ? () => client.get('GET /subscriptions/owner/usage', {}, { limit: ACCOUNTS_PAGE, offset }) : null,
@@ -87,10 +102,29 @@ export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSe
     setAlertsKey((key) => key + 1);
   };
 
+  const reads = [usage, intents, pairings, paired, bindings, grants];
+  const outage = outageOf(reads, () => setAlertsKey((key) => key + 1));
+  const off =
+    served === false || reads.some(({ result }) => result && !result.ok && result.code === 'subscriptions_disabled');
+  const title = <h1>{devicesOnly ? 'Devices' : 'Accounts'}</h1>;
+  if (off) {
+    return (
+      <>
+        <div class="panel-head">{title}</div>
+        <div class="notice notice-warn" role="status">
+          <strong>Subscriptions are off on this gateway.</strong>
+          <span>
+            An operator turns them on with <code>SUBSCRIPTIONS_ENABLED=true</code>. Accounts, devices and client access
+            are unavailable until then.
+          </span>
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <div class="panel-head">
-        <h1>{devicesOnly ? 'Devices' : 'Accounts'}</h1>
+        {title}
         {allowed ? <RefreshButton busy={usage.loading} onClick={reloadAll} /> : null}
       </div>
       <div class="settings-column flat titled-by-page">
@@ -100,20 +134,21 @@ export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSe
           section loads on its own, so one that fails leaves the others readable.
         </p>
         <DeciderNotice scopes={session.scopes} />
+        {outage.notices}
         {allowed ? (
           <>
             <Panel title="Waiting for your decision" id="decisions">
-              <Resource state={intents} now={now} label="access requests">
+              <Section outage={outage} state={intents} now={now} label="access requests">
                 {(data) => <IntentTable intents={data.intents} now={now} />}
-              </Resource>
-              <Resource state={pairings} now={now} label="device pairings">
+              </Section>
+              <Section outage={outage} state={pairings} now={now} label="device pairings">
                 {(data) => <PairingTable pairings={data.items} now={now} />}
-              </Resource>
+              </Section>
             </Panel>
-            <AlertsPanel now={now} reloadKey={alertsKey} />
+            {outage.active ? null : <AlertsPanel now={now} reloadKey={alertsKey} />}
             {!devicesOnly && (
               <Panel title="Accounts" id="accounts">
-                <Resource state={usage} now={now} label="accounts">
+                <Section outage={outage} state={usage} now={now} label="accounts">
                   {(data) => (
                     <>
                       <AccountTable accounts={data.accounts} now={now} />
@@ -129,11 +164,11 @@ export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSe
                       />
                     </>
                   )}
-                </Resource>
+                </Section>
               </Panel>
             )}
             <Panel title="Devices" id="devices">
-              <Resource state={bindings} now={now} label="devices">
+              <Section outage={outage} state={bindings} now={now} label="devices">
                 {(data) => (
                   <DeviceTable
                     bindings={data.bindings}
@@ -145,8 +180,8 @@ export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSe
                     }}
                   />
                 )}
-              </Resource>
-              <Resource state={paired} now={now} label="paired devices">
+              </Section>
+              <Section outage={outage} state={paired} now={now} label="paired devices">
                 {(data) => (
                   <>
                     <ActivePairingTable pairings={data.items} now={now} onChanged={paired.reload} />
@@ -169,12 +204,12 @@ export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSe
                     ) : null}
                   </>
                 )}
-              </Resource>
+              </Section>
             </Panel>
             {!devicesOnly && (
               <>
                 <Panel title="Clients with access" id="grants">
-                  <Resource state={grants} now={now} label="grants">
+                  <Section outage={outage} state={grants} now={now} label="grants">
                     {(data) => (
                       <GrantTable
                         grants={data.grants}
@@ -183,9 +218,9 @@ export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSe
                         onChanged={grants.reload}
                       />
                     )}
-                  </Resource>
+                  </Section>
                 </Panel>
-                <HistorySettingsPanel onChanged={() => setAlertsKey((key) => key + 1)} />{' '}
+                {outage.active ? null : <HistorySettingsPanel onChanged={() => setAlertsKey((key) => key + 1)} />}
               </>
             )}
           </>

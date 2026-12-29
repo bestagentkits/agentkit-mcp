@@ -49,6 +49,15 @@ holds the permission mode.
 | `/console/subscriptions` and `/accounts/{id}`              | `subscriptions:manage` without quota scopes (flag on) | Open access requests (an interrupted disconnect stays listed until finished), pending and active device pairings (active ones revocable); accounts with alias, plan, groups, devices, remaining percentage (meter plus text), reset in local time and freshness; devices with link and reconnect; client grants with revoke; open quota alerts and the history and alert settings (both off by default) with delete-all-history; one account with refresh, unlink and delete, its provider-reported history (with the period and step it shows), the cost you entered (prefilled for editing) and the (unavailable) local estimate, each apart; on an OpenCode Go account, with `SUBSCRIPTIONS_OPENCODE_GO_GATEWAY_ENABLED`, store, read, replace or delete a gateway-managed key (ADR 0029)                                                                                                                                                                        |
 | `/console/subscriptions/intents/{id}` and `/pairings/{id}` | `subscriptions:manage` without quota scopes (flag on) | The consent page clients link to: grant, connect or disconnect request (or a device pairing that waits for the owner: an account choice, a device the owner unlinked, another client's device, or past the connect caps; other pairings connect on their own) in words, Approve or Deny (with several accounts, one must be chosen first); an approved disconnect whose account remains offers Finish disconnect; expired or unknown links say so                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
+Anything that lies over a page (a dialog, a menu, the phone's **More** sheet, search and a question
+asked in place) closes on a press outside it, on Escape and on a navigation, and gives the focus back.
+Only a write in flight holds it open, and closing a question about a credential forgets the typed
+secret. [`dismiss.tsx`](../packages/console/src/app/dismiss.tsx) owns that behaviour; use it for
+anything new that lies over a page. The answer to a change takes the focus when the pressed button
+lost it, and a refusal is brought into view ([`reveal.ts`](../packages/console/src/app/reveal.ts)). A session's open tab is part of its
+address (`?tab=`), and `/console/settings`, `/console/observability` and `/console/skills` open the
+first page of their area.
+
 A page the session may not open is shown as locked with the scope it needs. A feature the instance
 does not serve is shown as off or unavailable. Data that could not be read is shown as unknown,
 offline or stale, with when it was last read, and is never filled in.
@@ -163,10 +172,18 @@ for that choice only. Cancelling or changing the account clears both secrets.
 Node build (`pnpm --filter @agentkit-mcp/node build`, also used by the Docker image) runs it first.
 A gateway built without it still serves everything else and answers `503` on the console pages.
 
+The landing page at `/` shows screenshots of the console, in the visitor's light or dark theme. They
+are the WebP files in [`src/landing-shots`](../packages/console/src/landing-shots), named
+`<view>-<theme>.webp` (`home`, `session` and `servers` at 1600×1000, `phone` at 600×1200). The build
+adds them to the console assets, so every instance that serves the console serves them itself; an
+instance with the console off shows none. Take them from a local gateway with example data only,
+never from a real account.
+
 To try it locally, build the Node adapter and run `node scripts/console-smoke.mjs`. It starts a
 loopback issuer and gateway, signs in with a minted token, opens every page, walks the onboarding,
 import preview, add (refused for a loopback URL), exposure, rule and approvals workflows, and fails on
-any CSP violation or page error. A second gateway with scripted agents, which call no provider, does the
+any CSP violation or page error. It also checks that the pages fit 390, 768, 1024 and 1440 px and
+that dialogs and menus close on a press outside and on Escape. A second gateway with scripted agents, which call no provider, does the
 same for the Swarm pages at four widths, by keyboard and in dark mode; `CONSOLE_SMOKE_SHOTS=<directory>`
 keeps their screenshots. It stops the gateways it started. It needs the `playwright` package
 with Chromium installed.

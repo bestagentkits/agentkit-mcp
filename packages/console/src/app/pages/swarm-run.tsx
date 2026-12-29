@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { holds } from '../format.js';
 import { Icon } from '../icons.js';
-import { href } from '../router.js';
+import { href, useTab } from '../router.js';
 import { saveFile } from '../save-file.js';
 import { type ResourceState, useChange, useConsole, useResource } from '../state.js';
 import {
@@ -55,7 +55,7 @@ import {
   STOP_APP,
 } from './swarm-parts.js';
 import { PreviewPanel } from './swarm-preview.js';
-import { RunAside } from './swarm-run-aside.js';
+import { RunAside, RunGlance } from './swarm-run-aside.js';
 import { type Tab, TabList, TabPane } from './swarm-run-tabs.js';
 import { EffectLines, TaskLink, Tasks } from './swarm-tasks.js';
 
@@ -366,7 +366,8 @@ function RunDetail({ id, files }: RunPageProps) {
   const controls = useResource(() => client.get('GET /swarm/controls'), []);
   const change = useChange<unknown>();
   const [done, setDone] = useState('');
-  const [chosen, setChosen] = useState(files ? 'files' : 'chat');
+  const [tab, setChosen] = useTab();
+  const chosen = tab ?? (files ? 'files' : 'chat');
   /** The task a link led to, shown once its tab is. */
   const [target, setTarget] = useState<string | null>(null);
   useLayoutEffect(() => {
@@ -538,9 +539,10 @@ function RunDetail({ id, files }: RunPageProps) {
           </div>
         ),
       )}
+      <RunGlance run={run} tasks={tasks} spend={spendNow(run, result.last?.data)} />
       <div class="with-aside swarm-run">
         <div class="swarm-main">
-          <TabList tabs={tabs} active={active} onSelect={setChosen} />
+          <TabList tabs={tabs} active={active} onSelect={(next) => next !== active && setChosen(next)} />
           <ConnectionLine feed={feed} now={now} onRetry={refresh} />
           {changeNotice}
           {!locked && (requests.length > 0 || needsMoney) ? (
