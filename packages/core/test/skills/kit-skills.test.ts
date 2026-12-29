@@ -137,14 +137,18 @@ interface SyntheticSkill {
 }
 
 /** `count` distinct, validly signed one-file kit skills bound to NEW_DIGEST. */
-async function syntheticSkills(count: number, kit = KIT): Promise<SyntheticSkill[]> {
+async function syntheticSkills(
+  count: number,
+  kit = KIT,
+  documentFor?: (slug: string) => string,
+): Promise<SyntheticSkill[]> {
   const base = JSON.parse(manifestDoc) as JsonObject;
   const { signature: _s, keyId: _k, ...unsigned } = base;
   const out: SyntheticSkill[] = [];
   for (let i = 0; i < count; i++) {
     const slug = `synthetic-skill-${String(i).padStart(2, '0')}`;
     const skillMd = new TextEncoder().encode(
-      `---\nname: ${slug}\ndescription: Synthetic skill ${i} from ${kit}.\n---\n# ${slug}\n`,
+      documentFor?.(slug) ?? `---\nname: ${slug}\ndescription: Synthetic skill ${i} from ${kit}.\n---\n# ${slug}\n`,
     );
     const fileList = [{ mode: '100644', path: 'SKILL.md', sha256: await sha256Hex(skillMd), size: skillMd.length }];
     const releaseDigest = await treeDigest(fileList);
@@ -615,6 +619,30 @@ describe('kit skills', () => {
     expect(calls.filter((c) => c.url.includes('/manifest?') || c.url.includes('/files/'))).toHaveLength(12);
   });
 
+  it('serves workflow metadata as a string with matching resource size and digest after verification', async () => {
+    const workflow = '  workflow:\n    follows: [one]\n    precedes: [two, three]';
+    const body = `# Example\nmetadata:\n${workflow}\n`;
+    const source = (slug: string) =>
+      `---\nname: ak-${slug}\ndescription: Example\nmetadata:\n  author: Test\n${workflow}\n---\n${body}`;
+    const manySkills = await syntheticSkills(1, KIT, source);
+    const { kits } = await setup({ manySkills });
+    const [entry] = await kits.provider.list(person());
+    const uri = 'skill://agentkit/synthetic-skill-00/SKILL.md';
+    expect(entry?.uri).toBe(uri);
+    const document = await kits.provider.read(uri, person());
+    if (!entry || entry.resources === 'dynamic' || !document) throw new Error('Missing projected skill');
+    const original = source('synthetic-skill-00');
+    expect(new TextDecoder().decode(document.bytes)).toBe(
+      original.replace('name: ak-', 'name: ').replace('  workflow:', '  workflow: |-'),
+    );
+    expect(entry.resources[0]).toMatchObject({
+      uri,
+      digest: `sha256:${await sha256Hex(document.bytes)}`,
+      size: document.bytes.length,
+    });
+    expect(new TextDecoder().decode(manySkills[0]?.skillMd)).toBe(original);
+  });
+
   it('reads files under a lease, checked against the signed manifest, and never stores bytes', async () => {
     const { kits, db } = await setup();
     await kits.provider.list(person());
@@ -867,6 +895,19 @@ describe('kit skills, failure handling', () => {
 });
 
 describe('libraryDocument', () => {
+  it('leaves other metadata, public packages and workflow examples in Markdown alone', () => {
+    const workflow = '  workflow:\n    follows: []\n    precedes: []';
+    for (const [provider, publisher, prefix, key] of [
+      ['kit', 'agentkit', 'ak-', 'other'],
+      ['skillx', 'bestagentkits', 'ak:', 'metadata'],
+    ] as const) {
+      const release = { identity: `@${publisher}/review`, provider } as VerifiedRelease;
+      const source = `---\nname: ${prefix}review\n${key}:\n${workflow}\n---\nmetadata:\n${workflow}\n`;
+      const out = libraryDocument(release, new TextEncoder().encode(source));
+      expect(new TextDecoder().decode(out)).toBe(source.replace(prefix, ''));
+    }
+  });
+
   it('projects an @agentkit kit skill named ak-<slug> to the served <slug>', () => {
     const release = { identity: '@agentkit/review', provider: 'kit' } as VerifiedRelease;
     const out = libraryDocument(release, new TextEncoder().encode('---\nname: ak-review\ndescription: d\n---\n'));
