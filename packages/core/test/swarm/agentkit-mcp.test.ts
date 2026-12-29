@@ -22,13 +22,13 @@ const config = parseConfig(
   },
   { version: '1' },
 );
-async function setup(skillxClient?: SkillxClient, pauseDuringLookup = false) {
+async function setup(skillxClient?: SkillxClient, pauseAt?: string) {
   const h = await createFilesHarness([], [{ do: 'hang' }], { skills: await runSkillSources(undefined) });
   Object.defineProperty(h.link.runtime, 'web', { value: async () => ({ ok: true, search: null, agentkitMcp: true }) });
-  const db = pauseDuringLookup
+  const db = pauseAt
     ? interrupting(
         h.db,
-        (sql) => sql.includes('FROM skill_installations'),
+        (sql) => sql.includes(pauseAt),
         async () => {
           await h.db.prepare('UPDATE swarm_runs SET owner_paused = 1').run();
         },
@@ -129,13 +129,23 @@ describe('AgentKit MCP in Pi', () => {
     expect(await read('skill://acme/notes/SKILL.md')).toMatchObject({ result: { isError: true } });
   });
   it('records denial when a pause interrupts skill discovery', async () => {
-    const h = await setup(undefined, true);
+    const h = await setup(undefined, 'FROM skill_installations');
     const id = await h.started(task(), principal);
     expect(await h.request(id, 'tools/call', { name: 'skills_list_available', arguments: {} })).toMatchObject({
       result: { isError: true },
     });
     expect(await h.rows("SELECT outcome FROM audit_events WHERE action = 'swarm.mcp.read'")).toEqual([
       { outcome: 'denied' },
+    ]);
+  });
+  it('withholds the authorized reply if the run stops during the audit write', async () => {
+    const h = await setup(undefined, 'INSERT INTO audit_events');
+    const id = await h.started(task(), principal);
+    expect(await h.request(id, 'tools/call', { name: 'skills_list_available', arguments: {} })).toMatchObject({
+      result: { isError: true },
+    });
+    expect(await h.rows("SELECT outcome FROM audit_events WHERE action = 'swarm.mcp.read'")).toEqual([
+      { outcome: 'success' },
     ]);
   });
   it('stops serving the run when the owner stops it', async () => {

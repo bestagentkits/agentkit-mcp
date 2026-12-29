@@ -93,7 +93,8 @@ export async function swarmMcp(services: ModuleServices, input: unknown): Promis
           target: runId,
           detail: { assignmentId, tool: name },
         });
-        if (denied)
+        // An authorization audit can itself outlive a stop or the grant. Check again at delivery.
+        if (denied || !(await store.allowSkillMcp(run.owner, runId, Date.now(), false)))
           return {
             jsonrpc: '2.0',
             id: rpc.id,

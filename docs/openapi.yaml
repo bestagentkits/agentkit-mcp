@@ -51420,7 +51420,7 @@ components:
           minimum: 1
           maximum: 49
         skills:
-          description: "Skill URIs for the model. Omit for named snapshots and read-only AgentKit MCP access on supported runs. Use [] to disable both."
+          description: "Skill URIs. Omit for AgentKit MCP and snapshots. [] disables."
           maxItems: 3
           type: array
           items:
@@ -51610,7 +51610,7 @@ components:
           minimum: 1
           maximum: 49
         skills:
-          description: "Skill URIs for the model. Omit for named snapshots and read-only AgentKit MCP access on supported runs. Use [] to disable both."
+          description: "Skill URIs. Omit for AgentKit MCP and snapshots. [] disables."
           maxItems: 3
           type: array
           items:

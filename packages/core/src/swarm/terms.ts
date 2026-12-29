@@ -79,9 +79,7 @@ const skillsField = z
   .max(CONTRACT_LIMITS.skills)
   .refine((uris) => new Set(uris).size === uris.length, 'Each skill once')
   .optional()
-  .describe(
-    'Skill URIs for the model. Omit for named snapshots and read-only AgentKit MCP access on supported runs. Use [] to disable both.',
-  );
+  .describe('Skill URIs. Omit for AgentKit MCP and snapshots. [] disables.');
 const toolsField = ConnectedToolsInput.optional().describe(
   'Reads. Coding needs preview grantRef and returns patches only.',
 );
