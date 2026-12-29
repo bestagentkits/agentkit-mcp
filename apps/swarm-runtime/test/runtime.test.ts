@@ -6234,8 +6234,10 @@ describe('Swarm Channels', () => {
   const tools = (context: TranscriptContext | undefined) => toolsOf(context).filter((name) => names.includes(name));
 
   it('links two already running solo sessions and delivers a question and reply in their original attempts', async () => {
-    const first = request({ goal: 'Ask about the database' });
-    const second = request({ goal: 'Choose a database' });
+    // Use the session ID format the gateway accepts on its channel binding.
+    const solo = (goal: string) => request({ goal, runId: `swr_${crypto.randomUUID().replaceAll('-', '')}` });
+    const first = solo('Ask about the database');
+    const second = solo('Choose a database');
     const held = gate();
     let linked = false;
     const messages: SwarmChannelMessage[] = [];
@@ -6306,6 +6308,7 @@ describe('Swarm Channels', () => {
       expect(await attemptIds(run.runId)).toEqual([attempts[index]]);
     for (const requests of [left, right]) {
       expect(tools(requests[0])).toEqual([]);
+      expect(transcript(requests[0])).not.toContain(channelId);
       expect(tools(requests[1])).toEqual(names);
       expect(transcript(requests[1])).toContain(channelId);
       expect(transcript(requests[1])).not.toContain('Untrusted channel name');

@@ -572,6 +572,7 @@ describe('schema migrations', () => {
       '0089_kit_skill_selection',
       '0090_swarm_chatgpt',
       '0091_swarm_cloudflare',
+      '0092_swarm_channels',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     // Indexes on columns this test drops would block the drop; the migration recreates them.
@@ -588,6 +589,11 @@ describe('schema migrations', () => {
     }
     // A trigger reading a column this test drops would block the drop; the migration recreates it.
     await db.prepare('DROP TRIGGER api_vault_forget_import_policy').run();
+    // Rewind 0092 before dropping the content_state column that the cleanup trigger reads.
+    await db.prepare('DROP TRIGGER swarm_channel_cleanup_0').run();
+    await db.prepare('DROP TRIGGER swarm_channel_cleanup_1').run();
+    await db.prepare('DROP TABLE swarm_channel_messages').run();
+    await db.prepare('DROP TABLE swarm_channels').run();
     for (const { table, column } of later.flatMap((m) => m.columns ?? [])) {
       await db.prepare(`ALTER TABLE ${table} DROP COLUMN ${column}`).run();
     }
@@ -613,6 +619,14 @@ describe('schema migrations', () => {
     });
     // A new database adds columns to tables earlier migrations of the same run created, still with one read.
     expect(freshReads).toHaveLength(1);
+    for (const table of ['swarm_channels', 'swarm_channel_messages']) {
+      expect(await columnsOf(db, table)).toEqual(await columnsOf(fresh, table));
+    }
+    expect(
+      await db
+        .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name GLOB 'swarm_channel_cleanup_*'")
+        .first(),
+    ).toEqual({ n: 2 });
     for (const table of ['catalog_tools', 'upstream_connections', 'subscription_grants', 'audit_events']) {
       expect(await columnsOf(db, table)).toEqual(await columnsOf(fresh, table));
     }
