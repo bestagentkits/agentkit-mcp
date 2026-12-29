@@ -41,7 +41,7 @@ export type ExecRequest = Omit<SandboxCommand, 'signal'> & { commandId: string }
  */
 export interface WorkspaceMeter {
   priceVersion?: string;
-  /** The running time that is paid for in total. 0 means that nobody ever paid, so there is no limit. */
+  /** Total paid running time. Zero permits unmetered legacy work only without a pinned profile. */
   paidMs: number;
   /** The time used so far, including that of a container that runs now. Never less than what is known. */
   usedMs: number;
@@ -118,7 +118,8 @@ export interface PreviewRequest {
 
 /** One workspace. Failures are values, because an error class does not survive a service binding. */
 export type JobCommand =
-  | { action: 'start'; id: string; command: Omit<SandboxCommand, 'signal'> }
+  // A V1 controller must never mistake a new start for a request it can safely execute.
+  | { action: 'start-v2'; id: string; command: Omit<SandboxCommand, 'signal'>; authorityUntil: number }
   | { action: 'status' | 'cancel'; id: string };
 export interface WorkspaceRpc {
   job(request: JobCommand): Promise<Result<{ job: WorkspaceJob }>>;
@@ -129,7 +130,7 @@ export interface WorkspaceRpc {
         readSession?: string;
         offlineCheckout?: true;
         priceVersion?: string;
-        jobsV1?: true;
+        jobsV2?: true;
       }
     >
   >;
@@ -143,8 +144,9 @@ export interface WorkspaceRpc {
   stop(): Promise<Result<object>>;
   destroy(): Promise<Result<object>>;
   /**
-   * Raises the paid running time to `paidMs` in total; a lower value changes nothing, so 0 only reads. It
-   * does not wait for other calls and does not count as use. Shortly before the paid time ends the
+   * Raises the paid running time to `paidMs` in total. Zero without a version only reads.
+   * Zero with a version registers a tariff before any reservation and cannot start a workspace.
+   * It does not count as use. Shortly before the paid time ends the
    * workspace saves its change and stops, also while a command runs, which then answers `budget_exhausted`.
    * `not_found` when there is no record.
    */

@@ -3,10 +3,14 @@ import {
   WORKSPACE_PRICE_VERSION,
   webSearchMicros,
   workspaceProfile,
+  workspaceSliceId,
   workspaceSliceMicros,
   workspaceVersion,
 } from '@agentkit-mcp/swarm';
+import { openNodeSyncSql } from '@agentkit-mcp/swarm/node-sqlite';
+import { createFakeRuntime, exampleRun } from '@agentkit-mcp/swarm/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { type SandboxServiceRpc, workspaceJobs } from '../src/client.js';
 import type { JobCommand, OpenRequest } from '../src/protocol.js';
 import { type SandboxEnv, SwarmSandbox } from '../src/sandbox.js';
 import { FakeContainer, FakeStorage, startObject } from './support/fake-state.js';
@@ -27,7 +31,8 @@ const request = (priceVersion = version): OpenRequest => ({
   deadlineAt: Date.now() + 120 * minute,
 });
 const build = (program = 'exec sleep 30', timeoutMs = 60 * minute): JobCommand => ({
-  action: 'start',
+  action: 'start-v2',
+  authorityUntil: Date.now() + 90 * minute,
   id: 'fixture',
   command: { argv: ['sh', '-c', program], timeoutMs, maxOutputBytes: 50_000 },
 });
@@ -57,13 +62,66 @@ it.each([
   expect(workspaceProfile(v)).toMatchObject({ instance, image, sliceMicros: rate });
   expect(await box.open(request(v))).toMatchObject({ ok: false });
   expect(await box.fund(10 * minute, v)).toMatchObject({ ok: true, meter: { priceVersion: v } });
-  expect(await box.open(request(v))).toMatchObject({ ok: true, priceVersion: v, jobsV1: true });
+  expect(await box.open(request(v))).toMatchObject({ ok: true, priceVersion: v, jobsV2: true });
   expect(container.started).toMatchObject([{ instance, enableInternet: false }]);
   expect(await box.fund(20 * minute)).toMatchObject({ ok: false });
   expect(await box.open({ ...request(v), capabilities: ['tools.read', 'sandbox.exec'] })).toMatchObject({ ok: false });
   expect(await box.destroy()).toEqual({ ok: true });
   expect(await box.fund(0)).toMatchObject({ ok: true, meter: { priceVersion: v, final: true } });
 });
+
+it.each(['image mismatch', 'interrupted payment'] as const)(
+  'releases unused holds after %s and restart',
+  async (mode) => {
+    const { runtime, executor, settle } = createFakeRuntime({ sql: openNodeSyncSql(), script: () => [{ do: 'hang' }] });
+    const run = exampleRun({
+      createdAt: Date.now(),
+      budget: { capMicros: 1_000_000, priceVersion: version, approvalId: null },
+    });
+    expect(await runtime.submit(run)).toMatchObject({ ok: true });
+    await settle();
+    const ref = executor.dispatched[0];
+    if (!ref) throw new Error('Missing attempt');
+    if (mode === 'interrupted payment') {
+      expect(await start().fund(0, version)).toMatchObject({
+        ok: true,
+        meter: { priceVersion: version, paidMs: 0, final: false },
+      });
+      expect(await start().open(request())).toMatchObject({ ok: false });
+      const other = workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-1', image);
+      expect(await start().fund(10 * minute, other)).toMatchObject({ error: { code: 'state_conflict' } });
+    }
+    for (const n of [1, 2]) {
+      expect(
+        runtime.beginCall(ref, {
+          callId: workspaceSliceId(ref.attemptId, n),
+          kind: 'compute',
+          worstMicros: 18336,
+        }),
+      ).toMatchObject({ ok: true });
+    }
+    if (mode === 'image mismatch') {
+      container.images.workspace = 'registry.invalid/workspace@sha256:' + 'b'.repeat(64);
+      expect(await start().fund(10 * minute, version)).toMatchObject({ error: { code: 'sandbox_unavailable' } });
+    }
+    expect(await start().destroy()).toEqual({ ok: true });
+    expect(await start().fund(10 * minute, version)).toMatchObject({ ok: false });
+    const answer = await start().fund(0);
+    if (!answer.ok) throw new Error(answer.error.message);
+    expect(runtime.settleWorkspace(ref, answer.meter)).toEqual({ ok: true });
+    expect(answer.meter).toMatchObject({ priceVersion: version, complete: true, final: true, usedMs: 0, paidMs: 0 });
+    expect(container.started).toHaveLength(0);
+    expect(runtime.settleWorkspace(ref, answer.meter)).toEqual({ ok: true });
+    await runtime.command({ as: 'owner', owner: run.principal.owner }, run.runId, {
+      commandId: 'cancel',
+      kind: 'cancel',
+    });
+    await settle();
+    const result = await runtime.inspect({ as: 'owner', owner: run.principal.owner }, run.runId);
+    expect(result).toMatchObject({ run: { spend: { actualMicros: 0, unknownMicros: 0, heldMicros: 0 } } });
+    expect(runtime.remains(run.runId).terminations).toBe(0);
+  },
+);
 
 it('fails closed on rate changes, stale images, and partial startup holds', async () => {
   const box = start();
@@ -160,6 +218,66 @@ function delayedBuild() {
   });
   return { finish, calls: () => calls };
 }
+
+it('enforces the original authority deadline while disconnected and takes a fresh grant after renewal', async () => {
+  const box = await funded();
+  const deferred = delayedBuild();
+  const until = Date.now() + 30_000;
+  const { runtime, executor, settle } = createFakeRuntime({ sql: openNodeSyncSql(), script: () => [{ do: 'hang' }] });
+  const run = exampleRun({
+    createdAt: Date.now(),
+    authorityUntil: until,
+    budget: { capMicros: 1_000_000, priceVersion: version, approvalId: null },
+  });
+  expect(await runtime.submit(run)).toMatchObject({ ok: true });
+  await settle();
+  const ref = executor.dispatched[0];
+  if (!ref) throw new Error('Missing attempt');
+  const service = { job: (_key: string, action: JobCommand) => box.job(action) } as unknown as SandboxServiceRpc;
+  const jobs = () => {
+    const grant = runtime.authorize(ref, 'sandbox.exec');
+    if (!grant.ok) throw new Error('Missing build grant');
+    return workspaceJobs(service, ref.attemptId, grant.authorityUntil);
+  };
+  const task = build('fixture:long');
+  if (task.action !== 'start-v2') throw new Error('Missing command');
+  const first = jobs();
+  expect(await first.start(task.id, task.command)).toMatchObject({ state: 'running', deadlineAt: until });
+  await vi.waitFor(() => expect(deferred.calls()).toBe(1));
+  const renewed = until + 5 * minute;
+  expect(
+    await runtime.command({ as: 'owner', owner: run.principal.owner }, run.runId, {
+      kind: 'renew_authority',
+      commandId: 'renew',
+      until: renewed,
+    }),
+  ).toMatchObject({ ok: true });
+  expect(await jobs().start(task.id, task.command)).toMatchObject({ state: 'running', deadlineAt: until });
+  vi.setSystemTime(until);
+  await box.alarm();
+  expect(container.running).toBe(false);
+  expect(await jobs().start(task.id, task.command)).toMatchObject({ state: 'timed_out', deadlineAt: until });
+  expect(deferred.calls()).toBe(1);
+  deferred.finish(0);
+  expect(await box.open(request())).toMatchObject({ ok: true });
+  await expect(first.start('expired', task.command)).rejects.toMatchObject({ error: { code: 'authority_lapsed' } });
+  expect(await box.job({ ...task, id: 'expired', authorityUntil: until })).toMatchObject({ ok: false });
+  expect(await jobs().start('next', task.command)).toMatchObject({ deadlineAt: renewed });
+  await box.destroy();
+});
+
+it('rejects legacy starts and missing job authority without launching a command', async () => {
+  const box = await funded();
+  const deferred = delayedBuild();
+  const task = build('fixture:long');
+  for (const action of ['start', 'start-v2']) {
+    const missing = { ...task, action, authorityUntil: undefined } as unknown as JobCommand;
+    expect(await box.job(missing)).toMatchObject({ ok: false });
+  }
+  expect(deferred.calls()).toBe(0);
+  deferred.finish(0);
+  await box.destroy();
+});
 
 it('accounts for a 25-minute disconnected build, redacts logs and settles once', async () => {
   const box = await funded();

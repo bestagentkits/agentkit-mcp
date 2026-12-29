@@ -157,6 +157,8 @@ interface Ledger {
 interface StoredMeter extends WorkspaceMeter {
   /** When the record goes, if the workspace is destroyed or was never used. */
   keptUntil: number;
+  /** Only a rejected first image may be replaced before the tariff is accepted. */
+  refusedImage?: true;
 }
 
 /** How long to wait for the container's answer, and what happens without one. */
@@ -390,7 +392,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           imageDigest: ledger.imageDigest,
           ...(profile && {
             priceVersion: profile.version,
-            ...(this.env.SWARM_LONG_JOBS === 'on' && { jobsV1: true as const }),
+            ...(this.env.SWARM_LONG_JOBS === 'on' && { jobsV2: true as const }),
           }),
           verificationV1: true as const,
           ...(this.readSession && { readSession: this.readSession }),
@@ -414,7 +416,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         imageDigest: ledger.imageDigest,
         ...(profile && {
           priceVersion: profile.version,
-          ...(this.env.SWARM_LONG_JOBS === 'on' && { jobsV1: true as const }),
+          ...(this.env.SWARM_LONG_JOBS === 'on' && { jobsV2: true as const }),
         }),
         verificationV1: true as const,
         ...(this.readSession && { readSession: this.readSession }),
@@ -843,17 +845,30 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         throw new SandboxError('invalid_request', 'paidMs must be a whole number of milliseconds, 0 or more');
       }
       await this.observe();
-      if (paidMs && this.meter && this.meter.priceVersion !== priceVersion)
-        throw new SandboxError('state_conflict', 'Cannot resize a workspace in place');
-      if (paidMs && priceVersion !== undefined) {
+      if (paidMs || priceVersion !== undefined) {
+        if ((await this.ctx.storage.get('destroying')) || this.meter?.final) throw removed();
+        if (this.meter && this.meter.priceVersion !== priceVersion && !(this.meter.refusedImage && priceVersion))
+          throw new SandboxError('state_conflict', 'Cannot resize a workspace in place');
+      }
+      if (priceVersion !== undefined) {
         const profile = workspaceProfile(priceVersion);
-        const image = this.container().images.workspace;
-        if (!profile || !image || profile.image !== this.imageDigest(image) || paidMs % WORKSPACE_SLICE_MS)
+        const image = this.ctx.container?.images.workspace;
+        if (!profile || paidMs % WORKSPACE_SLICE_MS)
           throw new SandboxError('sandbox_unavailable', 'The workspace rate or image is unavailable');
+        const refused = !image || profile.image !== this.imageDigest(image);
+        // Persist a zero-use receipt before any reservation, or on a legacy caller's first
+        // rejected payment. Never replace a meter that may have counted work.
+        if ((!this.meter || this.meter.refusedImage) && (!paidMs || refused)) {
+          this.meter = { ...newMeter(true), priceVersion, ...(refused && { refusedImage: true as const }) };
+          await this.ctx.storage.put('meter', this.meter);
+          await this.alarmBeforePaidEnd(this.meter.keptUntil);
+        }
+        if (refused) throw new SandboxError('sandbox_unavailable', 'The workspace rate or image is unavailable');
       }
       if (paidMs > (this.meter?.paidMs ?? 0)) {
-        if (this.meter?.final || (await this.ctx.storage.get('destroying'))) throw removed();
+        if (this.meter?.final) throw removed();
         this.meter ??= newMeter(true);
+        delete this.meter.refusedImage;
         if (priceVersion) this.meter.priceVersion = priceVersion;
         this.meter.paidMs = Math.max(this.meter.paidMs, paidMs);
         this.meter.keptUntil = Date.now() + RETENTION_MS;
@@ -866,7 +881,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           'There is no record of the time of this workspace, or it is not kept any more',
         );
       }
-      const { keptUntil: _, ...meter } = this.meter;
+      const { keptUntil: _, refusedImage: _refused, ...meter } = this.meter;
       return { ok: true, meter: { ...meter, ...usedUntilNow(this.meter) } };
     } catch (error) {
       return failure(error);

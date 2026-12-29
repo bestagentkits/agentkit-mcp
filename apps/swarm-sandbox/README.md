@@ -55,7 +55,10 @@ const meter = await sandboxes.fund(key, 0); // only reads
   The command is answered with `budget_exhausted`. If more is paid while the save runs and the save fails, the
   workspace goes on. With 4 minutes or less left, `open` starts no container and is refused as
   `budget_exhausted`. After more is paid, `open` continues from the saved change.
-- **Without a payment there is no limit**, and everything works as if there were no `fund`.
+- Legacy workspaces without a rate remain unmetered until payment. For a priced workspace, call
+  `fund(key, 0, priceVersion)` first. This records a zero-use meter and pins the image before
+  reserving any money. A peer that cannot confirm the tariff blocks the start. Only matching
+  positive payments can fund a priced opening. Cleanup retains the receipt across restarts.
 - **`usedMs` includes the container that runs now.** It is counted from just before the start until the end is
   confirmed. After a crash or a lost container it is counted until the loss is noticed, so it can be more
   than what really ran.
