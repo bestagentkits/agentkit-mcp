@@ -205,6 +205,26 @@ describe('redaction of what the owner reads', () => {
     }
   });
 
+  it('finds a secret after a colour code, a code escape or an underscore', () => {
+    const esc = String.fromCharCode(27);
+    for (const token of tokens) {
+      expect(redactSecrets(`${esc}[1;32m${token}${esc}[0m end`)).toBe('[secret removed] end');
+      expect(redactSecrets(`${token.slice(0, 8)}${esc}[0m${token.slice(8)}`)).toBe('[secret removed]');
+      expect(redactSecrets(`${esc}]8;;x://y${String.fromCharCode(7)}${token}`)).toBe('[secret removed]');
+      for (const before of ['\\x3d', '\\u001b[32m', '\\x1b[0;1m', '\\033[m', '\\e[31m', 'KEY_']) {
+        expect(redactSecrets(`x=${before}${token} end`)).toBe(`x=${before}[secret removed] end`);
+      }
+    }
+  });
+
+  it('keeps ordinary words and names', () => {
+    const text = [
+      'task_sk-estimate-of-the-remaining-work disk_usage_report sk_test_ npm_config_registry',
+      'AWS_ASIAPACIFICSOUTHEAST x_ghp_short MASK_AKIAABCDEFGH \\x3dvalue monkey_business',
+    ].join(' ');
+    expect(redactSecrets(text)).toBe(text);
+  });
+
   it('cleans strings before they are encoded, and JSON that a tool printed', () => {
     const token = tokens[0] as string;
     const key = ['-----BEGIN', 'PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----'].join(' ');

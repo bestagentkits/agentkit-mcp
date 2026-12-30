@@ -4,6 +4,15 @@ import { ESCAPED_WORD_START, withoutEscapedSecrets } from './secrets.js';
 const SECRET = '[secret removed]';
 const VENDOR = new RegExp(`${ESCAPED_WORD_START}(?:${VENDOR_KEY})`, 'g');
 
+/**
+ * A terminal control sequence: colours and cursor moves (CSI), titles and links (OSC), and the short ones. Every
+ * part is bounded, so that a long unfinished one costs no more than other text.
+ */
+const ANSI = new RegExp(
+  String.raw`\u001b(?:\[[0-?]{0,64}[ -/]{0,8}[@-~]|\][^\u0007\u001b]{0,2048}(?:\u0007|\u001b\\)|[ -/]{0,8}[0-~])`,
+  'g',
+);
+
 /** The password in a URL. */
 export function withoutUrlPasswords(text: string): string {
   return text.includes('://') ? text.replace(/(:\/\/[^\s/:]*:)[^\s/]*@/g, `$1${SECRET}@`) : text;
@@ -20,13 +29,15 @@ export function withoutJwt(run: string): string {
 }
 
 /**
- * Text without the credentials that are known by their shape: private keys, keys and tokens of known
- * prefixes, JSON Web Tokens and passwords in URLs. A secret without such a shape stays. Clip only
+ * Text without terminal control sequences, which could hide where a secret begins, and without the credentials
+ * that are known by their shape: private keys, keys and tokens of known prefixes, JSON Web Tokens and passwords
+ * in URLs. A secret without such a shape stays. Clip only
  * afterwards, so that no secret is cut in half and missed. A secret right after a JSON or percent escape is
  * found too, so the text may be encoded.
  */
 export function redactSecrets(text: string): string {
-  const clean = withoutEscapedSecrets(withoutUrlPasswords(text)).replace(VENDOR, SECRET);
+  const plain = text.includes('\u001b') ? text.replace(ANSI, '') : text;
+  const clean = withoutEscapedSecrets(withoutUrlPasswords(plain)).replace(VENDOR, SECRET);
   return clean.includes('eyJ') ? clean.replace(/[\w.-]+/g, withoutJwt) : clean;
 }
 

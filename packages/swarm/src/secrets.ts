@@ -27,10 +27,12 @@ export function withoutSecrets(text: string): string {
 }
 
 /**
- * Where a word starts in text that still carries its escapes: after a JSON escape such as `\n`, or after a
- * percent escape such as `%3D`, also an escaped one. A plain `\b` sees the escape's last letter as part of the word.
+ * Where a word starts in text that still carries its escapes: after a JSON or code escape such as `\n` or `\x3d`,
+ * after a percent escape such as `%3D`, also an escaped one, after a written-out colour code such as
+ * `\u001b[32m`, or after `_`, as in `KEY_ghp_…`. A plain `\b` sees what stands before as part of the word. A
+ * name such as `AWS_ASIAPACIFICSOUTHEAST` is not taken for an access key.
  */
-export const ESCAPED_WORD_START = String.raw`(?:\b|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}|%(?:25){0,4}[0-9a-fA-F]{2}))`;
+export const ESCAPED_WORD_START = String.raw`(?:\b|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}|\\x[0-9a-fA-F]{2}|\\(?:u001[bB]|x1[bB]|033|e)\[[0-9;]{0,32}m|%(?:25){0,4}[0-9a-fA-F]{2})|(?<=_)(?!ASIAPACIFIC))`;
 const ESCAPED = SECRETS.map(
   ({ source }) =>
     new RegExp(
