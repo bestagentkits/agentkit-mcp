@@ -11,7 +11,8 @@ export interface FeatureItem {
 
 export interface FeatureGroup {
   id?: string;
-  previewIssue?: number;
+  /** A line above the list, linking under the repository; `preview` marks a staging preview. */
+  note?: { preview?: boolean; text: string; link: string; path: string };
   title: string;
   items: readonly FeatureItem[];
 }
@@ -24,10 +25,10 @@ export interface IncomingFeature {
 
 export interface PrimaryFeature extends FeatureGroup {
   id: string;
-  icon: 'book' | 'plug' | 'api' | 'robot';
+  icon: 'book' | 'plug' | 'api' | 'database' | 'terminal' | 'robot';
 }
 
-/** The hero shortcuts and the first four feature groups follow the same order. */
+/** The hero shortcuts and the first feature groups follow the same order. */
 export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
   {
     id: 'skills',
@@ -117,10 +118,84 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     ],
   },
   {
+    id: 'databases',
+    icon: 'database',
+    title: 'Databases over MCP',
+    note: {
+      text: 'You host a small database runner next to your data.',
+      link: 'Read the database guide',
+      path: 'blob/dev/docs/databases.md',
+    },
+    items: [
+      {
+        name: 'Published reads, not a database login',
+        description:
+          'Publish named, versioned read operations such as order_status. Agents send typed parameters; they never see the connection details or write SQL.',
+      },
+      {
+        name: 'Credentials stay with the runner',
+        description:
+          'It reads PostgreSQL, Supabase, MySQL, SQLite, MongoDB or Cloudflare D1 and keeps the connection details. Returned rows pass through the gateway to your agent, so publish only fields it may see.',
+      },
+      {
+        name: 'Read-only and scoped to a tenant',
+        description:
+          'Each grant names one tenant and the runner adds that match to every read. A read returns at most 200 rows and 128 KiB.',
+      },
+      {
+        name: 'Reviewed before use',
+        description:
+          'A new or changed operation waits until you approve its fingerprint, and every call passes the same policy and audit trail as your other tools.',
+      },
+      {
+        name: 'Skills included',
+        description:
+          'The database-setup, database-query and database-debug skills guide setup, queries and troubleshooting.',
+      },
+    ],
+  },
+  {
+    id: 'ssh',
+    icon: 'terminal',
+    title: 'SSH over MCP',
+    note: {
+      preview: true,
+      text: 'Not on the hosted production gateway yet. On your own gateway, add ssh to MODULES.',
+      link: 'Read the setup guide',
+      path: 'blob/dev/docs/ssh-self-hosting.md',
+    },
+    items: [
+      {
+        name: 'Keys stay on your network',
+        description:
+          'Pair a small Linux runner with the gateway. Server addresses and SSH keys stay on that machine, it connects out over HTTPS, and host keys are pinned.',
+      },
+      {
+        name: 'Named actions, not a shell',
+        description:
+          'Grant one app specific actions, services and folders until an expiry date. There is no generic shell, terminal or port forwarding.',
+      },
+      {
+        name: 'Check services and read files',
+        description:
+          'Agents check system, disk and service status, list folders and read bounded text excerpts, then follow each job with ssh_get_job.',
+      },
+      {
+        name: 'Changes wait for you',
+        description:
+          'Restarts, uploads and downloads wait for your approval in the console, even in automatic mode, and every job leaves a receipt.',
+      },
+      {
+        name: 'No silent retries',
+        description: 'If the result of a change is lost, the job is marked outcome_unknown instead of being run again.',
+      },
+    ],
+  },
+  {
     id: 'agents',
     icon: 'robot',
     title: 'Agents over MCP',
-    previewIssue: 246,
+    note: { preview: true, text: 'Available to operators only.', link: 'Follow the rollout', path: 'issues/246' },
     items: [
       {
         name: 'Work in the background',
@@ -333,7 +408,7 @@ export const INCOMING_FEATURES: readonly IncomingFeature[] = [
 ];
 
 export interface UseCase {
-  icon: 'plug' | 'api' | 'shield' | 'lock' | 'book' | 'chart' | 'robot';
+  icon: 'plug' | 'api' | 'database' | 'terminal' | 'shield' | 'lock' | 'book' | 'chart' | 'robot';
   audience: string;
   title: string;
   description: string;
@@ -366,6 +441,22 @@ export const USE_CASES: readonly UseCase[] = [
     description:
       'Import a REST API from OpenAPI (JSON or YAML), Postman or cURL. Agents call it like any MCP tool, and its key never reaches the model.',
     snippet: 'import → review → mcp_call_tool',
+  },
+  {
+    icon: 'database',
+    audience: 'Support and data teams',
+    title: 'Answer questions from live data',
+    description:
+      'Give a support agent one operation that returns an order’s status and update time, with no database login and no general query tool.',
+    snippet: 'mcp_call_tool → order_status(order_ref)',
+  },
+  {
+    icon: 'terminal',
+    audience: 'SSH · Staging preview',
+    title: 'Investigate a failing service',
+    description:
+      'Let an agent check whether a service is running and read a small config or report file from a folder you granted, then propose a restart that waits for your approval.',
+    snippet: 'ssh_list_targets → ssh_run_action → ssh_get_job',
   },
   {
     icon: 'robot',
@@ -464,6 +555,16 @@ export const FAQ: readonly FaqItem[] = [
     question: 'How do APIs over MCP work?',
     answer:
       'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers. Import an API from OpenAPI (JSON or YAML), Postman or cURL; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. Each part is switched on by its own gateway setting.',
+  },
+  {
+    question: 'How do Databases over MCP work?',
+    answer:
+      'You run a small database runner next to your data, give it an HTTPS address the gateway can reach and add it to the gateway as a connection. You review each read it offers, then agents call it like any MCP tool. Agents never get the connection details or write SQL, and every read is limited to the tenant its grant names.',
+  },
+  {
+    question: 'Can an agent run any command over SSH?',
+    answer:
+      'No. You pair a private runner and grant named actions, services and folders for a limited time; there is no generic shell. Restarts, uploads and downloads wait for your approval. SSH over MCP is an opt-in preview: the hosted staging gateway has it, the hosted production gateway does not yet, and a self-hosted gateway turns it on by adding ssh to MODULES.',
   },
   {
     question: 'What does “incoming” mean on this page?',

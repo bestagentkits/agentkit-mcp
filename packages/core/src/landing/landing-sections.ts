@@ -59,7 +59,7 @@ export function heroSection(v: PageValues, lang: Language = 'en'): string {
 <div class="wrap hero-copy">
 <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>${vietnamese ? 'Một MCP cho tất cả · Mã nguồn mở' : 'One MCP for all · Open source'}</span></p>
 <h1 id="hero-title" class="h1"><span class="h1-a">${vietnamese ? 'Giữa hàng triệu máy chủ MCP,' : 'There are millions of MCP servers,'}</span> <span class="h1-b">${vietnamese ? 'đây là MCP của bạn.' : 'but this one is yours.'}</span></h1>
-<p class="hero-sub">${vietnamese ? 'Dùng kỹ năng, máy chủ MCP và API qua một kết nối duy nhất. Với bản thử nghiệm AgentKit Swarm trên staging, agent trên đám mây vẫn làm việc khi bạn gập máy.' : 'Use your skills, MCP servers and APIs through one connection. In the AgentKit Swarm staging preview, cloud agents keep working after you close your laptop.'}</p>
+<p class="hero-sub">${vietnamese ? 'Dùng kỹ năng, máy chủ MCP, API và cơ sở dữ liệu qua một kết nối duy nhất. Với bản thử nghiệm AgentKit Swarm trên staging, agent trên đám mây vẫn làm việc khi bạn gập máy.' : 'Use your skills, MCP servers, APIs and databases through one connection. In the AgentKit Swarm staging preview, cloud agents keep working after you close your laptop.'}</p>
 <nav class="feature-links" aria-label="${vietnamese ? 'Khám phá tính năng' : 'Explore features'}">${shortcuts}</nav>
 <div class="cta-row">
 <a class="btn btn-primary btn-lg" href="#connect">${vietnamese ? 'Kết nối ứng dụng' : 'Connect a client'}${ICONS.arrow}</a>
@@ -195,7 +195,7 @@ export function featuresSection(lang: Language = 'en'): string {
     .map(
       (group: FeatureGroup, i) => `<div class="value"${group.id ? ` id="${escapeHtml(group.id)}" tabindex="-1"` : ''}>
 <dt><span class="value-no">${pad(i + 1)}</span>${escapeHtml(group.title)}</dt>
-<dd>${group.previewIssue ? `<p class="preview-note"><strong>${vietnamese ? 'Bản thử nghiệm trên staging' : 'Staging preview'}</strong> ${vietnamese ? 'Chỉ dành cho người vận hành.' : 'Available to operators only.'} <a href="${REPOSITORY}/issues/${group.previewIssue}">${vietnamese ? 'Theo dõi tiến độ' : 'Follow the rollout'}</a></p>` : ''}<ul>${group.items
+<dd>${group.note ? `<p class="preview-note">${group.note.preview ? `<strong>${vietnamese ? 'Bản thử nghiệm trên staging' : 'Staging preview'}</strong> ` : ''}${escapeHtml(group.note.text)} <a href="${REPOSITORY}/${escapeHtml(group.note.path)}">${escapeHtml(group.note.link)}</a></p>` : ''}<ul>${group.items
         .map((item) => `<li><strong>${escapeHtml(item.name)}.</strong> ${escapeHtml(item.description)}</li>`)
         .join('')}</ul></dd>
 </div>`,

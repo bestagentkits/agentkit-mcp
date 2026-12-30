@@ -91,10 +91,84 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     ],
   },
   {
+    id: 'databases',
+    icon: 'database',
+    title: 'Databases over MCP',
+    note: {
+      text: 'Bạn tự chạy một trình chạy cơ sở dữ liệu nhỏ cạnh dữ liệu.',
+      link: 'Xem hướng dẫn cơ sở dữ liệu',
+      path: 'blob/dev/docs/databases.md',
+    },
+    items: [
+      {
+        name: 'Công bố thao tác đọc, không cấp tài khoản cơ sở dữ liệu',
+        description:
+          'Công bố các thao tác đọc có tên và phiên bản, chẳng hạn order_status. Agent chỉ gửi tham số có kiểu, không thấy thông tin kết nối và không tự viết SQL.',
+      },
+      {
+        name: 'Thông tin kết nối ở lại trình chạy',
+        description:
+          'Trình chạy đọc PostgreSQL, Supabase, MySQL, SQLite, MongoDB hoặc Cloudflare D1 và tự giữ thông tin kết nối. Các dòng đọc được đi qua cổng MCP đến agent, nên chỉ công bố những trường agent được phép xem.',
+      },
+      {
+        name: 'Chỉ đọc, giới hạn theo từng tenant',
+        description:
+          'Mỗi quyền truy cập gắn với một tenant và trình chạy thêm điều kiện đó vào mọi lượt đọc. Mỗi lượt đọc trả tối đa 200 dòng và 128 KiB.',
+      },
+      {
+        name: 'Duyệt trước khi dùng',
+        description:
+          'Thao tác mới hoặc đã thay đổi phải chờ bạn duyệt mã nhận dạng. Mỗi lượt gọi đều áp dụng cùng chính sách và ghi nhật ký như các công cụ khác.',
+      },
+      {
+        name: 'Kèm sẵn kỹ năng',
+        description:
+          'Các kỹ năng database-setup, database-query và database-debug hướng dẫn thiết lập, truy vấn và xử lý sự cố.',
+      },
+    ],
+  },
+  {
+    id: 'ssh',
+    icon: 'terminal',
+    title: 'SSH over MCP',
+    note: {
+      preview: true,
+      text: 'Chưa có trên cổng MCP production do AgentKit vận hành. Nếu tự triển khai, hãy thêm ssh vào MODULES.',
+      link: 'Xem hướng dẫn thiết lập',
+      path: 'blob/dev/docs/ssh-self-hosting.md',
+    },
+    items: [
+      {
+        name: 'Khóa nằm trong mạng của bạn',
+        description:
+          'Ghép một trình chạy Linux nhỏ với cổng MCP. Địa chỉ máy chủ và khóa SSH nằm trên máy đó, trình chạy tự kết nối ra ngoài qua HTTPS và khóa máy chủ được ghim.',
+      },
+      {
+        name: 'Thao tác định sẵn, không phải shell',
+        description:
+          'Cấp cho từng ứng dụng những thao tác, dịch vụ và thư mục cụ thể kèm thời hạn. Không có shell tùy ý, terminal hay chuyển tiếp cổng.',
+      },
+      {
+        name: 'Kiểm tra dịch vụ và đọc tệp',
+        description:
+          'Agent xem trạng thái hệ thống, đĩa và dịch vụ, liệt kê thư mục, đọc đoạn văn bản có giới hạn rồi theo dõi từng tác vụ bằng ssh_get_job.',
+      },
+      {
+        name: 'Thay đổi phải chờ bạn duyệt',
+        description:
+          'Khởi động lại, tải lên và tải xuống đều chờ bạn duyệt trong bảng điều khiển, kể cả ở chế độ tự động. Mỗi tác vụ đều có biên nhận.',
+      },
+      {
+        name: 'Không tự chạy lại',
+        description: 'Nếu kết quả của một thay đổi bị thất lạc, tác vụ được đánh dấu outcome_unknown thay vì chạy lại.',
+      },
+    ],
+  },
+  {
     id: 'agents',
     icon: 'robot',
     title: 'Agents over MCP',
-    previewIssue: 246,
+    note: { preview: true, text: 'Chỉ dành cho người vận hành.', link: 'Theo dõi tiến độ', path: 'issues/246' },
     items: [
       {
         name: 'Làm việc ở chế độ nền',
@@ -333,6 +407,22 @@ export const USE_CASES: readonly UseCase[] = [
     snippet: 'nhập → xem lại → mcp_call_tool',
   },
   {
+    icon: 'database',
+    audience: 'Nhóm hỗ trợ và dữ liệu',
+    title: 'Trả lời bằng dữ liệu thực tế',
+    description:
+      'Cấp cho agent hỗ trợ đúng một thao tác trả về trạng thái đơn hàng và thời điểm cập nhật, không cần tài khoản cơ sở dữ liệu hay công cụ truy vấn tự do.',
+    snippet: 'mcp_call_tool → order_status(order_ref)',
+  },
+  {
+    icon: 'terminal',
+    audience: 'SSH · Bản thử nghiệm trên staging',
+    title: 'Kiểm tra dịch vụ đang lỗi',
+    description:
+      'Để agent kiểm tra dịch vụ có đang chạy không và đọc tệp cấu hình hoặc báo cáo nhỏ trong thư mục bạn đã cấp, rồi đề xuất khởi động lại và chờ bạn duyệt.',
+    snippet: 'ssh_list_targets → ssh_run_action → ssh_get_job',
+  },
+  {
     icon: 'robot',
     audience: 'Swarm · Bản thử nghiệm trên staging',
     title: 'Từ issue đến pull request nháp',
@@ -424,6 +514,16 @@ export const FAQ: readonly FaqItem[] = [
     question: 'APIs over MCP hoạt động thế nào?',
     answer:
       'Bạn nhập REST API từ OpenAPI (JSON hoặc YAML), Postman hoặc cURL. Các thao tác của API trở thành công cụ MCP để agent sử dụng. Cổng MCP mã hóa thông tin xác thực khi lưu và áp dụng cùng chính sách, quy trình phê duyệt và ghi nhật ký cho mọi lượt gọi. Bạn có thể bật từng chức năng riêng trong phần cài đặt.',
+  },
+  {
+    question: 'Databases over MCP hoạt động thế nào?',
+    answer:
+      'Bạn chạy một trình chạy cơ sở dữ liệu nhỏ cạnh dữ liệu, cấp cho nó một địa chỉ HTTPS mà cổng MCP truy cập được, rồi thêm vào cổng MCP như một kết nối. Bạn duyệt từng thao tác đọc, sau đó agent gọi chúng như mọi công cụ MCP khác. Agent không nhận thông tin kết nối, không viết SQL và mỗi lượt đọc chỉ nằm trong tenant mà quyền truy cập chỉ định.',
+  },
+  {
+    question: 'Agent có chạy được lệnh bất kỳ qua SSH không?',
+    answer:
+      'Không. Bạn ghép một trình chạy riêng và chỉ cấp những thao tác, dịch vụ và thư mục cụ thể trong thời gian giới hạn; không có shell tùy ý. Khởi động lại, tải lên và tải xuống đều chờ bạn duyệt. SSH over MCP là bản thử nghiệm phải tự bật: cổng MCP staging do AgentKit vận hành đã có, cổng production chưa có, còn cổng tự triển khai bật bằng cách thêm ssh vào MODULES.',
   },
   {
     question: '“Trong kế hoạch” nghĩa là gì?',
