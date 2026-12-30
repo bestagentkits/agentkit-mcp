@@ -236,6 +236,16 @@ describe('community sign-in', () => {
     expect(res.headers.get('location')).toContain(`${REDIRECT}?error=access_denied`);
   });
 
+  it('refuses an oversized body, and counts invented client ids against the address', async () => {
+    const s = await setup();
+    expect((await s.form('/signin/token', { code: 'x'.repeat(20_000) })).status).toBe(413);
+    const statuses: number[] = [];
+    for (let i = 0; i < 70; i++) {
+      statuses.push((await s.form('/signin/token', { grant_type: 'refresh_token', client_id: `made-up-${i}` })).status);
+    }
+    expect(statuses).toContain(429);
+  });
+
   it('will not take a consent from another site', async () => {
     const s = await setup();
     const clientId = (await s.register()).json.client_id;

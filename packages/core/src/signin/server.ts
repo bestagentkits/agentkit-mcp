@@ -162,7 +162,8 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     Response.json(body, { status, headers: { ...cors, 'Cache-Control': 'no-store' } });
 
   /** Storage and the per-network rate limit, before any route touches state. */
-  async function admit(c: Context, path: string): Promise<void> {
+  /** Returns the request body of the form endpoints, which is read once, here. */
+  async function admit(c: Context, path: string): Promise<string> {
     if (!(await deps.ready()))
       throw new Refused(503, 'temporarily_unavailable', 'Sign-in is unavailable; retry shortly');
     const network = rateLimitNetwork(deps.clientAddress(c.req.raw) ?? '') ?? 'unknown';
@@ -171,18 +172,18 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
       : path.endsWith('/register')
         ? 'signin_register'
         : 'signin';
-    // Behind a proxy every caller has one address, so token requests also count per client.
-    const client =
-      bucket === 'signin_token'
-        ? (new URLSearchParams(await readBoundedText(new Response(c.req.raw.clone().body), MAX_BODY_BYTES)).get(
-            'client_id',
-          ) ?? '')
-        : '';
+    // Never clone the body: cancelling one half of a teed stream does not settle.
+    const body = c.req.method === 'POST' ? await readBoundedText(new Response(c.req.raw.body), MAX_BODY_BYTES) : '';
+    // Behind a proxy every caller has one address, so a registered client's tokens count apart. An
+    // unknown client id shares the address's budget, so inventing ids buys nothing.
+    const clientId = bucket === 'signin_token' ? (new URLSearchParams(body).get('client_id') ?? '') : '';
+    const client = clientId && (await findClient(clientId)) ? clientId : '';
     const decision = await limiter.checkAndConsume(
       `${bucket}:${await sha256Base64Url(`${network} ${client}`)}`,
       bucket,
     );
     if (!decision.ok) throw new Refused(429, 'invalid_request', 'Too many sign-in requests; try again in a minute');
+    return body;
   }
 
   /** One route, answering refusals as a page or as an OAuth error. */
@@ -190,12 +191,11 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     method: 'get' | 'post',
     path: string,
     kind: 'page' | 'json',
-    handle: (c: Context) => Promise<Response>,
+    handle: (c: Context, body: string) => Promise<Response>,
   ) {
     app[method](path, async (c) => {
       try {
-        await admit(c, path);
-        return await handle(c);
+        return await handle(c, await admit(c, path));
       } catch (error) {
         const refused =
           error instanceof Refused
@@ -212,11 +212,11 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     });
   }
 
-  async function form(c: Context): Promise<URLSearchParams> {
+  function form(c: Context, body: string): URLSearchParams {
     if (!(c.req.header('content-type') ?? '').toLowerCase().startsWith('application/x-www-form-urlencoded')) {
       throw new Refused(400, 'invalid_request', 'Send the request as a form');
     }
-    return new URLSearchParams(await readBoundedText(new Response(c.req.raw.body), MAX_BODY_BYTES));
+    return new URLSearchParams(body);
   }
 
   const browserOf = (c: Context) =>
@@ -290,6 +290,7 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
   }
 
   async function issueTokens(grant: GrantRow): Promise<Response> {
+    await store.purge();
     const access = await store.issue('access', ACCESS_TTL_MS, {}, grant.id, ACCESS_PREFIX);
     const refresh = await store.issue('refresh', REFRESH_TTL_MS, {}, grant.id, REFRESH_PREFIX);
     return json({
@@ -321,12 +322,11 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     });
   }
 
-  route('post', `${SIGNIN_PATH}/register`, 'json', async (c) => {
+  route('post', `${SIGNIN_PATH}/register`, 'json', async (_c, raw) => {
     let body: { redirect_uris?: unknown; client_name?: unknown };
     try {
-      body = JSON.parse(await readBoundedText(new Response(c.req.raw.body), MAX_BODY_BYTES)) as typeof body;
+      body = JSON.parse(raw) as typeof body;
     } catch (error) {
-      if (error instanceof BodyTooLargeError) throw error;
       throw new Refused(400, 'invalid_client_metadata', 'Send the client metadata as JSON');
     }
     const uris = body?.redirect_uris;
@@ -497,9 +497,9 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     );
   });
 
-  route('post', `${SIGNIN_PATH}/consent`, 'page', async (c) => {
+  route('post', `${SIGNIN_PATH}/consent`, 'page', async (c, raw) => {
     sameOrigin(c);
-    const body = await form(c);
+    const body = form(c, raw);
     const consent = await store.take('consent', body.get('ticket') ?? '');
     if (!consent) throw new Refused(400, 'invalid_request', 'This sign-in expired; start again');
     await sameBrowser(c, consent.data.browser);
@@ -511,9 +511,8 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     return issueCode({ subject: request.subject!, email: request.email || null, label: request.label! }, request);
   });
 
-  route('post', `${SIGNIN_PATH}/token`, 'json', async (c) => {
-    const body = await form(c);
-    await store.purge();
+  route('post', `${SIGNIN_PATH}/token`, 'json', async (c, raw) => {
+    const body = form(c, raw);
     const grantType = body.get('grant_type');
     const clientId = body.get('client_id') ?? '';
     const invalid = () => new Refused(400, 'invalid_grant', 'The code or refresh token is invalid, used or expired');
@@ -540,8 +539,8 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     return issueTokens(grant);
   });
 
-  route('post', `${SIGNIN_PATH}/revoke`, 'json', async (c) => {
-    const body = await form(c);
+  route('post', `${SIGNIN_PATH}/revoke`, 'json', async (c, raw) => {
+    const body = form(c, raw);
     const grant = await store.revokeByToken(body.get('token') ?? '', body.get('client_id') ?? '');
     if (grant)
       await audit(grant.owner, grant.clientId, { action: 'signin.revoke', outcome: 'success', target: grant.id });
@@ -619,9 +618,9 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     ),
   );
 
-  route('post', `${SIGNIN_PATH}/approvals`, 'page', async (c) => {
+  route('post', `${SIGNIN_PATH}/approvals`, 'page', async (c, raw) => {
     sameOrigin(c);
-    const body = await form(c);
+    const body = form(c, raw);
     const decision = body.get('decision');
     const ticket = await store.take('decide', body.get('ticket') ?? '');
     if (!ticket?.grantId || (decision !== 'approved' && decision !== 'denied')) {
