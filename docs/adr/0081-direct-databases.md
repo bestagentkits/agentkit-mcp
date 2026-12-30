@@ -1,0 +1,38 @@
+# ADR 0081 — Owner-managed database connections
+
+Accepted. Extends [ADR 0078](0078-databases-over-mcp.md) for owners who trust the gateway with
+a reporting login. Its isolated runner remains available.
+
+## Context
+
+A dashboard owner with a public reporting database should be able to publish a read without
+running another service. An installation with a private database may need the credentials
+and driver to stay in its own network.
+
+## Decision
+
+Expose a separate **Databases** area over the existing connection, catalog, policy and
+observability models. The owner chooses the trust boundary. Direct setup seals source,
+read definition, row scope and an internal grant in the owner-bound credential record.
+A logical connection URL identifies this mode and is never fetched. Only the database
+management routes can create or revise the sealed binding.
+
+A runtime advertises the supported engines. Direct reads dispatch to the existing runner
+protocol in the gateway. The driver checks the source, grant and selected fields. Preserve
+the original network runner path for all other database connections. A database role can
+enforce row visibility on its own only after an explicit choice during direct setup.
+Otherwise the server binds the tenant and the caller cannot change it.
+
+Review and invoke through the existing catalog. The playground calls MCP with an independent
+access token for the signed-in subject. It cannot execute with the browser management cookie.
+Rotate credentials only for the same destination. Guard updates against concurrent changes,
+expire approvals, quarantine tools and refresh the catalog after changes.
+
+## Consequences
+
+The gateway and its credential keyring become trusted for direct logins. The gateway bundle
+now includes driver code. Workers support public network targets and D1, while self-hosted
+Node also supports administrator-registered owner-specific SQLite snapshots. The [adapter
+guide](../database-direct-adapters.md) describes the limits. Returning to a release without
+direct support requires disabling these connections first and keeping the isolated runner
+for any reads that should remain available.

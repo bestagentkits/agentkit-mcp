@@ -430,7 +430,7 @@ The `account` and `contributor` modules add these rows for the Account and Contr
 | D: per-invocation limits                                   | A cold call makes 3 external subrequests, a cached one 1; each call writes one audit event                                                                                                                                                                                                           | Mitigated                                                                                                            |
 
 The `agentkit_api` module adds these rows for the AgentKit website's agent operations API
-([ADR 0081](adr/0081-agentkit-website-api-module.md),
+([ADR 0082](adr/0082-agentkit-website-api-module.md),
 [`agentkit-api.test.ts`](../packages/core/test/agentkit-api/agentkit-api.test.ts)):
 
 | Threat                                                                                        | Mitigation                                                                                                                                                   | Status                                                             |
@@ -1028,7 +1028,7 @@ refused ([ADR 0001](adr/0001-portable-stateless-gateway.md)). Delegated backend 
 exchange for a recipient-bound credential, never the inbound token: the Build with AK API receives
 only the delegated token ([ADR 0009](adr/0009-first-party-build-with-ak-module-and-token-exchange.md)),
 and so do the Account and Contributor APIs ([ADR 0010](adr/0010-first-party-account-and-contributor-modules.md))
-and the website's operations API ([ADR 0081](adr/0081-agentkit-website-api-module.md)).
+and the website's operations API ([ADR 0082](adr/0082-agentkit-website-api-module.md)).
 The ID-JAG presented at the EMA token endpoint is consumed there and never forwarded, and the EMA
 access token it buys is accepted only by this instance
 ([ADR 0018](adr/0018-enterprise-managed-authorization.md)).
@@ -1328,6 +1328,17 @@ Paid AgentKit kit skills are synced per person and read under signed entitlement
 | I: the person's token leaks to SkillX                                    | The token goes only to the token endpoint for exchange; SkillX receives only the lease as `AgentKit-Lease`, never as a Bearer token                                                                                                                                                                                                                                                                                                                                                                     | Mitigated                                      |
 | E: content keeps serving after a refund or revocation                    | Every read needs a lease agentkit.best issues at that moment (or one held for at most 15 minutes after `iat`); a sync is re-confirmed every 15 minutes; a refused lease drops the kit at once; the scheduled sweep drops syncs whose lease was revoked. Before reusing a held lease, every isolate checks the revoked IDs the sweep records. Metadata (skill names and descriptions) stays listed for at most 15 minutes after the entitlement ended, or 30 minutes while re-confirmation keeps failing | Partial: bounded by the 15-minute lease window |
 | T: tampered manifest, binding or file                                    | Manifests and kit bindings are verified against SkillX signing keys, files against the signed manifest's sha256 and size, on every read                                                                                                                                                                                                                                                                                                                                                                 | Mitigated                                      |
+
+## Direct database trust
+
+[ADR 0082](adr/0081-direct-databases.md) places the driver and decryption boundary inside the
+gateway for direct connections. Use a dedicated read-only login on a reporting view. Inspection
+can reveal metadata visible to that login. Scope provider grants and egress separately. Only
+use role-only mode when the database enforces the entire row boundary. Review tools again
+after credential rotation and verify access with two tenants. Use an isolated runner for private
+targets and whenever the gateway must not handle database credentials. Console scripts see
+credentials as they are entered and authorized results while displayed. Require HTTPS, trusted
+browsers and request-body redaction at ingress. Keep credentials out of agent context.
 
 ## Database runner trust
 

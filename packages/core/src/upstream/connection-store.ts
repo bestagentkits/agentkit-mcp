@@ -594,7 +594,8 @@ export function createConnectionStore(
         // A protocol credential (ADR 0044) reaches here already validated by `parseRestCredential`,
         // with its session id issued; every other input is validated as API input.
         const credential =
-          (input.credential as { type?: unknown } | undefined)?.type === 'protocol'
+          (input.credential as { type?: unknown } | undefined)?.type === 'protocol' ||
+          (input.kind === 'database' && (input.credential as UpstreamCredential | undefined)?.database !== undefined)
             ? parseStoredCredential(input.credential)
             : parseCredential(input.credential);
         const id = crypto.randomUUID();

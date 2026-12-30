@@ -1,4 +1,5 @@
 /// <reference path="./quickjs-wasm.d.ts" />
+
 import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
   builtinSkillFiles,
@@ -32,6 +33,7 @@ import {
   type ToolAnswer,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
+import { databaseRuntime } from './database-runtime.js';
 import { CallObject, type CallObjects, durableBackground } from './durable-calls.js';
 import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
 
@@ -270,7 +272,7 @@ let liveContext: WaitUntil | undefined;
  * the plain module: their own delivery step, after the refresh, sends the events the run commits
  * within the run's Workers Free budget.
  */
-const workerGatewayModule = createGatewayModule({ background: keepAliveInRequest });
+const workerGatewayModule = createGatewayModule({ databaseRuntime, background: keepAliveInRequest });
 /** Swarm, connected to its runtime over the service binding. Throws when it is on without one. */
 const swarmModuleFor = (env: Env, config: GatewayConfig) =>
   createSwarmModule({
@@ -284,7 +286,11 @@ const swarmModuleFor = (env: Env, config: GatewayConfig) =>
 const modulesFor = (env: Env, config: GatewayConfig) => {
   const swarm = swarmModuleFor(env, config);
   const gateway = env.BACKGROUND_CALLS
-    ? createGatewayModule({ background: keepAliveInRequest, callBackground: durableBackground(env.BACKGROUND_CALLS) })
+    ? createGatewayModule({
+        databaseRuntime,
+        background: keepAliveInRequest,
+        callBackground: durableBackground(env.BACKGROUND_CALLS),
+      })
     : workerGatewayModule;
   return DEFAULT_MODULES.map((module) => [gateway, swarm].find(({ id }) => id === module.id) ?? module);
 };

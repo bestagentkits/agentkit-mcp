@@ -140,6 +140,7 @@ export {
 } from './modules/contributor/index.js';
 export type { CallBackground } from './modules/gateway/context.js';
 export { contextLoader as gatewayContextLoader } from './modules/gateway/context.js';
+export type { DatabaseObject, DatabaseRuntime, DatabaseSource } from './modules/gateway/database-runtime.js';
 export {
   affordableUnits,
   BUILTIN_DEFAULT_PROFILE,

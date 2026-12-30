@@ -6,6 +6,7 @@ import {
   protocolSecrets,
   storableProtocol,
 } from '../apivault/protocols/credential.js';
+import { ManagedDatabase } from './managed-database.js';
 import { type OAuthGrant, parseOAuthGrant } from './oauth-grant.js';
 
 /**
@@ -21,6 +22,8 @@ import { type OAuthGrant, parseOAuthGrant } from './oauth-grant.js';
 export type CredentialType = 'none' | 'api_key' | 'headers' | 'oauth' | 'protocol';
 
 export interface UpstreamCredential {
+  /** Only a sealed in-process database binding may have this field. Never sent as a header. */
+  database?: ManagedDatabase;
   type: CredentialType;
   headers?: Record<string, string>;
   /** Present exactly when `type` is `oauth`. */
@@ -146,6 +149,7 @@ function validateHeaders(raw: unknown): Record<string, string> {
  * authorization flow, so a caller can never plant tokens or a token endpoint of their choosing.
  */
 export function parseCredential(raw: unknown): UpstreamCredential {
+  if (raw && typeof raw === 'object' && 'database' in raw) throw invalid('credential has unknown fields');
   const type = typeof raw === 'object' && raw !== null ? (raw as { type?: unknown }).type : undefined;
   if (type === 'protocol' || isProtocolCredentialType(type)) {
     throw invalid('credential type must be none, api_key or headers');
@@ -187,7 +191,8 @@ function parseAnyCredential(raw: unknown): UpstreamCredential {
   if (isProtocolCredentialType(record.type)) {
     return { type: 'protocol', protocol: parseProtocolCredential(record, false) };
   }
-  const { type, headers, oauth, ...rest } = record;
+  const { type, headers, oauth, database, ...rest } = record;
+  if (database !== undefined && type !== 'api_key') throw invalid('invalid database binding');
   if (Object.keys(rest).length > 0) throw invalid('credential has unknown fields');
   if (type === 'oauth') {
     // Headers are derived, so a stored copy is ignored rather than trusted.
@@ -206,12 +211,18 @@ function parseAnyCredential(raw: unknown): UpstreamCredential {
   const count = Object.keys(validated).length;
   if (count === 0) throw invalid(`a "${type}" credential needs at least one header`);
   if (type === 'api_key' && count !== 1) throw invalid('an "api_key" credential carries exactly one header');
+  if (database !== undefined) {
+    const parsed = ManagedDatabase.safeParse(database);
+    if (!parsed.success) throw invalid('invalid database binding');
+    return { type, headers: validated, database: parsed.data };
+  }
   return { type, headers: validated };
 }
 
 /** The plaintext the vault seals: an `oauth` credential stores its grant, not the derived header. */
 export function storableCredential(credential: UpstreamCredential): Record<string, unknown> {
   const parsed = parseStoredCredential(credential);
+  if (parsed.database) return { type: parsed.type, headers: parsed.headers, database: parsed.database };
   if (parsed.type === 'oauth') return { type: 'oauth', oauth: parsed.oauth };
   if (parsed.type === 'protocol') return storableProtocol(parsed.protocol as ProtocolCredential);
   return parsed.type === 'none' ? { type: 'none' } : { type: parsed.type, headers: parsed.headers };
@@ -229,6 +240,21 @@ export function credentialSecrets(credential: UpstreamCredential): string[] {
     // `Bearer <token>` is stored whole, but the token alone can be echoed back too.
     const token = /^[A-Za-z][A-Za-z0-9-]*\s+(\S.*)$/.exec(value)?.[1];
     if (token) secrets.add(token);
+  }
+  if (credential.database) {
+    const { source, revisionKey } = credential.database;
+    secrets.add(revisionKey);
+    secrets.add(source.url);
+    if (source.token) secrets.add(source.token);
+    if (source.engine !== 'sqlite') {
+      try {
+        const { password } = new URL(source.url);
+        secrets.add(password);
+        secrets.add(decodeURIComponent(password));
+      } catch {
+        // Retain the full URL in the scrub list even for malformed legacy data.
+      }
+    }
   }
   if (credential.protocol) for (const value of protocolSecrets(credential.protocol)) secrets.add(value);
   const grant = credential.oauth;

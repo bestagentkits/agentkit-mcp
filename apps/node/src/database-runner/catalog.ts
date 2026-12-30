@@ -57,7 +57,7 @@ function definition(
   outputSchema?: Tool['outputSchema'];
   prepare: RunnerTool['prepare'];
 } {
-  const tenant = { tenant: grant.tenant, tenantField: config.tenantField };
+  const tenant = { tenant: grant.tenant, tenantField: config.tenantField, roleOnly: config.tenantField === '' };
   const saved = config.operations.find((op) => op.name === name);
   if (saved) {
     const object = config.objects.find((o) => o.name === saved.object);

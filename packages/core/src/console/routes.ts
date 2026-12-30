@@ -184,6 +184,15 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+\/rollback$/, fields: ['revision'] },
   { method: 'DELETE', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+$/, fields: [] },
+  // Owner-managed sources. No query or generic invocation endpoint on the session.
+  { method: 'POST', path: /^\/api\/v1\/databases\/inspect$/, fields: ['source'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/databases$/,
+    fields: ['name', 'source', 'objects', 'operations', 'tools', 'tenant', 'tenantField', 'roleOnly'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/databases\/[^/]+\/operations$/, fields: ['revision', 'operation'] },
+  { method: 'POST', path: /^\/api\/v1\/databases\/[^/]+\/rotate$/, fields: ['revision', 'source'] },
   // Connections: add one (its credential is sealed and never returned), import with preview and
   // apply, enable or disable, test, refresh, quarantine, and the OAuth start, confirmation-code and
   // renewal steps.

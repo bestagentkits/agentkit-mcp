@@ -48,15 +48,19 @@ export function namedCommands(data: ShellData, now: number): Command[] {
       icon: item.icon,
       run: go(item.href),
     })),
-    ...[false, true].flatMap((rest) =>
+    ...[undefined, 'database', 'rest'].flatMap((kind) =>
       connections
-        .filter((connection) => (connection.kind === 'rest') === rest)
+        .filter((connection) => connection.kind === kind)
         .map((connection) => ({
-          group: rest ? 'API collections' : 'Servers',
+          group: kind === 'database' ? 'Databases' : kind === 'rest' ? 'API collections' : 'Servers',
           label: connection.name,
           words: connection.url,
-          icon: rest ? ('key' as const) : ('server' as const),
-          run: go(href(`/${rest ? 'api-vault' : 'connections'}/${segment(connection.id)}`)),
+          icon: kind === 'database' ? ('database' as const) : kind === 'rest' ? ('key' as const) : ('server' as const),
+          run: go(
+            kind === 'database'
+              ? href('/databases', { database: connection.id, tab: 'tools' })
+              : href(`/${kind === 'rest' ? 'api-vault' : 'connections'}/${segment(connection.id)}`),
+          ),
         })),
     ),
   ];
@@ -132,6 +136,16 @@ export function CommandPalette({
     ),
     ...(can('/connections')
       ? [{ group: 'Do something', label: 'Add a server', icon: 'server' as const, run: go(href('/connections/new')) }]
+      : []),
+    ...(can('/databases')
+      ? [
+          {
+            group: 'Do something',
+            label: 'Connect a database',
+            icon: 'database' as const,
+            run: go(href('/databases/new')),
+          },
+        ]
       : []),
     ...(can('/swarm?view=providers')
       ? [

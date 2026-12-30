@@ -1041,7 +1041,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   - Stays unavailable until the token-exchange client and `AGENTKIT_API_AUDIENCE` are set, and needs
     a website that serves the agent operations API. See the
     [auth contract](auth-contract.md#agentkit-website-api-token-exchange) and
-    [ADR 0081](adr/0081-agentkit-website-api-module.md).
+    [ADR 0082](adr/0082-agentkit-website-api-module.md).
 - Diagnostics tools: `server_info` (which embeds the same capability registry as
   `GET /api/v1/capabilities`), `server_health`.
 - AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;

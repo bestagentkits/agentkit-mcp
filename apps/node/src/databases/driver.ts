@@ -14,7 +14,7 @@ export { DatabaseError, type DatabaseRead, type DatabaseResult, type DatabaseSou
 
 const active = new Map<string, number>();
 
-async function execute(source: DatabaseSource, q: DatabaseRead, signal: AbortSignal) {
+async function execute(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
   switch (source.engine) {
     case 'postgres':
     case 'supabase':
@@ -38,6 +38,21 @@ export async function readDatabase(
   query: DatabaseRead,
   signal?: AbortSignal,
 ): Promise<DatabaseResult> {
+  return withDatabase(source, signal, async (combined) => {
+    validatePlan(query);
+    return finish(query, await execute(source, query, combined), source.engine !== 'mongodb');
+  });
+}
+
+export async function inspectMetadata(source: DatabaseSource, signal: AbortSignal) {
+  return withDatabase(source, signal, (combined) => execute(source, null, combined));
+}
+
+async function withDatabase<T>(
+  source: DatabaseSource,
+  signal: AbortSignal | undefined,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
   if (signal?.aborted) throw new DatabaseError('cancelled');
   if (!source?.url || typeof source.url !== 'string') throw new DatabaseError('invalid_source');
   const key = source.url;
@@ -47,23 +62,21 @@ export async function readDatabase(
   const deadline = AbortSignal.timeout(TIMEOUT);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
-    validatePlan(query);
     // Keep the slot reserved until the driver actually cleans up, even when
     // an HTTP timeout cannot confirm cancellation at the provider.
     const onAbort = () => new DatabaseError(deadline.aborted ? 'query_timeout' : 'cancelled');
     active.set(key, count + 1);
-    const read = execute(source, query, combined).finally(() => {
+    const read = run(combined).finally(() => {
       const left = (active.get(key) ?? 1) - 1;
       if (left) active.set(key, left);
       else active.delete(key);
     });
-    const rows = await new Promise<Record<string, unknown>[]>((resolve, reject) => {
+    return await new Promise<T>((resolve, reject) => {
       const abort = () => reject(onAbort());
       combined.addEventListener('abort', abort, { once: true });
       void read.then(resolve, reject).finally(() => combined.removeEventListener('abort', abort));
       if (combined.aborted) abort();
     });
-    return finish(query, rows, source.engine !== 'mongodb');
   } catch (error) {
     if (combined.aborted) throw new DatabaseError(deadline.aborted ? 'query_timeout' : 'cancelled');
     if (error instanceof DatabaseError) throw error;

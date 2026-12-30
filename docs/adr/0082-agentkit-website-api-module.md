@@ -1,4 +1,4 @@
-# ADR 0081: The AgentKit website API through one first-party module
+# ADR 0082: The AgentKit website API through one first-party module
 
 Status: proposed. Records a decision already implemented; the owner accepts or revises it.
 

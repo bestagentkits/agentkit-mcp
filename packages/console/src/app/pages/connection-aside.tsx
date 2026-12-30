@@ -1,6 +1,7 @@
 import type { ConnectionHealth, ConnectionView, PermissionsView } from '@agentkit-mcp/core/console-api';
 import { useRef, useState } from 'preact/hooks';
 import { KeyValues, Resource, Status, Time } from '../components.js';
+import { databaseLink, isManaged } from '../databases.js';
 import { useDismiss } from '../dismiss.js';
 import { codeLabel, connectionTone, plainSentence, serverStatus } from '../format.js';
 import { safeExternalUrl } from '../links.js';
@@ -63,7 +64,14 @@ export function ConnectionAside({
               'Status',
               <Status tone={connectionTone(connection.status, connection.enabled)}>{serverStatus(connection)}</Status>,
             ],
-            ['URL', <code>{connection.url}</code>],
+            [
+              isManaged(connection) ? 'Database' : 'URL',
+              isManaged(connection) ? (
+                <a href={databaseLink(connection.id)}>Manage connection</a>
+              ) : (
+                <code>{connection.url}</code>
+              ),
+            ],
             ['Sign-in', AUTH_LABELS[connection.authType]],
             ['Protocol', connection.negotiatedVersion],
             ['Trusts annotations', connection.trustAnnotations ? 'yes' : 'no'],

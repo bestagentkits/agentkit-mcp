@@ -1,10 +1,43 @@
 # Answer an order question over MCP
 
-Use this guide to let a support agent check an order without giving it a database login or a general query tool. The example publishes one operation, `order_status`. The query runs on a separate Node runner next to the database. The gateway receives the authorized fields and passes them to the client. The client and its model may retain those fields. Select only data they should see.
+Use this guide to let a support agent check an order without giving it a database login or a general query tool. The example publishes one operation, `order_status`. The query runs inside the gateway for a direct connection or on a separate Node runner next to the database. The gateway receives the authorized fields and passes them to the client. The client and its model may retain those fields. Select only data they should see.
 
 See [adapter requirements](database-adapters.md), [moving definitions](db-runner-portability.md) and [the trust model](adr/0078-databases-over-mcp.md).
 
-## Try the local demo
+## Set up a database in the dashboard
+
+Open **Databases** at `/console/databases` with a personal `mcp:manage` session. On a phone,
+open **More**. Existing runner connections appear here too.
+
+1. In **Connections**, select **Connect a database**. Choose PostgreSQL, Supabase, MySQL,
+   MongoDB, Cloudflare D1 or a registered SQLite snapshot. Presets include Neon, RDS/Aurora,
+   PlanetScale, TiDB Cloud and MongoDB Atlas. The owner enters connection details over HTTPS.
+   Check [supported endpoints and runtime requirements](database-direct-adapters.md) first.
+   Choose **Database runner** for private networks, hosted SQLite or to keep credentials outside
+   the gateway.
+2. Select **Test connection**. For the example below choose `orders`, bind `tenant_id` to
+   `north`, and allow `status` and `updated_at` as outputs and `order_ref` as a filter. Choose
+   **Saved lookup**, name it `order_status` and save. Use role-only access only when the source
+   itself already limits the login to all and only the intended rows.
+3. In **Schema Explorer**, verify the selected object, types and filters. The setup inspection
+   shows metadata. It does not preview rows. A separate runner controls its own schema.
+4. In **Published Tools**, check the definition before approving it. Adding a saved lookup or
+   rotating the login changes the revision. Review the affected tools again.
+5. Use **Permissions** to restrict access. Check the intended client's effective access before
+   sharing a tool. The connection's row scope applies to every allowed client.
+6. In **Query Playground**, select the approved lookup and enter a synthetic `order_ref`.
+   Use a separate access token for the same account with `mcp:discover` and `mcp:invoke`.
+   The field clears on submission. Review any required approval and repeat the identical
+   request. Verify a known match and a reference outside the row scope. The playground only
+   accepts inputs for published operations. Keep credentials and actual results out of chat.
+7. Open **Activity & Traces** to check outcomes. Trace visibility requires
+   `observability:read`. Record the trace ID when reporting an error.
+
+Direct mode entrusts the login to the gateway. It seals the connection details with its
+credential keyring. To change the database destination or row boundary, create a separate
+connection, test it, then disable the old one. See [ADR 0081](adr/0081-direct-databases.md).
+
+## Try the local runner demo
 
 Use the [development setup](development.md), the pinned pnpm version and Node 22.13 or newer. From the repository root run
 
@@ -80,7 +113,7 @@ For SQLite also mount the snapshot read-only at its configured absolute path. Pu
 
 ## Register and approve
 
-1. In Console, open **Servers**, add one server named `support`, select **Database runner**, enter the HTTPS endpoint ending in `/mcp` and paste only the raw grant. Keep the source URL and revision key on the runner. The gateway seals the grant.
+1. In Console, open **Databases**, select **Connect a database**, choose **Database runner** and name it `support`, enter the HTTPS endpoint ending in `/mcp` and paste only the raw grant. Keep the source URL and revision key on the runner. The gateway seals the grant.
 2. Review the version, returned fields and parameter schema for `order_status`. Approve the current fingerprint. The test and refresh actions check runner discovery. Verify source access with a known order before relying on the result.
 3. Use an owner session with `mcp:manage` separate from the agent's `mcp:discover mcp:invoke` client. Keep both under the intended owner. Assign any narrower exposure profile and review policy before allowing calls. An approval for a particular invocation requires the client to repeat the same request after the decision. No arguments are retained for automatic continuation.
 

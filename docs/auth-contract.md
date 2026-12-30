@@ -500,7 +500,7 @@ management API to read only ([ADR 0005](adr/0005-separation-of-duties.md)).
 | `account_*` reads and changes (30 tools, listed in the [features reference](features.md)) | The tool's scopes (see the scope registry) | Each exchanges the caller's token for a delegated Account API token with exactly those scopes ([`tools.ts`](../packages/core/src/modules/account/tools.ts)); changes carry an `Idempotency-Key`; removals and revocations take a preview call and a confirming call ([ADR 0010](adr/0010-first-party-account-and-contributor-modules.md)) |
 | `contributor_*` reads and changes (11 tools) | `contributor:read` or `contributor:write` | Same, for the Contributor API audience ([`tools.ts`](../packages/core/src/modules/contributor/tools.ts)) |
 | `agentkit_api_search`, `agentkit_api_describe`, `agentkit_api_read`, `agentkit_api_action` | `site:read` or `site:admin:read`; an admin operation needs `site:admin:read` | The delegated token holds only the read scopes the caller has; `agentkit_api_read` runs GET operations only ([`tools.ts`](../packages/core/src/modules/agentkit-api/tools.ts)) |
-| `agentkit_api_write` | `site:write` or `site:admin:write`; an admin operation needs `site:admin:write` | The delegated token holds only the write scopes the caller has; writes carry an `Idempotency-Key` and are never retried by the gateway ([ADR 0081](adr/0081-agentkit-website-api-module.md)) |
+| `agentkit_api_write` | `site:write` or `site:admin:write`; an admin operation needs `site:admin:write` | The delegated token holds only the write scopes the caller has; writes carry an `Idempotency-Key` and are never retried by the gateway ([ADR 0082](adr/0082-agentkit-website-api-module.md)) |
 | `resources/list`, `resources/templates/list`, `prompts/list` | None (entries need scopes) | First-party entries listed with `mcp:discover`, federated ones with `mcp:discover` and `mcp:invoke`; without them the gateway adds nothing, and no list is challenged ([`content-source.ts`](../packages/core/src/modules/gateway/content-source.ts)) |
 | `resources/read` on `agentkit-mcp://gateway/...`, first-party `prompts/get` and `completion/complete` | `mcp:discover` | Read-only views of the caller's own effective profile and connection diagnostics, and static prompts; the policy summary (`agentkit-mcp://gateway/policy-summary`) also needs `mcp:manage` and is listed only with it ([`first-party-resources.ts`](../packages/core/src/modules/gateway/first-party-resources.ts), [`first-party-prompts.ts`](../packages/core/src/modules/gateway/first-party-prompts.ts)) |
 | `resources/read` on `agentkit-mcp://upstream/...`, `prompts/get` and `completion/complete` for `<connection>__<prompt>` or a federated template | `mcp:discover` and `mcp:invoke` | Proxied through the tool call checks: rate limit (completions use their own `completion` bucket), profile coverage, `invoke` policy (an approve rule refuses), approved fingerprint, argument checks, template expansion checks, request budget, result cap, scrubbing and audit ([`federated-content.ts`](../packages/core/src/modules/gateway/federated-content.ts)) |
@@ -1360,7 +1360,7 @@ with these differences ([ADR 0010](adr/0010-first-party-account-and-contributor-
 
 The `agentkit_api` module uses the same exchange, cache and API call rules
 ([`first-party-api/delegation.ts`](../packages/core/src/modules/first-party-api/delegation.ts)),
-with these differences ([ADR 0081](adr/0081-agentkit-website-api-module.md)):
+with these differences ([ADR 0082](adr/0082-agentkit-website-api-module.md)):
 
 - `resource` is `AGENTKIT_API_AUDIENCE` (no default; the module is unavailable until it is set), for
   example `<issuer>/api/agent`. The API base is `AGENTKIT_API_URL` (default: the issuer) plus
@@ -1887,6 +1887,15 @@ AgentKit-Lease <jws>`; each bound manifest is read by `releaseDigest` (`?package
   is replaced before `iat + 15 min`, the longest SkillX honours one.
 
 ## Database connections
+
+The [database dashboard](databases.md) uses the owner-only `/databases` management routes.
+Direct setup and inspection require a personal management session. The console proxies these
+operations with its normal CSRF checks. The gateway seals source details with the owner and
+connection binding. Metadata reads exclude the login, source address, tenant value and private
+revision material. Only approved definitions can be invoked through MCP. The playground uses
+a separate same-subject access token with discovery and invocation scopes directly against
+`/mcp`. It does not add invocation authority to the console session. A direct grant fixes the
+tenant or explicitly relies on the read-only database role for row isolation.
 
 A [database runner](databases.md) uses the connections management API under the same owner and management scope. Register the fixed HTTPS endpoint with kind `database` and a sealed bearer grant entered on a trusted surface. Only explicitly reviewed, read-only operations can run. The usual discovery, invocation, policy, profile and stop checks apply. An invocation approval requires a foreground repeat with matching arguments. The grant selects one tenant for every authorized client of this connection. Separate tenants need separate owners. Workspace sharing, OAuth enrollment and unattended execution are unavailable for these connections.
 

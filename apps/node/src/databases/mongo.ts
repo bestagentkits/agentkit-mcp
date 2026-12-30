@@ -1,18 +1,21 @@
-import { MongoClient } from 'mongodb';
+import type { MongoClient } from 'mongodb';
 import { DatabaseError, type DatabaseRead, type DatabaseSource, MAX_BYTES, TIMEOUT } from './plan.js';
 
 export function mongoPlan(q: DatabaseRead) {
   // Equality inside $expr compares the whole value. A document whose tenant is
   // an array must never match one scalar element of that array.
-  const terms = Object.entries({ [q.tenantField]: q.tenant, ...q.filters });
-  const filter = { $expr: { $and: terms.map(([key, value]) => ({ $eq: [`$${key}`, { $literal: value }] })) } };
+  const terms = Object.entries(q.roleOnly ? q.filters : { [q.tenantField]: q.tenant, ...q.filters });
+  const filter =
+    terms.length === 0
+      ? {}
+      : { $expr: { $and: terms.map(([key, value]) => ({ $eq: [`$${key}`, { $literal: value }] })) } };
   const projection = {
     ...(!Object.hasOwn(q.fields, '_id') ? { _id: 0 } : {}),
     ...Object.fromEntries(Object.keys(q.fields).map((key) => [key, 1])),
   };
   return { filter, projection };
 }
-export async function mongo(source: DatabaseSource, q: DatabaseRead, signal: AbortSignal) {
+export async function mongo(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
   const url = new URL(source.url);
   if (
     !['mongodb:', 'mongodb+srv:'].includes(url.protocol) ||
@@ -22,6 +25,9 @@ export async function mongo(source: DatabaseSource, q: DatabaseRead, signal: Abo
     [...url.searchParams.keys()].some((key) => !['authSource', 'replicaSet', 'directConnection'].includes(key))
   )
     throw new DatabaseError('invalid_source');
+  // The driver initializes random state on import. Workers must do that inside a request.
+  const { MongoClient } = await import('mongodb');
+  signal.throwIfAborted();
   const client = new MongoClient(source.url, {
     maxPoolSize: 1,
     retryReads: false,
@@ -31,8 +37,11 @@ export async function mongo(source: DatabaseSource, q: DatabaseRead, signal: Abo
     socketTimeoutMS: TIMEOUT,
     tls: !['127.0.0.1', '[::1]'].includes(url.hostname),
     monitorCommands: false,
+    ...(source.access?.lookup ? { lookup: source.access.lookup } : {}),
+    ...(source.access && url.protocol === 'mongodb:' ? { directConnection: true } : {}),
   });
   try {
+    if (q === null) return await mongoMetadata(client, signal);
     const collection = client.db().collection(q.object);
     const { filter, projection } = mongoPlan(q);
     const options = { signal, maxTimeMS: TIMEOUT, allowDiskUse: false, batchSize: 1, collation: { locale: 'simple' } };
@@ -61,5 +70,44 @@ export async function mongo(source: DatabaseSource, q: DatabaseRead, signal: Abo
     return rows;
   } finally {
     await client.close();
+  }
+}
+
+/** Schemaless collections have no column catalog. Project only field names and BSON type tags
+ * on the server, never document values, and ignore fields with mixed or unsupported types. */
+async function mongoMetadata(client: MongoClient, signal: AbortSignal) {
+  const db = client.db();
+  const rows: Record<string, unknown>[] = [];
+  const collections = db.listCollections({}, { nameOnly: true, authorizedCollections: true, signal, batchSize: 32 });
+  try {
+    let seen = 0;
+    for await (const { name } of collections) {
+      if (++seen > 32 || rows.length >= 512) break;
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name)) continue;
+      const cursor = db
+        .collection(name)
+        .aggregate(
+          [
+            { $limit: 8 },
+            { $project: { _id: 0, pair: { $slice: [{ $objectToArray: '$$ROOT' }, 64] } } },
+            { $unwind: '$pair' },
+            { $group: { _id: '$pair.k', types: { $addToSet: { $type: '$pair.v' } } } },
+            { $limit: 64 },
+          ],
+          { signal, maxTimeMS: TIMEOUT, allowDiskUse: false },
+        );
+      try {
+        for await (const entry of cursor) {
+          if (!Array.isArray(entry.types)) continue;
+          const types = entry.types.filter((t) => t !== 'null');
+          if (types.length === 1) rows.push({ object_name: name, name: entry._id, type: types[0] });
+        }
+      } finally {
+        await cursor.close();
+      }
+    }
+    return rows;
+  } finally {
+    await collections.close();
   }
 }

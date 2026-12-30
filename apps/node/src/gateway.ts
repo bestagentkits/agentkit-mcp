@@ -24,6 +24,7 @@ import {
 import { createFsArtifactStorage } from '@agentkit-mcp/core/fs-storage';
 import { openNodeSqlite } from '@agentkit-mcp/core/node-sqlite';
 import { clientAddressOf } from './client-address.js';
+import { databaseRuntime } from './database-runtime.js';
 import { parseNodeOptions, withoutEmptyValues } from './options.js';
 import { type BaseLookup, createPinnedFetch } from './pinned-egress.js';
 
@@ -118,6 +119,7 @@ export async function createNodeGateway(
   // A committed event's deliveries are attempted right after the commit; the process outlives the
   // request, and the tracker (when given) lets shutdown wait for the attempt.
   const gatewayModule = createGatewayModule({
+    databaseRuntime,
     fetch: egress.fetch,
     eventsFetch: publicEgress.fetch,
     transferFetch: publicEgress.fetch,

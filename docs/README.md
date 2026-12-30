@@ -8,7 +8,7 @@ point to the owning source. Start with the root [README](../README.md) for the o
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | What does the gateway do today, in detail?                | [Features reference](features.md)                                                                                              |
 | Which environment variables does it read?                 | [Configuration reference](configuration.md)                                                                                    |
-| How do I publish a scoped database read?                  | [Database runner and Skills](databases.md)                                                                                     |
+| How do I publish a scoped database read?                  | [Databases, runners and Skills](databases.md)                                                                                  |
 | How do I choose or contribute a database adapter?         | [Database adapters](database-adapters.md)                                                                                      |
 | How do self-hosted users sign in with GitHub or Google?   | [Sign-in guide](community-sign-in.md) and [ADR 0080](adr/0080-community-sign-in.md)                                            |
 | How can I connect a private SSH runner?                   | [SSH setup](ssh-self-hosting.md) and [protocol](adr/0079-ssh-over-mcp.md)                                                      |
@@ -17,7 +17,7 @@ point to the owning source. Start with the root [README](../README.md) for the o
 | How are releases cut and staging/production deployed?     | [Release and deploy](release-and-deploy.md)                                                                                    |
 | What can go wrong, what is mitigated, what is still open? | [Threat model](threat-model.md)                                                                                                |
 | Which token and scope does an operation need?             | [Auth contract and scope registry](auth-contract.md)                                                                           |
-| How does an agent use the AgentKit website API?           | [ADR 0081](adr/0081-agentkit-website-api-module.md) and [token exchange](auth-contract.md#agentkit-website-api-token-exchange) |
+| How does an agent use the AgentKit website API?           | [ADR 0082](adr/0082-agentkit-website-api-module.md) and [token exchange](auth-contract.md#agentkit-website-api-token-exchange) |
 | What does the management API accept and answer?           | [OpenAPI 3.1 contract](openapi.yaml)                                                                                           |
 | What does each usage figure count, in which unit?         | [Usage data dictionary](usage-data-dictionary.md)                                                                              |
 | How do I set up and use subscription quota sharing?       | [Subscriptions guide](subscriptions.md)                                                                                        |

@@ -1,8 +1,20 @@
-/** Only the operator can register sources. A source never comes from tool arguments. */
+import type { LookupFunction, Socket } from 'node:net';
+
+/** Injected by the adapter after parsing. Never accepted from JSON or included in portable definitions. */
+export interface ManagedAccess {
+  pgStream?: () => Socket;
+  mysqlStream?: (host: string, port: number) => Socket;
+  lookup?: LookupFunction;
+  fetchD1?: typeof fetch;
+  snapshot?: (id: string) => string;
+}
+
+/** A registered source never comes from tool arguments. */
 export interface DatabaseSource {
   engine: 'postgres' | 'supabase' | 'mysql' | 'sqlite' | 'mongodb' | 'd1';
   url: string;
   token?: string;
+  access?: ManagedAccess;
 }
 type Primitive = string | number | boolean;
 type Field = 'string' | 'number' | 'boolean';
@@ -10,6 +22,7 @@ export interface DatabaseRead {
   object: string;
   tenantField: string;
   tenant: string;
+  roleOnly?: boolean;
   fields: Record<string, Field>;
   filters: Record<string, Primitive>;
   limit: number;
@@ -52,9 +65,11 @@ function validScalar(value: unknown) {
 export function validatePlan(q: DatabaseRead) {
   const names = Object.keys(q.fields);
   const filters = Object.keys(q.filters);
-  const referenced = new Set([...names, ...filters, q.tenantField]);
+  const referenced = new Set([...names, ...filters]);
+  if (!q.roleOnly) referenced.add(q.tenantField);
   if (
     !identifier(q.object) ||
+    (q.roleOnly !== undefined && typeof q.roleOnly !== 'boolean') ||
     ![...referenced].every(identifier) ||
     new Set([...referenced].map((k) => k.toLowerCase())).size !== referenced.size ||
     !Number.isInteger(q.limit) ||
@@ -65,9 +80,9 @@ export function validatePlan(q: DatabaseRead) {
     filters.length > 32 ||
     names.includes(q.tenantField) ||
     filters.includes(q.tenantField) ||
-    typeof q.tenant !== 'string' ||
-    !q.tenant ||
-    !validScalar(q.tenant) ||
+    (q.roleOnly === true
+      ? q.tenantField !== '' || q.tenant !== ''
+      : !identifier(q.tenantField) || typeof q.tenant !== 'string' || !q.tenant || !validScalar(q.tenant)) ||
     (q.groupBy !== undefined && (!Object.hasOwn(q.fields, q.groupBy) || q.groupBy === 'count')) ||
     !Object.values(q.fields).every((f) => ['string', 'number', 'boolean'].includes(f)) ||
     !Object.entries(q.filters).every(
@@ -83,7 +98,8 @@ export function sqlPlan(q: DatabaseRead, dialect: SqlDialect) {
   const pg = dialect === 'postgres';
   const quote = (key: string) => (pg ? `"${key}"` : `\`${key}\``);
   const object = (pg ? 'public.' : '') + quote(q.object);
-  const conditions: [string, Primitive][] = [[q.tenantField, q.tenant], ...Object.entries(q.filters)];
+  const conditions: [string, Primitive][] = Object.entries(q.filters);
+  if (!q.roleOnly) conditions.unshift([q.tenantField, q.tenant]);
   const values = conditions.map(([, v]) => (dialect === 'sqlite' && typeof v === 'boolean' ? Number(v) : v));
   const where = conditions
     .map(([name, value], i) => {
@@ -111,7 +127,7 @@ export function sqlPlan(q: DatabaseRead, dialect: SqlDialect) {
         : `OCTET_LENGTH(${quote(key)})`;
   const bytes = columns.map((k) => `COALESCE(${length(k)}, 0)`).join(' + ');
   const marker = quote('_ak.tooBig');
-  const inner = `SELECT ${columns.map(quote).join(', ')}${aggregate}, CASE WHEN ${bytes} > ${MAX_BYTES} THEN 1 ELSE 0 END AS ${marker} FROM ${object} WHERE ${where}${grouping} LIMIT ${q.limit + 1}`;
+  const inner = `SELECT ${columns.map(quote).join(', ')}${aggregate}, CASE WHEN ${bytes} > ${MAX_BYTES} THEN 1 ELSE 0 END AS ${marker} FROM ${object} WHERE ${where || '1 = 1'}${grouping} LIMIT ${q.limit + 1}`;
   const projection = columns.map((k) => `CASE WHEN ${marker} = 1 THEN NULL ELSE ${quote(k)} END AS ${quote(k)}`);
   if (q.groupBy) projection.push(quote('count'));
   const select = `SELECT ${projection.join(', ')}, ${marker} FROM (${inner}) AS ak_read`;
@@ -134,33 +150,38 @@ export function sqlPlan(q: DatabaseRead, dialect: SqlDialect) {
   return { select, values, schema: `PRAGMA table_info(${quote(q.object)})`, schemaValues: [] };
 }
 
+export function columnType(type: string, dialect: SqlDialect): Field | undefined {
+  // Fixed decimals stay exact in PostgreSQL and MySQL. SQLite uses numeric
+  // affinity instead. Reject unknown declarations, including untyped views.
+  let actual: Field | undefined;
+  if (/^(boolean|bool|tinyint\(1\))$/.test(type)) actual = 'boolean';
+  else if (/^(numeric|decimal)(?:\(\d+(?:,\d+)?\))?(?: unsigned)?$/.test(type))
+    actual = dialect === 'sqlite' ? 'number' : 'string';
+  else if (
+    /^(tinyint|smallint|int|integer|bigint|mediumint|float|real|double|double precision)(?:\(\d+(?:,\d+)?\))?(?: unsigned)?$/.test(
+      type,
+    )
+  )
+    actual = 'number';
+  else if (
+    /^(text|tinytext|mediumtext|longtext|uuid|character varying|varchar|nvarchar|char|character|date|timestamp|timestamp with time zone|timestamp without time zone|datetime)(?:\(\d+\))?$/.test(
+      type,
+    )
+  )
+    actual = 'string';
+  return actual;
+}
+
 export function checkSchema(q: DatabaseRead, columns: Record<string, unknown>[], dialect: SqlDialect) {
   const types = new Map(columns.map((c) => [c.name, String(c.type).toLowerCase().trim()]));
   const expected = {
     ...Object.fromEntries(Object.entries(q.filters).map(([k, v]) => [k, typeof v])),
     ...q.fields,
-    [q.tenantField]: 'string',
+    ...(q.roleOnly ? {} : { [q.tenantField]: 'string' }),
   };
   for (const [field, want] of Object.entries(expected)) {
     const type = types.get(field) ?? '';
-    // Fixed decimals stay exact in PostgreSQL and MySQL. SQLite uses numeric
-    // affinity instead. Reject unknown declarations, including untyped views.
-    let actual: Field | undefined;
-    if (/^(boolean|bool|tinyint\(1\))$/.test(type)) actual = 'boolean';
-    else if (/^(numeric|decimal)(?:\(\d+(?:,\d+)?\))?(?: unsigned)?$/.test(type))
-      actual = dialect === 'sqlite' ? 'number' : 'string';
-    else if (
-      /^(tinyint|smallint|int|integer|bigint|mediumint|float|real|double|double precision)(?:\(\d+(?:,\d+)?\))?(?: unsigned)?$/.test(
-        type,
-      )
-    )
-      actual = 'number';
-    else if (
-      /^(text|tinytext|mediumtext|longtext|uuid|character varying|varchar|nvarchar|char|character|date|timestamp|timestamp with time zone|timestamp without time zone|datetime)(?:\(\d+\))?$/.test(
-        type,
-      )
-    )
-      actual = 'string';
+    const actual = columnType(type, dialect);
     if (actual !== want) throw new DatabaseError('schema_changed');
   }
 }

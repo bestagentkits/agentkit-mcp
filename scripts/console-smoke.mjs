@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { consoleDatabaseFixture, smokeDatabases } from './console-smoke-databases.mjs';
 import { smokeSwarm } from './console-smoke-swarm.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -64,6 +65,7 @@ function mint(scope, subject = 'smoke-person', { client = 'smoke-client', audien
   return `${header}.${payload}.${signature.toString('base64url')}`;
 }
 
+const databaseFixture = consoleDatabaseFixture();
 const gateway = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', entry], {
   cwd: root,
   stdio: ['ignore', 'pipe', 'pipe'],
@@ -72,6 +74,7 @@ const gateway = spawn(process.execPath, ['--disable-warning=ExperimentalWarning'
     AGENTKIT_MCP_HOST: '127.0.0.1',
     PORT: String(port),
     DATABASE_PATH: ':memory:',
+    DATABASE_SNAPSHOT_ROOT: databaseFixture.root,
     MCP_RESOURCE_URL: resource,
     OAUTH_ISSUER: issuer,
     OAUTH_JWKS_URL: `${issuer}/jwks`,
@@ -658,6 +661,7 @@ try {
   );
   await page.unroute('**/console/api/**');
 
+  await smokeDatabases({ page, chooseTheme, check, mint });
   await page.locator('.account summary').click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByRole('heading', { name: 'Sign in to your console' }).waitFor();
@@ -677,6 +681,7 @@ try {
 } finally {
   await browser?.close().catch(() => undefined);
   gateway.kill('SIGTERM');
+  databaseFixture.cleanup();
   issuerServer.close();
 }
 

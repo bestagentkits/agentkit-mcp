@@ -1,0 +1,157 @@
+.db-actions a {
+  font-size: var(--ak-text-sm);
+}
+/* The sections stay visible at every width. At tablet and phone sizes use multiple rows. */
+.db-tabs {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--ak-space-1);
+  margin-bottom: var(--ak-space-5);
+  padding: var(--ak-space-1);
+  background: var(--ak-color-surface-muted);
+  border-radius: var(--ak-radius-lg);
+}
+.db-tabs > a {
+  display: grid;
+  place-items: center;
+  min-height: var(--ak-control-height-lg);
+  padding: var(--ak-space-1) var(--ak-space-2);
+  border-radius: var(--ak-radius-md);
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
+  color: var(--ak-color-text-muted);
+  line-height: var(--ak-leading-tight);
+  text-align: center;
+  text-decoration: none;
+}
+.db-tabs > a:hover {
+  color: var(--ak-color-text);
+  background: var(--ak-color-surface);
+}
+.db-tabs > a[aria-current] {
+  color: var(--ak-color-accent-soft-text);
+  background: var(--ak-color-surface);
+  box-shadow: var(--ak-shadow-sm);
+}
+.db-mark {
+  display: grid;
+  place-items: center;
+  margin: 0 auto var(--ak-space-3);
+  width: var(--ak-space-12);
+  height: var(--ak-space-12);
+  border-radius: var(--ak-radius-lg);
+  color: var(--ak-color-accent);
+  background: var(--ak-color-accent-soft);
+}
+.db-mark svg {
+  width: var(--ak-space-6);
+  height: var(--ak-space-6);
+}
+.db-picker,
+.db-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ak-space-2) var(--ak-space-3);
+  overflow-wrap: anywhere;
+}
+.db-picker {
+  margin-bottom: var(--ak-space-5);
+}
+.db-filter {
+  width: min(100%, 24rem);
+}
+.db-picker .field {
+  max-width: min(100%, 24rem);
+  flex-direction: row;
+  align-items: center;
+  margin: 0;
+}
+.db-picker select,
+.db-form .field,
+.db-form input,
+.db-form select {
+  min-width: 0;
+}
+.db-toolbar,
+.db-result,
+.db-filter {
+  margin-block: var(--ak-space-4);
+}
+#db-connections a[aria-current] {
+  font-weight: var(--ak-weight-semibold);
+}
+.db-form {
+  margin: var(--ak-space-4) 0;
+  padding: 0;
+  min-width: 0;
+  border: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ak-space-4);
+  overflow-wrap: anywhere;
+}
+.db-form :is(p, .field, .filters) {
+  margin: 0;
+}
+.db-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  column-gap: var(--ak-space-3);
+  border: 1px solid var(--ak-color-border-strong);
+  padding: var(--ak-space-2) var(--ak-space-3);
+  margin: 0;
+  min-width: 0;
+  border-radius: var(--ak-radius-md);
+}
+.db-fields legend {
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
+}
+.db-check {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-2);
+  min-height: var(--ak-control-height-lg);
+  cursor: pointer;
+}
+.db-check input {
+  flex: none;
+}
+.db-token {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ak-space-2);
+  padding-top: var(--ak-space-4);
+  border-top: 1px solid var(--ak-color-border);
+}
+.db-token .field {
+  max-width: 30rem;
+}
+.db-result td {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.db-result .db-actions {
+  margin-top: var(--ak-space-3);
+}
+@media (max-width: 78rem) {
+  .db-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 36rem) {
+  .db-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Match the shared table's negative margin so it ends inside the panel border. */
+@media (min-width: 48.01rem) {
+  .db-workspace .panel {
+    padding-inline: var(--ak-space-6);
+  }
+}
+.db-workspace > .table-wrap caption {
+  padding-top: var(--ak-space-4);
+}

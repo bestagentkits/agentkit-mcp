@@ -65,7 +65,7 @@
         "OAUTH_ISSUER": "https://staging.agentkit.best",
         "ACCOUNT_API_AUDIENCE": "https://staging.agentkit.best/api/account",
         "CONTRIBUTOR_API_AUDIENCE": "https://staging.agentkit.best/api/contributor",
-        // The website's agent operations API, behind the agentkit_api tools (ADR 0081).
+        // The website's agent operations API, behind the agentkit_api tools (ADR 0082).
         "AGENTKIT_API_AUDIENCE": "https://staging.agentkit.best/api/agent",
         "AUTH_MODE": "required",
         "DEPLOY_ENV": "staging",

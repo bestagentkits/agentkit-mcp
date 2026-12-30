@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { credentialSecrets } from '../../src/upstream/credential.js';
 import {
   CredentialError,
   createCredentialVault,
@@ -133,4 +134,27 @@ describe('credential validation', () => {
     expect(described).toEqual({ type: 'api_key', headerNames: ['Authorization'] });
     expect(JSON.stringify(described)).not.toContain(SECRET);
   });
+});
+
+it('keeps internal database bindings out of user credentials and scrubs source secrets', () => {
+  const password = `${crypto.randomUUID()}/suffix`;
+  const url = new URL('postgres://reporter@db.example/orders');
+  url.password = password;
+  const internal: UpstreamCredential = {
+    type: 'api_key',
+    headers: { Authorization: `Bearer ${crypto.randomUUID()}` },
+    database: {
+      source: { engine: 'postgres', url: url.href },
+      revisionKey: crypto.randomUUID(),
+      revision: crypto.randomUUID(),
+      objects: [{ name: 'orders', fields: { status: 'string' }, filters: {} }],
+      operations: [],
+      tools: ['db_select'],
+      roleOnly: true,
+    },
+  };
+  expect(() => parseCredential(internal)).toThrow(CredentialError);
+  expect(JSON.stringify(describeCredential(internal)).includes(url.host)).toBe(false);
+  const secrets = credentialSecrets(internal);
+  for (const value of [password, url.password, url.href]) expect(secrets.includes(value)).toBe(true);
 });
