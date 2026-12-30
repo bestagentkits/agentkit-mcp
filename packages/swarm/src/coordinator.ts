@@ -862,12 +862,13 @@ export class SwarmCoordinator implements SwarmRuntime {
 
   /**
    * Keep what the agent said and did, for the owner to read. It is no progress of the run: no lease is
-   * renewed, nothing is scheduled, and the run does not change. `watched` while the owner reads it.
+   * renewed, nothing is scheduled, and the run does not change. `watched` while the owner reads it. `kept` is
+   * there for a private run, and another value of it means that what was written before is gone.
    */
-  transcript(ref: AttemptRef, drafts: readonly TranscriptDraft[]): Result<{ watched: boolean }> {
+  transcript(ref: AttemptRef, drafts: readonly TranscriptDraft[]): Result<{ watched: boolean; kept?: number }> {
     const parsed = TranscriptDraftSchema.array().max(TRANSCRIPT_LIMITS.batch).safeParse(drafts);
     if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
-    return this.sql.transaction((): Result<{ watched: boolean }> => {
+    return this.sql.transaction((): Result<{ watched: boolean; kept?: number }> => {
       const attempt = this.attempt(ref.attemptId);
       const run = attempt && this.run(attempt.run_id);
       if (!attempt || !run || this.isExpired(run)) return refuse('stale_writer', STALE);

@@ -55,6 +55,7 @@ import { installTools, messagesText, type ToolHost, type ToolRecord } from './to
 import {
   answerId,
   answerText,
+  type Changes,
   type ContextUse,
   changesOf,
   clip,
@@ -127,6 +128,13 @@ interface Opening {
 }
 /** One answer of the newest calls: a hash of what was asked and answered, and the call. */
 type Answer = [hash: string, callId: string];
+/** The latest saved changes as JSON, and which memory of the run holds them; null until a write succeeded. */
+interface SentChanges {
+  written: string;
+  at: number;
+  /** 0 where the run stores its transcript. */
+  keptBy: number | null;
+}
 /** The last failure when it was the same several times in a row, in the same call. */
 interface Failing {
   hash: string;
@@ -855,6 +863,8 @@ export class SwarmAgent extends DurableObject<Env> {
       }
     }
     // Once the run knows the attempt ended, it takes no more of its transcript.
+    await this.writer?.transcript.flush();
+    this.sendChanges();
     await this.writer?.transcript.flush();
     await this.reconcile(attempt);
     // An end with the finish tool has its outcome stored, and was looked at when the tool was called.
@@ -2314,7 +2324,9 @@ export class SwarmAgent extends DurableObject<Env> {
       const transcript = new TranscriptWriter(
         async (drafts) => {
           const answer = await this.run(attempt).transcript(refOf(attempt), drafts);
-          return answer.ok ? answer : null;
+          if (!answer.ok) return null;
+          this.noteWritten(drafts, answer.kept ?? 0);
+          return answer;
         },
         (work) => this.ctx.waitUntil(work),
       );
@@ -2414,21 +2426,46 @@ export class SwarmAgent extends DurableObject<Env> {
       })),
       connectors,
     } satisfies TranscriptDraft);
+    this.sendChanges();
   }
 
   /** The saved changes have their own entry, so that a long diff is sent only when it differs. */
   private noteChanges(patch: Uint8Array): void {
-    const transcript = this.transcript();
-    if (!transcript) return;
+    if (!this.transcript()) return;
     try {
       const diff = redactSecrets(this.withoutSecrets(new TextDecoder().decode(patch)));
-      const changes = changesOf(diff);
-      const written = JSON.stringify(changes);
-      if (this.ctx.storage.kv.get('changes') === written) return;
-      this.ctx.storage.kv.put('changes', written);
-      transcript.put({ kind: 'changes', id: 'changes', at: Date.now(), ...changes });
+      const written = JSON.stringify(changesOf(diff));
+      const { kv } = this.ctx.storage;
+      if (kv.get<SentChanges>('changes')?.written === written) return;
+      kv.put('changes', { written, at: Date.now(), keptBy: null } satisfies SentChanges);
+      this.sendChanges();
     } catch {
       console.warn('swarm agent: the changes could not be shown');
+    }
+  }
+
+  /** Send the changes until a write of them has succeeded; a failed one is tried again with the next state. */
+  private sendChanges(): void {
+    const changes = this.ctx.storage.kv.get<SentChanges>('changes');
+    if (!changes || changes.keptBy !== null) return;
+    const { written, at } = changes;
+    this.transcript()?.put({ kind: 'changes', id: 'changes', at, ...(JSON.parse(written) as Changes) });
+  }
+
+  /**
+   * After a write that succeeded. A private run keeps its transcript in memory, so changes sent to a memory
+   * that is gone are sent again.
+   */
+  private noteWritten(drafts: readonly TranscriptDraft[], keptBy: number): void {
+    if (this.terminated()) return;
+    const { kv } = this.ctx.storage;
+    const changes = kv.get<SentChanges>('changes');
+    if (!changes) return;
+    const sent = drafts.some((draft) => draft.kind === 'changes' && draft.at === changes.at);
+    if (sent) kv.put('changes', { ...changes, keptBy } satisfies SentChanges);
+    else if (changes.keptBy !== null && changes.keptBy !== keptBy) {
+      kv.put('changes', { ...changes, keptBy: null } satisfies SentChanges);
+      this.sendChanges();
     }
   }
 

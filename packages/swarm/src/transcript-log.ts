@@ -104,6 +104,8 @@ function sqlShelf(sql: SyncSql, runId: string): Shelf {
 }
 
 interface Kept {
+  /** When this memory began: a writer told another value than before knows that what it wrote is gone. */
+  since: number;
   counter: Counter;
   rows: Map<string, Row>;
 }
@@ -146,17 +148,22 @@ export class TranscriptLog {
     private readonly now: () => number,
   ) {}
 
-  /** Add or replace entries of one attempt. Writing the same content again changes nothing. */
+  /**
+   * Add or replace entries of one attempt. Writing the same content again changes nothing. `kept` names the
+   * memory that holds a private run.
+   */
   write(
     runId: string,
     writer: { assignmentId: string; attemptId: string },
     drafts: readonly TranscriptDraft[],
     isPrivate: boolean,
-  ): { watched: boolean } {
+  ): { watched: boolean; kept?: number } {
     const read = this.readAt.get(runId);
     const watched = read !== undefined && this.now() - read < TRANSCRIPT_WATCH_MS;
-    if (drafts.length === 0) return { watched };
     const shelf = this.shelf(runId, isPrivate);
+    const since = isPrivate ? this.memory.get(runId)?.since : undefined;
+    const answer = { watched, ...(since !== undefined && { kept: since }) };
+    if (drafts.length === 0) return answer;
     const counter = { ...shelf.counter() };
     for (const draft of drafts) {
       const before = shelf.get(writer.attemptId, draft.id);
@@ -186,7 +193,7 @@ export class TranscriptLog {
       counter.trimmed = 1;
     }
     shelf.setCounter(counter);
-    return { watched };
+    return answer;
   }
 
   read(runId: string, after: number, isPrivate: boolean): TranscriptPage & { began: boolean } {
@@ -227,7 +234,7 @@ export class TranscriptLog {
     let kept = this.memory.get(runId);
     // The count starts at the clock, so a reader's place from before a restart is not ahead of it.
     if (!kept) {
-      kept = { counter: { last_seq: this.now(), trimmed: 0 }, rows: new Map() };
+      kept = { since: this.now(), counter: { last_seq: this.now(), trimmed: 0 }, rows: new Map() };
       this.memory.set(runId, kept);
     }
     const held = kept;

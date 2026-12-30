@@ -9450,6 +9450,51 @@ describe('what the owner reads about an attempt', () => {
     expect(await dump(runStub(run.runId))).not.toContain(token);
   });
 
+  it('sends the saved changes until a write succeeds, and again after a private run object restarted', async () => {
+    world.diffText = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n';
+    const third = gate();
+    world.model = async () => {
+      // A checkpoint of an untouched workspace has no changes to show.
+      if (world.requests.length === 1) return use('shell', { command: 'true', timeoutSeconds: 1 });
+      if (world.requests.length === 2) return use('checkpoint', { summary: 'Half way' });
+      await third.wait();
+      return say('Done');
+    };
+    vi.spyOn(PRIVATE_MODELS, 'has').mockImplementation(() => !!world.model);
+    const run = coding({ privacy: 'private' });
+    let failed = 0;
+    let restore = () => {};
+    await runInDurableObject(runStub(run.runId), (object) => {
+      const prototype = Object.getPrototypeOf(object) as { transcript: (...args: unknown[]) => unknown };
+      const original = prototype.transcript;
+      restore = () => {
+        prototype.transcript = original;
+      };
+      prototype.transcript = function (this: unknown, ...args: unknown[]) {
+        const drafts = args[1] as { kind: string }[];
+        if (failed === 0 && drafts.some(({ kind }) => kind === 'changes')) {
+          failed += 1;
+          throw new Error('The write was lost');
+        }
+        return original.apply(this, args);
+      };
+    });
+    const changes = async () => (await transcriptOf(run.runId)).filter(({ kind }) => kind === 'changes');
+    try {
+      await submit(run);
+      await asked(3);
+      // The first write of them fails, and a later state of the agent takes them along.
+      await until(changes, (found) => found.length === 1, 'the changes after a failed write');
+      expect(failed).toBe(1);
+      await evictDurableObject(runStub(run.runId));
+      expect(await changes()).toEqual([]);
+      third.open();
+      await until(changes, (found) => found.length === 1, 'the changes after the restart');
+    } finally {
+      restore();
+    }
+  }, 30_000);
+
   it('records nothing where the operator turned the transcript off', async () => {
     const vars = env as unknown as { SWARM_TRANSCRIPT_ENABLED?: string };
     vars.SWARM_TRANSCRIPT_ENABLED = 'false';
