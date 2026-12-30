@@ -5,6 +5,7 @@ export { type TrialSample, trialReport } from './diagnostics.js';
 export * from './documents.js';
 export * from './errors.js';
 export * from './live-output.js';
+export * from './transcript.js';
 export { LINE_END } from './messages.js';
 export * from './money.js';
 export * from './patch-paths.js';
