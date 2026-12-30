@@ -11,7 +11,7 @@ export interface FeatureItem {
 
 export interface FeatureGroup {
   id?: string;
-  /** A line above the list, linking under the repository; `preview` marks a staging preview. */
+  /** A line above the list, linking under the repository; `preview` marks a feature still in preview. */
   note?: { preview?: boolean; text: string; link: string; path: string };
   title: string;
   items: readonly FeatureItem[];
@@ -194,7 +194,12 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     id: 'agents',
     icon: 'robot',
     title: 'Agents over MCP',
-    note: { preview: true, text: 'Available to operators only.', link: 'Follow the rollout', path: 'issues/246' },
+    note: {
+      preview: true,
+      text: 'Connect your own model provider to start a run. The provider may bill you.',
+      link: 'Connect a provider',
+      path: 'blob/main/docs/swarm.md#choose-a-model-provider',
+    },
     items: [
       {
         name: 'Work in the background',
@@ -204,7 +209,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
       {
         name: 'Choose the scope',
         description:
-          'Review the plan with swarm_preview and set a spending limit before swarm_start. Spending is simulated during testing.',
+          'Review the plan with swarm_preview and set a spending limit before swarm_start. AgentKit charges nothing during the preview.',
       },
       {
         name: 'Check in from another device',
@@ -459,7 +464,7 @@ export const USE_CASES: readonly UseCase[] = [
   },
   {
     icon: 'robot',
-    audience: 'Swarm · Staging preview',
+    audience: 'Swarm · Preview',
     title: 'Turn an issue into a draft pull request',
     description:
       'Give a cloud agent a GitHub issue and the checks you want it to run. Close your laptop and come back to the draft and test results.',

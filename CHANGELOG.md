@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The site no longer calls AgentKit Swarm a staging preview for operators: it runs on the hosted
+  gateway as a preview and needs your own model provider. The intro film drops the same label.
+  See [#535](https://github.com/bestagentkits/agentkit-mcp/issues/535).
+
 - SSH over MCP is on for the hosted production gateway. An app still needs a paired runner and an
   owner grant before it reaches a server. See [#517](https://github.com/bestagentkits/agentkit-mcp/issues/517).
 

@@ -84,7 +84,7 @@ can send questions, replies and findings without restarting either session.
 offline cost and recovery checks. New pilot permissions are off by default.
 The [console](docs/console.md) also manages Swarm conversations, personal models and
 Cloudflare deployments, API Vault environments and imports, and purchased kit skills. Check [production readiness](docs/release-and-deploy.md#swarm-on-production) before starting.
-AgentKit simulates charges. Providers can bill the operator.
+AgentKit simulates charges. The model provider can bill whoever owns the key.
 
 Swarm on staging is for testing and only the operator can start runs. Runs with a real model have completed
 there, including ten issues that each got a draft pull request. For coding runs, see how to
@@ -108,7 +108,7 @@ Sign in with AgentKit when your host asks, then call `server_info` to see the pr
 enabled modules, capability registry and your granted scopes. Opening the gateway root (`/`) in a
 browser shows shortcuts to Skills, MCPs, APIs, Databases, SSH and Agents over MCP. Agents
 describes the
-[AgentKit Swarm staging preview](docs/swarm.md). Other clients get a JSON service description.
+[AgentKit Swarm preview](docs/swarm.md). Other clients get a JSON service description.
 
 ### Run it locally
 
