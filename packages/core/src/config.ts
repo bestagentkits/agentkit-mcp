@@ -895,12 +895,6 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (telemetryNotices.length > 0) config.telemetryNotices = telemetryNotices;
   const gatewayClient = parseGatewayClient(env);
   if (gatewayClient) config.gatewayClient = gatewayClient;
-  const signin = parseSignin(env, config.resourceUrl);
-  if (signin) {
-    applySignin(config, signin, env);
-    // Held calls are decided on the gateway's own page: a community account has no AgentKit page.
-    if (!env.APPROVAL_PAGE_URL) config.approvalPageUrl = `${signin.issuer}/approvals`;
-  }
   if (parseBoolean(env, 'KIT_SKILLS_ENABLED')) {
     if (!config.skillLibrary) throw new Error('KIT_SKILLS_ENABLED needs SKILL_LIBRARY_ENABLED');
     if (!config.gatewayClient) {
@@ -916,6 +910,13 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (operators) config.observabilityOperatorSubjects = operators;
   const previewDomain = parsePreviewDomain(env, config);
   if (previewDomain) config.swarmPreviewDomain = previewDomain;
+  // Last, so every refusal below reads what was actually parsed.
+  const signin = parseSignin(env, config.resourceUrl);
+  if (signin) {
+    applySignin(config, signin);
+    // Held calls are decided on the gateway's own page: a community account has no AgentKit page.
+    if (!env.APPROVAL_PAGE_URL) config.approvalPageUrl = `${signin.issuer}/approvals`;
+  }
   return config;
 }
 
@@ -1073,15 +1074,15 @@ function parseSkillx(env: Record<string, string | undefined>): SkillxConfig | un
  * AgentKit authorization server are refused beside it, so a community token can never be forwarded
  * there. The console signs in through it with the reserved public client.
  */
-function applySignin(config: GatewayConfig, signin: SigninConfig, env: Record<string, string | undefined>): void {
+function applySignin(config: GatewayConfig, signin: SigninConfig): void {
   const refuse = (reason: string) => {
     throw new Error(`Community sign-in (SIGNIN_*_CLIENT_ID) ${reason}`);
   };
   if (config.authMode === 'disabled') refuse('cannot be combined with AUTH_MODE=disabled');
   if (config.gatewayClient) refuse('cannot be combined with AGENTKIT_MCP_GATEWAY_CLIENT_ID');
-  if (env.EMA_ENABLED === 'true') refuse('cannot be combined with EMA_ENABLED');
-  if (env.SWARM_ENABLED === 'true') refuse('cannot be combined with SWARM_ENABLED');
-  if (env.SUBSCRIPTIONS_ENABLED === 'true') refuse('cannot be combined with SUBSCRIPTIONS_ENABLED');
+  if (config.ema) refuse('cannot be combined with EMA_ENABLED');
+  if (config.swarmEnabled) refuse('cannot be combined with SWARM_ENABLED');
+  if (config.subscriptionsEnabled) refuse('cannot be combined with SUBSCRIPTIONS_ENABLED');
   const agentkitOnly = ['account', 'contributor', 'build_with_ak'].find((id) => config.enabledModules.includes(id));
   if (agentkitOnly) refuse(`cannot be combined with the ${agentkitOnly} module`);
   if (!config.enabledModules.includes('gateway')) refuse('needs the gateway module: add gateway to MODULES');

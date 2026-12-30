@@ -23,12 +23,14 @@ code{overflow-wrap:anywhere}
 
 export interface Page {
   body: string;
-  /** Where the page's form may redirect to, for `form-action`. */
-  formTargets?: string[];
+  /**
+   * The form's answer redirects to the client's address, which `form-action` cannot express for
+   * every client (IPv6 loopback, a callback that redirects again), so such a page sets none.
+   */
+  redirectsAway?: boolean;
 }
 
 export function pageResponse(page: Page, status = 200): Response {
-  const formAction = ["'self'", ...(page.formTargets ?? [])].join(' ');
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AgentKit MCP sign-in</title><style>${STYLE}</style></head><body><main>${page.body}</main></body></html>`,
     {
@@ -36,7 +38,7 @@ export function pageResponse(page: Page, status = 200): Response {
       headers: {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
-        'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action ${formAction}`,
+        'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'${page.redirectsAway ? '' : "; form-action 'self'"}`,
         'referrer-policy': 'no-referrer',
         'x-content-type-options': 'nosniff',
         'x-frame-options': 'DENY',
@@ -83,7 +85,7 @@ export function consentPage(consent: Consent): Page {
   const where = web ? target.host : `an app on this device (${target.protocol})`;
   const list = consent.scopes.map((scope) => `<li>${escapeHtml(SCOPE_TEXT[scope] ?? scope)}</li>`).join('');
   return {
-    formTargets: [web ? target.origin : target.protocol],
+    redirectsAway: true,
     body: `<h1>Allow ${escapeHtml(consent.client)}?</h1>
 <p>Signed in as <strong>${escapeHtml(consent.account)}</strong>. After you allow it, you return to <strong>${escapeHtml(where)}</strong>.</p>
 <p>It will be able to:</p><ul>${list}</ul>
@@ -100,12 +102,14 @@ export interface HeldCall {
   server: string;
   tool: string;
   arguments: string | null;
+  notes: string[];
 }
 
 export function approvalPage(call: HeldCall): Page {
   return {
     body: `<h1>Allow this call?</h1>
 <p><strong>${escapeHtml(call.tool)}</strong> on <strong>${escapeHtml(call.server)}</strong></p>
+${call.notes.map((note) => `<p>${escapeHtml(note)}</p>`).join('')}
 ${call.arguments === null ? '<p>The arguments are too large to show.</p>' : `<pre>${escapeHtml(call.arguments)}</pre>`}
 <form method="post" action="${SIGNIN_PATH}/approvals">
 <input type="hidden" name="ticket" value="${escapeHtml(call.ticket)}">

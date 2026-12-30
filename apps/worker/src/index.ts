@@ -220,6 +220,12 @@ export interface Env {
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
   /** The console's public client at the authorization server; set, the console offers "Sign in with AgentKit" (needs `CONSOLE_ENABLED`). */
+  /** Community sign-in for self-hosted Workers (docs/community-sign-in.md). */
+  SIGNIN_GITHUB_CLIENT_ID?: string;
+  SIGNIN_GITHUB_CLIENT_SECRET?: string;
+  SIGNIN_GOOGLE_CLIENT_ID?: string;
+  SIGNIN_GOOGLE_CLIENT_SECRET?: string;
+  SIGNIN_ALLOWED_USERS?: string;
   CONSOLE_OAUTH_CLIENT_ID?: string;
   /** Days the scheduled purge keeps security audit records (1 to 3650); defaults to 90. */
   AUDIT_RETENTION_DAYS?: string;
@@ -413,6 +419,11 @@ function appFor(env: Env): Promise<App> {
     env.USAGE_RATE_CARD,
     env.PRODUCT_ANALYTICS_OPT_IN,
     env.APP_VERSION,
+    env.SIGNIN_GITHUB_CLIENT_ID,
+    env.SIGNIN_GITHUB_CLIENT_SECRET,
+    env.SIGNIN_GOOGLE_CLIENT_ID,
+    env.SIGNIN_GOOGLE_CLIENT_SECRET,
+    env.SIGNIN_ALLOWED_USERS,
   ]);
   if (cached?.key === key) return cached.app;
   const db = env.DB;

@@ -1171,13 +1171,16 @@ Threats and controls ([ADR 0080](adr/0080-community-sign-in.md), self-hosted onl
 
 - A stranger signs up: there is no open sign-up; the allowlist is checked at every request.
 - A malicious registered client (confused deputy): per-client consent naming where the browser
-  returns, bound to the browser and posted from the same origin; exact redirect URIs; PKCE.
+  returns, bound to the browser and posted from the same origin; exact redirect URIs (a
+  registered app may vary a loopback port; the console may not, as it skips consent); PKCE.
 - A stolen code or refresh token: single use, and reuse revokes the grant.
 - Account takeover across providers: identities are never linked by email.
 - An agent widening its own rights: registered clients cannot obtain management scopes.
 
 Residual: anyone who controls a listed email at a provider is that entry's person; client names are
-chosen by the client; a stolen access token works for up to an hour unless revoked.
+chosen by the client; a stolen access token works for up to an hour unless revoked; after a person
+is removed from the list, their stored connections stay and scheduled catalog refreshes still use
+them until deleted.
 
 ## Drift detection bound
 

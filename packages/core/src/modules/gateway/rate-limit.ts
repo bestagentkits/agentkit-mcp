@@ -52,6 +52,8 @@ export type RateLimitBucket =
   | 'oauth_callback'
   | 'ema_token'
   | 'signin'
+  | 'signin_register'
+  | 'signin_token'
   | 'listen'
   | 'artifact_transfer'
   | 'observability_query'
@@ -68,6 +70,8 @@ export const RATE_LIMIT_BUCKETS: readonly RateLimitBucket[] = [
   'oauth_callback',
   'ema_token',
   'signin',
+  'signin_register',
+  'signin_token',
   'listen',
   'artifact_transfer',
   'observability_query',
@@ -110,8 +114,11 @@ export const DEFAULT_RATE_LIMITS: RateLimitRules = {
   oauth_callback: [{ windowMs: MINUTE_MS, limit: OAUTH_CALLBACKS_PER_MINUTE }],
   // Same keying for the enterprise token endpoint, reached with no gateway token at all.
   ema_token: [{ windowMs: MINUTE_MS, limit: EMA_TOKEN_REQUESTS_PER_MINUTE }],
-  // Community sign-in pages and token endpoint, keyed like the enterprise token endpoint.
-  signin: [{ windowMs: MINUTE_MS, limit: 60 }],
+  // Community sign-in, apart so that anonymous page or registration traffic cannot stop token
+  // refresh. Pages and registration are keyed by network, tokens by network and client.
+  signin: [{ windowMs: MINUTE_MS, limit: 120 }],
+  signin_register: [{ windowMs: MINUTE_MS, limit: 20 }],
+  signin_token: [{ windowMs: MINUTE_MS, limit: 60 }],
   // Bounds an owner's listen streams across runtime instances, which the per-instance cap cannot.
   listen: [{ windowMs: HOUR_MS, limit: LISTEN_OPENS_PER_HOUR }],
   // Keyed by the artifact's owner once the intent checks out, so a bad intent costs no counter.
@@ -495,6 +502,8 @@ export function rateLimitMessage(refusal: RateLimitRefusal): string {
     oauth_callback: 'OAuth callback requests from one address',
     ema_token: 'enterprise token requests from one address',
     signin: 'sign-in requests from one address',
+    signin_register: 'client registrations from one address',
+    signin_token: 'token requests of one client',
     listen: 'listen streams opened',
     artifact_transfer: 'artifact transfer requests',
     observability_query: 'observability queries',

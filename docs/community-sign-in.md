@@ -37,6 +37,15 @@ Only entries of `SIGNIN_ALLOWED_USERS`: an email the provider reports as verifie
 (`github:1234567`, `google:1098...`). Someone not listed sees their id on the refusal page, so you
 can add it. Removing an entry ends that person's access at their next request.
 
+## Behind a reverse proxy
+
+Sign-in requests are rate limited per caller address, and behind a proxy the Node server sees only
+the proxy's. Token refresh is also counted per client, so page traffic cannot stop it; limit per
+visitor at the proxy.
+
+A refresh token works once. An app that sends one twice, for example from two processes sharing it,
+is signed out and asks to sign in again.
+
 ## What differs from AgentKit sign-in
 
 - Each account is its own tenant. The same person with GitHub and with Google is two tenants.

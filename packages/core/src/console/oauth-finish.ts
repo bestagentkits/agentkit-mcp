@@ -98,6 +98,7 @@ const SIGN_IN_HREF = `${CONSOLE_PATH}/login?return_to=${encodeURIComponent(OAUTH
 /** Registers `GET` and `POST` {@link OAUTH_FINISH_PATH}; call before the console's page fallback. */
 export function registerOAuthFinishRoutes(app: Hono, deps: OAuthFinishDeps): void {
   const { config, finishSealer, now } = deps;
+  const brand = config.signin ? '' : 'AgentKit ';
   const origin = new URL(config.resourceUrl).origin;
   /**
    * Only this gateway's pages may submit the finish form: an accepted `Origin`, or, where a browser
@@ -129,9 +130,9 @@ export function registerOAuthFinishRoutes(app: Hono, deps: OAuthFinishDeps): voi
       200,
       'Sign in to finish',
       [
-        `${reason} Sign in with the AgentKit account that is connecting "${finish.connectionName}"; you come straight back here and the connection finishes by itself.`,
+        `${reason} Sign in with the ${brand}account that is connecting "${finish.connectionName}"; you come straight back here and the connection finishes by itself.`,
       ],
-      { link: { href: SIGN_IN_HREF, label: 'Sign in with AgentKit' } },
+      { link: { href: SIGN_IN_HREF, label: config.signin ? 'Sign in' : 'Sign in with AgentKit' } },
     );
 
   app.get(OAUTH_FINISH_PATH, async (c) => {
@@ -182,7 +183,7 @@ export function registerOAuthFinishRoutes(app: Hono, deps: OAuthFinishDeps): voi
         403,
         'Different account',
         [
-          `You are signed in with a different AgentKit account than the one connecting "${finish.connectionName}", so nothing was connected.`,
+          `You are signed in with a different ${brand}account than the one connecting "${finish.connectionName}", so nothing was connected.`,
           'If someone sent you this link, close this window: finishing would let them use your account. If you started it yourself, sign in with the account you started it from.',
         ],
         { link: { href: SIGN_IN_HREF, label: 'Sign in with another account' } },

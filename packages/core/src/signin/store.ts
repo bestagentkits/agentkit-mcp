@@ -32,7 +32,10 @@ export interface SecretRow {
 
 /** Most dynamically registered clients kept at once. */
 export const MAX_CLIENTS = 500;
-const UNUSED_CLIENT_TTL_MS = 60 * 60 * 1000;
+const EVICTION_BATCH = 20;
+const IDLE_CLIENT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** A grant without any live code or token is removed after this long. */
+const EMPTY_GRANT_TTL_MS = 60 * 60 * 1000;
 
 const grantColumns = 'g.id, g.owner, g.email, g.label, g.client_id, g.scopes';
 interface GrantRecord {
@@ -179,14 +182,20 @@ export function createSigninStore(db: SqlDatabase, now: () => number = Date.now)
       await db.prepare('UPDATE signin_clients SET used_at = ? WHERE id = ?').bind(now(), id).run();
     },
 
-    /** `null` when the instance already holds {@link MAX_CLIENTS} clients. */
+    /**
+     * At the cap, room is made by dropping the oldest clients nobody signed in with, and clients
+     * idle for a refresh token's lifetime that hold no grant. `null` when every client is in use.
+     */
     async registerClient(name: string, redirectUris: string[]): Promise<string | null> {
       await db
         .prepare(
-          `DELETE FROM signin_clients WHERE used_at IS NULL AND created_at < ?
-           AND (SELECT COUNT(*) FROM signin_clients) >= ?`,
+          `DELETE FROM signin_clients WHERE (SELECT COUNT(*) FROM signin_clients) >= ? AND id IN (
+             SELECT c.id FROM signin_clients c
+             WHERE c.used_at IS NULL OR (c.used_at < ? AND NOT EXISTS
+               (SELECT 1 FROM signin_grants g WHERE g.client_id = c.id AND g.revoked_at IS NULL))
+             ORDER BY COALESCE(c.used_at, c.created_at) LIMIT ?)`,
         )
-        .bind(now() - UNUSED_CLIENT_TTL_MS, MAX_CLIENTS)
+        .bind(MAX_CLIENTS, now() - IDLE_CLIENT_TTL_MS, EVICTION_BATCH)
         .run();
       const id = `signin-client-${randomToken(16)}`;
       const result = await db
@@ -207,7 +216,7 @@ export function createSigninStore(db: SqlDatabase, now: () => number = Date.now)
             `DELETE FROM signin_grants WHERE created_at < ?
              AND NOT EXISTS (SELECT 1 FROM signin_secrets s WHERE s.grant_id = signin_grants.id)`,
           )
-          .bind(now() - UNUSED_CLIENT_TTL_MS),
+          .bind(now() - EMPTY_GRANT_TTL_MS),
       ]);
     },
   };

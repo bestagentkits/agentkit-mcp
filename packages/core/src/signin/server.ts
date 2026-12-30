@@ -42,6 +42,15 @@ const BROWSER_COOKIE = 'akmcp_signin';
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 
+/** The same resource however it was written, for example with or without a root slash. */
+function sameResource(sent: string, resource: string): boolean {
+  try {
+    return new URL(sent).href === new URL(resource).href;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Scopes no registered client can obtain: managing the gateway and reading diagnostics stay with the
  * console, so an agent can never loosen its own controls.
@@ -153,11 +162,26 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     Response.json(body, { status, headers: { ...cors, 'Cache-Control': 'no-store' } });
 
   /** Storage and the per-network rate limit, before any route touches state. */
-  async function admit(c: Context): Promise<void> {
+  async function admit(c: Context, path: string): Promise<void> {
     if (!(await deps.ready()))
       throw new Refused(503, 'temporarily_unavailable', 'Sign-in is unavailable; retry shortly');
     const network = rateLimitNetwork(deps.clientAddress(c.req.raw) ?? '') ?? 'unknown';
-    const decision = await limiter.checkAndConsume(`signin:${await sha256Base64Url(network)}`, 'signin');
+    const bucket = /\/(token|revoke)$/.test(path)
+      ? 'signin_token'
+      : path.endsWith('/register')
+        ? 'signin_register'
+        : 'signin';
+    // Behind a proxy every caller has one address, so token requests also count per client.
+    const client =
+      bucket === 'signin_token'
+        ? (new URLSearchParams(await readBoundedText(new Response(c.req.raw.clone().body), MAX_BODY_BYTES)).get(
+            'client_id',
+          ) ?? '')
+        : '';
+    const decision = await limiter.checkAndConsume(
+      `${bucket}:${await sha256Base64Url(`${network} ${client}`)}`,
+      bucket,
+    );
     if (!decision.ok) throw new Refused(429, 'invalid_request', 'Too many sign-in requests; try again in a minute');
   }
 
@@ -170,7 +194,7 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
   ) {
     app[method](path, async (c) => {
       try {
-        await admit(c);
+        await admit(c, path);
         return await handle(c);
       } catch (error) {
         const refused =
@@ -340,23 +364,32 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     const client = await findClient(query('client_id'));
     const redirectUri = query('redirect_uri');
     // Nothing is sent back to a redirect URI until both it and the client are known.
-    if (!client || !client.redirectUris.some((uri) => redirectMatches(uri, redirectUri))) {
+    // The console skips consent, so its redirect is exact; registered apps may vary a loopback port.
+    const matches = (uri: string) =>
+      client?.id === SIGNIN_CONSOLE_CLIENT_ID ? uri === redirectUri : redirectMatches(uri, redirectUri);
+    if (!client || !client.redirectUris.some(matches)) {
       throw new Refused(400, 'invalid_request', 'This app is not registered here; remove it and add the server again');
     }
-    const state = query('state').slice(0, 1024);
-    const back = (error: string) => clientRedirect(redirectUri, { error, state });
-    if (query('response_type') !== 'code') return back('unsupported_response_type');
-    if (query('code_challenge_method') !== 'S256' || !CHALLENGE.test(query('code_challenge'))) {
-      return back('invalid_request');
+    const state = query('state');
+    // Refusals stay on this page: nobody is sent to an address before a person has signed in.
+    const invalid = (code: string, message: string) => new Refused(400, code, message);
+    if (state.length > MAX_URL_LENGTH) throw invalid('invalid_request', 'The request is too long');
+    if (query('response_type') !== 'code') {
+      throw invalid('unsupported_response_type', 'This app asked for a sign-in type that is not supported');
     }
-    if (query('resource') && query('resource') !== config.resourceUrl) return back('invalid_target');
+    if (query('code_challenge_method') !== 'S256' || !CHALLENGE.test(query('code_challenge'))) {
+      throw invalid('invalid_request', 'This app did not protect its sign-in (PKCE S256 is required)');
+    }
+    if (query('resource') && !sameResource(query('resource'), config.resourceUrl)) {
+      throw invalid('invalid_target', 'This app asked to sign in for another server');
+    }
     const grantable =
       client.id === SIGNIN_CONSOLE_CLIENT_ID
         ? deps.consoleScopes.filter((scope) => deps.scopes().includes(scope))
         : deps.scopes().filter((scope) => !RESERVED_SCOPE.test(scope));
     const requested = query('scope').split(' ').filter(Boolean);
     const scopes = requested.length ? grantable.filter((scope) => requested.includes(scope)) : [...grantable];
-    if (scopes.length === 0) return back('invalid_scope');
+    if (scopes.length === 0) throw invalid('invalid_scope', 'This app asked only for permissions it cannot have');
     return startFlow(
       c,
       {
@@ -372,7 +405,7 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
 
   route('get', `${SIGNIN_PATH}/start/:provider`, 'page', async (c) => {
     const provider = c.req.param('provider') as ProviderId;
-    const credentials = signin.providers[provider];
+    const credentials = providers.includes(provider) ? signin.providers[provider] : undefined;
     const flow = await store.peek('flow', c.req.query('flow') ?? '');
     if (!credentials || !flow) throw new Refused(400, 'invalid_request', 'This sign-in expired; start again');
     await sameBrowser(c, flow.data.browser);
@@ -391,7 +424,7 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
 
   route('get', `${SIGNIN_PATH}/callback/:provider`, 'page', async (c) => {
     const provider = c.req.param('provider') as ProviderId;
-    const credentials = signin.providers[provider];
+    const credentials = providers.includes(provider) ? signin.providers[provider] : undefined;
     const pending = await store.take('state', c.req.query('state') ?? '');
     if (!credentials || !pending || pending.data.provider !== provider) {
       throw new Refused(400, 'invalid_request', 'This sign-in expired; start again');
@@ -399,6 +432,10 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
     const request = pending.data;
     await sameBrowser(c, request.browser);
     const code = c.req.query('code') ?? '';
+    // The person cancelled at the provider: tell the waiting app, which was checked at the start.
+    if (c.req.query('error') && request.redirect_uri) {
+      return clientRedirect(request.redirect_uri, { error: 'access_denied', state: request.state ?? '' });
+    }
     if (!code || code.length > 512) {
       throw new Refused(400, 'access_denied', `${PROVIDER_NAMES[provider]} did not complete the sign-in`);
     }
@@ -476,10 +513,11 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
 
   route('post', `${SIGNIN_PATH}/token`, 'json', async (c) => {
     const body = await form(c);
+    await store.purge();
     const grantType = body.get('grant_type');
     const clientId = body.get('client_id') ?? '';
     const invalid = () => new Refused(400, 'invalid_grant', 'The code or refresh token is invalid, used or expired');
-    if (body.get('resource') && body.get('resource') !== config.resourceUrl) {
+    if (body.get('resource') && !sameResource(body.get('resource')!, config.resourceUrl)) {
       throw new Refused(400, 'invalid_target', 'This server issues tokens for its own resource only');
     }
     if (grantType !== 'authorization_code' && grantType !== 'refresh_token') {
@@ -541,8 +579,10 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
         status: string;
         toolName: string;
         connectionName: string | null;
-        tool: { title: string | null } | null;
+        tool: { risk: string; current: boolean } | null;
+        draftTest?: unknown;
         arguments: unknown;
+        argumentsRedacted: boolean;
       };
     };
     if (approval.status !== 'pending') {
@@ -558,7 +598,14 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
       approvalPage({
         ticket,
         server: approval.connectionName ?? 'a connected server',
-        tool: approval.tool?.title ?? approval.toolName,
+        // The name the call really uses, never the server's own title for it.
+        tool: approval.toolName,
+        notes: [
+          ...(approval.tool ? [`Risk: ${approval.tool.risk}`] : []),
+          ...(approval.tool && !approval.tool.current ? ['The tool has changed since this call was asked for.'] : []),
+          ...(approval.draftTest ? ['This is a test request of an API your agent drafted.'] : []),
+          ...(approval.argumentsRedacted ? ['Values that look like credentials are hidden below.'] : []),
+        ],
         arguments: approval.arguments === null ? null : JSON.stringify(approval.arguments, null, 2),
       }),
     );

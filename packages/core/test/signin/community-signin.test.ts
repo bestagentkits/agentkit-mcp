@@ -213,13 +213,27 @@ describe('community sign-in', () => {
     expect(unknown.status).toBe(400);
     expect(unknown.headers.get('location')).toBeNull();
     const plain = await s.authorize(clientId, { code_challenge_method: 'plain' });
-    expect(plain.headers.get('location')).toContain('error=invalid_request');
+    expect(plain.status).toBe(400);
+    expect(plain.headers.get('location')).toBeNull();
+    // The console skips consent, so another local port must not receive its code.
+    const local = await s.authorize('agentkit-mcp-console', { redirect_uri: 'http://localhost:9999/console/callback' });
+    expect(local.status).toBe(400);
+    expect((await s.authorize(clientId, { resource: 'https://other.test/mcp' })).status).toBe(400);
     for (const uri of ['javascript:alert(1)', 'http://evil.test/cb', `${ORIGIN}/console/callback`]) {
       expect((await s.register({ redirect_uris: [uri] })).status).toBe(400);
     }
     expect(allowedRedirectUri('cursor://app/callback', ORIGIN)).toBe(true);
     expect(redirectMatches('http://127.0.0.1:1/cb', 'http://127.0.0.1:2/cb')).toBe(true);
     expect(redirectMatches('https://a.test:1/cb', 'https://a.test:2/cb')).toBe(false);
+  });
+
+  it('tells the app when the person cancels at the provider', async () => {
+    const s = await setup();
+    const clientId = (await s.register()).json.client_id;
+    const link = (await (await s.authorize(clientId)).text()).match(/href="(\/signin\/start\/github[^"]*)"/)![1]!;
+    const state = new URL((await s.browse(link)).headers.get('location')!).searchParams.get('state');
+    const res = await s.browse(`/signin/callback/github?error=access_denied&state=${state}`);
+    expect(res.headers.get('location')).toContain(`${REDIRECT}?error=access_denied`);
   });
 
   it('will not take a consent from another site', async () => {
@@ -303,6 +317,9 @@ describe('community sign-in', () => {
     expect(parse({ SIGNIN_ALLOWED_USERS: '*' })).toThrow(/entry 1/);
     expect(parse({ SIGNIN_GITHUB_CLIENT_SECRET: '' })).toThrow(/set together/);
     expect(parse({ CONSOLE_ENABLED: 'false' })).toThrow(/CONSOLE_ENABLED/);
+    for (const value of ['true', '1', 'TRUE']) {
+      expect(parse({ EMA_ENABLED: value }), value).toThrow(/EMA/);
+    }
     expect(parse({ CONSOLE_OAUTH_CLIENT_ID: 'x' })).toThrow(/CONSOLE_OAUTH_CLIENT_ID/);
     expect(parse({ AGENTKIT_MCP_GATEWAY_CLIENT_ID: 'gw', AGENTKIT_MCP_GATEWAY_CLIENT_SECRET: 'k'.repeat(64) })).toThrow(
       /AGENTKIT_MCP_GATEWAY_CLIENT_ID/,
