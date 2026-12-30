@@ -103,7 +103,7 @@ export UV_PYTHON_DOWNLOADS=never UV_NO_PROGRESS=1 YARN_ENABLE_TELEMETRY=0
 export npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false
 export YARN_ENABLE_IMMUTABLE_INSTALLS=true YARN_IGNORE_PATH=1
 export COREPACK_ENABLE_NETWORK=0
-ulimit -f 262144
+ulimit -f 524288
 "$@" &
 child=$!
 while kill -0 "$child" 2>/dev/null; do

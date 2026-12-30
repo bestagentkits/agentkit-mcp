@@ -196,3 +196,10 @@ it.each([true, false])('gives finish enough time for priced verification only (p
     vi.useRealTimers();
   }
 });
+
+it('keeps the one-file limit above current toolchain binaries and below the storage guard', () => {
+  // `ulimit -f` counts 512-byte blocks in sh. workerd alone is about 148 MiB.
+  const bytes = Number(/^ulimit -f (\d+)$/m.exec(RUN_CHECK)?.[1]) * 512;
+  expect(bytes).toBeGreaterThan(200 * 2 ** 20);
+  expect(bytes).toBeLessThan(1024 ** 3);
+});
