@@ -148,6 +148,8 @@ export interface Endpoints {
   'POST /swarm/channels': SwarmChannelData;
   'GET /swarm/runs/{runId}': T.SwarmRunView;
   'GET /swarm/runs/{runId}/events': T.SwarmEventsView;
+  // Not yet in ENDPOINT_KEYS: add it there once docs/openapi.yaml describes the route.
+  'GET /swarm/runs/{runId}/transcript': T.SwarmTranscriptView;
   'GET /swarm/runs/{runId}/assignments/{assignmentId}/output': T.SwarmOutputView;
   'GET /swarm/runs/{runId}/assignments/{assignmentId}/messages': T.SwarmMessagesView;
   'GET /swarm/runs/{runId}/result': T.SwarmResultView;

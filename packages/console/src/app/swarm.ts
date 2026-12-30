@@ -289,6 +289,13 @@ const PRIVACY = {
 } as const;
 export const privacyLabel = (privacy: SwarmApprovalView['terms']['privacy']): string => PRIVACY[privacy];
 
+const PROVIDER_NAMES: Record<string, string> = {
+  'openai-codex': 'Your ChatGPT account',
+  'opencode-go': 'Your OpenCode Go subscription',
+  deepseek: 'DeepSeek',
+};
+export const providerName = (provider: string): string => PROVIDER_NAMES[provider] ?? provider;
+
 /** Which model does the work and who runs it, in the words the gateway uses in chat. */
 export const modelLabel = ({ provider, model }: SwarmApprovalView['terms']['model']): string =>
   provider === 'openai-codex'
