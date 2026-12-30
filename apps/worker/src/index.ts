@@ -110,7 +110,7 @@ export interface Env {
   OTEL_LOGS_EXPORTER?: string;
   /** `true` lets the collector be a private or cluster-internal host; never widens upstream access. */
   OTEL_EXPORTER_OTLP_ALLOW_PRIVATE_NETWORKS?: string;
-  /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak, account and contributor modules). */
+  /** The gateway's OAuth client for RFC 8693 token exchange (needed by the build_with_ak, account, contributor and agentkit_api modules). */
   AGENTKIT_MCP_GATEWAY_CLIENT_ID?: string;
   /** Secret: the token-exchange client secret. Never logged. */
   AGENTKIT_MCP_GATEWAY_CLIENT_SECRET?: string;
@@ -126,6 +126,10 @@ export interface Env {
   CONTRIBUTOR_API_URL?: string;
   /** Resource indicator the delegated Contributor API token is requested for; the contributor module stays off without it. */
   CONTRIBUTOR_API_AUDIENCE?: string;
+  /** Base URL of the AgentKit website; defaults to the issuer. */
+  AGENTKIT_API_URL?: string;
+  /** Audience of the website API token exchange; the `agentkit_api` module is off without it. */
+  AGENTKIT_API_AUDIENCE?: string;
   /** Base URL of the page where a person decides a held call; defaults to `${OAUTH_ISSUER}/account/mcp/approvals`. */
   APPROVAL_PAGE_URL?: string;
   /** Pins a self-hosted instance to one owner: tokens of any other subject are refused. Unset on the hosted service. */
@@ -370,6 +374,8 @@ function appFor(env: Env): Promise<App> {
     env.ACCOUNT_API_AUDIENCE,
     env.CONTRIBUTOR_API_URL,
     env.CONTRIBUTOR_API_AUDIENCE,
+    env.AGENTKIT_API_URL,
+    env.AGENTKIT_API_AUDIENCE,
     env.APPROVAL_PAGE_URL,
     env.GATEWAY_OWNER_SUBJECT,
     env.GATEWAY_VERIFICATION_TOKENS,

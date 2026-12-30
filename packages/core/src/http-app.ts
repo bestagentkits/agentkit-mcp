@@ -311,12 +311,16 @@ export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
  * name: `api-vault:device` belongs to the `ak` device runner alone, and a client token holding it
  * could no longer approve device enrollments (`separation_of_duties`). `swarm:manage` belongs to the
  * console alone, for the same reason: no agent's token should carry the right to approve spending.
+ * The website admin scopes are asked for only when an admin operation needs them (the
+ * `agentkit_api` step-up challenge), so no other connection ever carries them.
  */
 const UNADVERTISED_SCOPES: ReadonlySet<string> = new Set([
   SCOPES.apiVaultDevice,
   SCOPES.swarmManage,
   SCOPES.sshManage,
   SCOPES.sshApprove,
+  SCOPES.siteAdminRead,
+  SCOPES.siteAdminWrite,
 ]);
 
 /** Scopes advertised in protected resource metadata: the base ones plus every running module's, minus `UNADVERTISED_SCOPES`. */

@@ -226,7 +226,7 @@ export function confirmedTool<S extends z.ZodObject>(spec: {
 export const MAX_STRUCTURED_RESULT_CHARS = 64 * 1024;
 
 /** A successful result: the JSON as text, and as structured content when it is a small object. */
-function okResult(value: unknown): CallToolResult {
+export function okResult(value: unknown): CallToolResult {
   const text = JSON.stringify(value ?? null);
   const structured = isObject(value) && text.length <= MAX_STRUCTURED_RESULT_CHARS ? { structuredContent: value } : {};
   return { content: [{ type: 'text', text }], ...structured };
@@ -236,7 +236,7 @@ function okResult(value: unknown): CallToolResult {
  * The gateway's typed error envelope, with the API status, code and details when there are some, and
  * the fields the tool attached (the idempotency key or quote request id it sent).
  */
-function failureResult(failure: DelegationFailure, attached: Record<string, unknown> = {}): CallToolResult {
+export function failureResult(failure: DelegationFailure, attached: Record<string, unknown> = {}): CallToolResult {
   const body = {
     error: {
       ...failure.extra,

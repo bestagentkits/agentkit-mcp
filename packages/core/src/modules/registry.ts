@@ -1,4 +1,5 @@
 import { accountModule } from './account/index.js';
+import { agentkitApiModule } from './agentkit-api/index.js';
 import { buildWithAkModule } from './build-with-ak/index.js';
 import { contributorModule } from './contributor/index.js';
 import { gatewayModule } from './gateway/index.js';
@@ -15,4 +16,5 @@ export const DEFAULT_MODULES: readonly GatewayModule[] = [
   buildWithAkModule,
   accountModule,
   contributorModule,
+  agentkitApiModule,
 ];
