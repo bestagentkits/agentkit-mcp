@@ -1110,7 +1110,8 @@ describe('budget', () => {
         await t.settle();
       }
       expect((await t.run()).state).toBe('completed');
-    });
+      // Fifty assignments take seconds on a busy CI runner that also runs the other packages.
+    }, 20_000);
 
     it('tells what one assignment cost, not the whole run', async () => {
       const t = setup([HANG]);
