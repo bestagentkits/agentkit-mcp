@@ -8,7 +8,7 @@
 - Worker checks now verify the exact SSH scope lists for the staging console, hosted agents
   and production discovery. See [#523](https://github.com/bestagentkits/agentkit-mcp/issues/523).
 
-- The opt-in SSH preview adds nine scoped tools, a private Go runner, a restricted helper,
+- SSH over MCP adds nine scoped tools, a private Go runner, a restricted helper,
   two Skills and console approvals. Owners can inspect registered targets, transfer files,
   review change receipts and recover after interruption. See [#517](https://github.com/bestagentkits/agentkit-mcp/issues/517)
   and the [local setup](docs/ssh-self-hosting.md).

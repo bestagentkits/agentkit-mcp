@@ -563,7 +563,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'Can an agent run any command over SSH?',
     answer:
-      'No. You pair a private runner and grant named actions, services and folders for a limited time; there is no generic shell. Restarts, uploads and downloads wait for your approval. The hosted gateway has SSH over MCP on, and an app reaches a server only after you pair a runner and grant it. A self-hosted gateway turns it on by adding ssh to MODULES.',
+      'No. You pair a private runner and grant named actions, services and folders for a limited time; there is no generic shell. Restarts, uploads and downloads wait for your approval. The hosted gateway has SSH over MCP on, and an app reaches a server only after you pair a runner and grant it. An app that was already connected signs in again and allows SSH. A self-hosted gateway turns it on by adding ssh to MODULES.',
   },
   {
     question: 'What does “incoming” mean on this page?',

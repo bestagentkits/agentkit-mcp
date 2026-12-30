@@ -522,7 +522,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'Agent có chạy được lệnh bất kỳ qua SSH không?',
     answer:
-      'Không. Bạn ghép một trình chạy riêng và chỉ cấp những thao tác, dịch vụ và thư mục cụ thể trong thời gian giới hạn; không có shell tùy ý. Khởi động lại, tải lên và tải xuống đều chờ bạn duyệt. Cổng MCP do AgentKit vận hành đã bật SSH over MCP, và ứng dụng chỉ truy cập được máy chủ sau khi bạn ghép trình chạy và cấp quyền. Cổng tự triển khai bật bằng cách thêm ssh vào MODULES.',
+      'Không. Bạn ghép một trình chạy riêng và chỉ cấp những thao tác, dịch vụ và thư mục cụ thể trong thời gian giới hạn; không có shell tùy ý. Khởi động lại, tải lên và tải xuống đều chờ bạn duyệt. Cổng MCP do AgentKit vận hành đã bật SSH over MCP, và ứng dụng chỉ truy cập được máy chủ sau khi bạn ghép trình chạy và cấp quyền. Ứng dụng đã kết nối từ trước cần đăng nhập lại và cho phép quyền SSH. Cổng tự triển khai bật bằng cách thêm ssh vào MODULES.',
   },
   {
     question: '“Trong kế hoạch” nghĩa là gì?',

@@ -17,9 +17,9 @@ nhất có kiểm soát chính sách, đăng nhập bằng AgentKit OAuth. Giấ
 
 ## Tính năng chính
 
-- **SSH qua MCP (bản thử nghiệm, bật theo nhu cầu).** Ghép runner trong mạng riêng, cấp quyền
+- **SSH qua MCP.** Ghép runner trong mạng riêng, cấp quyền
   theo dịch vụ và thư mục, duyệt thay đổi và kiểm tra bằng chứng trong console.
-  Xem [hướng dẫn tự host](docs/ssh-self-hosting.md) và [thiết kế bảo mật](docs/adr/0079-ssh-over-mcp.md).
+  Xem [hướng dẫn runner](apps/ssh-runner/README.md), [hướng dẫn tự host](docs/ssh-self-hosting.md) và [thiết kế bảo mật](docs/adr/0079-ssh-over-mcp.md). Cổng tự host bật bằng `ssh` trong `MODULES`.
 
 - **Endpoint MCP từ xa.** Streamable HTTP không trạng thái, dựng trên TypeScript SDK v2 chính thức.
   Một handler phục vụ cả client 2026-07-28 lẫn client thế hệ 2025.
@@ -62,6 +62,7 @@ Các tính năng này tắt mặc định trên instance tự host. Hai cột ho
 | Artifacts                                                                | `ARTIFACTS_ENABLED`           |   bật   |    bật     |
 | Quan sát hệ thống (hybrid observability)                                 | `OBSERVABILITY_ENABLED`       |   bật   |    bật     |
 | Tool Build with AK                                                       | `MODULES=build_with_ak`       |   bật   |    bật     |
+| SSH qua MCP ([hướng dẫn runner](apps/ssh-runner/README.md))              | `MODULES=ssh`                 |   bật   |    bật     |
 | Chia sẻ hạn mức subscription                                             | `SUBSCRIPTIONS_ENABLED`       |   bật   |    bật     |
 | Gói SkillX bên cạnh skill có sẵn                                         | `SKILLX_PACKAGES`             |   tắt   |    tắt     |
 | Xếp hạng lại ngữ nghĩa bằng khóa model của chủ sở hữu                    | `DECISION_RERANK_ENABLED`     |   bật   |    bật     |
