@@ -41,7 +41,9 @@ import { checksNote, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from 
 import { SwarmChat } from './swarm-chat.js';
 import { AgentExtras } from './swarm-detail.js';
 import { FilesPanel } from './swarm-files.js';
+import { SwarmGantt } from './swarm-gantt.js';
 import { TaskGraph } from './swarm-graph.js';
+import { RunInsight } from './swarm-insight.js';
 import { LiveOutputPanel } from './swarm-live.js';
 import {
   Ago,
@@ -58,9 +60,12 @@ import { PreviewPanel } from './swarm-preview.js';
 import { RunAside, RunGlance } from './swarm-run-aside.js';
 import { type Tab, TabList, TabPane } from './swarm-run-tabs.js';
 import { EffectLines, TaskLink, Tasks } from './swarm-tasks.js';
+import { Prose, useTranscript } from './swarm-transcript.js';
 
 const TIMELINE_ROWS = 50;
 const DELETE_CONTENT = 'Delete saved content';
+/** States in which an agent may be writing right now. */
+const WORKING: readonly string[] = ['starting', 'planning', 'active', 'recovering'];
 
 /** One line that never lets an old page pass for a live one. */
 function ConnectionLine({ feed, now, onRetry }: { feed: RunFeed; now: number; onRetry: () => void }) {
@@ -332,7 +337,7 @@ function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmR
               <strong>{title}</strong>
               {several ? null : <Status tone={tone}>{label}</Status>}
             </div>
-            {agent.summary ? <p class="swarm-text">{proseOf(agent.summary)}</p> : null}
+            {agent.summary ? <Prose text={proseOf(agent.summary)} /> : null}
             {several || !agent.reason ? null : <p class="meta">{reasonLabel(agent.reason)}</p>}
             <EffectLines effects={agent.effects} repository={run.repository} />
             {diffs.map((diff, index) => (
@@ -404,6 +409,12 @@ function RunDetail({ id, files }: RunPageProps) {
       viewedResult(session, run, result.result.data, Date.now());
     }
   }, [session, id, run, result.result, feed.connection]);
+  const transcript = useTranscript(
+    id,
+    run?.runId === id && !gone && feed.connection !== 'lost' && run.content.runtimeDeletion === null,
+    run !== null && WORKING.includes(run.state),
+    run?.finished === true,
+  );
   const send = async (label: string, success: string, body: Command) => {
     setDone(success);
     const answer = await change.run(label, () => client.post('POST /swarm/runs/{runId}/commands', { runId: id }, body));
@@ -664,6 +675,7 @@ function RunDetail({ id, files }: RunPageProps) {
                 busy={busy}
                 events={feed.historyExpired ? [] : events}
                 expired={feed.historyExpired === true}
+                transcript={transcript}
                 steer={steer}
                 result={result.result?.ok ? result.result.data : undefined}
               />
@@ -753,6 +765,11 @@ function RunDetail({ id, files }: RunPageProps) {
             {session.swarmLiveOutput && run.profile === 'coding' && !gone && !locked ? (
               <LiveOutputPanel run={run} />
             ) : null}
+            {!gone && !feed.historyExpired && events.length > 0 ? (
+              <Panel title="Who did what, and when" id="swarm-gantt">
+                <SwarmGantt run={run} events={events} entries={transcript.entries} now={now} />
+              </Panel>
+            ) : null}
             <Panel title="Timeline" id="swarm-timeline">
               {feed.historyExpired && !gone ? (
                 <p class="empty-state">The activity log has expired. You can still review the run summary.</p>
@@ -796,6 +813,7 @@ function RunDetail({ id, files }: RunPageProps) {
               </details>
             ) : null
           }
+          insight={!locked && !gone ? <RunInsight key={run.runId} run={run} transcript={transcript} /> : null}
           onStopApp={() => stopApp(run.clientId)}
         />
       </div>

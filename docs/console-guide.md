@@ -236,6 +236,12 @@ Where the gateway has no model of its own, as on the hosted gateway today, conne
    When a run has several tasks, **Tasks** counts them by state and shows for each what it does
    or waits for, its draft pull request and its cost. Work that waits for another task or is blocked by one
    links to it, and the timeline can show one task alone.
+   Where the runtime records them, **Chat** shows each agent's replies as they are written and its tool
+   calls, closed until you open them; under a reply are the tokens read and written, the speed and the share
+   read from the cache. Beside it are the model and effort, how full the context window is (its split is an
+   estimate), the agent's checklist, its code changes and its connectors. **Timeline** draws who worked,
+   waited or used a tool over time; point at a bar, or focus one and use the arrow keys. What was not
+   recorded is shown as not available.
    Where tasks depend on each other, **Messages** on a task shows what it and the others told each other,
    and in research **Sources** lists where a finished run looked. An agent wrote both, so check what
    matters.
