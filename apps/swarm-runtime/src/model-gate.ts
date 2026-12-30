@@ -16,6 +16,13 @@ export interface Meter {
   fail(error: SwarmError): void;
 }
 
+/** Sees one answer as it is written. Neither call may wait or decide anything. */
+export interface AnswerWatch {
+  partial(answer: AssistantMessage): void;
+  /** Null when the request ended without an answer. */
+  end(answer: AssistantMessage | null): void;
+}
+
 type Send = Provider['streamSimple'];
 
 /** Fixed text: it carries no provider output and does not read as something to retry. */
@@ -52,6 +59,8 @@ export function meteredProvider(
     compact?: boolean;
     canSend?: () => boolean | Promise<boolean>;
     personalKey?: () => Promise<string | null>;
+    /** Follow the answer of a request that went out, with the reasoning effort that was asked for. */
+    watch?: (context: TranscriptContext, effort: string | null) => AnswerWatch;
     /** Resolve tools that may change mid-session before reserving their input tokens. */
     prepare?: (context: TranscriptContext, signal?: AbortSignal) => Promise<TranscriptContext>;
     timeoutMs: number;
@@ -92,6 +101,14 @@ export function meteredProvider(
         }
         const startedAt = Date.now();
         const named = ownCallIds();
+        const quietly = <T>(look: () => T): T | undefined => {
+          try {
+            return look();
+          } catch {
+            return undefined; // Only the owner's view is at stake.
+          }
+        };
+        const watch = quietly(() => options.watch?.(original, own?.reasoning ?? null));
         let sent: AbortSignal | undefined;
         const reply = { status: null as number | null, retryAfterMs: 0, error: '' };
         const answer = await cutOff(timeoutMs, own?.signal, async (signal) => {
@@ -119,9 +136,11 @@ export function meteredProvider(
               return null;
             }
             out.push(renamed(event, named));
+            quietly(() => watch?.partial(event.partial));
           }
           return null;
         }).catch(() => null);
+        quietly(() => watch?.end(answer?.message ?? null));
         if (answer) {
           const { usage, responseModel } = answer.message;
           await meter.settle(

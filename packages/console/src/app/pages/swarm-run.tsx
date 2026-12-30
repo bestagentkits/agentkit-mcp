@@ -41,7 +41,9 @@ import { checksNote, latestDiffs, nameOf, requestsOf, type Task, tasksOf } from 
 import { SwarmChat } from './swarm-chat.js';
 import { AgentExtras } from './swarm-detail.js';
 import { FilesPanel } from './swarm-files.js';
+import { SwarmGantt } from './swarm-gantt.js';
 import { TaskGraph } from './swarm-graph.js';
+import { RunInsight } from './swarm-insight.js';
 import { LiveOutputPanel } from './swarm-live.js';
 import {
   Ago,
@@ -58,9 +60,12 @@ import { PreviewPanel } from './swarm-preview.js';
 import { RunAside, RunGlance } from './swarm-run-aside.js';
 import { type Tab, TabList, TabPane } from './swarm-run-tabs.js';
 import { EffectLines, TaskLink, Tasks } from './swarm-tasks.js';
+import { Prose, useTranscript } from './swarm-transcript.js';
 
 const TIMELINE_ROWS = 50;
 const DELETE_CONTENT = 'Delete saved content';
+/** States in which an agent may be writing right now. */
+const WORKING: readonly string[] = ['starting', 'planning', 'active', 'recovering'];
 
 /** One line that never lets an old page pass for a live one. */
 function ConnectionLine({ feed, now, onRetry }: { feed: RunFeed; now: number; onRetry: () => void }) {
@@ -249,9 +254,6 @@ function Timeline({
 function Outcome({ outcome, tasks }: { outcome: NonNullable<SwarmResultView['outcome']>; tasks: Task[] }) {
   return (
     <>
-      <p>
-        <strong>{outcome.message}</strong>
-      </p>
       <ul>
         {outcome.tasks.map((task) => (
           <li key={task.id}>
@@ -313,7 +315,18 @@ function ReportDownload({ run }: { run: SwarmRunView }) {
   );
 }
 
-function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmRunView; tasks: Task[] }) {
+function ResultOf({
+  result,
+  run,
+  tasks,
+  said,
+}: {
+  result: SwarmResultView;
+  run: SwarmRunView;
+  tasks: Task[];
+  /** The agents whose replies the conversation below holds. */
+  said: ReadonlySet<string>;
+}) {
   const several = result.assignments.length > 1;
   // With several tasks the Tasks tab has their state and reason, so what they wrote and their links are left.
   const shown = several
@@ -332,7 +345,14 @@ function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmR
               <strong>{title}</strong>
               {several ? null : <Status tone={tone}>{label}</Status>}
             </div>
-            {agent.summary ? <p class="swarm-text">{proseOf(agent.summary)}</p> : null}
+            {!agent.summary ? null : said.has(agent.id) ? (
+              <details class="swarm-more">
+                <summary aria-label={`What it wrote: ${title}`}>What it wrote</summary>
+                <Prose text={proseOf(agent.summary)} />
+              </details>
+            ) : (
+              <Prose text={proseOf(agent.summary)} />
+            )}
             {several || !agent.reason ? null : <p class="meta">{reasonLabel(agent.reason)}</p>}
             <EffectLines effects={agent.effects} repository={run.repository} />
             {diffs.map((diff, index) => (
@@ -342,6 +362,41 @@ function ResultOf({ result, run, tasks }: { result: SwarmResultView; run: SwarmR
         );
       })}
     </ul>
+  );
+}
+
+/**
+ * What came of an ended run. Where the conversation already holds what the agents wrote it starts closed,
+ * with the outcome and the drafts in sight, so that the conversation has the room.
+ */
+function ResultPanel({
+  run,
+  compact,
+  head,
+  drafts,
+  children,
+}: {
+  run: SwarmRunView;
+  compact: boolean;
+  head: ComponentChildren;
+  drafts: SwarmResultView['assignments'];
+  children: ComponentChildren;
+}) {
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const open = chosen ?? !compact;
+  return (
+    <section class="panel swarm-result" id="swarm-result" aria-labelledby="swarm-result-title">
+      <div class="panel-head">
+        <h2 id="swarm-result-title">Result</h2>
+        <button type="button" aria-expanded={open} onClick={() => setChosen(!open)}>
+          {open ? 'Hide details' : 'Show details'}
+        </button>
+      </div>
+      {head}
+      {open
+        ? children
+        : drafts.map((agent) => <EffectLines key={agent.id} effects={agent.effects} repository={run.repository} />)}
+    </section>
   );
 }
 
@@ -404,6 +459,21 @@ function RunDetail({ id, files }: RunPageProps) {
       viewedResult(session, run, result.result.data, Date.now());
     }
   }, [session, id, run, result.result, feed.connection]);
+  const transcript = useTranscript(
+    id,
+    session.swarmTranscript === true &&
+      run?.runId === id &&
+      !gone &&
+      feed.connection !== 'lost' &&
+      run.content.runtimeDeletion === null,
+    run !== null && WORKING.includes(run.state),
+    run?.finished === true,
+  );
+  const said = new Set(
+    transcript.entries.flatMap((entry) => (entry.kind === 'message' && entry.text ? [entry.assignmentId] : [])),
+  );
+  const transcriptAwaited =
+    session.swarmTranscript === true && run?.content.runtimeDeletion === null && transcript.link === 'loading';
   const send = async (label: string, success: string, body: Command) => {
     setDone(success);
     const answer = await change.run(label, () => client.post('POST /swarm/runs/{runId}/commands', { runId: id }, body));
@@ -621,21 +691,36 @@ function RunDetail({ id, files }: RunPageProps) {
           ) : null}
           <TabPane id="chat" active={active}>
             {run.finished ? (
-              <Panel title="Result" id="swarm-result">
-                {reason ? <p>{reason}</p> : null}
-                {gone ? (
-                  <p class="meta">
-                    {contentStateOf(run, now) === 'deleted'
-                      ? 'What the agents wrote was deleted.'
-                      : 'What the agents wrote is being deleted.'}
-                  </p>
-                ) : null}
+              <ResultPanel
+                key={id}
+                run={run}
+                // A result that could not be read is said where it can be seen.
+                compact={(said.size > 0 || transcriptAwaited) && result.result?.ok !== false}
+                drafts={readable ? (result.last?.data.assignments ?? []) : []}
+                head={
+                  <>
+                    {reason ? <p>{reason}</p> : null}
+                    {readable && result.last?.data.outcome ? (
+                      <p>
+                        <strong>{result.last.data.outcome.message}</strong>
+                      </p>
+                    ) : null}
+                    {gone ? (
+                      <p class="meta">
+                        {contentStateOf(run, now) === 'deleted'
+                          ? 'What the agents wrote was deleted.'
+                          : 'What the agents wrote is being deleted.'}
+                      </p>
+                    ) : null}
+                  </>
+                }
+              >
                 {readable ? (
                   <Resource state={result} now={now} label="result">
                     {(data) => (
                       <>
                         {data.outcome ? <Outcome outcome={data.outcome} tasks={tasks} /> : null}
-                        <ResultOf result={data} run={run} tasks={tasks} />
+                        <ResultOf result={data} run={run} tasks={tasks} said={said} />
                         {data.spendSettled ? null : <p class="meta">{unsettledNote(data.spend)}</p>}
                         {!busy &&
                         feed.connection === 'ended' &&
@@ -648,7 +733,7 @@ function RunDetail({ id, files }: RunPageProps) {
                     )}
                   </Resource>
                 ) : null}
-              </Panel>
+              </ResultPanel>
             ) : null}
             {run.plan && !run.finished && !gone ? (
               <Panel title="Plan" id="swarm-plan">
@@ -664,6 +749,7 @@ function RunDetail({ id, files }: RunPageProps) {
                 busy={busy}
                 events={feed.historyExpired ? [] : events}
                 expired={feed.historyExpired === true}
+                transcript={transcript}
                 steer={steer}
                 result={result.result?.ok ? result.result.data : undefined}
               />
@@ -753,6 +839,11 @@ function RunDetail({ id, files }: RunPageProps) {
             {session.swarmLiveOutput && run.profile === 'coding' && !gone && !locked ? (
               <LiveOutputPanel run={run} />
             ) : null}
+            {!gone && !feed.historyExpired && events.length > 0 ? (
+              <Panel title="Who did what, and when" id="swarm-gantt">
+                <SwarmGantt run={run} events={events} entries={transcript.entries} now={now} />
+              </Panel>
+            ) : null}
             <Panel title="Timeline" id="swarm-timeline">
               {feed.historyExpired && !gone ? (
                 <p class="empty-state">The activity log has expired. You can still review the run summary.</p>
@@ -796,6 +887,7 @@ function RunDetail({ id, files }: RunPageProps) {
               </details>
             ) : null
           }
+          insight={!locked && !gone ? <RunInsight key={run.runId} run={run} transcript={transcript} /> : null}
           onStopApp={() => stopApp(run.clientId)}
         />
       </div>

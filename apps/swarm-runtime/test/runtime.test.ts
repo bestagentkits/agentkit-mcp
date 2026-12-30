@@ -6317,6 +6317,7 @@ describe('the closing review', () => {
       'read_result',
       'request_approval',
       'shell',
+      'todo_write',
       'write_file',
     ]);
 
@@ -7324,6 +7325,7 @@ describe('messages between linked tasks', () => {
         'read_file',
         'request_approval',
         'shell',
+        'todo_write',
         'write_file',
       ]);
       expect(transcript(context)).not.toContain('linked');
@@ -9386,4 +9388,172 @@ describe('live output', () => {
       error: { code: 'capability_denied', retryable: false },
     });
   });
+});
+
+describe('what the owner reads about an attempt', () => {
+  const transcriptOf = async (runId: string) => must(await client.transcripts!.read(owner, runId, 0)).entries;
+  // Built at runtime, so that no scanner takes it for a real one.
+  const token = ['ghp', 'z'.repeat(36)].join('_');
+
+  it('holds the replies, tool calls, checklist and saved changes, without known secrets', async () => {
+    world.diffText = `diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1,2 @@\n-old\n+new\n+const key = 'url://u:${'p'.repeat(9)}@host';\n`;
+    world.exec = async () => ({ exitCode: 0, output: `printed ${token}`, truncated: false, timedOut: false });
+    world.model = (context) => {
+      if (world.requests.length === 1) {
+        return use('todo_write', { todos: [{ text: `Use ${token}`, state: 'in_progress' }] });
+      }
+      if (world.requests.length === 2) return use('shell', { command: `echo ${token}`, timeoutSeconds: 1 });
+      if (world.requests.length === 3) return use('shell', { command: `true\n${token}`, timeoutSeconds: 1 });
+      const mark = /\[owner [0-9a-f]{32}/.exec(transcript(context))?.[0] ?? '';
+      return fauxAssistantMessage(
+        [fauxText(`Saw ${token} and ${mark.slice(7)}`), fauxToolCall('finish', { summary: 'Done', completed: 'yes' })],
+        { stopReason: 'toolUse' },
+      );
+    };
+    const run = coding();
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    const entries = await until(
+      () => transcriptOf(run.runId),
+      (all) => all.some((entry) => entry.kind === 'tool' && entry.name === 'finish' && entry.state === 'completed'),
+      'the whole transcript',
+    );
+    const text = JSON.stringify(entries);
+    expect(text).not.toContain(token);
+    expect(text).not.toContain('p'.repeat(9));
+    expect(text).not.toMatch(/\[owner [0-9a-f]{32}/);
+    expect(entries.filter(({ kind }) => kind === 'message')).toHaveLength(4);
+    expect(entries.find((entry) => entry.kind === 'message' && entry.text.startsWith('Saw'))).toMatchObject({
+      text: 'Saw [secret removed] and removed',
+      done: true,
+      usage: { inputUnits: expect.any(Number), outputUnits: expect.any(Number), durationMs: expect.any(Number) },
+    });
+    expect(entries.find((entry) => entry.kind === 'tool' && entry.name === 'shell')).toMatchObject({
+      state: 'completed',
+      input: expect.stringContaining('[secret removed]'),
+      output: expect.stringContaining('printed [secret removed]'),
+    });
+    expect(entries.filter(({ kind }) => kind === 'status')).toMatchObject([
+      {
+        id: 'status',
+        model: { provider: expect.any(String), model: expect.any(String) },
+        context: { usedTokens: expect.any(Number), windowTokens: expect.any(Number) },
+        todos: [{ text: 'Use [secret removed]', state: 'in_progress' }],
+      },
+    ]);
+    expect(entries.filter(({ kind }) => kind === 'changes')).toMatchObject([
+      { id: 'changes', files: 1, added: 2, removed: 1, truncated: false },
+    ]);
+    expect(new Set(entries.map(({ id }) => id)).size).toBe(entries.length);
+    // Neither the timeline nor the checklist tool mentions any of it.
+    expect(JSON.stringify(await events(run.runId))).not.toContain('todo_write');
+    expect(await dump(runStub(run.runId))).not.toContain(token);
+  });
+
+  it('sends the saved changes until a write succeeds, and again after a private run object restarted', async () => {
+    world.diffText = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n';
+    const third = gate();
+    world.model = async () => {
+      // A checkpoint of an untouched workspace has no changes to show.
+      if (world.requests.length === 1) return use('shell', { command: 'true', timeoutSeconds: 1 });
+      if (world.requests.length === 2) return use('checkpoint', { summary: 'Half way' });
+      await third.wait();
+      return say('Done');
+    };
+    vi.spyOn(PRIVATE_MODELS, 'has').mockImplementation(() => !!world.model);
+    const run = coding({ privacy: 'private' });
+    let failed = 0;
+    let restore = () => {};
+    await runInDurableObject(runStub(run.runId), (object) => {
+      const prototype = Object.getPrototypeOf(object) as { transcript: (...args: unknown[]) => unknown };
+      const original = prototype.transcript;
+      restore = () => {
+        prototype.transcript = original;
+      };
+      prototype.transcript = function (this: unknown, ...args: unknown[]) {
+        const drafts = args[1] as { kind: string }[];
+        if (failed === 0 && drafts.some(({ kind }) => kind === 'changes')) {
+          failed += 1;
+          throw new Error('The write was lost');
+        }
+        return original.apply(this, args);
+      };
+    });
+    const changes = async () => (await transcriptOf(run.runId)).filter(({ kind }) => kind === 'changes');
+    try {
+      await submit(run);
+      await asked(3);
+      // The first write of them fails, and a later state of the agent takes them along.
+      await until(changes, (found) => found.length === 1, 'the changes after a failed write');
+      expect(failed).toBe(1);
+      await evictDurableObject(runStub(run.runId));
+      expect(await changes()).toEqual([]);
+      third.open();
+      await until(changes, (found) => found.length === 1, 'the changes after the restart');
+    } finally {
+      restore();
+    }
+  }, 30_000);
+
+  it('records nothing where the operator turned the transcript off', async () => {
+    const vars = env as unknown as { SWARM_TRANSCRIPT_ENABLED?: string };
+    vars.SWARM_TRANSCRIPT_ENABLED = 'false';
+    try {
+      world.model = () => (world.requests.length === 1 ? use('todo_write', { todos: [] }) : say('Done'));
+      const run = request();
+      await submit(run);
+      await ended(run.runId);
+      expect(await transcriptOf(run.runId)).toEqual([]);
+    } finally {
+      delete vars.SWARM_TRANSCRIPT_ENABLED;
+    }
+  });
+
+  it('shows a reply while it is written, to somebody who reads', async () => {
+    const finish = gate();
+    world.model = null;
+    let watching = '';
+    world.fetch = async () => {
+      const chunk = (content: string, stop = false) =>
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({
+            id: 'r1',
+            object: 'chat.completion.chunk',
+            model: 'deepseek-flash-2026',
+            choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: stop ? 'stop' : null }],
+            ...(stop && { usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } }),
+          })}\n\n`,
+        );
+      const body = new ReadableStream<Uint8Array>({
+        async start(out) {
+          await client.transcripts!.read(owner, watching, 0);
+          out.enqueue(chunk('Looking at the '));
+          // Longer than the pause between two questions about a reader.
+          await scheduler.wait(3_100);
+          out.enqueue(chunk('code '));
+          await scheduler.wait(1_100);
+          out.enqueue(chunk('now and at gh'));
+          await finish.wait();
+          out.enqueue(chunk('p done.', true));
+          out.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+          out.close();
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    };
+    const run = request();
+    watching = run.runId;
+    await submit(run);
+    const partial = await until(
+      async () => (await transcriptOf(run.runId)).find((entry) => entry.kind === 'message'),
+      (entry) => entry?.kind === 'message' && entry.text.includes('now'),
+      'a partial reply',
+    );
+    // The last word may still grow into something that must not show.
+    expect(partial).toMatchObject({ done: false, text: 'Looking at the code now and at ', usage: null });
+    finish.open();
+    expect((await ended(run.runId)).state).toBe('completed');
+    const final = (await transcriptOf(run.runId)).filter((entry) => entry.kind === 'message');
+    expect(final).toMatchObject([{ id: partial?.id, done: true, text: 'Looking at the code now and at ghp done.' }]);
+  }, 30_000);
 });

@@ -11,6 +11,7 @@ import {
   RunSnapshotSchema,
   type SwarmChannelData,
   SwarmEventSchema,
+  TranscriptPageSchema,
 } from '@agentkit-mcp/swarm';
 import * as z from 'zod/v4';
 import { SCOPES } from '../auth/scopes.js';
@@ -575,6 +576,7 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SwarmEventPage,
   SwarmRunOutput: RunOutputSchema,
   SwarmRunMessages: RunMessagesSchema,
+  SwarmRunTranscript: TranscriptPageSchema,
   SwarmChannelResult: z.object({
     channels: z
       .array(
@@ -665,6 +667,13 @@ export const SWARM_QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     description: '`seq` of the last message read; 0 reads from the start',
+    schema: { type: 'integer', minimum: 0, default: 0 },
+  },
+  swarmTranscriptAfter: {
+    name: 'after',
+    in: 'query',
+    required: false,
+    description: '`next` of the previous answer; 0 reads from the start',
     schema: { type: 'integer', minimum: 0, default: 0 },
   },
   swarmOutputEpoch: {
@@ -851,6 +860,18 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
       'runtime_unavailable',
       ...REPOSITORY_ERRORS,
     ),
+  },
+  {
+    ...person,
+    method: 'get',
+    path: '/swarm/runs/{runId}/transcript',
+    operationId: 'listSwarmRunTranscript',
+    summary: 'Read what the agents of a run said and did',
+    description:
+      'For the person on the console only; no agent token and no MCP tool reads it. Not served with `SWARM_TRANSCRIPT_ENABLED=false`. Entries are the replies of the agents, their tool calls, their current state and their saved code changes, oldest change first; an entry that changed comes again with the same `attemptId` and `id` and a higher `seq`. Ask again with `after` set to `next`, at once while `more`. While somebody reads, a reply shows as it is written. `trimmed`: the oldest entries were dropped to stay within the limit. Every text is untrusted data: render it safely. Known kinds of secrets are removed, but an unusual one may remain. The first read that hands out entries after somebody starts watching writes an audit entry without the content. `capability_denied`: this run keeps no transcript. A private run keeps it in memory only, so it can be gone before the run ends.',
+    query: ['swarmTranscriptAfter'],
+    ok: { 200: 'SwarmRunTranscript' },
+    errors: errors(...RUN_ERRORS, 'capability_denied', 'content_deleted', 'runtime_unavailable'),
   },
   {
     ...person,

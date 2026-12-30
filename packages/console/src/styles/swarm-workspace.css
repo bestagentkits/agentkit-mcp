@@ -259,6 +259,11 @@ main:has(> .swarm-run) {
 }
 
 /* What needs the person stays above every tab. */
+.swarm-result > p,
+.swarm-result .panel-head {
+  margin: 0;
+}
+
 .swarm-main > .panel {
   flex: none;
   margin-bottom: var(--ak-space-3);
@@ -887,6 +892,12 @@ html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
 
   .swarm-main > .panel {
     max-height: 45%;
+    overflow-y: auto;
+  }
+
+  /* What stands over the conversation leaves it most of the height. */
+  #swarm-pane-chat > .panel {
+    max-height: 40%;
     overflow-y: auto;
   }
 

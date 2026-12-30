@@ -9,6 +9,7 @@ type AgentSide =
   | 'authorize'
   | 'activity'
   | 'observe'
+  | 'transcript'
   | 'recordStage'
   | 'beginCall'
   | 'countToolCall'
@@ -63,6 +64,8 @@ export function runPort(env: Env, runId: string): RunPort {
           name === 'countConnectedRead' ||
           name === 'observe' ||
           name === 'recordStage' ||
+          // Only what the owner reads, so it never holds the work back.
+          name === 'transcript' ||
           delay === undefined
         )
           throw error;
