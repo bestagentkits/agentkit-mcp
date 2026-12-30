@@ -18,7 +18,8 @@ relies on is client-controlled; the Docker image therefore does not support `AUT
 The data directory is created owner-only (`0700`) and the database with its `-wal` and `-shm` files
 is owner-only (`0600`); an existing database file is tightened on start.
 
-To have the AgentKit authorization server issue tokens for a self-hosted instance, register its
+To sign people in with GitHub or Google and no AgentKit account, follow
+[community sign-in](community-sign-in.md). To have the AgentKit authorization server issue tokens for a self-hosted instance, register its
 `/mcp` URL in your AgentKit account (`POST /api/account/oauth/gateway-instances` on the
 authorization server) and set `GATEWAY_VERIFICATION_TOKENS` to the `verificationToken` it answers;
 the instance then serves the proof itself, and a reverse proxy in front of it must forward
