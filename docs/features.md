@@ -1335,6 +1335,10 @@ The hosted gateway has SSH over MCP on. On your own gateway, add `ssh` to `MODUL
 [local setup](ssh-self-hosting.md).
 `ssh_list_targets` and `ssh_get_target` return the intersection of client scopes, the owner's
 grant and the runner manifest. `ssh_run_action` accepts a catalog action and typed parameters.
+An administrator can register [fixed maintenance tasks](../apps/ssh-runner/tasks.md) with a
+pinned program and a separate check. [Managed directories](../apps/ssh-runner/managed-files.md)
+on Linux and Windows can accept an approved replacement against an exact file version.
+Existing writable grants and ordinary Linux SFTP remain create-only.
 `ssh_list_files` and `ssh_read_file` provide bounded inspection. `ssh_download_file` and
 `ssh_upload_file` use a private authenticated transfer API. `ssh_get_job` and `ssh_cancel_job`
 support recovery across chat sessions. See [ADR 0079](adr/0079-ssh-over-mcp.md) for deadlines,

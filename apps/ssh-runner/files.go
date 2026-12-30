@@ -51,16 +51,12 @@ func validPath(p string, listing bool) bool {
 }
 
 func (t *target) fileAllowed(j job) bool {
-	// SFTP v3 cannot establish a Windows reparse point or ACL boundary.
-	if strings.EqualFold(t.OS, "Windows") {
-		return false
-	}
 	a := j.Args
 	if !validPath(a.Path, j.Tool == "ssh_list_files") {
 		return false
 	}
 	for _, r := range t.Roots {
-		if r.RootID != a.RootID {
+		if r.RootID != a.RootID || !r.valid(strings.ToLower(t.OS)) {
 			continue
 		}
 		switch j.Tool {
@@ -71,7 +67,13 @@ func (t *target) fileAllowed(j job) bool {
 		case "ssh_download_file":
 			return r.Read && r.Export
 		case "ssh_upload_file":
-			return r.Write && (a.Mode == "" || a.Mode == "create") && a.ExpectedVersion == "" && j.Source != nil && len(j.Source.Data) <= maxFile && hash(j.Source.Data) == j.Source.SHA256
+			if !r.Write || j.Source == nil || len(j.Source.Data) > maxFile || hash(j.Source.Data) != j.Source.SHA256 {
+				return false
+			}
+			if a.Mode == "replace" {
+				return r.Replace && versionDigest.MatchString(a.ExpectedVersion)
+			}
+			return (a.Mode == "" || a.Mode == "create") && a.ExpectedVersion == ""
 		}
 	}
 	return false
@@ -146,44 +148,49 @@ func files(ctx context.Context, fs *sftp.Client, j job) outcome {
 		if !ok {
 			return failure("read_failed")
 		}
-		version := hash(data)
-		if a.ExpectedVersion != "" && a.ExpectedVersion != version {
-			return failure("version_conflict")
-		}
-		if j.Tool == "ssh_download_file" {
-			out := success(fields{"size": len(data), "sha256": version, "verified": true})
-			out.File = &transfer{data, version}
-			return out
-		}
-		if !utf8.Valid(data) || bytes.IndexByte(data, 0) != -1 {
-			return failure("binary_file")
-		}
-		if a.Offset > len(data) || (a.Offset < len(data) && !utf8.RuneStart(data[a.Offset])) {
-			return failure("invalid_range")
-		}
-		n := a.MaxBytes
-		if n == 0 {
-			n = maxText
-		}
-		end := min(a.Offset+n, len(data))
-		// Encoded control characters can exceed the gateway's result envelope.
-		for {
-			encoded, _ := json.Marshal(string(data[a.Offset:end]))
-			if len(encoded) < 120*1024 {
-				break
-			}
-			end = a.Offset + (end-a.Offset)/2
-		}
-		for end > a.Offset && end < len(data) && !utf8.RuneStart(data[end]) {
-			end--
-		}
-		if end == a.Offset && end < len(data) {
-			return failure("invalid_range")
-		}
-		return success(fields{"text": string(data[a.Offset:end]), "version": version, "nextOffset": end, "truncated": end < len(data), "encoding": "utf-8"})
+		return fileRead(j, data)
 	default:
 		return failure("unsupported_capability")
 	}
+}
+
+func fileRead(j job, data []byte) outcome {
+	a := j.Args
+	version := hash(data)
+	if a.ExpectedVersion != "" && a.ExpectedVersion != version {
+		return failure("version_conflict")
+	}
+	if j.Tool == "ssh_download_file" {
+		out := success(fields{"size": len(data), "sha256": version, "verified": true})
+		out.File = &transfer{data, version}
+		return out
+	}
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) != -1 {
+		return failure("binary_file")
+	}
+	if a.Offset > len(data) || (a.Offset < len(data) && !utf8.RuneStart(data[a.Offset])) {
+		return failure("invalid_range")
+	}
+	n := a.MaxBytes
+	if n == 0 {
+		n = maxText
+	}
+	end := min(a.Offset+n, len(data))
+	// Encoded control characters can exceed the gateway's result envelope.
+	for {
+		encoded, _ := json.Marshal(string(data[a.Offset:end]))
+		if len(encoded) < 120*1024 {
+			break
+		}
+		end = a.Offset + (end-a.Offset)/2
+	}
+	for end > a.Offset && end < len(data) && !utf8.RuneStart(data[end]) {
+		end--
+	}
+	if end == a.Offset && end < len(data) {
+		return failure("invalid_range")
+	}
+	return success(fields{"text": string(data[a.Offset:end]), "version": version, "nextOffset": end, "truncated": end < len(data), "encoding": "utf-8"})
 }
 
 // hardlink@openssh.com publishes a complete file atomically only if the destination

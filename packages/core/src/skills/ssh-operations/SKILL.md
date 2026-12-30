@@ -15,4 +15,6 @@ Check the tools available in this session. Use only capabilities actually return
 5. If approval is required, show the gateway's safe summary and point the authorized person to the pending request. Do not approve it yourself. The approved job proceeds automatically. Follow `ssh_get_job` by jobId respecting retryAfter. Never start a duplicate.
 6. After completion, verify the desired state with an independent read. Report alias, environment, observable result, any remaining uncertainty, jobId and traceId when available. Keep raw output and sensitive data out of the reply.
 
+A listed `task.*` runs a locally pinned maintenance program and an independent check. It takes no arguments. Treat it as a change, preview it, and wait for owner approval. If the version changes or the check fails, inspect the receipt and stop. Never substitute a different task or infer success from host availability.
+
 Read [recovery](references/recovery.md) for timeouts, errors, cancellation or ambiguous completion.

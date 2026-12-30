@@ -98,3 +98,41 @@ To rehearse recovery with disposable data, run `SSH_TEST_RESTORE=1 bash apps/ssh
 4. While the runners remain disconnected, review receipts and revoke stale grants and runner identities. A snapshot may predate later dispatches or revocations. Independently verify uncertain work on the target. Do not replay pending requests from a snapshot. Pair a fresh runner and grant minimum access before allowing clients back in.
 
 See [Node self-hosting](self-hosting.md) for gateway configuration and storage details.
+
+## Prove recovery on a disposable target
+
+After building the gateway and runner, run
+`SSH_TEST_RECOVERY=1 SSH_TEST_RESTORE=1 bash apps/ssh-local/test-offline.sh`.
+A dedicated Debian target records one effect, then the test kills its runner before
+the result can return. A new runner process uses the original identity. The test
+checks the old receipt after the dispatch deadline, a separate health probe,
+the same job ID on a repeated request and exactly one recorded change. It also
+exercises denial, cancellation, revocation, approved export and stale replacement.
+The test uses only local OAuth and takes several minutes.
+
+For setup details, see [managed Linux and Windows files](../apps/ssh-runner/managed-files.md)
+and [pinned local maintenance tasks](../apps/ssh-runner/tasks.md).
+
+## Check the hosted staging gateway
+
+Use a Linux workstation with Docker Engine and a route to its private bridge, the
+[Debian fixture image](../apps/ssh-runner/README.md), Go 1.26, Node 22.21+,
+Playwright and Chromium. Run the following commands from the repository root.
+Take a staging D1 Time Travel bookmark before a full test.
+
+- `bash apps/ssh-local/test-staging.sh --preflight` checks the local SSH fixture,
+  staging discovery, the console scope request, public client registration and
+  the two PKCE sign-in pages. It stops before authentication.
+- `bash apps/ssh-local/test-staging.sh` opens a clean Chromium context. Use a
+  dedicated staging test account. Review and consent first to console management
+  and approval, then to the separate SSH acceptance client. The latter requests
+  the five agent SSH scopes and Skills read access. Keep the browser open while
+  the driver runs. Never send a code, cookie, key or token to another person.
+
+The driver checks refresh rotation and executes the same nine-tool journey as the
+offline recovery test. It makes approval decisions only for the temporary QA target.
+The runner, grants and browser session are revoked during cleanup. Public client
+registration metadata and normal audit history can remain. If the process is
+forcibly stopped, revoke the temporary runner and the test app in the staging
+account, and remove the corresponding temporary container, network and test
+directory. No hosted credential or production endpoint is required for the offline test.

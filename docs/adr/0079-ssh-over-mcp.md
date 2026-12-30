@@ -44,7 +44,7 @@ subsequent operations reserve each nonce for 125 seconds. A retry signs a fresh 
    creation instant and sealed plan contents, including host pin and any source digest.
    Reusing the same key with the same request returns that job. A changed request conflicts.
    Deduplication lasts through receipt retention. Never reuse a key for a different intent.
-4. Diagnostics queue immediately. Exports, uploads and restarts always wait for a different,
+4. Diagnostics queue immediately. Exports, uploads, tasks and restarts always wait for a different,
    console-bound client to approve the immutable job, even in automatic mode. A conditional
    transition consumes the decision once. Approval and queue time together are bounded by
    ten minutes and the grant expiry. The owner can deny or revoke at any stage.
@@ -85,8 +85,25 @@ writers. Path checks alone cannot prevent an administrator racing a path replace
 Reads are UTF-8 snippets up to 64 KiB from a regular file of at most 1 MiB. Listings return
 at most 100 visible entries. Downloads and uploads use the authenticated transfer API, content
 inspection and SHA-256 verification. Creates require the OpenSSH hard-link extension and an
-absent destination. Replacement remains unavailable until a backend offers atomic version
-comparison and replacement. Windows targets have helper actions only.
+absent destination. Standard SFTP stays create-only.
+
+### Optional managed roots and local tasks
+
+The optional `backend: "managed"` root works through a [dedicated forced file helper](../../apps/ssh-runner/managed-files.md)
+on Linux and Windows. Windows roots require this backend. The operator ensures the helper
+is the exclusive writer. A root lock protects the content check and same-directory rename.
+Both read and write scopes and explicit read, write and replace rights are required.
+The immutable approved plan binds the previous content SHA-256 and the source SHA-256.
+A stale version fails before publication. A replacement receipt requires present → replaced
+and the approved content digest. Old grants never acquire this right implicitly.
+
+A [local task](../../apps/ssh-runner/tasks.md) has an exact `task.<alias>` action and a pin
+in `taskDigests`. A read-only preflight checks both program digests. The server takes the
+pin from the paired manifest. Agent input cannot set it. Every task is a write. The runner
+checks the pin and the helper checks the installed programs before execution. Success
+requires ready → verified after the independent post-check. Both additions are optional.
+Deploy the gateway before pairing a new runner. Revoke new grants and runners before a
+rollback, then restore the older configuration and pair again.
 
 Run `node scripts/ssh-conformance.mjs` from the workspace. It exercises a synthetic issuer,
 signed runner, Node HTTP, Worker handler and a trace-enabled payload-capture profile. The

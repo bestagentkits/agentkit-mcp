@@ -13,7 +13,8 @@ const label = z
   .min(1)
   .max(64)
   .regex(/^[^\p{Cc}\p{Cf}]+$/u);
-export const action = z.enum(['system.summary', 'disk.usage', 'service.status', 'service.restart']);
+const taskId = z.string().regex(/^task\.[a-zA-Z0-9_-]{1,48}$/);
+export const action = z.union([z.enum(['system.summary', 'disk.usage', 'service.status', 'service.restart']), taskId]);
 export const targetSchema = z
   .strictObject({
     targetId: id,
@@ -21,19 +22,43 @@ export const targetSchema = z
     os: label,
     environment: label,
     hostKey: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/),
-    roots: z.array(z.strictObject({ rootId: id, read: z.boolean(), write: z.boolean(), export: z.boolean() })).max(32),
-    actions: z.array(z.strictObject({ actionId: action, services: z.array(id).max(64).optional() })).max(8),
+    roots: z
+      .array(
+        z.strictObject({
+          rootId: id,
+          read: z.boolean(),
+          write: z.boolean(),
+          export: z.boolean(),
+          backend: z.literal('managed').optional(),
+          replace: z.boolean().optional(),
+        }),
+      )
+      .max(32),
+    taskDigests: z.record(taskId, z.string().regex(/^[0-9a-f]{64}$/)).optional(),
+    actions: z.array(z.strictObject({ actionId: action, services: z.array(id).max(64).optional() })).max(32),
   })
   .refine(
     (t) =>
       new Set(t.roots.map((r) => r.rootId)).size === t.roots.length &&
+      t.roots.every(
+        (r) =>
+          (r.read || r.write) &&
+          (!r.export || r.read) &&
+          (t.os.toLowerCase() === 'linux' || (t.os.toLowerCase() === 'windows' && r.backend === 'managed')) &&
+          (!r.replace || (r.backend === 'managed' && r.write && r.read)),
+      ) &&
+      t.actions.every(
+        (a) => !a.actionId.startsWith('task.') || (!a.services?.length && !!t.taskDigests?.[a.actionId]),
+      ) &&
+      Object.keys(t.taskDigests ?? {}).length === t.actions.filter((a) => a.actionId.startsWith('task.')).length &&
       new Set(t.actions.map((a) => a.actionId)).size === t.actions.length,
   );
 export const rights = z.strictObject({
-  actions: z.array(action).max(8),
+  actions: z.array(action).max(32),
   services: z.array(id).max(128).optional(),
   read: z.array(id).max(32),
   write: z.array(id).max(32),
+  replace: z.array(id).max(32).optional(),
   export: z.array(id).max(32),
 });
 export type Target = z.infer<typeof targetSchema>;

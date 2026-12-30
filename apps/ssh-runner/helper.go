@@ -17,6 +17,7 @@ type actionRequest struct {
 }
 
 type helperRequest struct {
+	TaskDigest string `json:"taskDigest,omitempty"`
 	actionRequest
 	RequiredOS string `json:"requiredOS,omitempty"`
 }
@@ -27,6 +28,7 @@ type service struct {
 }
 
 type helperPolicy struct {
+	Tasks    map[string]task    `json:"tasks,omitempty"`
 	Summary  bool               `json:"summary"`
 	Disk     bool               `json:"disk"`
 	Services map[string]service `json:"services"`
@@ -110,7 +112,12 @@ func helper(ctx context.Context, file string, input io.Reader, output io.Writer)
 	if a.RequiredOS != "" && a.RequiredOS != runtime.GOOS {
 		return json.NewEncoder(output).Encode(observation{Code: "os_mismatch"})
 	}
-	response := policy.handle(bounded, a.actionRequest)
+	var response observation
+	if a.TaskDigest != "" {
+		response = policy.runTask(bounded, a)
+	} else {
+		response = policy.handle(bounded, a.actionRequest)
+	}
 	response.OS = runtime.GOOS
 	return json.NewEncoder(output).Encode(response)
 }

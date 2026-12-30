@@ -1911,9 +1911,14 @@ Delegated, service, enterprise and client principals receive no SSH authority. G
 | `ssh:run`          | Submit a listed typed action for an allowed service, follow or cancel the caller's jobs |
 | `ssh:files:read`   | List and read bounded UTF-8 excerpts, follow or cancel those jobs                       |
 | `ssh:files:export` | With read permission, request an approved download and retrieve its private artifact    |
-| `ssh:files:write`  | Stage an artifact and request an approved create-only upload                            |
+| `ssh:files:write`  | Stage a file and request creation or a separately granted, versioned replacement        |
 | `ssh:manage`       | Trusted console only, review state, pair and revoke runners, issue and revoke grants    |
 | `ssh:approve`      | Trusted console only, approve or deny an immutable pending job                          |
+
+Existing grants only allow creation on writable roots. Replacing a file requires both
+`ssh:files:read` and `ssh:files:write`, explicit read, write and replace rights on a managed
+root, the current SHA-256 content version, and approval for this precise request.
+Each `task.*` action needs `ssh:run`, an exact action grant and separate approval.
 
 Neither console scope is advertised to ordinary MCP clients. The issuer must independently
 restrict these scopes to the pinned console client and exact callback. Management rejects

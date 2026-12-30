@@ -1353,6 +1353,14 @@ rules, separate restricted accounts, server-side forced commands and one isolate
 per root. Never grant network administration, general shell access or broad service-control
 rights to the helper. Keep higher-risk targets on a separate runner.
 
+For a managed directory, enforce an exclusive writer, private filesystem ACLs and a
+dedicated forced helper identity. An OS lock serializes the version check and atomic
+publication only among cooperating writers. Do not configure replacement on a shared
+directory. A separate identity runs administrator-selected tasks with no caller-supplied
+arguments, stdin or inherited shell environment. The digest covers the two program files
+and paths. Protect their parents, interpreter, libraries and configuration independently.
+Keep writable data roots outside any executable or configuration search path.
+
 Pairing codes and console sessions are sensitive. A paired runner can report false observations
 for its own targets. A compromised gateway can request operations within the locally configured
 policy. The helper and OS ACLs remain the backstop. Never place untrusted writers or hard links

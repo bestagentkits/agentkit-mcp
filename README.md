@@ -18,7 +18,9 @@ OAuth sign-in. Apache-2.0.
 ## Key features
 
 - **SSH over MCP.** Pair a private runner, grant an agent specific services and
-  directories, approve changes in the console and inspect what was verified. See the
+  directories, approve changes in the console and inspect what was verified.
+  Configure [managed files on Linux and Windows](apps/ssh-runner/managed-files.md) or
+  [named maintenance tasks](apps/ssh-runner/tasks.md). See the
   [runner guide](apps/ssh-runner/README.md), [self-hosted guide](docs/ssh-self-hosting.md) and [security contract](docs/adr/0079-ssh-over-mcp.md). A self-hosted gateway turns it on with `ssh` in `MODULES`.
 
 - **Remote MCP endpoint.** Stateless Streamable HTTP on the official TypeScript SDK v2. One handler

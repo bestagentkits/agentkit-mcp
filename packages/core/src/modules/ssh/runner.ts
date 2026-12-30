@@ -203,17 +203,23 @@ export async function runner(ctx: Ctx, op: string, req: Request) {
     check((await sha256Hex(bytes)) === data.file.sha256, 'file_integrity_failed', 409);
     result = await storeFile(ctx, p, j.grant_id, bytes, j.id);
   }
+  const upload =
+    j.tool === 'ssh_upload_file' && data.status === 'succeeded' ? await ctx.open<Plan>(j, 'plan') : undefined;
+  const replacing = upload?.args.mode === 'replace';
   const unverifiedChange =
     j.effect === 'write' &&
     data.status === 'succeeded' &&
     (result.verified !== true ||
       (j.tool === 'ssh_run_action'
-        ? result.after !== 'running' ||
-          typeof result.before !== 'string' ||
-          !['running', 'stopped', 'transitioning', 'failed'].includes(result.before)
-        : result.before !== 'absent' ||
-          result.after !== 'created' ||
-          result.sha256 !== (await ctx.open<Plan>(j, 'plan')).sourceDigest));
+        ? j.action_id?.startsWith('task.')
+          ? result.before !== 'ready' || result.after !== 'verified'
+          : result.after !== 'running' ||
+            typeof result.before !== 'string' ||
+            !['running', 'stopped', 'transitioning', 'failed'].includes(result.before)
+        : !upload?.sourceDigest ||
+          result.before !== (replacing ? 'present' : 'absent') ||
+          result.after !== (replacing ? 'replaced' : 'created') ||
+          result.sha256 !== upload.sourceDigest));
   const status =
     unverifiedChange || (j.effect === 'write' && data.status === 'cancelled') ? 'outcome_unknown' : data.status;
   const code = status === 'outcome_unknown' ? 'outcome_unknown' : (data.code ?? null);
@@ -230,7 +236,18 @@ export async function runner(ctx: Ctx, op: string, req: Request) {
         ]
       : [];
   // Keep only bounded vocabulary in long-lived receipts. Raw observations expire with the answer.
-  const state = z.enum(['running', 'stopped', 'transitioning', 'failed', 'created', 'absent']);
+  const state = z.enum([
+    'running',
+    'stopped',
+    'transitioning',
+    'failed',
+    'created',
+    'absent',
+    'present',
+    'replaced',
+    'ready',
+    'verified',
+  ]);
   const observation = JSON.stringify({
     source: 'runner',
     verified: status === 'succeeded' && (result.verified === true || j.tool === 'ssh_download_file'),

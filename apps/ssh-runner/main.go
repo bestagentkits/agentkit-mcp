@@ -16,7 +16,7 @@ import (
 
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: ssh-runner check|pair|run|helper <config.json>")
+		fmt.Fprintln(os.Stderr, "usage: ssh-runner check|pair|run|helper|file-helper|task-digests <config.json>")
 		os.Exit(2)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -28,6 +28,12 @@ func main() {
 }
 
 func run(ctx context.Context, command, path string) error {
+	if command == "task-digests" {
+		return taskDigests(path, os.Stdout)
+	}
+	if command == "file-helper" {
+		return fileHelper(ctx, path, os.Stdin, os.Stdout)
+	}
 	if command == "helper" {
 		return helper(ctx, path, os.Stdin, os.Stdout)
 	}
