@@ -48,6 +48,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
   checked against the signed manifest. The entitlement is confirmed again with a new lease every
   15 minutes; a kit no longer owned loses its skills then, and a lease agentkit.best revokes drops its
   sync at the next scheduled run. `GET`/`POST /api/v1/skills/library/kits` show and force a sync.
+  A kit that serves no skills because a step failed is never silent: `skills_list_available` and
+  `skills_search` add `notices`, the two routes add `problems` (kit, step, reason and next action),
+  and the gateway logs `kit skills sync failed` with the kit, step and reason.
   SkillX accepts only leases agentkit.best issued for `https://mcp.agentkit.best/mcp`, so staging
   (issuer `staging.agentkit.best`) lists and leases but cannot read kit content. See the
   [auth contract](auth-contract.md#entitlement-leases-for-paid-kit-content-issue-69).

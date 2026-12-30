@@ -37433,6 +37433,41 @@ components:
               - syncedAt
               - skills
             additionalProperties: false
+        problems:
+          description: "Why a kit serves no skills; absent when nothing is wrong"
+          type: array
+          items:
+            type: object
+            properties:
+              kit:
+                description: "The kit ID; absent when the failure came before any kit was known"
+                type: string
+              step:
+                type: string
+                enum:
+                  - entitlement
+                  - lease
+                  - release
+                  - skills
+                description: "The sync step that failed"
+              reason:
+                type: string
+                enum:
+                  - refused
+                  - not_found
+                  - rate_limited
+                  - unreachable
+                  - unpublished
+                  - unavailable
+                  - loading
+              message:
+                type: string
+                description: "What failed and what to do next, safe to show the person"
+            required:
+              - step
+              - reason
+              - message
+            additionalProperties: false
       required:
         - kits
       additionalProperties: false
