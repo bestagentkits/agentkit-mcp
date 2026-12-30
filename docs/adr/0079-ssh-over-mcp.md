@@ -1,6 +1,6 @@
 # 0079. A paired runner carries out scoped SSH jobs
 
-Status — staging preview, gated by [#517](https://github.com/bestagentkits/agentkit-mcp/issues/517).
+Status — on for the hosted gateway; self-hosted gateways opt in through `MODULES`. Rollout tracked in [#517](https://github.com/bestagentkits/agentkit-mcp/issues/517).
 
 ## Boundary
 
@@ -66,7 +66,7 @@ sweeper clears expired content. A durable receipt keeps only identifiers, the di
 decision, certainty, trace correlation and bounded verification vocabulary through audit
 retention. File objects have separate one-hour expiry, owner/grant checks and purge. Host
 administrators must protect the object store and backups. Raw data can reach the requesting
-agent and its provider. See the [threat model](../threat-model.md#ssh-preview).
+agent and its provider. See the [threat model](../threat-model.md#ssh-over-mcp).
 
 ## Adapter contract and conformance
 

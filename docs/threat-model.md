@@ -1297,7 +1297,7 @@ Paid AgentKit kit skills are synced per person and read under signed entitlement
 
 [ADR 0078](adr/0078-databases-over-mcp.md) covers the database connection. Treat a runner grant as direct read access to its scoped data. A trusted operator limits the database role, network, tenant column, fields and allowed filters. The gateway verifies the owner, reviews fingerprints and records dispatch before sending. The runner independently checks the bound revision and builds the query. A compromised runner, a misleading view or a grant shared with the wrong owner can disclose data. Use separate owners and test two tenants with the same reference. Disable connections and revoke grants at both ends. Treat schema and rows as untrusted. Check proxy, database and client logging separately.
 
-## SSH preview
+## SSH over MCP
 
 An MCP host, returned file content, directory names and target observations are untrusted.
 The [runner protocol](adr/0079-ssh-over-mcp.md) places SSH credentials and destination selection

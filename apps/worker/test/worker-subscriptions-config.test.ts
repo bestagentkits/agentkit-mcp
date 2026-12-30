@@ -30,7 +30,7 @@ describe('subscription flags in wrangler.jsonc', () => {
   describe.each([
     ['staging', staging],
     ['production', production],
-  ] as const)('%s', (environment, vars) => {
+  ] as const)('%s', (_environment, vars) => {
     it('enables device reporting only with a pinned console', () => {
       expect(vars.SUBSCRIPTIONS_ENABLED).toBe('true');
       const config = parseConfig({ ...vars, ...SECRETS }, { version: '1' });
@@ -49,11 +49,13 @@ describe('subscription flags in wrangler.jsonc', () => {
       const metadata = await get('/.well-known/oauth-protected-resource/mcp');
       expect(metadata.status).toBe(200);
       const resource = (await metadata.json()) as { scopes_supported: string[] };
-      expect(resource.scopes_supported.filter((scope) => scope.startsWith('ssh:')).sort()).toEqual(
-        environment === 'staging'
-          ? ['ssh:discover', 'ssh:files:export', 'ssh:files:read', 'ssh:files:write', 'ssh:run']
-          : [],
-      );
+      expect(resource.scopes_supported.filter((scope) => scope.startsWith('ssh:')).sort()).toEqual([
+        'ssh:discover',
+        'ssh:files:export',
+        'ssh:files:read',
+        'ssh:files:write',
+        'ssh:run',
+      ]);
       const response = await get('/console/session/options');
       expect(response.status).toBe(200);
       const options = (await response.json()) as { scopes: string[] };
@@ -63,7 +65,8 @@ describe('subscription flags in wrangler.jsonc', () => {
         'observability:read',
         'subscriptions:manage',
         'swarm:manage',
-        ...(environment === 'staging' ? ['ssh:manage', 'ssh:approve'] : []),
+        'ssh:manage',
+        'ssh:approve',
         'account:read',
         'skills:read',
       ]);

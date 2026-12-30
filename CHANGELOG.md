@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- SSH over MCP is on for the hosted production gateway. An app still needs a paired runner and an
+  owner grant before it reaches a server. See [#517](https://github.com/bestagentkits/agentkit-mcp/issues/517).
+
 - Worker checks now verify the exact SSH scope lists for the staging console, hosted agents
   and production discovery. See [#523](https://github.com/bestagentkits/agentkit-mcp/issues/523).
 

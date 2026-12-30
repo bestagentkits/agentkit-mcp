@@ -97,7 +97,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     note: {
       text: 'Bạn tự chạy một trình chạy cơ sở dữ liệu nhỏ cạnh dữ liệu.',
       link: 'Xem hướng dẫn cơ sở dữ liệu',
-      path: 'blob/dev/docs/databases.md',
+      path: 'blob/main/docs/databases.md',
     },
     items: [
       {
@@ -132,10 +132,9 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     icon: 'terminal',
     title: 'SSH over MCP',
     note: {
-      preview: true,
-      text: 'Chưa có trên cổng MCP production do AgentKit vận hành. Nếu tự triển khai, hãy thêm ssh vào MODULES.',
-      link: 'Xem hướng dẫn thiết lập',
-      path: 'blob/dev/docs/ssh-self-hosting.md',
+      text: 'Bạn tự chạy một trình chạy SSH nhỏ trong mạng của mình.',
+      link: 'Xem hướng dẫn trình chạy',
+      path: 'blob/main/apps/ssh-runner/README.md',
     },
     items: [
       {
@@ -416,7 +415,7 @@ export const USE_CASES: readonly UseCase[] = [
   },
   {
     icon: 'terminal',
-    audience: 'SSH · Bản thử nghiệm trên staging',
+    audience: 'Người vận hành máy chủ',
     title: 'Kiểm tra dịch vụ đang lỗi',
     description:
       'Để agent kiểm tra dịch vụ có đang chạy không và đọc tệp cấu hình hoặc báo cáo nhỏ trong thư mục bạn đã cấp, rồi đề xuất khởi động lại và chờ bạn duyệt.',
@@ -523,7 +522,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'Agent có chạy được lệnh bất kỳ qua SSH không?',
     answer:
-      'Không. Bạn ghép một trình chạy riêng và chỉ cấp những thao tác, dịch vụ và thư mục cụ thể trong thời gian giới hạn; không có shell tùy ý. Khởi động lại, tải lên và tải xuống đều chờ bạn duyệt. SSH over MCP là bản thử nghiệm phải tự bật: cổng MCP staging do AgentKit vận hành đã có, cổng production chưa có, còn cổng tự triển khai bật bằng cách thêm ssh vào MODULES.',
+      'Không. Bạn ghép một trình chạy riêng và chỉ cấp những thao tác, dịch vụ và thư mục cụ thể trong thời gian giới hạn; không có shell tùy ý. Khởi động lại, tải lên và tải xuống đều chờ bạn duyệt. Cổng MCP do AgentKit vận hành đã bật SSH over MCP, và ứng dụng chỉ truy cập được máy chủ sau khi bạn ghép trình chạy và cấp quyền. Cổng tự triển khai bật bằng cách thêm ssh vào MODULES.',
   },
   {
     question: '“Trong kế hoạch” nghĩa là gì?',
