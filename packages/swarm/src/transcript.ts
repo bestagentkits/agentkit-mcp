@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import { z } from 'zod/v4';
 
 /**
  * What the owner reads on the console about one attempt: the agent's replies, its tool calls with what
