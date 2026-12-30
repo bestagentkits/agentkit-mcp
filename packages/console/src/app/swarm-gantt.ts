@@ -1,6 +1,6 @@
 import type { SwarmRunView, SwarmTranscriptEntry } from '@agentkit-mcp/core/console-api';
 import { agentStatus, describeEvent, hasEnded, type SwarmEvent, titleOf } from './swarm.js';
-import { durationLabel, inputPreview, interruptedIn, toolTitle } from './swarm-transcript.js';
+import { durationLabel, inputPreview, interruptedIn, spokenFor, toolTitle } from './swarm-transcript.js';
 
 /**
  * The run as a Gantt chart: one row for each agent, with when it worked or waited (from the events of
@@ -95,6 +95,8 @@ export function ganttOf(
       bar: { key: `state-${event.seq}`, lane: 'state', tone, from: event.at, to: event.at, label, detail: '' },
     });
   };
+  // Where the transcript shows what an agent did, its short notes would only repeat it, many to a moment.
+  const spoken = spokenFor(entries);
   for (const event of events) {
     const id = event.assignmentId;
     if (id && event.type === 'attempt.started') begin(event, id, 'work', 'Working');
@@ -114,7 +116,7 @@ export function ganttOf(
         label,
         detail: label,
       });
-    } else if (event.type !== 'run.state') {
+    } else if (event.type !== 'run.state' && !(event.type === 'activity' && id && spoken.has(id))) {
       const { title, detail, tone } = describeEvent(event);
       rowOf(id).bars.push({
         key: `mark-${event.seq}`,
