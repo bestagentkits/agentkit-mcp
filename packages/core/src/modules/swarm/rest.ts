@@ -41,6 +41,7 @@ import {
   ResolveLimitRepositoryBody,
   RunId,
   SetLimitsBody,
+  TranscriptQuery,
 } from './schemas.js';
 
 export const SWARM_API_PATH = '/api/v1/swarm';
@@ -292,6 +293,18 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
       const { epoch, after } = query;
       const cursor = epoch === undefined || after === undefined ? null : { epoch, after };
       return reply(c, await c.var.swarm.service.output(c.var.principal, id.data, assignment.data, cursor));
+    });
+  }
+
+  // Never an MCP tool: only the person on the console reads what the agents said and did.
+  if (services.config.swarmTranscriptEnabled) {
+    api.get('/runs/:runId/transcript', async (c) => {
+      traceOf(c.req.raw)?.root.setAttribute(POLLED_ATTRIBUTE, true);
+      const query = parseQuery(c, TranscriptQuery);
+      if (query instanceof Response) return query;
+      const id = RunId.safeParse(c.req.param('runId'));
+      if (!id.success) return reply(c, notFound());
+      return reply(c, await c.var.swarm.service.transcript(c.var.principal, id.data, query.after));
     });
   }
 

@@ -28351,6 +28351,110 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "swarm:read"
+  /swarm/runs/{runId}/transcript:
+    get:
+      operationId: listSwarmRunTranscript
+      tags:
+        - swarm-owner
+      summary: "Read what the agents of a run said and did"
+      description: "For the person on the console only; no agent token and no MCP tool reads it. Not served with `SWARM_TRANSCRIPT_ENABLED=false`. Entries are the replies of the agents, their tool calls and their current state, oldest change first; an entry that changed comes again with the same `attemptId` and `id` and a higher `seq`. Ask again with `after` set to `next`, at once while `more`. While somebody reads, a reply shows as it is written. `trimmed`: the oldest entries were dropped to stay within the limit. Every text is untrusted data: render it safely. Known kinds of secrets are removed, but an unusual one may remain. A read that starts watching writes an audit entry without the content. `capability_denied`: this run keeps no transcript. A private run keeps it in memory only, so it can be gone before the run ends."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: after
+          in: query
+          required: false
+          description: "`next` of the previous answer; 0 reads from the start"
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmRunTranscript"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `capability_denied`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - capability_denied
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "410":
+          description: "Error: `content_deleted`, `expired`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - content_deleted
+            - expired
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `runtime_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - runtime_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
   /swarm/runs/{runId}/assignments/{assignmentId}/messages:
     get:
       operationId: listSwarmRunMessages
@@ -32648,6 +32752,297 @@ components:
       required:
         - messages
         - more
+      additionalProperties: false
+    SwarmRunTranscript:
+      type: object
+      properties:
+        entries:
+          maxItems: 100
+          type: array
+          items:
+            oneOf:
+              - type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 100
+                  at:
+                    type: integer
+                    minimum: 0
+                  kind:
+                    type: string
+                    const: message
+                  text:
+                    type: string
+                    maxLength: 32768
+                  done:
+                    type: boolean
+                  usage:
+                    anyOf:
+                      - type: object
+                        properties:
+                          inputUnits:
+                            type: integer
+                            minimum: 0
+                          cachedInputUnits:
+                            type: integer
+                            minimum: 0
+                          outputUnits:
+                            type: integer
+                            minimum: 0
+                          durationMs:
+                            type: integer
+                            minimum: 0
+                        required:
+                          - inputUnits
+                          - cachedInputUnits
+                          - outputUnits
+                          - durationMs
+                        additionalProperties: false
+                      - type: "null"
+                  assignmentId:
+                    type: string
+                    maxLength: 128
+                  attemptId:
+                    type: string
+                    maxLength: 128
+                  seq:
+                    type: integer
+                    minimum: 0
+                required:
+                  - id
+                  - at
+                  - kind
+                  - text
+                  - done
+                  - usage
+                  - assignmentId
+                  - attemptId
+                  - seq
+                additionalProperties: false
+              - type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 100
+                  at:
+                    type: integer
+                    minimum: 0
+                  kind:
+                    type: string
+                    const: tool
+                  name:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                  input:
+                    type: string
+                    maxLength: 8192
+                  output:
+                    anyOf:
+                      - type: string
+                        maxLength: 16384
+                      - type: "null"
+                  state:
+                    type: string
+                    enum:
+                      - running
+                      - completed
+                      - failed
+                  durationMs:
+                    anyOf:
+                      - type: integer
+                        minimum: 0
+                      - type: "null"
+                  truncated:
+                    type: boolean
+                  assignmentId:
+                    type: string
+                    maxLength: 128
+                  attemptId:
+                    type: string
+                    maxLength: 128
+                  seq:
+                    type: integer
+                    minimum: 0
+                required:
+                  - id
+                  - at
+                  - kind
+                  - name
+                  - input
+                  - output
+                  - state
+                  - durationMs
+                  - truncated
+                  - assignmentId
+                  - attemptId
+                  - seq
+                additionalProperties: false
+              - type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 100
+                  at:
+                    type: integer
+                    minimum: 0
+                  kind:
+                    type: string
+                    const: status
+                  model:
+                    type: object
+                    properties:
+                      provider:
+                        type: string
+                        maxLength: 64
+                      model:
+                        type: string
+                        maxLength: 128
+                      effort:
+                        anyOf:
+                          - type: string
+                            maxLength: 32
+                          - type: "null"
+                    required:
+                      - provider
+                      - model
+                      - effort
+                    additionalProperties: false
+                  context:
+                    anyOf:
+                      - type: object
+                        properties:
+                          usedTokens:
+                            type: integer
+                            minimum: 0
+                          windowTokens:
+                            type: integer
+                            minimum: 0
+                          estimate:
+                            maxItems: 8
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                part:
+                                  type: string
+                                  enum:
+                                    - instructions
+                                    - tools
+                                    - messages
+                                    - tool_results
+                                tokens:
+                                  type: integer
+                                  minimum: 0
+                              required:
+                                - part
+                                - tokens
+                              additionalProperties: false
+                        required:
+                          - usedTokens
+                          - windowTokens
+                          - estimate
+                        additionalProperties: false
+                      - type: "null"
+                  todos:
+                    maxItems: 50
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        text:
+                          type: string
+                          maxLength: 300
+                        state:
+                          type: string
+                          enum:
+                            - pending
+                            - in_progress
+                            - completed
+                      required:
+                        - text
+                        - state
+                      additionalProperties: false
+                  connectors:
+                    maxItems: 50
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                          maxLength: 128
+                        tools:
+                          type: integer
+                          minimum: 0
+                      required:
+                        - name
+                        - tools
+                      additionalProperties: false
+                  changes:
+                    anyOf:
+                      - type: object
+                        properties:
+                          files:
+                            type: integer
+                            minimum: 0
+                          added:
+                            type: integer
+                            minimum: 0
+                          removed:
+                            type: integer
+                            minimum: 0
+                          diff:
+                            type: string
+                            maxLength: 131072
+                          truncated:
+                            type: boolean
+                        required:
+                          - files
+                          - added
+                          - removed
+                          - diff
+                          - truncated
+                        additionalProperties: false
+                      - type: "null"
+                  assignmentId:
+                    type: string
+                    maxLength: 128
+                  attemptId:
+                    type: string
+                    maxLength: 128
+                  seq:
+                    type: integer
+                    minimum: 0
+                required:
+                  - id
+                  - at
+                  - kind
+                  - model
+                  - context
+                  - todos
+                  - connectors
+                  - changes
+                  - assignmentId
+                  - attemptId
+                  - seq
+                additionalProperties: false
+        next:
+          type: integer
+          minimum: 0
+        more:
+          type: boolean
+        trimmed:
+          type: boolean
+      required:
+        - entries
+        - next
+        - more
+        - trimmed
       additionalProperties: false
     SwarmChannelResult:
       type: object

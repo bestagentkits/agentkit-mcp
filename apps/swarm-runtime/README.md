@@ -253,6 +253,14 @@ assignment and the position of the last answer, and answers with the cleaned tex
 Deploy the sandbox first, then this runtime, then the gateway. A runtime of an earlier release answers with
 `capability_denied`, and so does a run that still works with its code.
 
+## Transcript
+
+Agents write what the owner reads about them to their run: replies, tool calls and one status entry
+([ADR 0080](../../docs/adr/0080-swarm-transcripts.md), [`transcript.ts`](src/transcript.ts)). The events
+above still carry none of it. A write is dropped when it fails and never holds the work back. A reply is
+written while it grows only while somebody reads. A private run keeps the entries in the memory of its
+run object.
+
 ## Previews
 
 A coding run with the right `sandbox.preview`, which the gateway adds while it has a preview domain, gets the

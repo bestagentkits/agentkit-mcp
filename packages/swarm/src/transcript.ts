@@ -129,3 +129,20 @@ export interface TranscriptPage {
   /** Older entries of some assignment were left out to stay within the limit. */
   trimmed: boolean;
 }
+
+const stored = { assignmentId: z.string().max(128), attemptId: z.string().max(128), seq: count };
+const [message, tool, status] = TranscriptDraftSchema.options;
+
+export const TranscriptPageSchema = z
+  .object({
+    entries: z
+      .array(z.discriminatedUnion('kind', [message.extend(stored), tool.extend(stored), status.extend(stored)]))
+      .max(TRANSCRIPT_LIMITS.page),
+    next: count,
+    more: z.boolean(),
+    trimmed: z.boolean(),
+  })
+  .strict();
+
+/** A page as the run answers it: `began` when nobody had read the run for a while before this read. */
+export type TranscriptRead = TranscriptPage & { began: boolean };

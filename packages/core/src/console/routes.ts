@@ -527,6 +527,8 @@ export interface ConsoleSessionView {
   swarmGitHub?: true;
   /** Present unless SWARM_LIVE_OUTPUT_ENABLED is off: the run page then offers to watch coding agents. */
   swarmLiveOutput?: true;
+  /** Present unless SWARM_TRANSCRIPT_ENABLED is off: the run page then shows what the agents said and did. */
+  swarmTranscript?: true;
   /** Present with SWARM_GITHUB_TRIGGERS_ENABLED: the console then offers rules for GitHub events. */
   swarmGitHubTriggers?: true;
   /** Present with SWARM_PREVIEW_DOMAIN: the run page then offers the previews that agents start. */
@@ -557,6 +559,7 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
   }),
   ...(config.swarmGitHubEnabled && { swarmGitHub: true as const }),
   ...(config.swarmLiveOutputEnabled && { swarmLiveOutput: true as const }),
+  ...(config.swarmTranscriptEnabled && { swarmTranscript: true as const }),
   ...(config.swarmGitHubTriggersEnabled && { swarmGitHubTriggers: true as const }),
   ...(config.swarmPreviewDomain !== undefined && { swarmPreview: true as const }),
   refreshRequired,

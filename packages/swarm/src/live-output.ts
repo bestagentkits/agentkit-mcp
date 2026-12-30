@@ -1,3 +1,4 @@
+import { withoutJwt, withoutUrlPasswords } from './redact.js';
 import { withoutJoinedSecrets } from './secrets.js';
 
 /** All sizes of text are in characters, as JavaScript counts them. */
@@ -474,18 +475,7 @@ function openMark(text: string): number {
 function cleanWords(text: string): string {
   const isLong = text.length > HELD_CHARS;
   const short = isLong ? text.replace(/\S+/g, (word) => (word.length > HELD_CHARS ? LONG : word)) : text;
-  // A password in a URL.
-  const urls = short.includes('://') ? short.replace(/(:\/\/[^\s/:]*:)[^\s/]*@/g, `$1${SECRET}@`) : short;
+  const urls = withoutUrlPasswords(short);
   const rest = withoutJoinedSecrets(urls);
   return rest.includes('eyJ') ? rest.replace(/[\w.-]+/g, withoutJwt) : rest;
-}
-
-/** By hand, because a pattern for it takes far too long on text that nearly matches. */
-function withoutJwt(run: string): string {
-  for (let at = run.indexOf('eyJ'); at >= 0; at = run.indexOf('eyJ', at + 1)) {
-    const dot = run.indexOf('.', at);
-    if (dot < 0 || run.length - dot <= 10) return run;
-    if (dot - at >= 10) return run.slice(0, at) + SECRET;
-  }
-  return run;
 }

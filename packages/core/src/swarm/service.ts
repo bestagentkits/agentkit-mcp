@@ -13,6 +13,8 @@ import {
   type SwarmEvent,
   type SwarmRuntime,
   swarmError,
+  type TranscriptEntry,
+  type TranscriptPage,
   WEB_PRICE_VERSION,
   type WebAccess,
   WORKSPACE_PRICE_VERSION,
@@ -943,6 +945,23 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return ok({ terms: { ...terms, files }, bundles });
   }
 
+  /** The runtime knows connected tools by alias alone, so their servers are named here. */
+  async function withServerNames(run: StoredRun, entries: TranscriptEntry[]): Promise<TranscriptEntry[]> {
+    const { connectedTools: kept, owner, id } = run;
+    if (!kept || !deps.tools || !entries.some(({ kind }) => kind === 'status')) return entries;
+    // The names are only for show, so the transcript is read without them.
+    const servers = await deps.tools.servers(owner, id, kept).catch(() => null);
+    if (!servers) return entries;
+    return entries.map((entry) =>
+      entry.kind === 'status'
+        ? {
+            ...entry,
+            connectors: [...servers, ...entry.connectors.filter(({ name }) => name !== 'Connected tools')],
+          }
+        : entry,
+    );
+  }
+
   /** The connected tools a request names, resolved for this caller; undefined when it names none. */
   async function pinsOf(
     principal: Principal,
@@ -1788,6 +1807,38 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         await audit.record(principal, { action: 'swarm.run.messages', outcome: 'success', target: runId });
       }
       return ok({ messages: answer.messages, more: answer.more });
+    },
+
+    /**
+     * What the agents of a run said and did, after `after`, for the person on the console only. Agents
+     * wrote the text: it is passed on and kept nowhere.
+     */
+    async transcript(
+      principal: Principal | undefined,
+      runId: string,
+      after: number,
+    ): Promise<SwarmResult<TranscriptPage>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer) return refused(principal, 'run.transcript', viewer);
+      const stored = await store.run(viewer.filter, runId);
+      if (!stored) return notFound();
+      const run = content.served(stored, viewer.decides);
+      if (run.contentState === 'purging' || run.contentState === 'purged' || run.runtimePurge) {
+        return fail('content_deleted', 'The transcript of this run was deleted');
+      }
+      if (!run.snapshot) return ok({ entries: [], next: after, more: false, trimmed: false });
+      const answer = await runtime.transcripts?.read(viewer.access, runId, after);
+      // A runtime, or a run object, of an earlier release keeps none.
+      if (!answer || (!answer.ok && answer.error.code === 'capability_denied')) {
+        return fail('capability_denied', 'The transcript is not available for this run');
+      }
+      if (!answer.ok) return failWith(answer.error);
+      const { next, more, trimmed, began } = answer;
+      // Once for each time somebody starts to read. The run says when that is, so no cursor hides a read.
+      if (began && answer.entries.length > 0) {
+        await audit.record(principal, { action: 'swarm.run.transcript', outcome: 'success', target: runId });
+      }
+      return ok({ entries: await withServerNames(run, answer.entries), next, more, trimmed });
     },
 
     async result(principal: Principal | undefined, runId: string): Promise<SwarmResult<ResultView>> {
