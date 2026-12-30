@@ -70,8 +70,8 @@ through `SandboxProvider`. It checks tracked source and lockfiles after each com
 scratch state. The default limits are 95 seconds per phase, 45 per install and 30 per check.
 [Explicitly priced workspaces](swarm-executor-pilots.md) allow up to 900 seconds per phase,
 300 per install and 600 per check. Run time, authority and spend still limit both profiles.
-Each command captures at most 96,000 bytes of output. Scratch usage is checked against 1 GiB during execution and after each command. This is a
-periodic check, so usage can briefly exceed it. Selected transient installation failures get at
+Each command captures at most 96,000 bytes of output. Scratch usage is checked against 2 GiB during execution and after each command. This is a
+periodic check, so usage can briefly exceed it. One file may not exceed 256 MiB. Selected transient installation failures get at
 most one retry within the phase. Resolve identical setup failures before retrying a repair.
 
 ## Rollout and rollback

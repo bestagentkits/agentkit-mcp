@@ -108,7 +108,7 @@ ulimit -f 524288
 child=$!
 while kill -0 "$child" 2>/dev/null; do
   used=$(du -sk -- "$base" | cut -f1)
-  if [ "$used" -gt 1048576 ]; then kill "$child" 2>/dev/null || true; exit 79; fi
+  if [ "$used" -gt 2097152 ]; then kill "$child" 2>/dev/null || true; exit 79; fi
   sleep 0.3
 done
 wait "$child"
@@ -125,5 +125,5 @@ cd "$3"
 for lock in package-lock.json npm-shrinkwrap.json yarn.lock bun.lockb bun.lock pnpm-lock.yaml uv.lock; do
   if [ -e "$lock" ]; then git ls-files --error-unmatch -- "$lock" >/dev/null; fi
 done
-[ "$(du -sk -- "$1" | cut -f1)" -le 1048576 ]
+[ "$(du -sk -- "$1" | cut -f1)" -le 2097152 ]
 `;
