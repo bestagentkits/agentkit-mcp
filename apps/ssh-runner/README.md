@@ -11,7 +11,7 @@ No AgentKit CLI, cloud vault, inbound runner port or model API key is needed.
    `CGO_ENABLED=0 go build -trimpath -o ssh-runner .`. Use the current patched Go toolchain.
 2. In an owner-only persistent directory, copy [example.json](testdata/example.json) to
    `runner.json`. Remove unused roots, actions and credentials. Set the gateway HTTPS origin without
-   a trailing slash. HTTP is accepted only on a literal loopback gateway for local testing.
+   a trailing slash (`https://mcp.agentkit.best` for the hosted gateway). HTTP is accepted only on a literal loopback gateway for local testing.
    Set `os` to `Linux` (including Ubuntu, Debian and CentOS) or `Windows`. Windows targets
    accept helper actions only. The runner rejects Windows file roots.
    For each target use a locally approved unicast **literal IP and port**, no DNS, and the

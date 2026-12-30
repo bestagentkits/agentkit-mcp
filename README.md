@@ -17,9 +17,9 @@ OAuth sign-in. Apache-2.0.
 
 ## Key features
 
-- **SSH over MCP (opt-in preview).** Pair a private runner, grant an agent specific services and
+- **SSH over MCP.** Pair a private runner, grant an agent specific services and
   directories, approve changes in the console and inspect what was verified. See the
-  [self-hosted guide](docs/ssh-self-hosting.md) and [security contract](docs/adr/0079-ssh-over-mcp.md).
+  [runner guide](apps/ssh-runner/README.md), [self-hosted guide](docs/ssh-self-hosting.md) and [security contract](docs/adr/0079-ssh-over-mcp.md). A self-hosted gateway turns it on with `ssh` in `MODULES`.
 
 - **Remote MCP endpoint.** Stateless Streamable HTTP on the official TypeScript SDK v2. One handler
   serves both 2026-07-28 and 2025-era clients.
@@ -64,6 +64,7 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | Artifacts                                                           | `ARTIFACTS_ENABLED`           |   on    |     on     |
 | Hybrid observability                                                | `OBSERVABILITY_ENABLED`       |   on    |     on     |
 | Build with AK tools                                                 | `MODULES=build_with_ak`       |   on    |     on     |
+| SSH over MCP ([runner guide](apps/ssh-runner/README.md))            | `MODULES=ssh`                 |   on    |     on     |
 | Subscription quota sharing                                          | `SUBSCRIPTIONS_ENABLED`       |   on    |     on     |
 | SkillX packages beside built-in skills                              | `SKILLX_PACKAGES`             |   off   |    off     |
 | Semantic rerank with the owner's own model key                      | `DECISION_RERANK_ENABLED`     |   on    |     on     |
@@ -103,8 +104,8 @@ claude mcp add --transport http agentkit https://mcp.agentkit.best/mcp
 
 Sign in with AgentKit when your host asks, then call `server_info` to see the protocol versions,
 enabled modules, capability registry and your granted scopes. Opening the gateway root (`/`) in a
-browser shows shortcuts to Skills, MCPs, APIs, Databases, SSH and Agents over MCP. SSH is an
-[opt-in preview](docs/ssh-self-hosting.md) and Agents describes the
+browser shows shortcuts to Skills, MCPs, APIs, Databases, SSH and Agents over MCP. Agents
+describes the
 [AgentKit Swarm staging preview](docs/swarm.md). Other clients get a JSON service description.
 
 ### Run it locally

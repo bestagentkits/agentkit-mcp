@@ -1309,7 +1309,8 @@ A [database connection](databases.md) exposes versioned read operations and opti
 
 ## SSH over MCP
 
-Enable `MODULES=gateway,ssh` and follow the [local setup](ssh-self-hosting.md).
+The hosted gateway has SSH over MCP on. On your own gateway, add `ssh` to `MODULES` and follow the
+[local setup](ssh-self-hosting.md).
 `ssh_list_targets` and `ssh_get_target` return the intersection of client scopes, the owner's
 grant and the runner manifest. `ssh_run_action` accepts a catalog action and typed parameters.
 `ssh_list_files` and `ssh_read_file` provide bounded inspection. `ssh_download_file` and

@@ -124,7 +124,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     note: {
       text: 'You host a small database runner next to your data.',
       link: 'Read the database guide',
-      path: 'blob/dev/docs/databases.md',
+      path: 'blob/main/docs/databases.md',
     },
     items: [
       {
@@ -159,10 +159,9 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     icon: 'terminal',
     title: 'SSH over MCP',
     note: {
-      preview: true,
-      text: 'Not on the hosted production gateway yet. On your own gateway, add ssh to MODULES.',
-      link: 'Read the setup guide',
-      path: 'blob/dev/docs/ssh-self-hosting.md',
+      text: 'You run a small SSH runner inside your network.',
+      link: 'Read the runner guide',
+      path: 'blob/main/apps/ssh-runner/README.md',
     },
     items: [
       {
@@ -452,7 +451,7 @@ export const USE_CASES: readonly UseCase[] = [
   },
   {
     icon: 'terminal',
-    audience: 'SSH · Staging preview',
+    audience: 'Server operators',
     title: 'Investigate a failing service',
     description:
       'Let an agent check whether a service is running and read a small config or report file from a folder you granted, then propose a restart that waits for your approval.',
@@ -564,7 +563,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'Can an agent run any command over SSH?',
     answer:
-      'No. You pair a private runner and grant named actions, services and folders for a limited time; there is no generic shell. Restarts, uploads and downloads wait for your approval. SSH over MCP is an opt-in preview: the hosted staging gateway has it, the hosted production gateway does not yet, and a self-hosted gateway turns it on by adding ssh to MODULES.',
+      'No. You pair a private runner and grant named actions, services and folders for a limited time; there is no generic shell. Restarts, uploads and downloads wait for your approval. The hosted gateway has SSH over MCP on, and an app reaches a server only after you pair a runner and grant it. An app that was already connected signs in again and allows SSH. A self-hosted gateway turns it on by adding ssh to MODULES.',
   },
   {
     question: 'What does “incoming” mean on this page?',

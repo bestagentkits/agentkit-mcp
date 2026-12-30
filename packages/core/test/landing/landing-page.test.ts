@@ -109,20 +109,15 @@ describe('root landing page', () => {
     expect(groups.slice(0, ordered.length)).toEqual(ordered);
     expect(groups[ordered.length]?.[1]).toBe('One MCP for all');
     const databases = features.split('id="databases"')[1]?.split('</dd>')[0] ?? '';
-    for (const text of ['PostgreSQL', 'order_status', 'approve its fingerprint', '/blob/dev/docs/databases.md']) {
+    for (const text of ['PostgreSQL', 'order_status', 'approve its fingerprint', '/blob/main/docs/databases.md']) {
       expect(databases).toContain(text);
     }
     expect(databases).not.toContain('Staging preview');
     const ssh = features.split('id="ssh"')[1]?.split('</dd>')[0] ?? '';
-    for (const text of [
-      'Staging preview',
-      'Not on the hosted production gateway yet',
-      '/blob/dev/docs/ssh-self-hosting.md',
-      'no generic shell',
-      'wait for your approval',
-    ]) {
+    for (const text of ['/blob/main/apps/ssh-runner/README.md', 'no generic shell', 'wait for your approval']) {
       expect(ssh).toContain(text);
     }
+    expect(ssh).not.toContain('Staging preview');
     expect(new Set(groups.map(([, title]) => title)).size).toBe(groups.length);
     expect(hero).toContain('AgentKit Swarm staging preview');
     const preview = features.split('id="agents"')[1]?.split('</dd>')[0] ?? '';

@@ -104,14 +104,14 @@ export function renderLandingPage(urls: LandingPageUrls, lang: 'en' | 'vi' = 'en
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${vi ? 'AgentKit MCP – Một MCP cho tất cả' : 'AgentKit MCP: one MCP for all, and this one is yours'}</title>
-<meta name="description" content="${vi ? 'Kết nối kỹ năng, máy chủ MCP, API và cơ sở dữ liệu qua một cổng MCP mã nguồn mở. Khám phá SSH và agent chạy nền trong bản thử nghiệm trên staging.' : 'Connect your skills, MCP servers, APIs and databases through one open-source gateway. Explore SSH and background agents in staging preview.'}">
+<meta name="description" content="${vi ? 'Kết nối kỹ năng, máy chủ MCP, API, cơ sở dữ liệu và SSH qua một cổng MCP mã nguồn mở. Khám phá agent chạy nền trong bản thử nghiệm trên staging.' : 'Connect your skills, MCP servers, APIs, databases and SSH servers through one open-source gateway. Preview background agents on staging.'}">
 <link rel="alternate" hreflang="en" href="/">
 <link rel="alternate" hreflang="vi" href="/?lang=vi">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="${vi ? 'vi_VN' : 'en_US'}">
 <meta property="og:locale:alternate" content="${vi ? 'en_US' : 'vi_VN'}">
 <meta property="og:title" content="${vi ? 'Giữa hàng triệu máy chủ MCP, đây là MCP của bạn' : 'There are millions of MCP servers, but this one is yours'}">
-<meta property="og:description" content="${vi ? 'Một kết nối cho kỹ năng, máy chủ MCP, API và cơ sở dữ liệu. SSH và AgentKit Swarm đang thử nghiệm trên staging.' : 'One connection for skills, MCP servers, APIs and databases. SSH and AgentKit Swarm are in staging preview.'}">
+<meta property="og:description" content="${vi ? 'Một kết nối cho kỹ năng, máy chủ MCP, API, cơ sở dữ liệu và SSH. AgentKit Swarm đang thử nghiệm trên staging.' : 'One connection for skills, MCP servers, APIs, databases and SSH. AgentKit Swarm is in staging preview.'}">
 <meta name="color-scheme" content="dark light">
 <style>${LANDING_CSS}</style>
 </head>
