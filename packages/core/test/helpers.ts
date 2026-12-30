@@ -46,6 +46,7 @@ export async function createTestApp(
     | 'consoleAssets'
     | 'consoleNow'
     | 'consoleFetch'
+    | 'signinFetch'
   > & {
     /** Wraps the test issuer's verifier, for example to simulate a key-set outage. */
     wrapVerifier?: (verify: (token: string) => Promise<AuthInfo>) => (token: string) => Promise<AuthInfo>;

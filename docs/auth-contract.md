@@ -393,6 +393,16 @@ principal makes). Two changes outside the database are not revocations: removing
 `EMA_ADMIN_SUBJECTS` (with the default entitlement) and a deployment's entitlement hook changing its
 answer stop new grants, while live tokens keep working until they expire, at most 300 s.
 
+### Community sign-in (self-hosted)
+
+With `SIGNIN_*` set, the gateway is also an authorization server for accounts at GitHub or Google
+([ADR 0080](adr/0080-community-sign-in.md), [guide](community-sign-in.md)). A bearer of the shape
+`akmg_` plus 43 base64url characters is looked up by hash and accepted only while its grant is live,
+the account is still in `SIGNIN_ALLOWED_USERS` and it passes the owner pin. The principal is a
+`user` whose subject is `github:<id>` or `google:<id>`; a token of any other issuer naming such a
+subject is refused. Registered clients never obtain `mcp:manage`, `observability:*` or other
+management scopes.
+
 ## Auth modes
 
 `AUTH_MODE` applies to `/mcp` only ([`config.ts`](../packages/core/src/config.ts)):

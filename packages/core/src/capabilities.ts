@@ -577,7 +577,11 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
     auth: {
       mode: config.authMode,
       resource: config.resourceUrl,
-      authorizationServers: config.ema ? [config.issuer, config.ema.issuer] : [config.issuer],
+      authorizationServers: [
+        ...(config.signin ? [config.signin.issuer] : []),
+        config.issuer,
+        ...(config.ema ? [config.ema.issuer] : []),
+      ],
       protectedResourceMetadata: inputs.protectedResourceMetadata,
       scopesSupported: [...inputs.scopes],
       ownerPinned: config.ownerSubject !== undefined,

@@ -37,6 +37,8 @@ nhất có kiểm soát chính sách, đăng nhập bằng AgentKit OAuth. Giấ
 - **Khám phá và định tuyến.** Một lượt tìm kiếm xếp hạng các tool, skill, resource và prompt mà người
   gọi được phép dùng, và Decision Layer tất định đề xuất vài lựa chọn tốt nhất cho một tác vụ. Không
   cần khóa API của model.
+- **Đăng nhập GitHub hoặc Google.** Gateway tự host có thể cho người dùng đăng nhập mà không cần tài
+  khoản AgentKit ([hướng dẫn, tiếng Anh](docs/community-sign-in.md)).
 - **AgentKit OAuth.** Metadata RFC 9728, xác minh JWT cục bộ, thử thách scope mà host hiểu được, và
   service principal (client credentials) cho truy cập máy-với-máy.
 - **Management API.** REST API theo chủ sở hữu dưới `/api/v1`, mô tả bằng
