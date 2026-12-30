@@ -14,6 +14,8 @@ export type Route =
   | { page: 'telemetry' }
   | { page: 'health' }
   | { page: 'diagnostics' }
+  | { page: 'databases' }
+  | { page: 'database_new' }
   | { page: 'connections' }
   | { page: 'connection_new' }
   | { page: 'setup'; servers: readonly string[] }
@@ -88,6 +90,8 @@ export function parseRoute(pathname: string): Route {
   if (first === 'setup' && parts.length > 1 && parts.every(Boolean)) {
     return { page: 'setup', servers: [...new Set(parts.slice(1))] };
   }
+  if (first === 'databases' && parts.length === 1) return { page: 'databases' };
+  if (first === 'databases' && second === 'new' && parts.length === 2) return { page: 'database_new' };
   if (first === 'connections') {
     if (parts.length === 1) return { page: 'connections' };
     // Connection ids are random UUIDs, so `new` never names one.

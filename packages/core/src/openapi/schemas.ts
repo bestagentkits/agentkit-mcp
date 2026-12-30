@@ -102,6 +102,9 @@ export const DESTINATION_CODES = ['blocked_destination', 'insecure_scheme', 'dns
 
 /** Every machine-readable error code the management API and its gate answer with. */
 export const API_ERROR_CODES = [
+  'unsupported_connector',
+  'source_unavailable',
+  'stale_revision',
   ...new Set([
     // Authentication, authorization and request gate.
     'invalid_token',

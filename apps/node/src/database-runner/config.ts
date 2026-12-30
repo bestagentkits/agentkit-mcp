@@ -85,7 +85,7 @@ function secret(value: unknown): string {
 }
 
 /** Parse a local file into independent immutable-by-ownership definitions. No defaults for grants. */
-export function parseConfig(value: unknown): RunnerConfig {
+export function parseConfig(value: unknown, allowRoleOnly = false): RunnerConfig {
   const config = record(value, ['source', 'revisionKey', 'tenantField', 'objects', 'operations', 'grants']);
   const { engine, url, token } = record(config.source, ['engine', 'url', 'token']);
   check(
@@ -100,7 +100,10 @@ export function parseConfig(value: unknown): RunnerConfig {
   check(engine === 'd1' ? typeof token === 'string' && token.length > 0 : token === undefined);
   const source: DatabaseSource = { engine, url, ...(typeof token === 'string' ? { token } : {}) };
   const revisionKey = secret(config.revisionKey);
-  const tenantField = identifier(config.tenantField);
+  // Only a sealed direct binding may delegate row isolation to the database role.
+  // Standalone runners and portable imports must always have a tenant field.
+  const roleOnly = allowRoleOnly && config.tenantField === undefined;
+  const tenantField = roleOnly ? '' : identifier(config.tenantField);
   const objects = list(config.objects, (item) => {
     const object = record(item, ['name', 'fields', 'filters']);
     const fields = parseFields(object.fields, tenantField, 1);
@@ -146,8 +149,14 @@ export function parseConfig(value: unknown): RunnerConfig {
     const grant = record(item, ['bearer', 'tenant', 'tools', 'objects']);
     const bearer = secret(grant.bearer);
     check(bearer !== revisionKey);
-    const { tenant } = grant;
-    check(typeof tenant === 'string' && tenant.trim().length > 0 && tenant.length <= 256 && !tenant.includes('\0'));
+    if (roleOnly) check(grant.tenant === undefined);
+    const tenant = roleOnly ? '' : grant.tenant;
+    check(
+      typeof tenant === 'string' &&
+        (roleOnly || tenant.trim().length > 0) &&
+        tenant.length <= 256 &&
+        !tenant.includes('\0'),
+    );
     const tools = names(grant.tools);
     const visible = names(grant.objects === undefined ? [] : grant.objects, 0);
     check(visible.every((name) => objects.some((o) => o.name === name)));
@@ -156,6 +165,7 @@ export function parseConfig(value: unknown): RunnerConfig {
     );
     return { bearer, tenant, tools, objects: visible };
   });
+  if (allowRoleOnly) check(grants.length === 1);
   unique(grants.map((g) => g.bearer));
   return { source, revisionKey, tenantField, objects, operations, grants };
 }

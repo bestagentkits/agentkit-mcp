@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { databaseOutcome } from '../../src/modules/gateway/database.js';
+import { allowsDirectSource } from '../../src/modules/gateway/managed-runner.js';
 import { sha256Hex } from '../../src/skillx/skill-tree.js';
 import { createFakeUpstream, UPSTREAM_URL } from '../upstream/fake-upstream.js';
 import { auditRows, countRows, createGatewayHarness, payload } from './gateway-harness.js';
@@ -172,4 +173,14 @@ describe('database transport and data handling', () => {
     }
     await agent.close();
   });
+});
+
+it('applies the gateway host exclusions to direct database connections even in development', () => {
+  const policy = { deniedHostSuffixes: ['gateway.example'], allowPrivateNetworks: true };
+  const source = { engine: 'postgres' as const, url: 'postgres://db.example/orders' };
+  expect(allowsDirectSource(policy, source)).toBe(true);
+  expect(allowsDirectSource(policy, { ...source, url: 'postgres://reports.gateway.example/orders' })).toBe(false);
+  expect(allowsDirectSource(policy, { ...source, url: 'postgres://localhost/orders' })).toBe(false);
+  expect(allowsDirectSource({ ...policy, onlyHosts: ['db.example'] }, source)).toBe(false);
+  expect(allowsDirectSource(policy, { engine: 'sqlite', url: 'reports.db' })).toBe(true);
 });

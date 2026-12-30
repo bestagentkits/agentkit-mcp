@@ -1,0 +1,52 @@
+import * as z from 'zod/v4';
+
+const engine = z.enum(['postgres', 'supabase', 'mysql', 'mongodb', 'd1', 'sqlite']);
+const identifier = z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/);
+const source = z.strictObject({
+  engine,
+  url: z.string().min(1).max(8192).describe('Private connection URL or registered snapshot file. Write only.'),
+  token: z.string().min(1).max(4096).optional().describe('Private D1 API credential. Write only.'),
+});
+const fieldMap = z.record(identifier, z.enum(['string', 'boolean', 'number']));
+const object = z.strictObject({ name: identifier, fields: fieldMap });
+const selected = object.extend({ filters: fieldMap });
+const operation = z.strictObject({
+  name: identifier,
+  object: identifier,
+  version: z.number().int().positive(),
+  fields: z.array(identifier).min(1).max(32),
+  parameters: z.array(identifier).max(32),
+  limit: z.number().int().min(1).max(200),
+});
+const definitions = {
+  objects: z.array(selected).min(1).max(32),
+  operations: z.array(operation).max(64),
+  tools: z.array(identifier).min(1).max(64),
+  tenantField: identifier.optional(),
+};
+const revision = z.string().uuid();
+export const InspectDatabase = z.strictObject({ source });
+export const CreateDatabase = z.strictObject({
+  ...definitions,
+  name: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+  source,
+  operations: definitions.operations.optional(),
+  tenant: z.string().min(1).max(256).optional(),
+  roleOnly: z.literal(true).optional().describe('Explicitly use the database role as the entire row boundary.'),
+});
+export const AddDatabaseOperation = z.strictObject({ revision, operation });
+export const RotateDatabase = z.strictObject({ revision, source });
+export const DatabaseCapabilities = z.strictObject({ engines: z.array(engine) });
+export const DatabaseSchema = z.strictObject({ objects: z.array(object).max(256) });
+export const DatabaseDetails = z.union([
+  z.strictObject({ managed: z.literal(false) }),
+  z.strictObject({ managed: z.literal(true), engine, revision, ...definitions }),
+]);
+
+// This shape is private to the encrypted credential row. Never accept it on a credentials API.
+export const ManagedDatabase = CreateDatabase.omit({ name: true }).extend({
+  operations: definitions.operations,
+  revision,
+  revisionKey: z.string().min(32).max(256),
+});
+export type ManagedDatabase = z.infer<typeof ManagedDatabase>;

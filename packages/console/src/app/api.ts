@@ -1,6 +1,23 @@
 import type * as T from '@agentkit-mcp/core/console-api';
 import type { SshView } from './ssh.js';
 
+export interface DatabaseDetails {
+  managed: boolean;
+  engine?: string;
+  objects?: { name: string; fields: Record<string, string>; filters: Record<string, string> }[];
+  operations?: {
+    name: string;
+    object: string;
+    version: number;
+    fields: string[];
+    parameters: string[];
+    limit: number;
+  }[];
+  tenantField?: string;
+  tools?: string[];
+  revision?: string;
+}
+
 export interface CloudflareView {
   connected: boolean;
   accountSuffix?: string;
@@ -20,6 +37,12 @@ export type SwarmChannelData = T.SwarmChannelData;
  * `/api/v1` with the session's token, so the browser never holds a token.
  */
 export interface Endpoints {
+  'GET /databases/capabilities': { engines: string[] };
+  'POST /databases/inspect': { objects: { name: string; fields: Record<string, 'string' | 'number' | 'boolean'> }[] };
+  'POST /databases': { connection: { id: string } };
+  'GET /databases/{id}': DatabaseDetails;
+  'POST /databases/{id}/operations': { connection: { id: string } };
+  'POST /databases/{id}/rotate': { connection: { id: string } };
   'GET /ssh': SshView;
   'POST /ssh/pair': { code: string; expiresAt: number };
   'POST /ssh/runners': { ok: true };
@@ -183,6 +206,12 @@ export type EndpointKey = keyof Endpoints;
 
 /** Every route the client calls; the contract test checks each against the OpenAPI document. */
 export const ENDPOINT_KEYS: readonly EndpointKey[] = [
+  'GET /databases/capabilities',
+  'POST /databases/inspect',
+  'POST /databases',
+  'GET /databases/{id}',
+  'POST /databases/{id}/operations',
+  'POST /databases/{id}/rotate',
   'GET /tools',
   'DELETE /connections/{id}',
   'GET /skills/library',

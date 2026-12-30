@@ -29,6 +29,7 @@ import { ShownBaseUrl } from './api-vault-schemas.js';
 import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { validRunnerCredential } from './database.js';
+import { DIRECT_DATABASE_URL } from './database-runtime.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { forgetConnectionStatements } from './response-cache-store.js';
 import {
@@ -284,6 +285,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
       const url = URL.parse(body.data.url);
       if (
         !url ||
+        url.href === DIRECT_DATABASE_URL ||
         !validRunnerCredential(credential) ||
         url.protocol !== 'https:' ||
         url.search ||
@@ -387,7 +389,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     const { enabled, trustAnnotations, autoApproveContent, appsFederation, baseUrl } = body.data;
     if (
       connection.kind === 'database' &&
-      ((credential && !validRunnerCredential(credential)) ||
+      ((credential && (connection.url === DIRECT_DATABASE_URL || !validRunnerCredential(credential))) ||
         appsFederation ||
         autoApproveContent ||
         trustAnnotations ||

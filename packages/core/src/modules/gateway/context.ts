@@ -47,6 +47,7 @@ import {
 
 /** Options for {@link createGatewayModule}. Production uses the defaults. */
 export interface GatewayModuleOptions {
+  databaseRuntime?: import('./database-runtime.js').DatabaseRuntime;
   /**
    * Fetch for the scheduled paid-kit lease revocation sweep (`KIT_SKILLS_ENABLED`): the
    * authorization server's client-credentials token and revocation list. Defaults to the global fetch.
@@ -217,6 +218,7 @@ export function cloudflareClientAddress(request: Request): string | undefined {
 
 /** Everything a gateway tool or route needs, built once per runtime. */
 export interface GatewayContext {
+  databaseRuntime?: import('./database-runtime.js').DatabaseRuntime;
   db: SqlDatabase;
   config: GatewayConfig;
   audit: AuditSink;
@@ -476,6 +478,7 @@ async function build(
         })
       : undefined;
   const context: GatewayContext = {
+    databaseRuntime: options.databaseRuntime,
     db,
     config,
     audit,

@@ -1849,6 +1849,15 @@ AgentKit-Lease <jws>`; each bound manifest is read by `releaseDigest` (`?package
 
 ## Database connections
 
+The [database dashboard](databases.md) uses the owner-only `/databases` management routes.
+Direct setup and inspection require a personal management session. The console proxies these
+operations with its normal CSRF checks. The gateway seals source details with the owner and
+connection binding. Metadata reads exclude the login, source address, tenant value and private
+revision material. Only approved definitions can be invoked through MCP. The playground uses
+a separate same-subject access token with discovery and invocation scopes directly against
+`/mcp`. It does not add invocation authority to the console session. A direct grant fixes the
+tenant or explicitly relies on the read-only database role for row isolation.
+
 A [database runner](databases.md) uses the connections management API under the same owner and management scope. Register the fixed HTTPS endpoint with kind `database` and a sealed bearer grant entered on a trusted surface. Only explicitly reviewed, read-only operations can run. The usual discovery, invocation, policy, profile and stop checks apply. An invocation approval requires a foreground repeat with matching arguments. The grant selects one tenant for every authorized client of this connection. Separate tenants need separate owners. Workspace sharing, OAuth enrollment and unattended execution are unavailable for these connections.
 
 ## SSH authorization

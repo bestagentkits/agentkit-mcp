@@ -25,9 +25,10 @@ nhất có kiểm soát chính sách, đăng nhập bằng AgentKit OAuth. Giấ
   Một handler phục vụ cả client 2026-07-28 lẫn client thế hệ 2025.
 - **Skills qua MCP.** Hỗ trợ native `skills/list`, `skills/get` và `resources/read` có kiểm tra
   digest, kèm các tool tương thích cho host chưa hỗ trợ skills native.
-- **[Truy vấn cơ sở dữ liệu qua MCP](docs/databases.md).** Dùng runner riêng để cho phép agent
-  đọc dữ liệu theo từng tenant từ PostgreSQL, Supabase, MySQL, SQLite, MongoDB hoặc D1.
-  Ba Skill có sẵn hướng dẫn cài đặt, truy vấn và xử lý lỗi.
+- **[Truy vấn cơ sở dữ liệu qua MCP](docs/databases.md).** Mở **Databases** trên dashboard để kết nối
+  PostgreSQL, Supabase, MySQL, SQLite, MongoDB hoặc D1, chọn trường và duyệt tool chỉ đọc.
+  Có thể kết nối trực tiếp khi môi trường hỗ trợ hoặc dùng runner riêng. Ba Skill có sẵn hướng dẫn
+  cài đặt, truy vấn và xử lý lỗi.
 - **Gateway MCP over MCP.** Mỗi người dùng tự kết nối MCP server upstream của mình. Agent làm việc
   qua một bộ meta-tool nhỏ (tìm, xem, gọi) thay vì nạp toàn bộ tool upstream, và mọi lời gọi đều đi
   qua chính sách, phê duyệt và exposure profile của chủ sở hữu.

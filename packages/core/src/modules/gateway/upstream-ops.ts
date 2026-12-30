@@ -22,7 +22,9 @@ import {
 import { UpstreamError } from '../../upstream/upstream-error.js';
 import type { GatewayContext } from './context.js';
 import { checkRunner, runnerTransport, validRunnerCredential } from './database.js';
+import { DIRECT_DATABASE_URL } from './database-runtime.js';
 import { CALL_MAX_REDIRECTS, CALL_MAX_REQUESTS } from './limits.js';
+import { managedTransport, testManagedSource } from './managed-runner.js';
 import { assertReadableToolList } from './monitoring-refresh.js';
 
 /** A gateway-written, credential-free failure description. */
@@ -78,7 +80,12 @@ export async function targetFor(
   if (connection.kind === 'database') {
     if (!validRunnerCredential(credential))
       throw new UpstreamError('auth_required', 'A database runner grant is required');
-    const send = ctx.upstreamFetch(headerNames, { maxRedirects: 0, ...time });
+    if ((connection.url === DIRECT_DATABASE_URL) !== !!credential.database) {
+      throw new UpstreamError('blocked_destination', 'Invalid database binding');
+    }
+    const send = credential.database
+      ? managedTransport(ctx, connection.owner, credential)
+      : ctx.upstreamFetch(headerNames, { maxRedirects: 0, ...time });
     return {
       url: connection.url,
       credential,
@@ -86,6 +93,7 @@ export async function targetFor(
       protocolVersion: connection.negotiatedVersion,
     };
   }
+  if (credential.database) throw new UpstreamError('blocked_destination', 'Invalid database binding');
   const fetch = budget
     ? budget.wrap(ctx.upstreamFetch(headerNames, { maxRedirects: budget.maxRedirects, ...time }))
     : ctx.upstreamFetch(headerNames, time);
@@ -284,6 +292,7 @@ export async function testUpstream(
   const span = startUpstreamSpan(trace, { operation: 'test', connectionId: connection.id });
   try {
     target = await targetFor(ctx, connection, undefined, by, { trace, parent: span.span });
+    if (target.credential.database) await testManagedSource(ctx, connection.owner, target.credential.database);
     const result = await testConnection({ ...target, fetch: span.instrumentFetch(target.fetch) });
     if (connection.kind === 'database') checkRunner(result);
     span.end('success');
