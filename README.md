@@ -39,6 +39,8 @@ OAuth sign-in. Apache-2.0.
   the agent disconnects, and its result waits 24 hours.
 - **Discovery and routing.** One search ranks the tools, skills, resources and prompts a caller may
   use, and a deterministic Decision Layer recommends the best few for a task. It needs no model key.
+- **GitHub or Google sign-in.** A self-hosted gateway can sign its people in with no AgentKit
+  account ([guide](docs/community-sign-in.md)).
 - **AgentKit OAuth.** RFC 9728 metadata, local JWT verification, scope challenges hosts understand,
   and service principals (client credentials) for machine access.
 - **Management API.** Owner-scoped REST API under `/api/v1`, described by an

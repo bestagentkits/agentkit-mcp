@@ -10,6 +10,7 @@ point to the owning source. Start with the root [README](../README.md) for the o
 | Which environment variables does it read?                 | [Configuration reference](configuration.md)                               |
 | How do I publish a scoped database read?                  | [Database runner and Skills](databases.md)                                |
 | How do I choose or contribute a database adapter?         | [Database adapters](database-adapters.md)                                 |
+| How do self-hosted users sign in with GitHub or Google? | [Sign-in guide](community-sign-in.md) and [ADR 0080](adr/0080-community-sign-in.md) |
 | How can I connect a private SSH runner?                   | [SSH setup](ssh-self-hosting.md) and [protocol](adr/0079-ssh-over-mcp.md) |
 | How do I self-host on Node or Docker?                     | [Self-hosting guide](self-hosting.md)                                     |
 | How do I build, test and run it locally?                  | [Development](development.md)                                             |

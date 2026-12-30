@@ -1,4 +1,5 @@
 import { type ApiProtocol, parseApiProtocols } from './apivault/protocols/protocol-flags.js';
+
 /** Runtime-agnostic gateway configuration. Adapters (Workers, Node) build it from their environment. */
 
 import { fromB64url } from './apivault/device/device-crypto.js';
@@ -13,6 +14,7 @@ import { assertPublicUrl, DEFAULT_DENIED_HOST_SUFFIXES, type DestinationPolicy }
 import { MAX_TRACES_PER_OWNER, TRACE_RETENTION_DAYS } from './observability/trace-views.js';
 import { parseUsageRateCard, type UsageRateCard } from './observability/usage-cost.js';
 import { PERMISSION_PRESETS, type PermissionPreset } from './policy/permission-choice.js';
+import { isCommunitySubject, parseSignin, type SigninConfig } from './signin/config.js';
 import { normalizeBaseUrl, SKILLX_DEFAULT_BASE_URL } from './skillx/client.js';
 import { SkillxError } from './skillx/errors.js';
 import { checkPublisher, checkReservedAlias } from './skillx/identity.js';
@@ -208,6 +210,8 @@ export interface GatewayConfig {
    * in. Needs `CONSOLE_ENABLED`.
    */
   consoleOAuthClientId?: string;
+  /** Community sign-in with GitHub or Google (ADR 0080); absent unless a provider is configured. */
+  signin?: SigninConfig;
   /**
    * `UPSTREAM_MAX_RESULT_BYTES`: cap on the bytes an upstream may send for one tool call; a larger
    * result is refused with `too_large`. Positive integer up to {@link MAX_UPSTREAM_MAX_RESULT_BYTES}.
@@ -891,6 +895,12 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
   if (telemetryNotices.length > 0) config.telemetryNotices = telemetryNotices;
   const gatewayClient = parseGatewayClient(env);
   if (gatewayClient) config.gatewayClient = gatewayClient;
+  const signin = parseSignin(env, config.resourceUrl);
+  if (signin) {
+    applySignin(config, signin, env);
+    // Held calls are decided on the gateway's own page: a community account has no AgentKit page.
+    if (!env.APPROVAL_PAGE_URL) config.approvalPageUrl = `${signin.issuer}/approvals`;
+  }
   if (parseBoolean(env, 'KIT_SKILLS_ENABLED')) {
     if (!config.skillLibrary) throw new Error('KIT_SKILLS_ENABLED needs SKILL_LIBRARY_ENABLED');
     if (!config.gatewayClient) {
@@ -1056,6 +1066,30 @@ function parseSkillx(env: Record<string, string | undefined>): SkillxConfig | un
     identities.add(identity);
   }
   return { baseUrl, packages: refs };
+}
+
+/**
+ * Community sign-in serves self-hosted gateways. Features that exchange tokens at, or depend on, the
+ * AgentKit authorization server are refused beside it, so a community token can never be forwarded
+ * there. The console signs in through it with the reserved public client.
+ */
+function applySignin(config: GatewayConfig, signin: SigninConfig, env: Record<string, string | undefined>): void {
+  const refuse = (reason: string) => {
+    throw new Error(`Community sign-in (SIGNIN_*_CLIENT_ID) ${reason}`);
+  };
+  if (config.authMode === 'disabled') refuse('cannot be combined with AUTH_MODE=disabled');
+  if (config.gatewayClient) refuse('cannot be combined with AGENTKIT_MCP_GATEWAY_CLIENT_ID');
+  if (env.EMA_ENABLED === 'true') refuse('cannot be combined with EMA_ENABLED');
+  if (env.SWARM_ENABLED === 'true') refuse('cannot be combined with SWARM_ENABLED');
+  if (env.SUBSCRIPTIONS_ENABLED === 'true') refuse('cannot be combined with SUBSCRIPTIONS_ENABLED');
+  const agentkitOnly = ['account', 'contributor', 'build_with_ak'].find((id) => config.enabledModules.includes(id));
+  if (agentkitOnly) refuse(`cannot be combined with the ${agentkitOnly} module`);
+  if (!config.enabledModules.includes('gateway')) refuse('needs the gateway module: add gateway to MODULES');
+  if (!config.consoleEnabled || !config.dataEncryptionKeys) {
+    refuse('needs CONSOLE_ENABLED=true and DATA_ENCRYPTION_KEYS, so servers can be added and managed');
+  }
+  if (config.consoleOAuthClientId) refuse('provides the console sign-in: unset CONSOLE_OAUTH_CLIENT_ID');
+  config.signin = signin;
 }
 
 /**
@@ -1256,7 +1290,7 @@ export function configWarnings(config: GatewayConfig): string[] {
     );
   }
   if (config.ownerSubject === undefined) return warnings;
-  if (!LOWERCASE_UUID.test(config.ownerSubject)) {
+  if (!LOWERCASE_UUID.test(config.ownerSubject) && !(config.signin && isCommunitySubject(config.ownerSubject))) {
     warnings.push(
       'GATEWAY_OWNER_SUBJECT does not look like an AgentKit user id (a lowercase UUID); every token whose ' +
         'owner differs will be refused. Use the `sub` of your own access token (server_info shows it as principal.subject).',

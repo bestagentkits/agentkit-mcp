@@ -1165,6 +1165,20 @@ Approval surfaces should be operated only by a person. Exposure profiles follow 
 there are no management meta-tools, so the token that calls tools directly cannot choose which
 tools are listed to it ([ADR 0007](adr/0007-exposure-profiles-and-modes.md)).
 
+### Community sign-in (`SIGNIN_*`)
+
+Threats and controls ([ADR 0080](adr/0080-community-sign-in.md), self-hosted only):
+
+- A stranger signs up: there is no open sign-up; the allowlist is checked at every request.
+- A malicious registered client (confused deputy): per-client consent naming where the browser
+  returns, bound to the browser and posted from the same origin; exact redirect URIs; PKCE.
+- A stolen code or refresh token: single use, and reuse revokes the grant.
+- Account takeover across providers: identities are never linked by email.
+- An agent widening its own rights: registered clients cannot obtain management scopes.
+
+Residual: anyone who controls a listed email at a provider is that entry's person; client names are
+chosen by the client; a stolen access token works for up to an hour unless revoked.
+
 ## Drift detection bound
 
 A redefined upstream tool is quarantined, or kept on its approved definition, only when its catalog is next read. An upstream

@@ -152,6 +152,7 @@ export async function createNodeGateway(
       otlpFetch: telemetryEgress.fetch,
       db,
       modules,
+      clientAddress: clientAddressOf,
       ...(artifactStorage ? { artifactStorage } : {}),
       ...(options.trackWork ? { trackWork: options.trackWork } : {}),
       ...(consoleAssets ? { consoleAssets } : {}),

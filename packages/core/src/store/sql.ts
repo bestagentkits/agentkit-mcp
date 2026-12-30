@@ -2962,6 +2962,38 @@ export const MIGRATIONS: readonly Migration[] = [
     statements: [],
   },
   sshMigration,
+  {
+    id: '0094_community_signin',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS signin_clients (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        redirect_uris TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        used_at INTEGER
+      )`,
+      `CREATE TABLE IF NOT EXISTS signin_grants (
+        id TEXT PRIMARY KEY,
+        owner TEXT NOT NULL,
+        email TEXT,
+        label TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        scopes TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        revoked_at INTEGER
+      )`,
+      `CREATE TABLE IF NOT EXISTS signin_secrets (
+        hash TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        grant_id TEXT,
+        data TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER
+      )`,
+      'CREATE INDEX IF NOT EXISTS signin_secrets_grant ON signin_secrets (grant_id)',
+      'CREATE INDEX IF NOT EXISTS signin_secrets_expiry ON signin_secrets (expires_at)',
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
