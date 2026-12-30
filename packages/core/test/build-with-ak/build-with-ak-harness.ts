@@ -31,6 +31,15 @@ export const STANDALONE_TOOLS = [
   'build_with_ak_upload_media_payload',
 ];
 
+/** Tools the gateway serves beyond the standalone set. */
+export const GATEWAY_ONLY_TOOLS = [
+  'build_with_ak_add_block',
+  'build_with_ak_delete_block',
+  'build_with_ak_replace_blocks',
+];
+
+export const ALL_TOOLS = [...STANDALONE_TOOLS, ...GATEWAY_ONLY_TOOLS];
+
 export const stubResolver: Resolver = async () => ['93.184.216.34'];
 
 export interface HarnessOptions {

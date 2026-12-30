@@ -135,6 +135,13 @@ describe('capability registry', () => {
         servicePrincipals: false,
         enterprisePrincipals: false,
       },
+      {
+        id: 'agentkit_api',
+        enabled: false,
+        status: 'not enabled on this instance',
+        servicePrincipals: false,
+        enterprisePrincipals: false,
+      },
     ]);
     expect(parsed.tools.map((tool) => tool.name)).not.toContain('mcp_call_tool');
     expect(parsed.upstream).toBeNull();

@@ -6,7 +6,7 @@ import {
 } from '../../src/modules/build-with-ak/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import { ensureSchema } from '../../src/store/sql.js';
-import { BOTH, createHarness, payload, READ, STANDALONE_TOOLS, WRITE } from './build-with-ak-harness.js';
+import { ALL_TOOLS, BOTH, createHarness, payload, READ, WRITE } from './build-with-ak-harness.js';
 import { API_BASE, AUDIENCE, STORAGE_ORIGIN } from './fake-build-with-ak.js';
 
 const LISTING_A = '00000000-0000-4000-8000-000000000001';
@@ -15,12 +15,12 @@ const STALE_REVISION = '00000000-0000-4000-8000-000000009999';
 afterEach(() => vi.restoreAllMocks());
 
 describe('build_with_ak module: catalog and contract', () => {
-  it('lists the standalone tools with their input schemas to a caller holding both Build with AK scopes', async () => {
+  it('lists the standalone and block tools with their input schemas to a caller holding both Build with AK scopes', async () => {
     const h = await createHarness();
     const client = await h.mcp(await h.token(BOTH));
     const { tools } = await client.listTools();
     const names = tools.map((tool) => tool.name).filter((name) => name.startsWith('build_with_ak_'));
-    expect(names.sort()).toEqual([...STANDALONE_TOOLS].sort());
+    expect(names.sort()).toEqual([...ALL_TOOLS].sort());
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     const properties = (name: string) => Object.keys(byName.get(name)?.inputSchema.properties ?? {}).sort();
     const required = (name: string) => [...(byName.get(name)?.inputSchema.required ?? [])].sort();
@@ -48,6 +48,18 @@ describe('build_with_ak module: catalog and contract', () => {
     expect(required('build_with_ak_submit_listing')).toEqual(['listingId']);
     expect(required('build_with_ak_patch_block')).toEqual(['blockId', 'patch']);
     expect(required('build_with_ak_reorder_blocks')).toEqual(['blockIds']);
+    expect(required('build_with_ak_add_block')).toEqual(['content']);
+    expect(properties('build_with_ak_add_block')).toEqual(['content', 'id', 'listingId']);
+    expect(required('build_with_ak_delete_block')).toEqual(['blockId']);
+    expect(required('build_with_ak_replace_blocks')).toEqual(['blocks']);
+    expect(byName.get('build_with_ak_add_block')?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    });
+    for (const name of ['build_with_ak_delete_block', 'build_with_ak_replace_blocks']) {
+      expect(byName.get(name)?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    }
     expect(required('build_with_ak_upload_media_payload')).toEqual(['base64Content', 'filename', 'kind', 'mimeType']);
     expect(required('build_with_ak_apply_template')).toEqual(['metadata', 'templateId']);
     expect(byName.get('build_with_ak_submit_listing')?.annotations).toMatchObject({ destructiveHint: true });
@@ -63,9 +75,9 @@ describe('build_with_ak module: catalog and contract', () => {
         .map((tool) => tool.name)
         .filter((name) => name.startsWith('build_with_ak_'))
         .sort();
-    const reads = STANDALONE_TOOLS.filter((name) => BUILD_WITH_AK_TOOL_SCOPES[name] === READ).sort();
-    const writes = STANDALONE_TOOLS.filter((name) => BUILD_WITH_AK_TOOL_SCOPES[name] === WRITE).sort();
-    expect(reads.length + writes.length).toBe(STANDALONE_TOOLS.length);
+    const reads = ALL_TOOLS.filter((name) => BUILD_WITH_AK_TOOL_SCOPES[name] === READ).sort();
+    const writes = ALL_TOOLS.filter((name) => BUILD_WITH_AK_TOOL_SCOPES[name] === WRITE).sort();
+    expect(reads.length + writes.length).toBe(ALL_TOOLS.length);
     expect(await listed(READ)).toEqual(reads);
     expect(await listed(WRITE)).toEqual(writes);
   });
@@ -327,6 +339,62 @@ describe('build_with_ak module: listing semantics', () => {
     expect(h.fake.state.apiRequests.at(-1)?.search).toBe('?kind=logo');
     expect(media).toEqual({ assets: [], pagination: { hasMore: false, nextCursor: null } });
   });
+
+  it('adds, deletes and replaces draft blocks in the chosen listing', async () => {
+    const h = await createHarness();
+    const seeded = h.fake.seed('user-1', 'Alpha');
+    const client = await h.mcp(await h.token(BOTH));
+    const call = async (name: string, args: Record<string, unknown>) =>
+      payload(await client.callTool({ name, arguments: { ...args, listingId: seeded.id } }));
+    const ids = (result: ReturnType<typeof payload>) => result.blocks.map((block: { id: string }) => block.id);
+    const content = { type: 'tech_stack', tags: ['Rust'] };
+    const query = `?listingId=${seeded.id}`;
+
+    const added = await call('build_with_ak_add_block', { id: 'b3', content });
+    expect(ids(added)).toEqual(['b1', 'b2', 'b3']);
+    expect(h.fake.state.apiRequests.at(-1)).toMatchObject({
+      method: 'POST',
+      path: '/listing/blocks',
+      search: query,
+      body: { id: 'b3', content },
+    });
+
+    expect(ids(await call('build_with_ak_delete_block', { blockId: 'b1' }))).toEqual(['b2', 'b3']);
+    expect(h.fake.state.apiRequests.at(-1)).toMatchObject({
+      method: 'DELETE',
+      path: '/listing/blocks/b1',
+      search: query,
+      body: undefined,
+    });
+
+    const blocks = [{ id: 'only', order: 0, content }];
+    expect(ids(await call('build_with_ak_replace_blocks', { blocks }))).toEqual(['only']);
+    expect(h.fake.state.apiRequests.at(-1)).toMatchObject({
+      method: 'PUT',
+      path: '/listing/blocks',
+      search: query,
+      body: { blocks },
+    });
+
+    const missing = await client.callTool({ name: 'build_with_ak_delete_block', arguments: { blockId: 'gone' } });
+    expect(missing.isError).toBe(true);
+    expect(payload(missing).error).toMatchObject({ code: 'not_found', status: 404 });
+  });
+
+  it('refuses an invalid block list before any request', async () => {
+    const h = await createHarness();
+    const client = await h.mcp(await h.token(WRITE));
+    const block = { id: 'b1', order: 0, content: { type: 'tech_stack', tags: ['Rust'] } };
+    for (const [name, args] of [
+      ['build_with_ak_replace_blocks', { blocks: [block, block] }],
+      ['build_with_ak_replace_blocks', { blocks: Array.from({ length: 31 }, (_, i) => ({ ...block, id: `b${i}` })) }],
+      ['build_with_ak_add_block', { content: { type: 'unknown' } }],
+    ] as const) {
+      expect((await client.callTool({ name, arguments: args })).isError).toBe(true);
+    }
+    expect(h.fake.state.apiRequests).toHaveLength(0);
+    expect(h.fake.state.counts.token).toBe(0);
+  });
 });
 
 describe('build_with_ak module: media', () => {
@@ -404,11 +472,12 @@ describe('build_with_ak module: media', () => {
   it.each(['.', '..'])('refuses the dot-segment block id %j before any request', async (blockId) => {
     const h = await createHarness();
     const client = await h.mcp(await h.token(WRITE));
-    const result = await client.callTool({
-      name: 'build_with_ak_patch_block',
-      arguments: { blockId, patch: { order: 0 } },
-    });
-    expect(result.isError).toBe(true);
+    for (const [name, args] of [
+      ['build_with_ak_patch_block', { blockId, patch: { order: 0 } }],
+      ['build_with_ak_delete_block', { blockId }],
+    ] as const) {
+      expect((await client.callTool({ name, arguments: args })).isError).toBe(true);
+    }
     expect(h.fake.state.apiRequests).toHaveLength(0);
   });
 

@@ -141,7 +141,7 @@ export const SERVICE_PRINCIPAL_SCOPES: readonly string[] = [
  * The scopes an enterprise principal may exercise: reading skills, discovering and invoking the
  * linked user's governed upstream tools. Never `mcp:manage`: an organization's grant can use the
  * gateway under the controls the user set, but only the user, signed in with AgentKit, changes them.
- * Account, contributor and Build with AK scopes need a delegated AgentKit token exchange, which an
+ * Account, contributor, website and Build with AK scopes need a delegated AgentKit token exchange, which an
  * EMA access token cannot take part in.
  */
 export const ENTERPRISE_PRINCIPAL_SCOPES: readonly string[] = [SCOPES.skillsRead, SCOPES.mcpDiscover, SCOPES.mcpInvoke];

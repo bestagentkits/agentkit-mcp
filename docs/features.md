@@ -932,12 +932,14 @@ turns them on; anything marked "off by default" does nothing until an operator e
   (`build_with_ak_list_media_assets` also takes optional `limit` and `cursor` and returns the API's
   `{ assets, pagination: { hasMore, nextCursor } }`; pass `pagination.nextCursor` as `cursor` for the
   next page).
-  - Tools (17): `build_with_ak_get_analytics`, `build_with_ak_list_listings`,
+  - Tools (20): `build_with_ak_get_analytics`, `build_with_ak_list_listings`,
     `build_with_ak_get_listing`, `build_with_ak_create_listing`, `build_with_ak_update_listing`,
     `build_with_ak_submit_listing`, `build_with_ak_validate_listing`, `build_with_ak_list_templates`,
     `build_with_ak_apply_template`, `build_with_ak_check_slug_availability`,
     `build_with_ak_list_media_assets`, `build_with_ak_get_blocks`, `build_with_ak_patch_block`,
-    `build_with_ak_reorder_blocks`, `build_with_ak_create_upload_intent`, `build_with_ak_finalize_media`
+    `build_with_ak_reorder_blocks`, `build_with_ak_add_block`, `build_with_ak_delete_block`,
+    `build_with_ak_replace_blocks` (these three are the gateway's own, not in the standalone server),
+    `build_with_ak_create_upload_intent`, `build_with_ak_finalize_media`
     and `build_with_ak_upload_media_payload`. Reads need `build-with-ak:read`, writes
     `build-with-ak:write`; each tool is listed only to a caller holding its scope, and a call without
     it gets the HTTP `403` scope challenge naming exactly that scope. Validation and templates run
@@ -1024,6 +1026,22 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     event.
   - Each stays unavailable until the token-exchange client and its audience
     (`ACCOUNT_API_AUDIENCE` or `CONTRIBUTOR_API_AUDIENCE`) are set.
+- **AgentKit website** (`MODULES=agentkit_api`, off by default): the rest of the AgentKit website's
+  API through five tools, as far as the signed-in account may use it.
+  - `agentkit_api_search` finds an operation, `agentkit_api_describe` gives its inputs,
+    `agentkit_api_read` runs a GET operation, `agentkit_api_write` runs a change, and
+    `agentkit_api_action` checks one that waits for approval. Reads need `site:read`, changes
+    `site:write`; admin operations need `site:admin:read` or `site:admin:write`, asked only when a
+    call needs them.
+  - The website decides what needs a person. A destructive change answers with a preview and runs
+    only when the write tool is called again with `confirm.arguments`. A money or privilege change
+    answers with `approvalUrl`: the person signs in and runs it on the website. Operations with a
+    typed gateway tool (`account_*`, `contributor_*`, `build_with_ak_*`) are refused in favor of
+    that tool, and some are not available to agents at all.
+  - Stays unavailable until the token-exchange client and `AGENTKIT_API_AUDIENCE` are set, and needs
+    a website that serves the agent operations API. See the
+    [auth contract](auth-contract.md#agentkit-website-api-token-exchange) and
+    [ADR 0081](adr/0081-agentkit-website-api-module.md).
 - Diagnostics tools: `server_info` (which embeds the same capability registry as
   `GET /api/v1/capabilities`), `server_health`.
 - AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;

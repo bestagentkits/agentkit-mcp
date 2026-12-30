@@ -261,7 +261,27 @@ export function createFakeBuildWithAk(options: FakeOptions = {}) {
       });
       return json({ success: true });
     }
+    if (route === 'PUT /listing/blocks') {
+      listing.blocks = body.blocks;
+      return json({ success: true, blocks: listing.blocks });
+    }
+    if (route === 'POST /listing/blocks') {
+      sequence += 1;
+      // Like the API: a new block goes to the end, and the positions are renumbered.
+      const block = { id: body.id ?? `block-${sequence}`, order: listing.blocks.length, content: body.content };
+      listing.blocks.push(block);
+      return json({ success: true, block, blocks: listing.blocks });
+    }
     const blockMatch = /^\/listing\/blocks\/([^/]+)$/.exec(path);
+    if (blockMatch && request.method === 'DELETE') {
+      const index = listing.blocks.findIndex((candidate) => candidate.id === decodeURIComponent(blockMatch[1] ?? ''));
+      if (index < 0) return json({ error: 'Block not found', code: 'NOT_FOUND' }, 404);
+      listing.blocks.splice(index, 1);
+      listing.blocks.forEach((block, position) => {
+        block.order = position;
+      });
+      return json({ success: true, message: 'Block deleted', blocks: listing.blocks });
+    }
     if (blockMatch && request.method === 'PATCH') {
       const block = listing.blocks.find((candidate) => candidate.id === decodeURIComponent(blockMatch[1] ?? ''));
       if (!block) return json({ error: 'Block not found', code: 'NOT_FOUND' }, 404);

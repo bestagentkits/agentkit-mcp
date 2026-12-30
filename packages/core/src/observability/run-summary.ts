@@ -254,6 +254,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** The servers behind the gateway's own tools, which have no connection. */
 const BUILT_IN: Readonly<Record<string, string>> = {
   account: 'AgentKit account',
+  agentkit_api: 'AgentKit website',
   build_with_ak: 'Build with AK',
   contributor: 'AgentKit contributor',
 };

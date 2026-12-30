@@ -65,7 +65,7 @@ export class BuildWithAkApiError extends Error {
 }
 
 export interface ApiRequest {
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH';
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   /** Path below the API base URL, starting with `/`. */
   path: string;
   query?: Record<string, string | number | undefined>;

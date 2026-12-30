@@ -72,7 +72,8 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | Semantic rerank with the owner's own model key                      | `DECISION_RERANK_ENABLED`     |   on    |     on     |
 | AgentKit Swarm (simulated spend; [operate it](docs/swarm.md))       | `SWARM_ENABLED`               |   on    |     on     |
 | Upstream MCP Apps federation                                        | `MCP_APPS_FEDERATION_ENABLED` |   off   |    off     |
-| Account and Contributor modules                                     | `MODULES=account,contributor` |   off   |    off     |
+| Account and Contributor modules                                     | `MODULES=account,contributor` |   on    |    off     |
+| AgentKit website API tools                                          | `MODULES=agentkit_api`        |   on    |    off     |
 | Enterprise-Managed Authorization (not yet verified with a real IdP) | `EMA_ENABLED`                 |   off   |    off     |
 
 The production configuration enables planning, skills, connected reads and live progress. Sign in again
