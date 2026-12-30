@@ -28,9 +28,10 @@ tool, or is not available to agents.
    `scopes_supported`, so advertising them would ask every person to consent to admin power. They
    are asked for with the HTTP 403 scope challenge, only when a call names an admin operation: its
    id has an `admin` path word, or the call passes `admin: true` for one whose id does not say so.
-4. **The read tool runs GET operations only.** It refuses an id that does not start with `get.`
-   before any exchange. Everything else goes through `agentkit_api_write`, which hosts see as
-   destructive.
+4. **The read tool runs whatever only reads.** It takes a body, so previews and validations that are
+   not GET work. The gateway does not judge the method: its delegated token holds no write scope, so
+   the website refuses a change. Everything else goes through `agentkit_api_write`, which hosts see
+   as destructive.
 5. **The website decides what needs a person; the gateway relays it.** A confirmation is two calls
    to the write tool, the second with the arguments the first answer returned; the gateway keeps no
    state between them. An operation that needs approval is only prepared: the gateway has no tool
@@ -49,9 +50,6 @@ tool, or is not available to agents.
   tools for the whole website. The typed `account_*`, `contributor_*` and `build_with_ak_*` tools
   stay; a search result that one of them serves names it.
 - A host that cannot act on a 403 scope challenge cannot obtain the admin scopes.
-- A read-only operation that is not a GET cannot be run: the read tool refuses it and the write
-  tool's token has no read scope. The website is expected to classify every non-GET operation as a
-  change.
 - For a confirmed change the gateway cannot tell whether the person saw the preview; the host's
   tool approval is that gate. Money and privilege changes do not rely on it, because they run only
   on the website under the person's own session.

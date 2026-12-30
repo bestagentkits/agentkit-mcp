@@ -1029,7 +1029,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
 - **AgentKit website** (`MODULES=agentkit_api`, off by default): the rest of the AgentKit website's
   API through five tools, as far as the signed-in account may use it.
   - `agentkit_api_search` finds an operation, `agentkit_api_describe` gives its inputs,
-    `agentkit_api_read` runs a GET operation, `agentkit_api_write` runs a change, and
+    `agentkit_api_read` runs an operation that only reads, `agentkit_api_write` runs a change, and
     `agentkit_api_action` checks one that waits for approval. Reads need `site:read`, changes
     `site:write`; admin operations need `site:admin:read` or `site:admin:write`, asked only when a
     call needs them.

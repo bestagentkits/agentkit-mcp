@@ -1331,7 +1331,7 @@ Paid AgentKit kit skills are synced per person and read under signed entitlement
 
 ## Direct database trust
 
-[ADR 0082](adr/0081-direct-databases.md) places the driver and decryption boundary inside the
+[ADR 0081](adr/0081-direct-databases.md) places the driver and decryption boundary inside the
 gateway for direct connections. Use a dedicated read-only login on a reporting view. Inspection
 can reveal metadata visible to that login. Scope provider grants and egress separately. Only
 use role-only mode when the database enforces the entire row boundary. Review tools again

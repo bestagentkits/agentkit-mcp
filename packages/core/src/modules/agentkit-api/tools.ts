@@ -77,7 +77,7 @@ const NEXT_CONFIRM =
   'Nothing ran yet. Show the person the preview. Only if they approve it, call agentkit_api_write again with confirm.arguments; the token works once and expires at expiresAt.';
 const NEXT_PENDING = 'Still waiting for the person. Do not poll: check again when they say they are done.';
 const ADMIN_NOTE =
-  'Operations with access "admin" need an admin scope: pass admin: true to agentkit_api_read or agentkit_api_write so the person is asked to approve it.';
+  'Operations with access "admin" need an admin scope, granted only to admin accounts: pass admin: true to agentkit_api_read or agentkit_api_write so the person is asked to approve it.';
 
 const search: AgentApiTool = {
   name: 'agentkit_api_search',
@@ -88,7 +88,7 @@ Each result names its method, path, access (public, user or admin), effect and t
   inputSchema: z.object({
     q: z.string().trim().max(200).optional().describe('Words to search for, for example "refund" or "blog post".'),
     tag: z.string().trim().max(64).optional().describe('Domain tag, as results report it.'),
-    effect: z.string().trim().max(32).optional().describe('Effect, for example "read".'),
+    effect: z.enum(['read', 'write', 'destructive', 'money', 'credential']).optional().describe('What a call does.'),
     access: z.enum(['public', 'user', 'admin']).optional().describe('Who may use the operation on the website.'),
     includeUnavailable: z.boolean().optional().describe('Also list operations agents cannot run, with the reason.'),
     limit: z.number().int().min(1).max(50).optional().describe('Page size, 1-50 (default 20).'),
@@ -123,27 +123,25 @@ const describe: AgentApiTool = {
 const read: AgentApiTool = {
   name: 'agentkit_api_read',
   title: 'Read from the AgentKit website',
-  description: `Run a read-only GET operation of the AgentKit website API and return its answer. Get the id and inputs from agentkit_api_search and agentkit_api_describe.
+  description: `Run an AgentKit website API operation that only reads (effect "read", including previews and validations that take a body) and return its answer. Get the id and inputs from agentkit_api_search and agentkit_api_describe.
 
 A large answer is cut and marked truncated: true; narrow the query or page through it.`,
-  inputSchema: z.object({ operationId, path, query, admin }),
+  inputSchema: z.object({
+    operationId,
+    path,
+    query,
+    body: z.unknown().optional().describe('JSON body of a read that takes one, such as a preview.'),
+    admin,
+  }),
   access: 'read',
   stepsUp: true,
-  refuse: (input) =>
-    String(input.operationId).startsWith('get.')
-      ? undefined
-      : {
-          code: 'invalid_arguments',
-          message: 'agentkit_api_read runs GET operations only (ids starting with "get.")',
-          remediation: 'Run this operation with agentkit_api_write.',
-          extra: {},
-        },
   run: async (session, input, call) => {
     call.note({ operationId: String(input.operationId) });
     const { body } = await session.call({
       method: 'POST',
       path: operationPath(input.operationId),
-      body: { path: input.path, query: input.query },
+      // A read token holds no write scope, so the website refuses anything that changes state.
+      body: { path: input.path, query: input.query, body: input.body },
     });
     return isObject(body) && body.status === 'approval_required' ? { ...body, next: NEXT_APPROVAL } : body;
   },

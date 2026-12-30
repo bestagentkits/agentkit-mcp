@@ -37,9 +37,7 @@ const ADMIN_SCOPE_NAMES: readonly string[] = [SCOPES.siteAdminRead, SCOPES.siteA
 
 function scopeHint(scope: string, call: FailedCall): string {
   if (call.access === 'write' && READ_SCOPE_NAMES.includes(scope)) {
-    return call.operationId.startsWith('get.')
-      ? 'This operation only reads: run it with agentkit_api_read.'
-      : 'This operation only reads but is not a GET, so these tools cannot run it; do not retry.';
+    return 'This operation only reads: run it with agentkit_api_read.';
   }
   if (call.access === 'read' && WRITE_SCOPE_NAMES.includes(scope)) {
     return 'This operation changes things: run it with agentkit_api_write.';
@@ -72,6 +70,12 @@ export function agentApiFailure(failure: DelegationFailure, call: FailedCall): D
   if (operationFailed) {
     if (unclear) return say('operation_failed', UNCLEAR_CHANGE);
     if (status === 429) return say('operation_failed', 'Wait before repeating the call.');
+    if (status === 502) {
+      return say(
+        'operation_failed',
+        'Read the message: narrow the request if the answer was too large, else retry later.',
+      );
+    }
     if (status >= 500) return say('operation_failed', 'Retry later; if it persists, report it.');
     return say(
       'operation_failed',

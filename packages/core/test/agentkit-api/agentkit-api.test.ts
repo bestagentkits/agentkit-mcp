@@ -127,19 +127,14 @@ describe('agentkit_api module: reading', () => {
     expect(h.fake.state.exchanges.map((form) => form.scope)).toEqual(['site:read']);
   });
 
-  it('runs GET operations only, and points a changing GET to the write tool', async () => {
+  it('cannot change anything through the read tool, and points a change to the write tool', async () => {
     const h = await createAgentApiHarness();
     const client = await h.mcp(await h.token(USER));
-    const refused = await client.callTool({ name: 'agentkit_api_read', arguments: { operationId: 'patch.profile' } });
-    expect(refused.isError).toBe(true);
-    expect(payload(refused).error).toMatchObject({ code: 'invalid_arguments' });
-    expect(h.fake.state.counts.token).toBe(0);
-    const changing = await client.callTool({
-      name: 'agentkit_api_read',
-      arguments: { operationId: 'get.newsletter.unsubscribe' },
-    });
-    expect(payload(changing).error).toMatchObject({ code: 'insufficient_scope', scope: 'site:write' });
-    expect(payload(changing).error.remediation).toContain('agentkit_api_write');
+    for (const operationId of ['patch.profile', 'get.newsletter.unsubscribe']) {
+      const refused = await client.callTool({ name: 'agentkit_api_read', arguments: { operationId } });
+      expect(payload(refused).error).toMatchObject({ code: 'insufficient_scope', scope: 'site:write' });
+      expect(payload(refused).error.remediation).toContain('agentkit_api_write');
+    }
     expect(h.fake.state.executed).toEqual([]);
   });
 
@@ -305,7 +300,7 @@ describe('agentkit_api module: failures', () => {
     const readOnly = payload(
       await client.callTool({ name: 'agentkit_api_write', arguments: { operationId: 'post.notes.preview' } }),
     );
-    expect(readOnly.error.remediation).toContain('cannot run');
+    expect(readOnly.error.remediation).toContain('agentkit_api_read');
   });
 
   it("reports an operation's own refusal as such, not as a sign-in problem", async () => {
