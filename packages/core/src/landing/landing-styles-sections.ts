@@ -146,6 +146,8 @@ html:lang(vi) .value dt{line-height:1.13}
 }
 @media (min-width:1200px){
   .cases{grid-template-columns:repeat(4,minmax(0,1fr))}
+  /* Two cards left for the last row share its width. */
+  .case:nth-child(4n+1):nth-last-child(2),.case:nth-child(4n+2):last-child{grid-column:span 2}
 }
 @media (max-width:1023px){
   .sticky{position:static}
