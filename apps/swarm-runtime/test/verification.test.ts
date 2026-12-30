@@ -196,3 +196,15 @@ it.each([true, false])('gives finish enough time for priced verification only (p
     vi.useRealTimers();
   }
 });
+
+it('keeps the storage limits large enough for current Workers toolchains', () => {
+  // `ulimit -f` counts 512-byte blocks in sh. workerd alone is about 148 MiB.
+  const bytes = Number(/^ulimit -f (\d+)$/m.exec(RUN_CHECK)?.[1]) * 512;
+  expect(bytes).toBeGreaterThan(200 * 2 ** 20);
+  // A clean install of a Workers monorepo, package store included, takes about 1.2 GiB.
+  for (const script of [RUN_CHECK, UNCHANGED]) {
+    const kib = Number(/-(?:gt|le) (\d{4,}) \]/.exec(script)?.[1]);
+    expect(kib * 1024).toBeGreaterThan(1.5 * 1024 ** 3);
+    expect(bytes).toBeLessThan(kib * 1024);
+  }
+});

@@ -393,6 +393,16 @@ principal makes). Two changes outside the database are not revocations: removing
 `EMA_ADMIN_SUBJECTS` (with the default entitlement) and a deployment's entitlement hook changing its
 answer stop new grants, while live tokens keep working until they expire, at most 300 s.
 
+### Community sign-in (self-hosted)
+
+With `SIGNIN_*` set, the gateway is also an authorization server for accounts at GitHub or Google
+([ADR 0080](adr/0080-community-sign-in.md), [guide](community-sign-in.md)). A bearer of the shape
+`akmg_` plus 43 base64url characters is looked up by hash and accepted only while its grant is live,
+the account is still in `SIGNIN_ALLOWED_USERS` and it passes the owner pin. The principal is a
+`user` whose subject is `github:<id>` or `google:<id>`; a token of any other issuer naming such a
+subject is refused. Registered clients never obtain `mcp:manage`, `observability:*` or other
+management scopes.
+
 ## Auth modes
 
 `AUTH_MODE` applies to `/mcp` only ([`config.ts`](../packages/core/src/config.ts)):
@@ -858,6 +868,7 @@ is no tool, route or advertised scope.
 | The owner, on the console's client | `swarm:manage` | `GET` and `POST` on `/swarm/providers` and `/swarm/cloudflare` manage encrypted credentials for this owner. Read responses omit stored secrets. Device sign-in returns a short-lived user code. Only the owner sees the text of steering events.                |
 | The owner, on the console's client | `swarm:manage` | With `SWARM_GITHUB_ENABLED`: `GET /swarm/github`, `POST /swarm/github/{connect,complete,disconnect}`; REST only, never an MCP tool                                                                                                                              |
 | The owner, on the console's client | `swarm:manage` | Unless `SWARM_LIVE_OUTPUT_ENABLED` is off: `GET /swarm/runs/{runId}/assignments/{assignmentId}/output`, what the commands of an agent print; REST only, never an MCP tool                                                                                       |
+| The owner, on the console's client | `swarm:manage` | Unless `SWARM_TRANSCRIPT_ENABLED` is off: `GET /swarm/runs/{runId}/transcript`, what the agents of a run said and did; REST only, never an MCP tool                                                                                                             |
 | The owner, on the account page     | `mcp:manage`   | `GET` and `PUT /swarm/limits`, `POST /swarm/limits/resolve` for repository lookup. REST only, with the trusted client `SWARM_LIMITS_CLIENT_ID`.                                                                                                                 |
 
 - **Visibility.** A client sees only the runs it started under its own grant; the owner's console
@@ -1837,6 +1848,15 @@ AgentKit-Lease <jws>`; each bound manifest is read by `releaseDigest` (`?package
   is replaced before `iat + 15 min`, the longest SkillX honours one.
 
 ## Database connections
+
+The [database dashboard](databases.md) uses the owner-only `/databases` management routes.
+Direct setup and inspection require a personal management session. The console proxies these
+operations with its normal CSRF checks. The gateway seals source details with the owner and
+connection binding. Metadata reads exclude the login, source address, tenant value and private
+revision material. Only approved definitions can be invoked through MCP. The playground uses
+a separate same-subject access token with discovery and invocation scopes directly against
+`/mcp`. It does not add invocation authority to the console session. A direct grant fixes the
+tenant or explicitly relies on the read-only database role for row isolation.
 
 A [database runner](databases.md) uses the connections management API under the same owner and management scope. Register the fixed HTTPS endpoint with kind `database` and a sealed bearer grant entered on a trusted surface. Only explicitly reviewed, read-only operations can run. The usual discovery, invocation, policy, profile and stop checks apply. An invocation approval requires a foreground repeat with matching arguments. The grant selects one tenant for every authorized client of this connection. Separate tenants need separate owners. Workspace sharing, OAuth enrollment and unattended execution are unavailable for these connections.
 

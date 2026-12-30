@@ -2,7 +2,7 @@
 export const DATABASE_SKILL_FILES: Readonly<Record<string, string>> = {
   'database-setup/SKILL.md': `---
 name: database-setup
-description: Connect a read-only database runner and grant access. Kết nối cơ sở dữ liệu.
+description: Connect a read-only database and grant access. Kết nối cơ sở dữ liệu.
 license: Apache-2.0
 ---
 # Connect a reporting source
@@ -12,13 +12,12 @@ the status and an update time. Give the agent only that operation.
 
 1. Check \`server_info\`. Use a separate management client with \`mcp:manage\` and without \`mcp:invoke\`
    for changes. Keep secrets, connection strings, tenant identifiers and local paths out of chat.
-2. Have the operator run the database runner near the source with a dedicated read-only role
-   or a registered read-only snapshot. Configure the approved object, output fields, filters
-   and versioned operation locally. Bind a distinct runner credential to one tenant and its
-   allowed tools. Never let the caller choose a tenant. Use synthetic data for setup.
-3. In Console, open Connections, add a Database runner and give it a clear name and the trusted
-   HTTPS runner URL. The owner enters the runner credential in the trusted setup surface.
-   The database credential stays on the runner. Allowed results reach the gateway and MCP host.
+2. In Console, open Databases and choose Connect a database. The owner enters a dedicated
+   read-only login on the trusted setup page. For private sources or to keep credentials off
+   the gateway, use Database runner and enter only its HTTPS endpoint and scoped grant there.
+3. Test the source with synthetic data. Bind one tenant, select just the required fields
+   and filters and save a named lookup. A runner operator configures this on the runner.
+   Never let callers choose a tenant. Review the definition under Published Tools.
 4. Check the catalog and grant only the required operation to the intended client. Use a separate
    query client to test an allowed order and an out-of-scope fixture. Confirm that another tenant's
    order is never revealed. If the checks fail, disable the connection before investigating.

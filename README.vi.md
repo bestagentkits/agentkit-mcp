@@ -25,9 +25,10 @@ nhất có kiểm soát chính sách, đăng nhập bằng AgentKit OAuth. Giấ
   Một handler phục vụ cả client 2026-07-28 lẫn client thế hệ 2025.
 - **Skills qua MCP.** Hỗ trợ native `skills/list`, `skills/get` và `resources/read` có kiểm tra
   digest, kèm các tool tương thích cho host chưa hỗ trợ skills native.
-- **[Truy vấn cơ sở dữ liệu qua MCP](docs/databases.md).** Dùng runner riêng để cho phép agent
-  đọc dữ liệu theo từng tenant từ PostgreSQL, Supabase, MySQL, SQLite, MongoDB hoặc D1.
-  Ba Skill có sẵn hướng dẫn cài đặt, truy vấn và xử lý lỗi.
+- **[Truy vấn cơ sở dữ liệu qua MCP](docs/databases.md).** Mở **Databases** trên dashboard để kết nối
+  PostgreSQL, Supabase, MySQL, SQLite, MongoDB hoặc D1, chọn trường và duyệt tool chỉ đọc.
+  Có thể kết nối trực tiếp khi môi trường hỗ trợ hoặc dùng runner riêng. Ba Skill có sẵn hướng dẫn
+  cài đặt, truy vấn và xử lý lỗi.
 - **Gateway MCP over MCP.** Mỗi người dùng tự kết nối MCP server upstream của mình. Agent làm việc
   qua một bộ meta-tool nhỏ (tìm, xem, gọi) thay vì nạp toàn bộ tool upstream, và mọi lời gọi đều đi
   qua chính sách, phê duyệt và exposure profile của chủ sở hữu.
@@ -37,6 +38,8 @@ nhất có kiểm soát chính sách, đăng nhập bằng AgentKit OAuth. Giấ
 - **Khám phá và định tuyến.** Một lượt tìm kiếm xếp hạng các tool, skill, resource và prompt mà người
   gọi được phép dùng, và Decision Layer tất định đề xuất vài lựa chọn tốt nhất cho một tác vụ. Không
   cần khóa API của model.
+- **Đăng nhập GitHub hoặc Google.** Gateway tự host có thể cho người dùng đăng nhập mà không cần tài
+  khoản AgentKit ([hướng dẫn, tiếng Anh](docs/community-sign-in.md)).
 - **AgentKit OAuth.** Metadata RFC 9728, xác minh JWT cục bộ, thử thách scope mà host hiểu được, và
   service principal (client credentials) cho truy cập máy-với-máy.
 - **Management API.** REST API theo chủ sở hữu dưới `/api/v1`, mô tả bằng

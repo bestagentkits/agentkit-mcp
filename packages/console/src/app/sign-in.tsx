@@ -107,6 +107,8 @@ export function SignIn({
   /** `late`: the token field was shown before the answer came, so it must stay where it is. */
   const [options, setOptions] = useState<'waiting' | 'late' | 'known'>('waiting');
   const [scopes, setScopes] = useState<readonly string[]>(['mcp:manage', 'observability:read']);
+  /** Community sign-in (GitHub, Google); empty where people sign in with AgentKit. */
+  const [providers, setProviders] = useState<readonly string[]>([]);
 
   useEffect(() => {
     let live = true;
@@ -117,6 +119,7 @@ export function SignIn({
       setOptions((now) => (now === 'waiting' ? 'known' : now));
       if (!answer.ok) return;
       setSso(answer.data.authorizationServer === true);
+      if (Array.isArray(answer.data.providers)) setProviders(answer.data.providers);
       if (Array.isArray(answer.data.scopes) && answer.data.scopes.length > 0) setScopes(answer.data.scopes);
     });
     return () => {
@@ -201,12 +204,13 @@ export function SignIn({
           Your session ended. Sign in again to continue.
         </div>
       ) : null}
-      {/* A full navigation: the gateway redirects to AgentKit, so the in-app router must not take it. */}
+      {/* A full navigation: the gateway redirects to sign-in, so the in-app router must not take it. */}
       {sso ? (
         <a class="button-primary button-block" href={loginHref()} data-native="true">
-          Sign in with AgentKit
+          Sign in with {providers.length ? providers.join(' or ') : 'AgentKit'}
         </a>
       ) : null}
+      {sso && !providers.length ? <p class="meta">No password needed: use GitHub, Google or an email code.</p> : null}
       {sso && options === 'known' ? (
         <details class="sign-in-fallback">
           <summary>Use an access token</summary>
@@ -221,7 +225,7 @@ export function SignIn({
           <p class="meta">
             It asks only for <ScopeList scopes={scopes} />, never <code>mcp:invoke</code>. The gateway keeps your tokens
             sealed in an HttpOnly cookie and renews the access token as it expires, for at most eight hours. Signing out
-            revokes the renewal at AgentKit.
+            revokes the renewal {providers.length ? 'at this gateway' : 'at AgentKit'}.
           </p>
         </details>
       ) : null}

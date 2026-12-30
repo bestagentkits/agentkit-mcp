@@ -3,10 +3,12 @@ import {
   NO_LIVE_OUTPUT,
   NO_MESSAGES,
   NO_PREVIEWS,
+  NO_TRANSCRIPT,
   type RunFiles,
   type RunLive,
   type RunMail,
   type RunPreviews,
+  type RunTranscripts,
   type SwarmRuntime,
   swarmError,
 } from '@agentkit-mcp/swarm';
@@ -22,7 +24,7 @@ function runtimeOf(env: Env, runId: string): SwarmRuntime {
   const run = env.SWARM_RUN.getByName(runId) as unknown as SwarmRuntime &
     RunFiles &
     RunLive &
-    RunPreviews & { messagesOf: RunMail['messages'] };
+    RunPreviews & { messagesOf: RunMail['messages']; transcriptOf: RunTranscripts['read'] };
   return {
     submit: (request) => run.submit(request),
     inspect: (access, id) => run.inspect(access, id),
@@ -40,6 +42,9 @@ function runtimeOf(env: Env, runId: string): SwarmRuntime {
     mail: {
       messages: (access, id, assignmentId, after) =>
         run.messagesOf(access, id, assignmentId, after).catch(ofOlderRun(NO_MESSAGES)),
+    },
+    transcripts: {
+      read: (access, id, after) => run.transcriptOf(access, id, after).catch(ofOlderRun(NO_TRANSCRIPT)),
     },
     previews: {
       act: (access, id, assignmentId, command) =>

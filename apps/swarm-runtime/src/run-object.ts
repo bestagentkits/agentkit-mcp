@@ -261,6 +261,11 @@ export class SwarmRun extends DurableObject<Env> {
     return this.coordinator.mail.messages(access, runId, assignmentId, after);
   }
 
+  /** For the owner; agents write theirs with `transcript`. */
+  transcriptOf(access: RunAccess, runId: string, after: number) {
+    return this.coordinator.readTranscript(access, runId, after);
+  }
+
   act(access: RunAccess, runId: string, assignmentId: string, command: PreviewCommand) {
     return this.previews.act(access, runId, assignmentId, command);
   }
@@ -414,6 +419,9 @@ export class SwarmRun extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- agent side
 
+  transcript(...args: Parameters<SwarmCoordinator['transcript']>) {
+    return this.coordinator.transcript(...args);
+  }
   heartbeat(...args: Parameters<SwarmCoordinator['heartbeat']>) {
     return this.coordinator.heartbeat(...args);
   }

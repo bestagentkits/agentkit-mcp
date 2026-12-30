@@ -180,6 +180,7 @@ export async function createGatewayHarness(
       | 'consoleAssets'
       | 'consoleNow'
       | 'consoleFetch'
+      | 'signinFetch'
       | 'trackWork'
     > & {
       wrapDb?: (db: SqlDatabase) => SqlDatabase;
@@ -203,6 +204,7 @@ export async function createGatewayHarness(
     consoleAssets,
     consoleNow,
     consoleFetch,
+    signinFetch,
     trackWork,
     wrapVerifier,
     extraModules = [],
@@ -218,12 +220,14 @@ export async function createGatewayHarness(
     | 'consoleAssets'
     | 'consoleNow'
     | 'consoleFetch'
+    | 'signinFetch'
     | 'trackWork'
   > = {
     ...(trackWork ? { trackWork } : {}),
     ...(consoleAssets ? { consoleAssets } : {}),
     ...(consoleNow ? { consoleNow } : {}),
     ...(consoleFetch ? { consoleFetch } : {}),
+    ...(signinFetch ? { signinFetch } : {}),
     ...(skillxClient ? { skillxClient } : {}),
     ...(otlpFetch ? { otlpFetch } : {}),
     ...(listen ? { listen } : {}),

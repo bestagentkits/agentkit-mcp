@@ -34,7 +34,7 @@ full scope registry is in the
 3. After sign-in, open the account menu at the foot of the sidebar (on a phone, **More**) to see who
    you are signed in as, change the theme or sign out.
 
-The sidebar lists **Home**, **Needs you**, **Sessions** (with Swarm on), **Skills**, **Servers**,
+The sidebar lists **Home**, **Needs you**, **Sessions** (with Swarm on), **Skills**, **Servers**, **Databases**,
 **API Vault**, **Activity** and **Settings**; the sections of an area are tabs above the page, and
 **Ctrl/⌘ K** searches them. A phone shows the main entries in a bottom bar, and **More** opens the rest.
 
@@ -123,6 +123,13 @@ shape. Preview first, select only the entries to create, then apply. The preview
 names but hides values. Local command/stdio entries are refused because the gateway never runs a
 client command. The pasted configuration is cleared after apply; review any partially-created
 connections before retrying an interrupted import.
+
+## Connect a database
+
+Open **Databases** → **Connect a database**. Pick a preset, enter a read-only login over HTTPS,
+test the source and choose the row scope, output fields and filters. Use **Published Tools** to
+review the definition. **Query Playground** uses an independent MCP credential for this account.
+Use [the database guide](databases.md) for an end-to-end example and runner options.
 
 ## Manage a server and its catalog
 
@@ -236,6 +243,12 @@ Where the gateway has no model of its own, as on the hosted gateway today, conne
    When a run has several tasks, **Tasks** counts them by state and shows for each what it does
    or waits for, its draft pull request and its cost. Work that waits for another task or is blocked by one
    links to it, and the timeline can show one task alone.
+   Where the runtime records them, **Chat** shows each agent's replies as they are written and its tool
+   calls, closed until you open them; under a reply are the tokens read and written, the speed and the share
+   read from the cache. Beside it are the model and effort, how full the context window is (its split is an
+   estimate), the agent's checklist, its code changes and its connectors. **Timeline** draws who worked,
+   waited or used a tool over time; point at a bar, or focus one and use the arrow keys. What was not
+   recorded is shown as not available.
    Where tasks depend on each other, **Messages** on a task shows what it and the others told each other,
    and in research **Sources** lists where a finished run looked. An agent wrote both, so check what
    matters.

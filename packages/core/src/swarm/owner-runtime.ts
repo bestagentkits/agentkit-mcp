@@ -41,6 +41,9 @@ export function ownerRuntime(db: SqlDatabase, config: GatewayConfig, hosted: Swa
     ...(hosted.mail && {
       mail: { messages: (a, id, task, after) => route(a, id, (r) => r.mail?.messages(a, id, task, after)) },
     }),
+    ...(hosted.transcripts && {
+      transcripts: { read: (a, id, after) => route(a, id, (r) => r.transcripts?.read(a, id, after)) },
+    }),
     ...(hosted.previews && {
       previews: { act: (a, id, task, c) => route(a, id, (r) => r.previews?.act(a, id, task, c)) },
     }),

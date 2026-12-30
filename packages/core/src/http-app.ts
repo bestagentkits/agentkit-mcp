@@ -2,6 +2,7 @@ import type { AuthInfo, McpRequestContext } from '@modelcontextprotocol/server';
 import {
   createMcpHandler,
   OAuthError,
+  OAuthErrorCode,
   originValidationResponse,
   requireBearerAuth,
 } from '@modelcontextprotocol/server';
@@ -23,7 +24,7 @@ import {
 import { describeCapabilities } from './capabilities.js';
 import { GATEWAY_PROOF_PATH, type GatewayConfig, proofBody } from './config.js';
 import type { ConsoleAssets } from './console/assets.js';
-import { registerConsoleRoutes } from './console/routes.js';
+import { consoleSigninScopes, registerConsoleRoutes } from './console/routes.js';
 import { emaAuthorizationServerMetadata, emaAuthorizationServerMetadataPath } from './enterprise/ema-metadata.js';
 import { createEmaTokenVerifier, isEmaAccessToken } from './enterprise/ema-tokens.js';
 import { landingContentSecurityPolicy, prefersHtml, renderLandingPage } from './landing/landing-page.js';
@@ -57,6 +58,10 @@ import { DEFAULT_MODULES } from './modules/registry.js';
 import { logFailure, setLogLineSink } from './observability/log-line.js';
 import { createTraceStore, type TraceStoreOptions } from './observability/trace-store.js';
 import { traceSamplingOf } from './observability/trace-views.js';
+import { isCommunitySubject } from './signin/config.js';
+import { registerSigninRoutes } from './signin/server.js';
+import { createSigninStore } from './signin/store.js';
+import { createSigninTokenVerifier, isSigninAccessToken } from './signin/tokens.js';
 import { createCompositeSkillProvider } from './skills/composite-skill-provider.js';
 import { createKitSkills } from './skills/kit-skills.js';
 import { createSkillLibrary } from './skills/skill-library.js';
@@ -83,6 +88,10 @@ import {
 import { bindTrace, type Trace, traceOf } from './telemetry/tracer.js';
 
 export interface GatewayAppDeps extends ServerDeps {
+  /** Requests community sign-in makes to GitHub and Google (tests replace it). */
+  signinFetch?: typeof fetch;
+  /** The caller's network address, for sign-in rate limits; defaults to Cloudflare's header. */
+  clientAddress?: (request: Request) => string | undefined;
   /** Override token verification (tests). Defaults to JWKS verification against the configured issuer. */
   verifyAccessToken?: (token: string) => Promise<AuthInfo>;
   /** Database binding (D1 on Workers, SQLite on Node). Modules that need state are unavailable without it. */
@@ -387,12 +396,19 @@ export function protectedResourceMetadataUrl(config: GatewayConfig): string {
   return `${url.origin}/.well-known/oauth-protected-resource${url.pathname === '/' ? '' : url.pathname}`;
 }
 
+/**
+ * The servers a host may sign in at. Community sign-in is listed first, because an operator who set
+ * it up wants it used; the EMA server comes after the AgentKit one, so hosts that pick the first
+ * keep signing in with AgentKit.
+ */
+export function authorizationServers(config: GatewayConfig): string[] {
+  return [...(config.signin ? [config.signin.issuer] : []), config.issuer, ...(config.ema ? [config.ema.issuer] : [])];
+}
+
 export function protectedResourceMetadata(config: GatewayConfig, scopes: readonly string[] = SUPPORTED_SCOPES) {
   return {
     resource: config.resourceUrl,
-    // The gateway's own EMA authorization server is listed after the AgentKit one, and only with the
-    // mode on, so hosts that pick the first server keep signing in with AgentKit.
-    authorization_servers: config.ema ? [config.issuer, config.ema.issuer] : [config.issuer],
+    authorization_servers: authorizationServers(config),
     bearer_methods_supported: ['header'],
     // Only scopes this build enforces are advertised; new scopes are added with the tools that check them.
     scopes_supported: [...scopes],
@@ -414,9 +430,18 @@ export function createGatewayApp(deps: GatewayAppDeps) {
   // shaped like an EMA access token take the grant lookup; every other token, and every token with
   // the mode off, is verified exactly as before.
   const verifyEma = config.ema && deps.db ? createEmaTokenVerifier(deps.db, config) : undefined;
+  const verifySignin = config.signin && deps.db ? createSigninTokenVerifier(deps.db, config) : undefined;
   const verifier = {
-    verifyAccessToken: (token: string): Promise<AuthInfo> =>
-      verifyEma && isEmaAccessToken(token) ? verifyEma(token) : tokenVerifier.verifyAccessToken(token),
+    async verifyAccessToken(token: string): Promise<AuthInfo> {
+      if (verifySignin && isSigninAccessToken(token)) return verifySignin(token);
+      if (verifyEma && isEmaAccessToken(token)) return verifyEma(token);
+      const info = await tokenVerifier.verifyAccessToken(token);
+      // `github:` and `google:` accounts belong to community sign-in; no other issuer may name one.
+      if (config.signin && isCommunitySubject(String(info.extra?.subject ?? info.clientId))) {
+        throw new OAuthError(OAuthErrorCode.InvalidToken, 'Access token is not accepted by this server');
+      }
+      return info;
+    },
   };
   const resourceMetadataUrl = protectedResourceMetadataUrl(config);
   const resource = new URL(config.resourceUrl);
@@ -782,6 +807,21 @@ export function createGatewayApp(deps: GatewayAppDeps) {
     }
   }
 
+  if (config.signin) {
+    if (!db) throw new Error('Community sign-in needs storage');
+    registerSigninRoutes(app, config.signin, {
+      config,
+      db,
+      audit: runtime.services.audit,
+      ready: schemaReady,
+      scopes: () => advertisedScopes,
+      consoleScopes: consoleSigninScopes(config),
+      dispatch: (request, c) => Promise.resolve(app.fetch(request, c.env, executionContextOf(c))),
+      clientAddress: deps.clientAddress ?? ((request) => request.headers.get('cf-connecting-ip') ?? undefined),
+      ...(deps.signinFetch ? { fetch: deps.signinFetch } : {}),
+    });
+  }
+
   if (config.consoleEnabled) {
     const { audit } = runtime.services;
     registerConsoleRoutes(app, {
@@ -814,6 +854,20 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       },
       ...(deps.consoleNow ? { now: deps.consoleNow } : {}),
       ...(deps.consoleFetch ? { fetch: deps.consoleFetch } : {}),
+      ...(config.signin && db
+        ? {
+            accountName: async (principal: Principal) =>
+              principal.grantId ? (await createSigninStore(db).grant(principal.grantId))?.label : undefined,
+          }
+        : {}),
+      // With community sign-in the console's authorization server is this app itself; a Worker
+      // cannot fetch its own hostname, so those requests are answered in process.
+      ...(config.signin
+        ? {
+            fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
+              Promise.resolve(app.fetch(new Request(input, init)))) as typeof fetch,
+          }
+        : {}),
     });
   }
 

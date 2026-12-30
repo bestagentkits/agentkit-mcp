@@ -2,6 +2,7 @@ import type { ConnectionView, ToolCatalogList } from '@agentkit-mcp/core/console
 import { useState } from 'preact/hooks';
 import type { ConsoleClient } from '../api.js';
 import { ChangeOutcome, DataTable, Locked, RefreshButton, Resource, Status, useNow } from '../components.js';
+import { databaseLink, isManaged } from '../databases.js';
 import { connectionTone, formatTime, holds, relativeTime, serverStatus } from '../format.js';
 import { Icon } from '../icons.js';
 import { href, segment } from '../router.js';
@@ -224,8 +225,16 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
                           <span class="server-letter" aria-hidden="true">
                             {item.name.charAt(0).toUpperCase()}
                           </span>
-                          <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>
-                          <span class="meta">{serverAddress(item.url)}</span>
+                          <a
+                            href={
+                              item.kind === 'database'
+                                ? databaseLink(item.id)
+                                : href(`/connections/${segment(item.id)}`)
+                            }
+                          >
+                            {item.name}
+                          </a>
+                          <span class="meta">{isManaged(item) ? 'Database' : serverAddress(item.url)}</span>
                         </span>
                       ),
                     },

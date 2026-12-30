@@ -1662,6 +1662,7 @@ describe('deleting a run', () => {
     t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });
     t.runtime.saveArtifact(ref, artifact, [{ path: 'src/a.ts', edits: [[3, 4]] }]);
     t.runtime.previewChanged(ref.attemptId, { state: 'ready' });
+    t.runtime.transcript(ref, [{ kind: 'message', id: 'm1', at: 1, text: 'Hi', done: true, usage: null }]);
     t.runtime.markDelivering(ref);
     t.runtime.followDraft(ref, 'waiting', 'A private goal is done');
     t.runtime.requestApproval(ref, { requestId: 'r', action: 'Go on?' });

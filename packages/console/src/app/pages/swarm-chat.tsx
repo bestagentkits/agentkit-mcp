@@ -2,8 +2,10 @@ import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-a
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { describeEvent, proseOf, type SwarmEvent, timelineRows, titleOf } from '../swarm.js';
 import { canSteer, type Task } from '../swarm-tasks.js';
+import { conversationOf, interruptedIn, spokenFor, type Transcript } from '../swarm-transcript.js';
 import { SessionChannels } from './swarm-channels.js';
 import { Ago } from './swarm-parts.js';
+import { AgentName, Prose, Reply, ToolCall } from './swarm-transcript.js';
 
 /** Whether the end of the log is on screen, or just under its edge: where the page scrolls instead. */
 const atLogEnd = (log: HTMLElement) => {
@@ -19,10 +21,12 @@ interface Props {
   now: number;
   busy: boolean;
   expired: boolean;
+  /** The replies and tool calls of the agents; empty where the run keeps none. */
+  transcript: Transcript;
   steer(text: string, requestId: string, issue?: number): Promise<boolean>;
 }
 
-export function SwarmChat({ run, events, tasks, result, now, busy, expired, steer }: Props) {
+export function SwarmChat({ run, events, tasks, result, now, busy, expired, transcript, steer }: Props) {
   const [channels, setChannels] = useState(false);
   const [selected, setSelected] = useState('');
   const [draft, setDraft] = useState('');
@@ -37,8 +41,18 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
   const rows = timelineRows(events).filter(
     (e) => !['checkpoint.saved', 'run.state', 'assignment.state', 'attempt.started'].includes(e.type),
   );
-  const last = rows.at(-1)?.seq;
-  const answers = result?.assignments.filter((a) => a.summary) ?? [];
+  const items = conversationOf(rows, transcript.entries);
+  const spoken = spokenFor(transcript.entries);
+  const over = interruptedIn(run, events, transcript.entries);
+  /** Where the transcript already holds what an agent said, its closing words are not repeated. */
+  const answers = result?.assignments.filter((a) => a.summary && !spoken.has(a.id)) ?? [];
+  const last = `${rows.at(-1)?.seq} ${transcript.entries.reduce((seq, entry) => Math.max(seq, entry.seq), 0)}`;
+  const nameOfAgent = (id: string | null | undefined) => {
+    const task = tasks.find((t) => t.id === id);
+    // One agent is named after the whole run, so its messages do not repeat the goal.
+    return task && tasks.length > 1 ? titleOf(task.title) : 'Agent';
+  };
+  const indexOf = (id: string | null | undefined) => run.assignments.findIndex((agent) => agent.id === id);
   useEffect(() => {
     const track = () => {
       if (list.current?.offsetParent) atEnd.current = atLogEnd(list.current);
@@ -87,6 +101,8 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
           class="swarm-messages"
           role="log"
           aria-label="Session messages"
+          // A reply that grows word by word is not read out again with every word.
+          aria-relevant="additions"
           ref={list}
           onScroll={(e) => {
             const el = e.currentTarget;
@@ -98,33 +114,61 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, stee
             <p>{run.goal}</p>
           </article>
           {expired ? <p class="meta">Earlier activity has expired.</p> : null}
-          {rows.length > shown && (
+          {transcript.trimmed ? <p class="meta">Older replies are no longer kept.</p> : null}
+          {transcript.link === 'reconnecting' ? (
+            <p class="meta" role="status">
+              Replies are not updating. Trying again.
+            </p>
+          ) : null}
+          {items.length > shown && (
             <button type="button" onClick={() => setShown(shown + 40)}>
               Load earlier messages
             </button>
           )}
-          {rows.slice(-shown).map((event) => {
+          {items.slice(-shown).map(({ key, entry, event }) => {
+            if (entry?.kind === 'tool') return <ToolCall key={key} entry={entry} over={over(entry)} />;
+            if (entry) {
+              return (
+                <Reply
+                  key={key}
+                  entry={entry}
+                  name={nameOfAgent(entry.assignmentId)}
+                  index={indexOf(entry.assignmentId)}
+                  now={now}
+                  over={over(entry)}
+                />
+              );
+            }
             const owner = event.type === 'steer.accepted' || event.type === 'approval.resolved';
             const detail = describeEvent(event);
             const agent = tasks.find((t) => t.id === event.assignmentId);
             return (
-              <article class={owner ? 'swarm-person' : ''} key={event.seq}>
+              <article class={owner ? 'swarm-person' : ''} key={key}>
                 <header>
-                  {/* One agent is named after the whole run, so its messages do not repeat the goal. */}
-                  <strong title={agent && tasks.length > 1 ? titleOf(agent.title) : undefined}>
-                    {owner ? 'You' : agent ? (tasks.length > 1 ? titleOf(agent.title) : 'Agent') : 'Swarm'}
-                  </strong>
+                  {owner ? (
+                    <strong>You</strong>
+                  ) : agent ? (
+                    <AgentName index={indexOf(agent.id)} name={nameOfAgent(agent.id)} />
+                  ) : (
+                    <strong>Swarm</strong>
+                  )}
                   <Ago value={event.at} now={now} />
                 </header>
-                <p>{event.type === 'steer.accepted' && event.text ? event.text : detail.title}</p>
+                {event.type === 'activity' ? (
+                  <Prose text={detail.title} />
+                ) : (
+                  <p>{event.type === 'steer.accepted' && event.text ? event.text : detail.title}</p>
+                )}
                 {detail.detail && <p class="meta">{detail.detail}</p>}
               </article>
             );
           })}
           {answers.map((a) => (
             <article key={a.id}>
-              <strong>{tasks.length > 1 ? `${titleOf(a.title)} · Result` : 'Result'}</strong>
-              <p>{proseOf(a.summary ?? '')}</p>
+              <header>
+                <AgentName index={indexOf(a.id)} name={tasks.length > 1 ? `${titleOf(a.title)} · Result` : 'Result'} />
+              </header>
+              <Prose text={proseOf(a.summary ?? '')} />
             </article>
           ))}
         </div>

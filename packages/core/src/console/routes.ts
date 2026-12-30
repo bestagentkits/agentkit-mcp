@@ -10,6 +10,7 @@ import type { GatewayConfig } from '../config.js';
 import { MAX_BODY_BYTES, readCappedText } from '../modules/gateway/rest-helpers.js';
 import type { ManagementChargeDecision } from '../modules/module.js';
 import { logFailure } from '../observability/log-line.js';
+import { PROVIDER_IDS, PROVIDER_NAMES, SIGNIN_CONSOLE_CLIENT_ID } from '../signin/config.js';
 import { builtinSkillFiles } from '../skills/builtin-skills.js';
 import { accountLabel } from './account-label.js';
 import { CONSOLE_ASSET_NAME, type ConsoleAssets } from './assets.js';
@@ -183,6 +184,15 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+\/rollback$/, fields: ['revision'] },
   { method: 'DELETE', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+$/, fields: [] },
+  // Owner-managed sources. No query or generic invocation endpoint on the session.
+  { method: 'POST', path: /^\/api\/v1\/databases\/inspect$/, fields: ['source'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/databases$/,
+    fields: ['name', 'source', 'objects', 'operations', 'tools', 'tenant', 'tenantField', 'roleOnly'],
+  },
+  { method: 'POST', path: /^\/api\/v1\/databases\/[^/]+\/operations$/, fields: ['revision', 'operation'] },
+  { method: 'POST', path: /^\/api\/v1\/databases\/[^/]+\/rotate$/, fields: ['revision', 'source'] },
   // Connections: add one (its credential is sealed and never returned), import with preview and
   // apply, enable or disable, test, refresh, quarantine, and the OAuth start, confirmation-code and
   // renewal steps.
@@ -459,6 +469,8 @@ export function bodyFieldsAllowed(
 const SessionBody = z.object({ token: z.string().min(1) }).strict();
 
 export interface ConsoleRouteDeps {
+  /** The name community sign-in knows this person by. */
+  accountName?: (principal: Principal) => Promise<string | undefined>;
   skillxFetch?: (url: string, init: RequestInit) => Promise<Response>;
   config: GatewayConfig;
   /** The built bundle; without it the shell answers 503 while the session and API keep working. */
@@ -492,6 +504,8 @@ export interface ConsoleRouteDeps {
 export interface ConsoleSignInOptions {
   /** Whether "Sign in with AgentKit" (`/console/login`) is available. */
   authorizationServer: boolean;
+  /** Community sign-in providers, by name; absent when people sign in with AgentKit. */
+  providers?: string[];
   /** The scopes "Sign in with AgentKit" asks for; never a quota scope or `mcp:invoke`. */
   scopes: string[];
 }
@@ -527,6 +541,8 @@ export interface ConsoleSessionView {
   swarmGitHub?: true;
   /** Present unless SWARM_LIVE_OUTPUT_ENABLED is off: the run page then offers to watch coding agents. */
   swarmLiveOutput?: true;
+  /** Present unless SWARM_TRANSCRIPT_ENABLED is off: the run page then shows what the agents said and did. */
+  swarmTranscript?: true;
   /** Present with SWARM_GITHUB_TRIGGERS_ENABLED: the console then offers rules for GitHub events. */
   swarmGitHubTriggers?: true;
   /** Present with SWARM_PREVIEW_DOMAIN: the run page then offers the previews that agents start. */
@@ -557,6 +573,7 @@ const sessionView = (session: ConsoleSession, config: GatewayConfig, refreshRequ
   }),
   ...(config.swarmGitHubEnabled && { swarmGitHub: true as const }),
   ...(config.swarmLiveOutputEnabled && { swarmLiveOutput: true as const }),
+  ...(config.swarmTranscriptEnabled && { swarmTranscript: true as const }),
   ...(config.swarmGitHubTriggersEnabled && { swarmGitHubTriggers: true as const }),
   ...(config.swarmPreviewDomain !== undefined && { swarmPreview: true as const }),
   refreshRequired,
@@ -583,6 +600,15 @@ export function consoleOrigins(resourceUrl: string): string[] {
   return [...new Set([url.origin, ...loopback.map((host) => `${url.protocol}//${host}${port}`)])];
 }
 
+/** What the console asks for when a person signs in. */
+export function consoleSigninScopes(config: GatewayConfig): string[] {
+  return [
+    ...consoleOAuthScopes(config.subscriptionsEnabled, config.swarmEnabled, config.enabledModules.includes('ssh')),
+    ...(config.gatewayClient && config.accountApiAudience ? [SCOPES.accountRead] : []),
+    ...(config.gatewayClient && config.kitSkills ? [SCOPES.skillsRead] : []),
+  ];
+}
+
 /**
  * The web console under `/console`: the static shell and assets, the browser session (sign in with
  * the person's own access token, sign out) and `/console/api/v1/*`, which replays a read, or one of
@@ -605,15 +631,13 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
   const origins = consoleOrigins(config.resourceUrl);
   const subscriptions = config.subscriptionsEnabled;
   const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
-  const loginScopes = [
-    ...consoleOAuthScopes(subscriptions, config.swarmEnabled, config.enabledModules.includes('ssh')),
-    ...(config.gatewayClient && config.accountApiAudience ? [SCOPES.accountRead] : []),
-    ...(config.gatewayClient && config.kitSkills ? [SCOPES.skillsRead] : []),
-  ];
-  const authorization: ConsoleAuthorizationClient | undefined = config.consoleOAuthClientId
+  const loginScopes = consoleSigninScopes(config);
+  const issuer = config.signin?.issuer ?? config.issuer;
+  const clientId = config.signin ? SIGNIN_CONSOLE_CLIENT_ID : config.consoleOAuthClientId;
+  const authorization: ConsoleAuthorizationClient | undefined = clientId
     ? createConsoleAuthorizationClient({
-        issuer: config.issuer,
-        clientId: config.consoleOAuthClientId,
+        issuer,
+        clientId,
         redirectUri: `${new URL(config.resourceUrl).origin}${CONSOLE_PATH}/callback`,
         resource: config.resourceUrl,
         scopes: loginScopes,
@@ -929,7 +953,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
       });
       return refusal;
     }
-    const label = await accountLabel(config, principal, token, deps.fetch);
+    const label = (await deps.accountName?.(principal)) ?? (await accountLabel(config, principal, token, deps.fetch));
     const issuedAt = now();
     const cap = issuedAt + CONSOLE_SESSION_MAX_SECONDS;
     const session: ConsoleSession = {
@@ -1013,8 +1037,10 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     const refused = crossSite(c, false);
     if (refused) return refused;
     secure(c, NO_STORE);
+    const providers = PROVIDER_IDS.filter((id) => config.signin?.providers[id]).map((id) => PROVIDER_NAMES[id]);
     const options: ConsoleSignInOptions = {
       authorizationServer: authorization !== undefined,
+      ...(providers.length ? { providers } : {}),
       scopes: loginScopes,
     };
     return c.json(options);
@@ -1072,7 +1098,7 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     }
     // RFC 9207: when the server names itself, it must be the configured issuer.
     const iss = c.req.query('iss');
-    if (iss !== undefined && iss.replace(/\/$/, '') !== config.issuer) return signinFailed(c, 'authorization_failed');
+    if (iss !== undefined && iss.replace(/\/$/, '') !== issuer) return signinFailed(c, 'authorization_failed');
     const denied = c.req.query('error');
     if (denied !== undefined) {
       return signinFailed(c, denied === 'access_denied' ? 'authorization_denied' : 'authorization_failed');

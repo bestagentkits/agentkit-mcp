@@ -237,7 +237,7 @@ export function Sidebar(props: ShellProps & { onSearch: () => void; onNavigate: 
       </button>
       <div class="sidenav-scroll">
         <WorkLinks {...props} />
-        <AreaLinks {...props} areas={['skills', 'servers', 'vault', 'activity', 'settings']} />
+        <AreaLinks {...props} areas={['skills', 'servers', 'databases', 'vault', 'activity', 'settings']} />
         <RecentSessions />
       </div>
       <div class="sidenav-foot">
@@ -300,7 +300,7 @@ export function TabBar(props: ShellProps & { menuOpen: boolean; onMenu: () => vo
 /** The sections of an area as tabs above the page. */
 export function AreaTabs({ area, route, query, renewable, supported }: ShellProps & { area: NavArea | null }) {
   const listed = useListed();
-  if (!area || area === 'main' || area === 'vault') return null;
+  if (!area || area === 'main' || area === 'vault' || area === 'databases') return null;
   const entries = listed(area, supported);
   if (entries.length < 2) return null;
   const label = NAV.find((section) => section.area === area)?.label;

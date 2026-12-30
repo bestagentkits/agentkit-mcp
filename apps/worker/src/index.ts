@@ -1,4 +1,5 @@
 /// <reference path="./quickjs-wasm.d.ts" />
+
 import { loadConsoleAssets } from '@agentkit-mcp/console';
 import {
   builtinSkillFiles,
@@ -32,6 +33,7 @@ import {
   type ToolAnswer,
   withSkillxSkills,
 } from '@agentkit-mcp/core';
+import { databaseRuntime } from './database-runtime.js';
 import { CallObject, type CallObjects, durableBackground } from './durable-calls.js';
 import { keepAliveInRequest, type WaitUntil, withRequestContext } from './request-context.js';
 
@@ -211,6 +213,8 @@ export interface Env {
   SWARM_GITHUB_WEBHOOK_SECRET?: string;
   /** `false` stops the owner from watching the output of coding agents (within `SWARM_ENABLED`); on when unset. */
   SWARM_LIVE_OUTPUT_ENABLED?: string;
+  /** `false` hides what agents said and did from the owner's console (within `SWARM_ENABLED`); on when unset. */
+  SWARM_TRANSCRIPT_ENABLED?: string;
   /** Registrable domain of `apps/swarm-preview`; set, coding runs may show their owner a preview. Off when unset. */
   SWARM_PREVIEW_DOMAIN?: string;
   /** Service binding to the `GitHubConnection` entrypoint of `apps/swarm-github`. */
@@ -219,6 +223,12 @@ export interface Env {
   SWARM_GITHUB_STATUS?: GitHubStatusConnector;
   /** `true` serves the read-only web console at `/console` (needs `MODULES=gateway` and `DATA_ENCRYPTION_KEYS`); off when unset. */
   CONSOLE_ENABLED?: string;
+  /** Community sign-in for self-hosted Workers (docs/community-sign-in.md). */
+  SIGNIN_GITHUB_CLIENT_ID?: string;
+  SIGNIN_GITHUB_CLIENT_SECRET?: string;
+  SIGNIN_GOOGLE_CLIENT_ID?: string;
+  SIGNIN_GOOGLE_CLIENT_SECRET?: string;
+  SIGNIN_ALLOWED_USERS?: string;
   /** The console's public client at the authorization server; set, the console offers "Sign in with AgentKit" (needs `CONSOLE_ENABLED`). */
   CONSOLE_OAUTH_CLIENT_ID?: string;
   /** Days the scheduled purge keeps security audit records (1 to 3650); defaults to 90. */
@@ -258,7 +268,7 @@ let liveContext: WaitUntil | undefined;
  * the plain module: their own delivery step, after the refresh, sends the events the run commits
  * within the run's Workers Free budget.
  */
-const workerGatewayModule = createGatewayModule({ background: keepAliveInRequest });
+const workerGatewayModule = createGatewayModule({ databaseRuntime, background: keepAliveInRequest });
 /** Swarm, connected to its runtime over the service binding. Throws when it is on without one. */
 const swarmModuleFor = (env: Env, config: GatewayConfig) =>
   createSwarmModule({
@@ -272,7 +282,11 @@ const swarmModuleFor = (env: Env, config: GatewayConfig) =>
 const modulesFor = (env: Env, config: GatewayConfig) => {
   const swarm = swarmModuleFor(env, config);
   const gateway = env.BACKGROUND_CALLS
-    ? createGatewayModule({ background: keepAliveInRequest, callBackground: durableBackground(env.BACKGROUND_CALLS) })
+    ? createGatewayModule({
+        databaseRuntime,
+        background: keepAliveInRequest,
+        callBackground: durableBackground(env.BACKGROUND_CALLS),
+      })
     : workerGatewayModule;
   return DEFAULT_MODULES.map((module) => [gateway, swarm].find(({ id }) => id === module.id) ?? module);
 };
@@ -392,6 +406,7 @@ function appFor(env: Env): Promise<App> {
     Boolean(env.SWARM_GITHUB),
     Boolean(env.SWARM_GITHUB_STATUS),
     env.SWARM_LIVE_OUTPUT_ENABLED,
+    env.SWARM_TRANSCRIPT_ENABLED,
     env.SWARM_PREVIEW_DOMAIN,
     // Kept in memory only.
     env.SWARM_OPENCODE_OWNER,
@@ -413,6 +428,11 @@ function appFor(env: Env): Promise<App> {
     env.USAGE_RATE_CARD,
     env.PRODUCT_ANALYTICS_OPT_IN,
     env.APP_VERSION,
+    env.SIGNIN_GITHUB_CLIENT_ID,
+    env.SIGNIN_GITHUB_CLIENT_SECRET,
+    env.SIGNIN_GOOGLE_CLIENT_ID,
+    env.SIGNIN_GOOGLE_CLIENT_SECRET,
+    env.SIGNIN_ALLOWED_USERS,
   ]);
   if (cached?.key === key) return cached.app;
   const db = env.DB;

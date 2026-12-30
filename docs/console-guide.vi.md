@@ -33,7 +33,7 @@ scope đầy đủ nằm trong
 3. Sau khi đăng nhập, mở menu tài khoản ở chân thanh bên (trên điện thoại là **More**) để xem bạn đang
    đăng nhập bằng tài khoản nào, đổi giao diện hoặc đăng xuất.
 
-Thanh bên gồm **Home**, **Needs you**, **Sessions** (khi bật Swarm), **Skills**, **Servers**,
+Thanh bên gồm **Home**, **Needs you**, **Sessions** (khi bật Swarm), **Skills**, **Servers**, **Databases**,
 **API Vault**, **Activity** và **Settings**; các mục con của mỗi khu vực là tab ở đầu trang, và
 **Ctrl/⌘ K** để tìm nhanh. Trên điện thoại, mục chính nằm ở thanh dưới, **More** mở phần còn lại.
 
@@ -118,6 +118,13 @@ Form import nhận JSON `mcpServers` của các MCP client phổ biến và dạ
 Preview trước, chọn entry cần tạo rồi apply. Preview chỉ hiện tên header. Entry local command/stdio
 bị từ chối vì gateway không chạy command. Nội dung cấu hình được xoá sau apply; nếu import bị
 gián đoạn, xem lại danh sách connection trước khi retry.
+
+## Kết nối cơ sở dữ liệu
+
+Mở **Databases** → **Connect a database**, chọn nhà cung cấp rồi nhập thông tin đăng nhập chỉ
+đọc qua HTTPS. Kiểm tra kết nối, chọn phạm vi dòng, trường trả về và bộ lọc. Duyệt định nghĩa
+trong **Published Tools**. **Query Playground** dùng token MCP riêng của cùng tài khoản.
+Xem [hướng dẫn](databases.md) để thử một truy vấn và tìm hiểu khi nào cần runner riêng.
 
 ## Quản lý server và catalog
 
@@ -221,6 +228,11 @@ không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn v�
    nhiều việc, **Tasks** đếm số việc theo trạng thái và cho biết mỗi việc đang làm hay đang chờ gì, draft
    pull request và chi phí của nó. Việc đang chờ hoặc bị chặn có link tới việc liên quan, và timeline có thể
    chỉ hiện một việc.
+   Khi runtime có ghi lại, **Chat** hiện câu trả lời của từng agent ngay trong lúc agent đang viết, cùng các
+   lần gọi tool (đóng sẵn, bấm để mở); dưới mỗi câu trả lời là số token đã đọc và đã viết, tốc độ và tỉ lệ
+   đọc từ cache. Bên cạnh là model và effort, mức đầy của context window (phần chia nhỏ là ước tính),
+   checklist, thay đổi code và các connector. **Timeline** vẽ theo thời gian ai làm, ai chờ, ai gọi tool; trỏ
+   vào một thanh, hoặc focus rồi dùng phím mũi tên. Số liệu không được ghi lại sẽ hiện là không có.
    Khi các việc phụ thuộc nhau, **Messages** ở mỗi việc cho thấy việc đó và các việc khác đã nhắn gì cho nhau;
    với run nghiên cứu, **Sources** liệt kê những nơi run đã xong từng tra cứu. Cả hai do agent viết, nên hãy tự
    kiểm tra điều quan trọng.

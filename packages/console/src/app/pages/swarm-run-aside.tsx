@@ -78,17 +78,20 @@ interface AsideProps {
   appStopped: boolean;
   /** Raising the limit, where that is possible now. */
   raise: ComponentChildren;
+  /** What the agents work with, from their transcript. */
+  insight: ComponentChildren;
   onStopApp: () => void;
 }
 
 /** The few facts a person checks while a session runs; the rest opens below them. */
 export function RunAside({ run, tasks, spend, now, ...props }: AsideProps) {
-  const { savedAt, busy, ending, locked, appStopped, raise, onStopApp } = props;
+  const { savedAt, busy, ending, locked, appStopped, raise, insight, onStopApp } = props;
   const gone = isContentGone(run, now);
   const { capMicros, heldMicros, unknownMicros } = spend;
   return (
     <aside class="aside swarm-aside" aria-label="Session details">
       {tasks.length > 1 && !gone ? <TaskSummary run={run} tasks={tasks} /> : null}
+      {insight}
       <Panel title="Details" id="swarm-about">
         <dl class="swarm-facts">
           <div>

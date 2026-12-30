@@ -13,8 +13,24 @@ import {
   TIMEOUT,
 } from './plan.js';
 
+// These fixed metadata requests deliberately omit defaults, comments and sample values.
+// Never concatenate user-provided identifiers into a metadata request.
+function metadataQuery(dialect: 'postgres' | 'mysql' | 'sqlite') {
+  if (dialect === 'postgres')
+    return "SELECT table_name AS object_name, column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema='public' AND has_column_privilege(format('%I.%I',table_schema,table_name),column_name,'SELECT') ORDER BY table_name, ordinal_position LIMIT 513";
+  if (dialect === 'mysql')
+    return "SELECT TABLE_NAME AS object_name, COLUMN_NAME AS name, COLUMN_TYPE AS type FROM information_schema.columns WHERE TABLE_SCHEMA=DATABASE() AND FIND_IN_SET('select',PRIVILEGES) ORDER BY TABLE_NAME, ORDINAL_POSITION LIMIT 513";
+  return "SELECT s.name AS object_name, p.name AS name, p.type AS type FROM sqlite_schema s JOIN pragma_table_info(s.name) p WHERE s.type IN ('table','view') AND s.name NOT GLOB 'sqlite_*' AND s.name NOT GLOB '_cf_*' ORDER BY s.name, p.cid LIMIT 513";
+}
+
 type Read = (stmt: string, values: (boolean | number | string)[]) => Promise<Record<string, unknown>[]>;
-async function checkedRead(q: DatabaseRead, dialect: Parameters<typeof sqlPlan>[1], read: Read, signal: AbortSignal) {
+async function checkedRead(
+  q: DatabaseRead | null,
+  dialect: Parameters<typeof sqlPlan>[1],
+  read: Read,
+  signal: AbortSignal,
+) {
+  if (q === null) return read(metadataQuery(dialect), []);
   const plan = sqlPlan(q, dialect);
   signal.throwIfAborted();
   checkSchema(q, await read(plan.schema, plan.schemaValues), dialect);
@@ -49,8 +65,13 @@ export function sqlConnection(source: DatabaseSource) {
 }
 
 /** One short-lived, read-only transaction per call. No session state crosses principals. */
-export async function postgres(source: DatabaseSource, q: DatabaseRead, signal: AbortSignal) {
-  const client = new Client({ ...sqlConnection(source), connectionTimeoutMillis: TIMEOUT, query_timeout: TIMEOUT });
+export async function postgres(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+  const client = new Client({
+    ...sqlConnection(source),
+    stream: source.access?.pgStream,
+    connectionTimeoutMillis: TIMEOUT,
+    query_timeout: TIMEOUT,
+  });
   const close = () => {
     void client.end().catch(() => {});
   };
@@ -78,11 +99,15 @@ export async function postgres(source: DatabaseSource, q: DatabaseRead, signal: 
   }
 }
 
-export async function mysql(source: DatabaseSource, q: DatabaseRead, signal: AbortSignal) {
+export async function mysql(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+  const options = sqlConnection(source);
   const client = await createConnection({
-    ...sqlConnection(source),
+    ...options,
+    stream: source.access?.mysqlStream?.(options.host, options.port),
     connectTimeout: TIMEOUT,
     multipleStatements: false,
+    // Use mysql2's static parser. Workers reject runtime code generation.
+    disableEval: true,
     flags: ['-LOCAL_FILES'],
     dateStrings: true,
     supportBigNumbers: true,
@@ -109,14 +134,15 @@ export async function mysql(source: DatabaseSource, q: DatabaseRead, signal: Abo
 }
 
 /** SQLite snapshots must be mounted read-only by the operator. IPC contains no credentials or arbitrary runner options. */
-export async function sqlite(source: DatabaseSource, q: DatabaseRead, signal: AbortSignal) {
-  if (!isAbsolute(source.url) || source.url.includes('\0')) throw new DatabaseError('invalid_source');
+export async function sqlite(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+  const path = source.access?.snapshot ? source.access.snapshot(source.url) : source.url;
+  if (!isAbsolute(path) || path.includes('\0')) throw new DatabaseError('invalid_source');
   const entry = new URL(import.meta.url.endsWith('.ts') ? './worker.mjs' : './database-worker.js', import.meta.url);
   const child = fork(entry, [], { env: {}, silent: true, execArgv: ['--max-old-space-size=64'] });
   const close = () => child.kill('SIGKILL');
   const exited = once(child, 'exit');
   signal.addEventListener('abort', close, { once: true });
-  const plan = sqlPlan(q, 'sqlite');
+  const plan = q && sqlPlan(q, 'sqlite');
   const request = async (data: object) => {
     const result = once(child, 'message', { signal });
     child.send(data);
@@ -127,7 +153,8 @@ export async function sqlite(source: DatabaseSource, q: DatabaseRead, signal: Ab
   try {
     return await Promise.race([
       (async () => {
-        const columns = await request({ path: source.url, schema: plan.schema });
+        if (!q || !plan) return request({ path, schema: metadataQuery('sqlite') });
+        const columns = await request({ path, schema: plan.schema });
         checkSchema(q, columns, 'sqlite');
         signal.throwIfAborted();
         return request({ select: plan.select, values: plan.values, maxBytes: MAX_BYTES });
@@ -171,23 +198,28 @@ async function d1Rows(response: Response) {
   return answer.result[0].results as Record<string, unknown>[];
 }
 
-export async function d1(source: DatabaseSource, q: DatabaseRead, signal: AbortSignal) {
+export function checkD1(source: DatabaseSource) {
   if (
     !source.token ||
-    !/^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-fA-F0-9]{32}\/d1\/database\/[a-fA-F0-9-]{36}\/query$/.test(
+    !/^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/[a-fA-F0-9]{32}\/d1\/database\/[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}\/query$/.test(
       source.url,
     )
   )
     throw new DatabaseError('invalid_source');
+}
+
+export async function d1(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+  checkD1(source);
   return checkedRead(
     q,
     'sqlite',
     async (sql, params) =>
       d1Rows(
-        await fetch(source.url, {
+        await (source.access?.fetchD1 ?? fetch)(source.url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${source.token}` },
-          redirect: 'error',
+          // Workerd accepts manual redirects. d1Rows rejects *all* non-2xx responses.
+          redirect: source.access ? 'manual' : 'error',
           signal,
           body: JSON.stringify({ sql, params }),
         }),

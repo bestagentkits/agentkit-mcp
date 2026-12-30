@@ -23,6 +23,7 @@ import type { Result, SwarmError } from './errors.js';
 import type { LiveOutput, OutputCursor } from './live-output.js';
 import type { Micros } from './money.js';
 import type { ReadBatch, ReadRange } from './read-ranges.js';
+import type { TranscriptRead } from './transcript.js';
 
 /** The gateway's view of a runtime. Every call is safe to repeat. */
 export interface SwarmRuntime {
@@ -41,6 +42,8 @@ export interface SwarmRuntime {
   readonly live?: RunLive;
   /** Absent in a runtime that shows no messages. Over HTTP every call then answers `capability_denied`. */
   readonly mail?: RunMail;
+  /** Absent in a runtime that keeps no transcripts. Over HTTP every call then answers `capability_denied`. */
+  readonly transcripts?: RunTranscripts;
   /** What this runtime can reach on the public web. Absent in a runtime that cannot say. */
   web?(): Promise<Result<WebAccess>>;
   /** Absent in a runtime that shows no previews. Over HTTP every call then answers `capability_denied`. */
@@ -103,6 +106,16 @@ export interface RunMail {
    * untrusted: show it only to the owner, only as text, and keep it nowhere.
    */
   messages(access: RunAccess, runId: string, assignmentId: string, after: number): Promise<Result<RunMessages>>;
+}
+
+/** What the agents of a run said and did. */
+export interface RunTranscripts {
+  /**
+   * The entries after `after` (a `seq`, 0 for the start). Refused like {@link SwarmRuntime.inspect}, and for
+   * any client but the owner. Reading tells the agents that somebody watches. Every text is untrusted: show it
+   * only to the owner, only as text or safely rendered markup, and keep it nowhere.
+   */
+  read(access: RunAccess, runId: string, after: number): Promise<Result<TranscriptRead>>;
 }
 
 /** The files of a run, in both directions, and the end of everything the runtime keeps for it. */

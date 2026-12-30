@@ -103,12 +103,12 @@ export UV_PYTHON_DOWNLOADS=never UV_NO_PROGRESS=1 YARN_ENABLE_TELEMETRY=0
 export npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false
 export YARN_ENABLE_IMMUTABLE_INSTALLS=true YARN_IGNORE_PATH=1
 export COREPACK_ENABLE_NETWORK=0
-ulimit -f 262144
+ulimit -f 524288
 "$@" &
 child=$!
 while kill -0 "$child" 2>/dev/null; do
   used=$(du -sk -- "$base" | cut -f1)
-  if [ "$used" -gt 1048576 ]; then kill "$child" 2>/dev/null || true; exit 79; fi
+  if [ "$used" -gt 2097152 ]; then kill "$child" 2>/dev/null || true; exit 79; fi
   sleep 0.3
 done
 wait "$child"
@@ -125,5 +125,5 @@ cd "$3"
 for lock in package-lock.json npm-shrinkwrap.json yarn.lock bun.lockb bun.lock pnpm-lock.yaml uv.lock; do
   if [ -e "$lock" ]; then git ls-files --error-unmatch -- "$lock" >/dev/null; fi
 done
-[ "$(du -sk -- "$1" | cut -f1)" -le 1048576 ]
+[ "$(du -sk -- "$1" | cut -f1)" -le 2097152 ]
 `;

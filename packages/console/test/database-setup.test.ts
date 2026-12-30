@@ -1,0 +1,148 @@
+import { describe, expect, it } from 'vitest';
+import {
+  credentials,
+  directSource,
+  initialAccess,
+  type Preset,
+  presets,
+  toggleField,
+  toolGrant,
+} from '../src/app/pages/database-setup-model.js';
+
+const preset = (label: string) => presets.find((p) => p.label === label) as Preset;
+function filled(p: Preset) {
+  return {
+    ...credentials(p),
+    host: 'cluster.db.example',
+    database: 'reporting',
+    username: 'reader',
+    password: crypto.randomUUID(),
+  };
+}
+const object = {
+  name: 'orders',
+  fields: { order_ref: 'string', status: 'string', tenant_id: 'string', cost: 'number' } as const,
+};
+const results = toggleField([], object, 'status', 'fields');
+const both = toggleField(results, object, 'order_ref', 'filters');
+const scoped = { ...initialAccess(), objects: both, tenantField: 'tenant_id', tenant: 'one' };
+
+describe('database setup', () => {
+  it('offers each connector, private runner enrollment, and named provider presets with the right defaults', () => {
+    expect([...new Set(presets.map((p) => p.engine))].sort()).toEqual([
+      'd1',
+      'mongodb',
+      'mysql',
+      'postgres',
+      'runner',
+      'sqlite',
+      'supabase',
+    ]);
+    expect(credentials(preset('TiDB Cloud')).port).toBe('4000');
+    expect(credentials(preset('Neon')).database).toBe('neondb');
+    expect(credentials(preset('Supabase')).database).toBe('postgres');
+    expect(credentials(preset('MongoDB Atlas')).authSource).toBe('admin');
+    expect(new Set(presets.map((p) => p.label)).size).toBe(presets.length);
+  });
+  it('preserves reserved characters in SQL credentials without changing the endpoint', () => {
+    for (const label of ['PostgreSQL', 'PlanetScale MySQL', 'Supabase', 'TiDB Cloud']) {
+      const p = preset(label);
+      const form = filled(p);
+      form.username = 'report@example.com';
+      form.password += '+#?@%/: ';
+      const source = directSource(p, form).value;
+      expect(source?.engine).toBe(p.engine);
+      const url = new URL(source?.url ?? '');
+      expect(url.hostname).toBe(form.host);
+      expect(url.port).toBe(form.port);
+      expect(decodeURIComponent(url.username)).toBe(form.username);
+      expect(decodeURIComponent(url.password) === form.password).toBe(true);
+      expect(url.search).toBe('?sslmode=require');
+    }
+  });
+  it('accepts a single Atlas SRV hostname and a named authentication database', () => {
+    const p = preset('MongoDB Atlas');
+    const form = filled(p);
+    expect(directSource(p, form).error).toMatch(/Atlas/);
+    form.host = 'cluster.region.mongodb.net';
+    const url = new URL(directSource(p, form).value?.url ?? '');
+    expect(url.protocol).toBe('mongodb+srv:');
+    expect(url.port).toBe('');
+    expect(url.search).toBe('?authSource=admin');
+    expect(directSource(p, { ...form, authSource: 'a'.repeat(64) }).value).toBeUndefined();
+  });
+  it('pins D1 to its query endpoint and keeps the provider token separate', () => {
+    const p = preset('Cloudflare D1');
+    const form = { ...filled(p), account: crypto.randomUUID().replaceAll('-', ''), database: crypto.randomUUID() };
+    const source = directSource(p, form).value;
+    expect(source?.url).toBe(
+      `https://api.cloudflare.com/client/v4/accounts/${form.account}/d1/database/${form.database}/query`,
+    );
+    expect(source?.token === form.password).toBe(true);
+    expect(directSource(p, { ...form, account: 'other' }).value).toBeUndefined();
+    expect(directSource(p, { ...form, password: 'invalid token' }).value).toBeUndefined();
+  });
+  it('accepts only a registered SQLite filename and never a path', () => {
+    const p = preset('SQLite');
+    const form = { ...credentials(p), database: 'reports.sqlite3' };
+    expect(directSource(p, form).value).toEqual({ engine: 'sqlite', url: 'reports.sqlite3' });
+    for (const database of ['../reports.db', '/data/reports.db', 'local', 'reports.db?mode=ro']) {
+      expect(directSource(p, { ...form, database }).value).toBeUndefined();
+    }
+  });
+  it('checks host, port, protocol and options and reports failures without including credentials', () => {
+    const p = preset('PostgreSQL');
+    const form = filled(p);
+    expect(directSource(p, { ...form, host: 'details@example.com' }).value).toBeUndefined();
+    expect(directSource(p, { ...form, host: '192.0.2.1' }).value).toBeUndefined();
+    expect(directSource(p, { ...form, port: '22' }).value).toBeUndefined();
+    const sql = `postgres://user:${form.password}@reports.test:5432/shop`;
+    expect(directSource(p, { ...form, byUrl: true, url: sql }).value?.engine).toBe('postgres');
+    for (const url of [`${sql}?sslmode=disable`, `${sql}#fragment`, sql.replace('postgres', 'mysql'), form.password]) {
+      const result = directSource(p, { ...form, byUrl: true, url });
+      expect(result.value === undefined).toBe(true);
+      expect(result.error?.includes(form.password)).toBe(false);
+    }
+  });
+  it('requires explicit row scope and excludes the tenant key from results and filters', () => {
+    expect(toolGrant('postgres', { ...initialAccess(), objects: both }).value).toBeUndefined();
+    expect(toolGrant('postgres', { ...scoped, tenant: '' }).value).toBeUndefined();
+    expect(
+      toolGrant('postgres', { ...scoped, objects: toggleField(both, object, 'tenant_id', 'filters') }).value,
+    ).toBeUndefined();
+    const only = toolGrant('postgres', { ...scoped, roleOnly: true }).value;
+    expect(only).toHaveProperty('roleOnly', true);
+    expect(only).not.toHaveProperty('tenant');
+    expect(only).not.toHaveProperty('tenantField');
+  });
+  it('uses explicit field and filter lists and makes aggregation opt-in for MongoDB only', () => {
+    expect(toolGrant('postgres', scoped).value).toEqual({
+      objects: [{ name: 'orders', fields: { status: 'string' }, filters: { order_ref: 'string' } }],
+      tools: ['db_list_objects', 'db_describe', 'db_select'],
+      operations: [],
+      tenantField: 'tenant_id',
+      tenant: 'one',
+    });
+    expect(toolGrant('mongodb', { ...scoped, metadata: false }).value?.tools).toEqual(['db_find']);
+    expect(toolGrant('mongodb', { ...scoped, metadata: false, aggregate: true }).value?.tools).toEqual([
+      'db_find',
+      'db_aggregate',
+    ]);
+    expect(toggleField(results, object, 'status', 'fields')).toEqual([]);
+    expect(
+      toolGrant('mysql', { ...scoped, objects: toggleField(both, object, 'status', 'fields') }).value,
+    ).toBeUndefined();
+  });
+  it('publishes a narrow lookup with required filters and no structured or metadata tools', () => {
+    const access = { ...scoped, lookup: true, operation: 'order_status' };
+    expect(toolGrant('mongodb', { ...access, aggregate: true }).value).toMatchObject({
+      tools: ['order_status'],
+      operations: [
+        { name: 'order_status', version: 1, object: 'orders', fields: ['status'], parameters: ['order_ref'], limit: 1 },
+      ],
+    });
+    expect(toolGrant('postgres', { ...access, objects: results }).value).toBeUndefined();
+    expect(toolGrant('postgres', { ...access, limit: 201 }).value).toBeUndefined();
+    expect(toolGrant('postgres', { ...access, operation: 'db_find' }).value).toBeUndefined();
+  });
+});
