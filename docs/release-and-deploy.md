@@ -92,7 +92,9 @@ same value on both sides after any restore. The deployment can only inspect secr
 - Put `DEEPSEEK_API_KEY` on `agentkit-swarm-runtime` as a production secret. Before the runtime confirms
   the credential is configured, a plan reports `blockedBy: runtime_unavailable`. New starts are refused
   before approval, reservation or dispatch. This check makes no provider call. The subscriber's OpenCode
-  Go credential is never shared. Private work still requires a separately approved model.
+  Go credential is never shared. Private work still requires a separately approved model. The hosted gateway
+  runs without this key today, so each person connects their own provider. Update the site's Swarm note if
+  you add it.
 - Self-hosted gateways keep the [operator App setup](../apps/swarm-github/README.md).
   The hosted App callback is `https://mcp.agentkit.best/console/swarm/github` and its JSON
   webhook is `https://mcp.agentkit.best/webhooks/github/swarm`. The protected production

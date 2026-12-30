@@ -579,6 +579,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       ? !(web?.ok && web.personalModels)
       : deps.requireDirectModel && model.provider !== 'opencode-go' && !(web?.ok && web.directModelConfigured);
   const noModel = 'The model provider is not available on this gateway. Nothing was started or reserved.';
+  const connectModel = 'No model provider is connected. Nothing was started or reserved.';
+  const connectRemedy = 'Connect a provider in the gateway console under Swarm, Model providers, then ask again.';
+  // A runtime that takes personal models can run this once the person connects one, so a retry alone cannot help.
+  const canConnect = (web: WebNow, model: ModelPreset['model']) =>
+    !model.credentialId && Boolean(web?.ok && web.personalModels);
   const operator = deps.operatorLimits ?? NO_OPERATOR_LIMITS;
   const hasPreviews = deps.previewDomain !== undefined;
   const offered = {
@@ -1352,7 +1357,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       // A run with tools reaches no web, so nothing is said about searching it.
       const lines = [
         ...(web?.cloudId ? ['This session uses your Cloudflare deployment and its own model credentials.'] : []),
-        ...(needsModel(web, today.model) ? [noModel] : []),
+        ...(needsModel(web, today.model)
+          ? canConnect(web, today.model)
+            ? [connectModel, connectRemedy]
+            : [noModel]
+          : []),
         ...(shownTerms.plan ?? []),
         ...(terms.tools ? [] : webLines(input.profile, terms.priceVersion, web)),
       ];
@@ -1480,7 +1489,11 @@ export function createSwarmService(deps: SwarmServiceDeps) {
           if (asked && asked.terms.model.credentialId !== selected.credentialId) {
             return fail('approval_mismatch', 'Your model key selection has changed. Request a new run.');
           }
-          if (needsModel(web, asked?.terms.model ?? selected)) return fail('runtime_unavailable', noModel);
+          if (needsModel(web, asked?.terms.model ?? selected)) {
+            if (!canConnect(web, asked?.terms.model ?? selected)) return fail('runtime_unavailable', noModel);
+            const error = { code: 'runtime_unavailable' as const, message: connectModel, retryable: false };
+            return { ok: false, error: { ...error, remediation: connectRemedy } };
+          }
           // Without the answer nobody can tell whether the approved prices are still those of today.
           if (asked && web && !web.ok && now() < asked.expiresAt) return failWith(web.error);
           const useless = asked && uselessReason(asked, allowance.owner.version, web);

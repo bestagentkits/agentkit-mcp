@@ -119,21 +119,22 @@ describe('root landing page', () => {
     }
     expect(ssh).not.toContain('Staging preview');
     expect(new Set(groups.map(([, title]) => title)).size).toBe(groups.length);
-    expect(hero).toContain('AgentKit Swarm staging preview');
+    expect(hero).toContain('AgentKit Swarm preview');
     const preview = features.split('id="agents"')[1]?.split('</dd>')[0] ?? '';
     for (const text of [
-      'Staging preview',
-      'operators only',
-      '/issues/246',
+      '<strong>Preview</strong>',
+      'your own model provider',
+      '/blob/main/docs/swarm.md#choose-a-model-provider',
       'swarm_preview',
       'swarm_start',
       'swarm_status',
       'swarm_result',
       'draft pull request',
-      'simulated',
+      'charges nothing',
     ]) {
       expect(preview).toContain(text);
     }
+    expect(html).not.toMatch(/staging preview|operators only|on staging\./i);
     expect(html.split('<section id="incoming"')[1]?.split('</section>')[0]).not.toContain('AgentKit Swarm');
   });
 

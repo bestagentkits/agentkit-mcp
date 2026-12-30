@@ -16,7 +16,7 @@ You no longer have the key? Call `swarm_status` without `runId`. If the run is t
 
 | Code | Do |
 | --- | --- |
-| `runtime_unavailable` | If the plan says the model provider is unavailable, wait for the operator to restore it. Otherwise nothing was lost. Repeat the same call after a short wait. After three tries, stop and tell the person. |
+| `runtime_unavailable` | If it says no model provider is connected, ask the person to connect theirs in the console under Swarm, Model providers, and repeat only after that. If the plan says the model provider is unavailable, wait for the operator to restore it. Otherwise nothing was lost. Repeat the same call after a short wait. After three tries, stop and tell the person. |
 | `run_limit` | Another run is still working. Follow it, or let the person choose to cancel it, once they know [what a cancel deletes](deletion.md#cancel-a-run). If it is not in your list, it was started from another app or sign-in: the person follows or cancels it there or in the console, or waits. A staging team can have up to 12 hours, so check the deadline. Otherwise the wait is normally at most 2 hours, or 8 with several issues or research tasks. A cancel can take some minutes to end the block. If it still blocks after that time, or 30 minutes after a cancel, whoever runs the gateway has to check the Swarm service. |
 | `idempotency_conflict` | This id belongs to other work. New work gets its own; the old work keeps its arguments. |
 | `not_finished` | Read `swarm_status` instead; when you named the run in `continueRun`, wait and repeat. To delete a run that still works, it has to be cancelled first: ask the person. |
