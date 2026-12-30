@@ -1080,38 +1080,42 @@ describe('budget', () => {
       expect(code(t.runtime.beginCall(t.ref(), call('a', MAX_MICROS)))).toBe('ok');
     });
 
-    it.each([1, 5, 50])('keeps %i assignments under one cap', async (count) => {
-      const maxConcurrent = 10;
-      const worstMicros = 30;
-      // Two thirds of what the agents that work at once ask for, so that several of them cannot all get it.
-      const capMicros = count === 1 ? worstMicros : 20 * Math.min(count, maxConcurrent);
-      const t = setup([HANG]);
-      await t.start({
-        assignments: Array.from({ length: count }, (_, index) => exampleAssignment(`issue-${index}`)),
-        limits: { ...LIMITS, maxConcurrent },
-        budget: { ...budget, capMicros },
-      });
-      for (let next = 0; next < count; ) {
-        const refs = t.executor.dispatched.slice(next).map((_, index) => t.ref(next + index));
-        expect(refs).toHaveLength(Math.min(count, maxConcurrent));
-        // Everybody asks before anybody has settled, and only as many as the money left covers get it.
-        const fitting = Math.floor((capMicros - (await t.run()).spend.actualMicros) / worstMicros);
-        const answers = refs.map((ref) => code(t.runtime.beginCall(ref, call(ref.attemptId, worstMicros))));
-        expect(fitting).toBeGreaterThan(0);
-        if (count > 1) expect(fitting).toBeLessThan(refs.length);
-        expect(answers).toEqual(refs.map((_, index) => (index < fitting ? 'ok' : 'limit_reached')));
-        const { actualMicros, heldMicros } = (await t.run()).spend;
-        expect(actualMicros + heldMicros).toBeLessThanOrEqual(capMicros);
-        for (const [index, ref] of refs.entries()) {
-          if (answers[index] === 'ok') t.runtime.settleCall(ref, ref.attemptId, settled(1));
-          t.runtime.finish(ref, { status: 'succeeded', summary: 'Done' });
+    it.each([1, 5, 50])(
+      'keeps %i assignments under one cap',
+      async (count) => {
+        const maxConcurrent = 10;
+        const worstMicros = 30;
+        // Two thirds of what the agents that work at once ask for, so that several of them cannot all get it.
+        const capMicros = count === 1 ? worstMicros : 20 * Math.min(count, maxConcurrent);
+        const t = setup([HANG]);
+        await t.start({
+          assignments: Array.from({ length: count }, (_, index) => exampleAssignment(`issue-${index}`)),
+          limits: { ...LIMITS, maxConcurrent },
+          budget: { ...budget, capMicros },
+        });
+        for (let next = 0; next < count; ) {
+          const refs = t.executor.dispatched.slice(next).map((_, index) => t.ref(next + index));
+          expect(refs).toHaveLength(Math.min(count, maxConcurrent));
+          // Everybody asks before anybody has settled, and only as many as the money left covers get it.
+          const fitting = Math.floor((capMicros - (await t.run()).spend.actualMicros) / worstMicros);
+          const answers = refs.map((ref) => code(t.runtime.beginCall(ref, call(ref.attemptId, worstMicros))));
+          expect(fitting).toBeGreaterThan(0);
+          if (count > 1) expect(fitting).toBeLessThan(refs.length);
+          expect(answers).toEqual(refs.map((_, index) => (index < fitting ? 'ok' : 'limit_reached')));
+          const { actualMicros, heldMicros } = (await t.run()).spend;
+          expect(actualMicros + heldMicros).toBeLessThanOrEqual(capMicros);
+          for (const [index, ref] of refs.entries()) {
+            if (answers[index] === 'ok') t.runtime.settleCall(ref, ref.attemptId, settled(1));
+            t.runtime.finish(ref, { status: 'succeeded', summary: 'Done' });
+          }
+          next += refs.length;
+          await t.settle();
         }
-        next += refs.length;
-        await t.settle();
-      }
-      expect((await t.run()).state).toBe('completed');
-      // Fifty assignments take seconds on a busy CI runner that also runs the other packages.
-    }, 20_000);
+        expect((await t.run()).state).toBe('completed');
+        // Fifty assignments take seconds on a busy CI runner that also runs the other packages.
+      },
+      20_000,
+    );
 
     it('tells what one assignment cost, not the whole run', async () => {
       const t = setup([HANG]);
