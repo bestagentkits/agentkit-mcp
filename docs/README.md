@@ -8,7 +8,7 @@ point to the owning source. Start with the root [README](../README.md) for the o
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | What does the gateway do today, in detail?                | [Features reference](features.md)                                                   |
 | Which environment variables does it read?                 | [Configuration reference](configuration.md)                                         |
-| How do I publish a scoped database read?                  | [Databases, runners and Skills](databases.md)                                          |
+| How do I publish a scoped database read?                  | [Databases, runners and Skills](databases.md)                                       |
 | How do I choose or contribute a database adapter?         | [Database adapters](database-adapters.md)                                           |
 | How do self-hosted users sign in with GitHub or Google?   | [Sign-in guide](community-sign-in.md) and [ADR 0080](adr/0080-community-sign-in.md) |
 | How can I connect a private SSH runner?                   | [SSH setup](ssh-self-hosting.md) and [protocol](adr/0079-ssh-over-mcp.md)           |

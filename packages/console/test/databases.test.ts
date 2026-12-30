@@ -21,7 +21,16 @@ const connection = {
   url: 'https://managed-database.invalid/mcp',
   enabled: true,
 } as ConnectionView;
-const tool = {
+const tool: ToolDetail = {
+  title: null,
+  description: null,
+  annotations: null,
+  view: null,
+  viewLinkChanged: false,
+  pendingUpdate: null,
+  changeReasons: null,
+  revision: 1,
+  discoveredAt: 1,
   connectionId: 'id1',
   name: 'order_status',
   state: 'active',
@@ -32,7 +41,7 @@ const tool = {
   fingerprint: 'v1',
   inputSchema: {},
   outputSchema: { properties: { rows: { items: { properties: { status: { type: ['string', 'null'] } } } } } },
-} as ToolDetail;
+};
 
 describe('Databases', () => {
   it('has a separate route for setup and shareable workspace links', () => {

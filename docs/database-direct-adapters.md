@@ -6,14 +6,14 @@ A direct connection runs the [database runner](databases.md) protocol inside the
 
 ## Connection requirements
 
-| Connector | Direct target | Recommended grant |
-| --- | --- | --- |
-| PostgreSQL | Public DNS name on 5432, 5433 or 6543 | Schema usage and SELECT on chosen reporting views in `public` |
-| Supabase | PostgreSQL database or pooler on a supported PostgreSQL port | Dedicated reporting role with access to the intended rows. Avoid the service role, owners and roles with `BYPASSRLS` |
-| MySQL | Public DNS name on 3306, 3307 or 4000 | SELECT on chosen tables or views in the named database. The adapter uses MySQL 8 read-only transactions and execution limits |
-| MongoDB | Single server on 27017, or Atlas `mongodb+srv` under `.mongodb.net` without a port | Read access to selected collections or views and permission to list authorized collection names |
-| Cloudflare D1 | Cloudflare account ID and database UUID | [D1 Read](https://developers.cloudflare.com/api/d1/methods/query/) token scoped to the intended account. Verify whether the token can reach other databases in that account |
-| SQLite | Node only, with a registered snapshot filename | Read access to an operator-prepared snapshot containing only the intended data |
+| Connector     | Direct target                                                                      | Recommended grant                                                                                                                                                           |
+| ------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL    | Public DNS name on 5432, 5433 or 6543                                              | Schema usage and SELECT on chosen reporting views in `public`                                                                                                               |
+| Supabase      | PostgreSQL database or pooler on a supported PostgreSQL port                       | Dedicated reporting role with access to the intended rows. Avoid the service role, owners and roles with `BYPASSRLS`                                                        |
+| MySQL         | Public DNS name on 3306, 3307 or 4000                                              | SELECT on chosen tables or views in the named database. The adapter uses MySQL 8 read-only transactions and execution limits                                                |
+| MongoDB       | Single server on 27017, or Atlas `mongodb+srv` under `.mongodb.net` without a port | Read access to selected collections or views and permission to list authorized collection names                                                                             |
+| Cloudflare D1 | Cloudflare account ID and database UUID                                            | [D1 Read](https://developers.cloudflare.com/api/d1/methods/query/) token scoped to the intended account. Verify whether the token can reach other databases in that account |
+| SQLite        | Node only, with a registered snapshot filename                                     | Read access to an operator-prepared snapshot containing only the intended data                                                                                              |
 
 SQL and MongoDB require a username, password, database name and verified TLS. When pasting a URL, percent-encode reserved characters in the username and password. SQL accepts only the optional `sslmode=require` setting. MongoDB accepts only `authSource`. The single-server form uses a direct connection. Atlas discovery uses SRV records. Numeric IPs, local destinations and arbitrary driver options are refused. Node checks addresses during socket resolution. Workers rely on the platform's public socket restrictions. D1 uses the fixed Cloudflare HTTPS query endpoint and rejects redirects.
 

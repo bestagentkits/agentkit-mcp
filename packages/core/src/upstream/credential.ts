@@ -241,6 +241,21 @@ export function credentialSecrets(credential: UpstreamCredential): string[] {
     const token = /^[A-Za-z][A-Za-z0-9-]*\s+(\S.*)$/.exec(value)?.[1];
     if (token) secrets.add(token);
   }
+  if (credential.database) {
+    const { source, revisionKey } = credential.database;
+    secrets.add(revisionKey);
+    secrets.add(source.url);
+    if (source.token) secrets.add(source.token);
+    if (source.engine !== 'sqlite') {
+      try {
+        const { password } = new URL(source.url);
+        secrets.add(password);
+        secrets.add(decodeURIComponent(password));
+      } catch {
+        // Retain the full URL in the scrub list even for malformed legacy data.
+      }
+    }
+  }
   if (credential.protocol) for (const value of protocolSecrets(credential.protocol)) secrets.add(value);
   const grant = credential.oauth;
   for (const value of grant ? [grant.accessToken, grant.refreshToken, grant.client.secret] : []) {
