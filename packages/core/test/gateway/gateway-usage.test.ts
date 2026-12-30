@@ -9,9 +9,20 @@ const AGENT = 'mcp:discover mcp:invoke';
 
 type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
 
-/** user-1 calls echo twice, user-2 once, each through its own connection. */
+/**
+ * user-1 calls echo twice, user-2 once, each through its own connection. `settled()` waits for the
+ * work a request left running after its answer: a trace is stored after the response is sent.
+ */
 async function setup(env: Record<string, string> = ON) {
-  const h = await createGatewayHarness(env, {}, { traceStore: { random: () => 1 } });
+  const background: Promise<unknown>[] = [];
+  const settled = async () => {
+    while (background.length > 0) await Promise.allSettled(background.splice(0));
+  };
+  const h = await createGatewayHarness(
+    env,
+    {},
+    { traceStore: { random: () => 1 }, trackWork: (work) => background.push(work) },
+  );
   for (const [sub, calls] of [
     ['user-1', 2],
     ['user-2', 1],
@@ -26,7 +37,7 @@ async function setup(env: Record<string, string> = ON) {
       expect(result.isError).toBeFalsy();
     }
   }
-  return h;
+  return { h, settled };
 }
 
 const windowOf = () => {
@@ -53,7 +64,7 @@ async function rest(h: Harness, path: string, bearer: string) {
 
 describe('usage analytics surface', () => {
   it('answers REST and the tools with the same owner-bound usage', async () => {
-    const h = await setup();
+    const { h, settled } = await setup();
     const bearer = await h.token(READ, 'user-1');
     const client = await h.mcp(bearer);
     const tool = async (name: string, args: Record<string, unknown>) =>
@@ -65,6 +76,10 @@ describe('usage analytics surface', () => {
         await countRows(h, "SELECT COUNT(*) AS n FROM trace_summaries WHERE owner = 'user-1' AND name = 'GET /mcp'"),
       ).toBe(2),
     );
+    // A trace is stored after the response is sent, so the previous request's summary can still be on
+    // its way. Let every pending write finish before a pair of reads, or the second read counts a
+    // trace the first did not.
+    await settled();
     const { since, until, qs } = windowOf();
 
     const report = await rest(h, `/usage?${qs}&compare=previous`, bearer);
@@ -87,6 +102,7 @@ describe('usage analytics surface', () => {
     expect(page.items).toEqual(report.tools.items);
     expect(await tool('observability_list_usage_tools', { since, until })).toEqual(page);
 
+    await settled();
     const csv = await rest(h, `/usage/export?${qs}&format=csv`, bearer);
     expect(csv).toMatchObject({ format: 'csv', mediaType: 'text/csv' });
     expect(csv.content.split('\r\n')[0]).toBe(
@@ -109,13 +125,14 @@ describe('usage analytics surface', () => {
     expect(controlsTool.productAnalytics).toEqual(controls.productAnalytics);
 
     // user-2 sees only its own call, never user-1's.
+    await settled();
     const other = await rest(h, `/usage?${qs}`, await h.token(READ, 'user-2'));
     expect(figure(other, 'tools.invoke.attempted')).toBe(1);
     expect(other.tools.items[0].connectionId).not.toBe(report.tools.items[0].connectionId);
   });
 
   it('refuses a foreign cursor, unknown parameters and long windows', async () => {
-    const h = await setup();
+    const { h } = await setup();
     const bearer = await h.token(READ, 'user-1');
     const { qs } = windowOf();
     const page = await rest(h, `/usage/tools?${qs}&limit=1`, bearer);
@@ -177,7 +194,7 @@ describe('usage analytics surface', () => {
   });
 
   it('needs observability:read and the flag', async () => {
-    const h = await setup();
+    const { h } = await setup();
     const refused = await h.api('GET', '/observability/usage', await h.token(`${MANAGE} ${AGENT}`));
     expect(refused.status).toBe(403);
     expect(refused.json.error).toBe('insufficient_scope');
