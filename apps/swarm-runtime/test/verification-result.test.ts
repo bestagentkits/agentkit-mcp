@@ -15,7 +15,7 @@ function phase(kind: Phase['phase'], steps: Observation[], status: Phase['status
     patch: kind === 'base' ? null : 'b'.repeat(64),
     image: `sha256:${'c'.repeat(64)}`,
     platform: 'linux-x64',
-    versions: { node: '24.24.0' },
+    versions: { node: '24.24.0', ...plan.versions },
     inputs: 'inputs',
     tests: 'tests',
     ms: 27,
@@ -143,6 +143,26 @@ describe('base and patch comparisons', () => {
     ]) {
       expect(compareTests(base, { ...patch, ...change }).status).toBe('TEST_FAILED');
     }
+  });
+
+  test('requires every plan pin while allowing an unavailable unused version probe', async () => {
+    const pass = await script('# pass 1\n# fail 0');
+    const base = phase('base', [pass], 'TEST_PASSED');
+    const patched = phase('patch', [pass], 'TEST_PASSED');
+    const required = { node: '24.24.0', npm: '11.21.3' };
+    if (!base.plan || !patched.plan) throw new Error('Missing plan');
+    base.plan.versions = patched.plan.versions = required;
+    base.versions = { ...required, uv: '1.2.3' };
+    patched.versions = { ...required };
+    expect(compareTests(base, patched).status).toBe('TEST_PASSED');
+    expect(compareTests({ ...base, versions: required }, { ...patched, versions: base.versions }).status).toBe(
+      'TEST_PASSED',
+    );
+    for (const versions of [{ node: required.node }, { ...required, node: '20.0.0' }, { ...required, uv: '1.2.4' }])
+      expect(compareTests(base, { ...patched, versions }).status).toBe('NOT_VERIFIED');
+    const missing = { node: required.node };
+    expect(compareTests({ ...base, versions: missing }, { ...patched, versions: missing }).status).toBe('NOT_VERIFIED');
+    expect(compareTests(base, { ...patched, image: 'other' }).status).toBe('NOT_VERIFIED');
   });
 
   test('only accepts a repair with a comparable baseline and every intended check', async () => {

@@ -197,7 +197,15 @@ describe('console session', () => {
     const session = json.session as unknown as { approvalPageUrl: string; resourceUrl: string };
     expect(session.resourceUrl).toBe(RESOURCE);
     expect(session).toMatchObject({
-      sharedSkills: { builtin: expect.arrayContaining(['agentkit-mcp-getting-started']), configured: [] },
+      sharedSkills: {
+        builtin: expect.arrayContaining([
+          'agentkit-mcp-getting-started',
+          'database-setup',
+          'database-query',
+          'database-debug',
+        ]),
+        configured: [],
+      },
     });
     expect(session.approvalPageUrl).toBe(`${ISSUER}/account/mcp/approvals`);
   });
@@ -603,6 +611,7 @@ describe('console API proxy', () => {
       ['POST', '/api/v1/subscriptions/owner/clients/revoke'],
       ['POST', '/api/v1/subscriptions/devices/pairings/sd_1/decision'],
       ['DELETE', '/api/v1/subscriptions/devices/pairings/sd_1'],
+      ['POST', '/api/v1/swarm/channels'],
       ['POST', '/api/v1/swarm/runs/r1/commands'],
       ['POST', '/api/v1/swarm/approvals/a1/decision'],
       ['POST', '/api/v1/swarm/controls/stop'],
@@ -702,6 +711,7 @@ describe('console API proxy', () => {
       { enabled: true, trustAnnotations: true },
       { autoApproveContent: true },
       { appsFederation: true },
+      { appsFederation: 'false' },
     ]) {
       const res = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, { headers, body: JSON.stringify(body) });
       expect(res.status, JSON.stringify(body)).toBe(403);
@@ -722,6 +732,12 @@ describe('console API proxy', () => {
     }
     const updates = await auditRows(h, 'gateway.connection.update');
     expect(updates.filter((row) => row.target === id)).toEqual([]);
+    // Turning MCP Apps views off only narrows what the server may do, so the console can.
+    const off = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, {
+      headers,
+      body: JSON.stringify({ appsFederation: false }),
+    });
+    expect(off.status).toBe(200);
 
     const disable = await req(h, 'PATCH', `/console/api/v1/connections/${id}`, {
       headers,
@@ -730,7 +746,7 @@ describe('console API proxy', () => {
     expect(disable.status).toBe(200);
     expect(((await disable.json()) as { connection: { enabled: boolean } }).connection.enabled).toBe(false);
     const changes = (await auditRows(h, 'gateway.connection.update')).filter((row) => row.target === id);
-    expect(changes.map((row) => row.outcome)).toEqual(['success']);
+    expect(changes.map((row) => row.outcome)).toEqual(['success', 'success']);
 
     const widened = await req(h, 'POST', '/console/api/v1/profiles', {
       headers,
@@ -842,6 +858,8 @@ describe('console API proxy', () => {
 
     const { runId } = (await h.api('POST', '/swarm/runs', agent, work)).json.run;
     expect((await get('/runs')).runs).toHaveLength(1);
+    expect((await post('/channels', { action: 'read', runId })).json).toEqual({ channels: [] });
+    expect((await post('/channels', { action: 'send', runId, from: runId })).json.error).toBe('field_not_allowed');
     const later = (await get(`/runs/${runId}/events?after=1`)).events as { seq: number }[];
     expect(later.every(({ seq }) => seq > 1)).toBe(true);
     expect((await post(`/runs/${runId}/commands`, { action: 'pause' })).json).toMatchObject({ pausedByOwner: true });

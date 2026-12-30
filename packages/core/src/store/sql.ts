@@ -1,3 +1,4 @@
+import { sshMigration } from '../modules/ssh/schema.js';
 /**
  * Minimal SQL surface shared by every runtime. It is the subset of Cloudflare D1's API the gateway
  * uses, so a Worker passes its D1 binding directly and the Node adapter wraps `node:sqlite`.
@@ -2925,6 +2926,42 @@ export const MIGRATIONS: readonly Migration[] = [
     )`,
     ],
   },
+  {
+    id: '0092_swarm_channels',
+    statements: [
+      // Each membership is a fresh random value. A revoked entry stays null to retain the purge link.
+      `CREATE TABLE IF NOT EXISTS swarm_channels (
+        owner TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, members TEXT NOT NULL,
+        creator TEXT, initial TEXT NOT NULL, created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS swarm_channel_messages (
+        owner TEXT NOT NULL, channel_id TEXT NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL,
+        sender TEXT NOT NULL, recipient TEXT, kind TEXT NOT NULL, body TEXT NOT NULL,
+        reply_to TEXT, sent_at INTEGER NOT NULL, audience TEXT NOT NULL,
+        PRIMARY KEY (owner, channel_id, seq), UNIQUE (owner, channel_id, id),
+        FOREIGN KEY (owner, channel_id) REFERENCES swarm_channels(owner, id) ON DELETE CASCADE
+      )`,
+      'CREATE UNIQUE INDEX IF NOT EXISTS swarm_channel_replies ON swarm_channel_messages (owner, channel_id, reply_to, sender) WHERE reply_to IS NOT NULL',
+      'CREATE INDEX IF NOT EXISTS swarm_channel_sends ON swarm_channel_messages (owner, sender, kind)',
+      // The shortest retention wins, including for a participant that has since left.
+      ...['UPDATE OF content_state', 'DELETE'].map(
+        (event, i) =>
+          `CREATE TRIGGER IF NOT EXISTS swarm_channel_cleanup_${i} AFTER ${event} ON swarm_runs
+          ${i === 0 ? "WHEN NEW.content_state IN ('purging', 'purged')" : ''}
+          BEGIN
+            DELETE FROM swarm_channels WHERE owner = OLD.owner
+              AND EXISTS (SELECT 1 FROM json_each(members) WHERE key = OLD.id);
+          END`,
+      ),
+    ],
+  },
+  {
+    id: '0093_swarm_client_pause',
+    columns: [{ table: 'swarm_runs', column: 'client_pause_id', definition: 'TEXT' }],
+    statements: [],
+  },
+  sshMigration,
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */

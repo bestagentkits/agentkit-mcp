@@ -303,7 +303,12 @@ export const SUPPORTED_SCOPES = [SCOPES.skillsRead] as const;
  * could no longer approve device enrollments (`separation_of_duties`). `swarm:manage` belongs to the
  * console alone, for the same reason: no agent's token should carry the right to approve spending.
  */
-const UNADVERTISED_SCOPES: ReadonlySet<string> = new Set([SCOPES.apiVaultDevice, SCOPES.swarmManage]);
+const UNADVERTISED_SCOPES: ReadonlySet<string> = new Set([
+  SCOPES.apiVaultDevice,
+  SCOPES.swarmManage,
+  SCOPES.sshManage,
+  SCOPES.sshApprove,
+]);
 
 /** Scopes advertised in protected resource metadata: the base ones plus every running module's, minus `UNADVERTISED_SCOPES`. */
 function advertisedScopesOf(modules: readonly ModuleState[], config: GatewayConfig): string[] {
@@ -707,7 +712,12 @@ export function createGatewayApp(deps: GatewayAppDeps) {
       const lang = requested?.length === 1 && requested[0] === 'vi' ? 'vi' : 'en';
       return c.html(
         renderLandingPage(
-          { mcp: config.resourceUrl, issuer: config.issuer, consoleEnabled: config.consoleEnabled },
+          {
+            mcp: config.resourceUrl,
+            issuer: config.issuer,
+            consoleEnabled: config.consoleEnabled,
+            consoleShots: deps.consoleAssets?.shots,
+          },
           lang,
         ),
         200,

@@ -161,6 +161,7 @@ export type {
   RunMessage as SwarmMessageView,
   RunMessages as SwarmMessagesView,
   RunOutput as SwarmOutputView,
+  SwarmChannelData,
 } from '@agentkit-mcp/swarm';
 export type { GitHubView as SwarmGitHubView } from '../swarm/github-access.js';
 export type SwarmProvidersView = z.infer<typeof import('../swarm/providers.js').SwarmProviders>;

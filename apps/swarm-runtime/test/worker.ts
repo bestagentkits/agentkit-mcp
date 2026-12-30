@@ -62,6 +62,8 @@ export interface World {
   /** What each model request was shown. */
   requests: TranscriptContext[];
   verify: boolean;
+  compact: boolean;
+  ranges: boolean;
   providerKey: boolean;
   /** The subscription of one person: their key, and the owner id the operator named. */
   openCode: { key: string | undefined; owner: string | undefined };
@@ -85,6 +87,7 @@ export interface World {
   onWritten: (path: string) => void;
   /** Run before the agent hears that it has to stop. */
   onStop: () => Promise<void>;
+  onTerminate: (() => Promise<void>) | undefined;
   /** Run before the run hears an approval request, and before the agent hears that it was stored. */
   onApproval: () => Promise<void>;
   onApprovalStored: () => Promise<void>;
@@ -117,10 +120,12 @@ export interface World {
   /** The gateway that calls connected tools; `bound` false is a runtime without the binding. */
   modelCredential: NonNullable<NonNullable<Env['GATEWAY']>['swarmModelCredential']>;
   gateway: {
+    documents?: NonNullable<Env['GATEWAY']>['swarmDocuments'];
     bound: boolean;
     calls: ToolCall[];
     answer: (call: ToolCall) => ToolAnswer;
     mcp?: NonNullable<Env['GATEWAY']>['swarmMcp'];
+    channel?: NonNullable<Env['GATEWAY']>['swarmChannel'];
   };
   github: {
     connected: boolean;
@@ -169,7 +174,7 @@ export interface World {
     /** False for a sandbox from before workspace time was sold. */
     isSold: boolean;
     /** What was paid and used, which outlives the workspace. A test moves `usedMs` in place of the clock. */
-    meters: Map<string, Pick<Counted, 'paidMs' | 'usedMs' | 'final' | 'complete'>>;
+    meters: Map<string, Pick<Counted, 'paidMs' | 'usedMs' | 'final' | 'complete' | 'priceVersion'>>;
     /** What happened, in order: `ask 1 ok`, `pay 1`, `open`, `stop`, `model`. */
     log: string[];
     /** Run before the sandbox takes a payment, and once the run granted a slice. One that throws loses the answer. */
@@ -239,6 +244,8 @@ export function freshWorld(): World {
     heartbeatMs: 10_000,
     requests: [],
     verify: false,
+    compact: false,
+    ranges: false,
     providerKey: true,
     openCode: { key: ['synthetic', 'subscription', 'key'].join('-'), owner: undefined },
     exec: async () => ({ exitCode: 0, output: 'ok', truncated: false, timedOut: false }),
@@ -250,6 +257,7 @@ export function freshWorld(): World {
     onWrite: async () => {},
     onWritten: () => {},
     onStop: async () => {},
+    onTerminate: undefined,
     onApproval: async () => {},
     onApprovalStored: async () => {},
     onDestroy: async () => {},
@@ -322,7 +330,11 @@ export const world: World = shared.swarmWorld;
 
 function testEnv(env: Env): Env {
   return Object.create(env, {
+    SWARM_DOCUMENTS: { get: () => (world.gateway.documents ? 'on' : undefined) },
+    SWARM_COMPACTION: { get: () => (world.compact ? 'on' : undefined) },
+    SWARM_READ_RANGES: { get: () => (world.ranges ? 'on' : undefined) },
     SWARM_VERIFY: { get: () => (world.verify ? 'on' : undefined) },
+    SWARM_WORKSPACE_IMAGE: { get: () => (world.verify ? 'sha256:' + 'b'.repeat(64) : undefined) },
     DEEPSEEK_API_KEY: { get: () => (world.providerKey ? env.DEEPSEEK_API_KEY : undefined) },
     OPENCODE_API_KEY: { get: () => world.openCode.key },
     SWARM_OPENCODE_OWNER: { get: () => world.openCode.owner },
@@ -408,6 +420,10 @@ export class TestAgent extends SwarmAgent {
     await world.onStop();
     return super.stop(ref);
   }
+  override async terminate(ref: AttemptRef): Promise<void> {
+    if (world.onTerminate) await world.onTerminate();
+    return super.terminate(ref);
+  }
   protected override web(): WebProvider | null {
     return world.web;
   }
@@ -468,16 +484,25 @@ export class FakeSandbox
     if (!files) throw new SandboxError('sandbox_unavailable', 'The workspace is not running; open it again');
     return files;
   }
-  fund(key: string, paidMs: number) {
+  fund(key: string, paidMs: number, priceVersion?: string) {
     return answer(async () => {
       const { isSold, meters, log, onPay } = world.time;
       // As the runtime answers for a method that is not there.
       if (!isSold) throw new TypeError('The RPC receiver does not implement the method "fund".');
       const known = meters.get(key);
+      if (!known && priceVersion && !paidMs)
+        meters.set(key, { paidMs: 0, usedMs: 0, final: false, complete: true, priceVersion });
       if (paidMs > 0) await onPay();
       if (paidMs > (known?.paidMs ?? 0)) {
         if (known?.final) throw new SandboxError('state_conflict', 'The workspace is gone');
-        meters.set(key, { usedMs: 0, final: false, complete: true, ...known, paidMs });
+        meters.set(key, {
+          usedMs: 0,
+          final: false,
+          complete: true,
+          ...known,
+          paidMs,
+          ...(priceVersion && { priceVersion }),
+        });
         log.push(`pay ${paidMs / WORKSPACE_SLICE_MS}`);
       }
       const meter = meters.get(key);
@@ -514,7 +539,13 @@ export class FakeSandbox
       world.parked.delete(key);
       await world.onOpened();
       const origin = isAttached ? 'attached' : parked ? 'parked' : text ? 'patch' : 'fresh';
-      if (world.verify) return { origin, imageDigest: 'sha256:' + 'b'.repeat(64), verificationV1: true } as const;
+      if (world.verify)
+        return {
+          origin,
+          imageDigest: 'sha256:' + 'b'.repeat(64),
+          verificationV1: true,
+          ...(time?.priceVersion && { priceVersion: time.priceVersion }),
+        } as const;
       return { origin, imageDigest: null } as const;
     });
   }
@@ -617,6 +648,13 @@ export class FakeSandbox
 
 /** The gateway's side of connected tools. */
 export class FakeGateway extends WorkerEntrypoint {
+  swarmDocuments(grant: import('@agentkit-mcp/swarm').DocumentGrant) {
+    return world.gateway.documents?.(grant) ?? false;
+  }
+  async swarmChannel(...args: Parameters<NonNullable<NonNullable<Env['GATEWAY']>['swarmChannel']>>) {
+    return world.gateway.channel?.(...args) ?? { ok: true, channels: [] };
+  }
+
   async swarmMcp(request: Parameters<NonNullable<Env['GATEWAY']>['swarmMcp']>[0]) {
     return world.gateway.mcp?.(request) ?? null;
   }

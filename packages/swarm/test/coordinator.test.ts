@@ -89,6 +89,32 @@ function setup(
 }
 const code = (result: { ok: true } | { ok: false; error: { code: string } }) => (result.ok ? 'ok' : result.error.code);
 
+describe('connected reads', () => {
+  it.each([10, 20])('bounds the %i-tool policy independently of the overall tool cap', async (size) => {
+    const t = setup([HANG]);
+    const policy = size === 20 ? { toolPolicy: 'reads-v2' as const } : {};
+    const result = await t.start({
+      ...policy,
+      profile: 'research',
+      capabilities: ['tools.read'],
+      limits: { ...LIMITS, maxToolCalls: 1 },
+      assignments: [{ ...exampleAssignment('issue-1'), target: null }],
+      tools: Array.from({ length: size }, (_, i) => ({
+        alias: 'read_' + i,
+        description: 'Lookup',
+        inputSchema: { type: 'object' },
+      })),
+    });
+    expect(result.ok).toBe(true);
+    expect(t.executor.dispatched[0]?.toolPolicy).toBe(policy.toolPolicy);
+    const ref = t.ref();
+    for (let i = 0; i < (size === 20 ? 300 : 100); i++) expect(t.runtime.countConnectedRead(ref).ok).toBe(true);
+    expect(code(t.runtime.countConnectedRead(ref))).toBe('tool_call_limit_reached');
+    expect(t.runtime.countToolCall(ref, 'one').ok).toBe(true);
+    expect(t.runtime.countToolCall(ref, 'two').ok).toBe(false);
+  });
+});
+
 describe('submitting a run', () => {
   it('gives the approved installation to the attempt, and to no answer or event', async () => {
     const github = { installationId: 987_654_321, userId: 876_543_210 };
@@ -1630,6 +1656,7 @@ describe('deleting a run', () => {
     await t.command({ kind: 'steer', assignmentId: 'issue-1', text: 'Use the helper' });
     t.runtime.countToolCall(ref, 'x');
     expect(t.runtime.observe(ref, { taskId: 1, status: 'generating' })).toBe(true);
+    expect(t.runtime.observe(ref, { taskId: 2, status: 'started', tool: 'shell' })).toBe(true);
     expect(code(t.runtime.sendMessage(ref, { id: 'm', kind: 'question', to: 'next', text: 'Tabs?' }))).toBe('ok');
     t.runtime.beginCall(ref, { callId: 'c', kind: 'model', worstMicros: 1, worstTokens: 1 });
     t.runtime.settleCall(ref, 'c', { status: 'unknown', cutOff: true });

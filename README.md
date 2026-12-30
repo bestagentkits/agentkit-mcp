@@ -17,6 +17,10 @@ OAuth sign-in. Apache-2.0.
 
 ## Key features
 
+- **SSH over MCP.** Pair a private runner, grant an agent specific services and
+  directories, approve changes in the console and inspect what was verified. See the
+  [runner guide](apps/ssh-runner/README.md), [self-hosted guide](docs/ssh-self-hosting.md) and [security contract](docs/adr/0079-ssh-over-mcp.md). A self-hosted gateway turns it on with `ssh` in `MODULES`.
+
 - **Remote MCP endpoint.** Stateless Streamable HTTP on the official TypeScript SDK v2. One handler
   serves both 2026-07-28 and 2025-era clients.
 - **Skills over MCP.** Native `skills/list`, `skills/get` and digest-verified `resources/read`, plus
@@ -24,6 +28,9 @@ OAuth sign-in. Apache-2.0.
 - **MCP over MCP gateway.** Each user connects their own upstream MCP servers. Agents work through a
   small set of meta-tools (search, inspect, call) instead of loading every upstream tool, and every
   call runs the owner's policies, approvals and exposure profile.
+- **[Databases over MCP](docs/databases.md).** Publish reviewed, tenant-scoped reads from PostgreSQL,
+  Supabase, MySQL, SQLite, MongoDB or D1 through a dedicated runner. Three built-in Skills guide
+  setup, queries and troubleshooting.
 - **Autonomous by default.** Agents run tools without stopping for approval. An owner turns on review
   for the account, one connection or one tool; an operator can set `PERMISSION_PRESET=review`.
 - **Safe by default.** Upstream credentials are sealed with AES-256-GCM and never shown again.
@@ -57,6 +64,7 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | Artifacts                                                           | `ARTIFACTS_ENABLED`           |   on    |     on     |
 | Hybrid observability                                                | `OBSERVABILITY_ENABLED`       |   on    |     on     |
 | Build with AK tools                                                 | `MODULES=build_with_ak`       |   on    |     on     |
+| SSH over MCP ([runner guide](apps/ssh-runner/README.md))            | `MODULES=ssh`                 |   on    |     on     |
 | Subscription quota sharing                                          | `SUBSCRIPTIONS_ENABLED`       |   on    |     on     |
 | SkillX packages beside built-in skills                              | `SKILLX_PACKAGES`             |   off   |    off     |
 | Semantic rerank with the owner's own model key                      | `DECISION_RERANK_ENABLED`     |   on    |     on     |
@@ -68,6 +76,10 @@ These are off by default on a self-hosted instance. The hosted columns show what
 The production configuration enables planning, skills, connected reads and live progress. Sign in again
 to grant Swarm access. New work requires a configured model. The hosted console includes a dedicated production GitHub App.
 Self-hosted operators can [configure their own App](apps/swarm-github/README.md).
+[Swarm Channels](docs/swarm.md#swarm-channels) lets you link active hosted sessions. Their agents
+can send questions, replies and findings without restarting either session.
+[Swarm trial controls](docs/swarm-pi-trial.md) cover experimental features, resource bounds and
+offline cost and recovery checks. New pilot permissions are off by default.
 The [console](docs/console.md) also manages Swarm conversations, personal models and
 Cloudflare deployments, API Vault environments and imports, and purchased kit skills. Check [production readiness](docs/release-and-deploy.md#swarm-on-production) before starting.
 AgentKit simulates charges. Providers can bill the operator.
@@ -92,9 +104,9 @@ claude mcp add --transport http agentkit https://mcp.agentkit.best/mcp
 
 Sign in with AgentKit when your host asks, then call `server_info` to see the protocol versions,
 enabled modules, capability registry and your granted scopes. Opening the gateway root (`/`) in a
-browser shows shortcuts to Skills over MCP, MCPs over MCP, APIs over MCP and Agents over MCP.
-The last one describes the [AgentKit Swarm staging preview](docs/swarm.md). Other clients get a
-JSON service description.
+browser shows shortcuts to Skills, MCPs, APIs, Databases, SSH and Agents over MCP. Agents
+describes the
+[AgentKit Swarm staging preview](docs/swarm.md). Other clients get a JSON service description.
 
 ### Run it locally
 

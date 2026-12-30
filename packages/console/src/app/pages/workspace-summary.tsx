@@ -79,7 +79,7 @@ export function WorkspaceSummary({
       <div class="workspace-totals">
         {manage && !off && (
           <a href={href('/skills/library')}>
-            My Skills
+            Your skills
             <strong>
               {skills
                 ? `${enabled} enabled · ${skills.length} installed`
@@ -134,7 +134,7 @@ export function WorkspaceSummary({
                 {enabled ? (
                   'A skill is enabled.'
                 ) : (
-                  <a href={href('/skills/store')}>Install your first skill or enable one in My Skills.</a>
+                  <a href={href('/skills/store')}>Install your first skill or enable one in Skills.</a>
                 )}
               </li>
             )}

@@ -21,10 +21,16 @@
     "@agentkit-mcp/core": "workspace:*",
     "@hono/node-server": "2.1.11",
     "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
-    "hono": "4.13.23",
+    "@modelcontextprotocol/server": "2.5.0",
+    "hono": "4.13.28",
+    "mongodb": "7.10.1",
+    "mysql2": "3.27.0",
+    "pg": "8.23.1",
     "undici": "6.29.1"
   },
   "devDependencies": {
-    "esbuild": "0.28.2"
+    "@types/pg": "8.23.1",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261217.1"
   }
 }

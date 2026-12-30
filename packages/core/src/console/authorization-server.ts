@@ -1,3 +1,4 @@
+import { SCOPES } from '../auth/scopes.js';
 import { isLoopback } from '../config.js';
 import { BodyTooLargeError, readBoundedText } from '../net/bounded-body.js';
 import { base64Url } from './session.js';
@@ -31,11 +32,12 @@ export const CONSOLE_OAUTH_SCOPES = ['mcp:manage', 'observability:read'] as cons
  * any of which would make the decider gate refuse its decisions. With `SWARM_ENABLED` it adds
  * `swarm:manage` for the same reason, and never `swarm:run`.
  */
-export function consoleOAuthScopes(subscriptionsEnabled: boolean, swarmEnabled = false): string[] {
+export function consoleOAuthScopes(subscriptionsEnabled: boolean, swarmEnabled = false, sshEnabled = false): string[] {
   return [
     ...CONSOLE_OAUTH_SCOPES,
     ...(subscriptionsEnabled ? ['subscriptions:manage'] : []),
     ...(swarmEnabled ? ['swarm:manage'] : []),
+    ...(sshEnabled ? [SCOPES.sshManage, SCOPES.sshApprove] : []),
   ];
 }
 
@@ -88,6 +90,7 @@ export interface ConsoleAuthorizationClientOptions {
 }
 
 interface Metadata {
+  sshSupported: boolean;
   authorizationEndpoint: string;
   tokenEndpoint: string;
   revocationEndpoint?: string;
@@ -193,6 +196,12 @@ export function createConsoleAuthorizationClient(
     if (Array.isArray(grants) && !grants.includes('authorization_code')) throw unusable('code_grant_unsupported');
     const revocation = endpointUrl(body.revocation_endpoint);
     return {
+      // Hosted issuers intentionally omit console-only scopes from discovery. The public
+      // discovery scope signals SSH support there. Older issuers must still support sign-in.
+      sshSupported:
+        Array.isArray(body.scopes_supported) &&
+        (body.scopes_supported.includes(SCOPES.sshDiscover) ||
+          (body.scopes_supported.includes(SCOPES.sshManage) && body.scopes_supported.includes(SCOPES.sshApprove))),
       authorizationEndpoint: authorization.href,
       tokenEndpoint: token.href,
       ...(revocation && revocation.origin === issuer.origin ? { revocationEndpoint: revocation.href } : {}),
@@ -258,12 +267,15 @@ export function createConsoleAuthorizationClient(
 
   return {
     async authorizeUrl({ state, codeChallenge }) {
-      const url = new URL((await metadataOf()).authorizationEndpoint);
+      const meta = await metadataOf();
+      const url = new URL(meta.authorizationEndpoint);
       url.search = new URLSearchParams({
         response_type: 'code',
         client_id: options.clientId,
         redirect_uri: options.redirectUri,
-        scope: (options.scopes ?? CONSOLE_OAUTH_SCOPES).join(' '),
+        scope: (options.scopes ?? CONSOLE_OAUTH_SCOPES)
+          .filter((scope) => !scope.startsWith('ssh:') || meta.sshSupported)
+          .join(' '),
         resource: options.resource,
         code_challenge: codeChallenge,
         code_challenge_method: 'S256',

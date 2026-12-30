@@ -1,0 +1,108 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--ak-color-bg);
+  color: var(--ak-color-text);
+  font-family: var(--ak-font-sans);
+  font-size: var(--ak-text-md);
+  line-height: var(--ak-leading);
+  font-feature-settings: "cv11", "ss01", "calt";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+::selection {
+  background: var(--ak-color-accent-soft);
+  color: var(--ak-color-text);
+}
+
+a {
+  color: var(--ak-color-accent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  transition: color var(--ak-duration-fast) var(--ak-ease-out);
+}
+
+a:hover {
+  color: var(--ak-color-accent-hover);
+}
+
+:focus-visible {
+  outline: var(--ak-focus-width) solid var(--ak-color-focus);
+  outline-offset: 2px;
+}
+
+code,
+pre,
+.mono {
+  font-family: var(--ak-font-mono);
+  /* Smaller than the text around it, never under 12px. */
+  font-size: max(var(--ak-text-xs), 0.8125em);
+}
+
+strong,
+b {
+  font-weight: var(--ak-weight-semibold);
+}
+
+code {
+  padding: 0.0625rem var(--ak-space-1);
+  border-radius: var(--ak-radius-sm);
+  background: var(--ak-color-surface-muted);
+  border: 1px solid var(--ak-color-border);
+  overflow-wrap: anywhere;
+}
+
+pre {
+  overflow: auto;
+  max-height: 24rem;
+  margin: var(--ak-space-2) 0;
+  padding: var(--ak-space-3) var(--ak-space-4);
+  background: var(--ak-color-surface-muted);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+p {
+  margin: 0 0 var(--ak-space-3);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: absolute;
+  left: var(--ak-space-2);
+  top: -3rem;
+  z-index: 10;
+  padding: var(--ak-space-2) var(--ak-space-3);
+  background: var(--ak-color-accent);
+  color: var(--ak-color-accent-text);
+  border-radius: var(--ak-radius-md);
+  font-weight: var(--ak-weight-semibold);
+}
+
+.skip-link:focus {
+  top: var(--ak-space-2);
+}
+
+.icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}

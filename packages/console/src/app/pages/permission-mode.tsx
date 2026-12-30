@@ -25,7 +25,7 @@ export function permissionModeLabel(mode: PermissionsView['mode']): { text: stri
         text: 'Automatic',
         tone: 'ok',
         detail:
-          'Every tool of your connections runs without an approval prompt, unless an override below asks or denies. Disabled, quarantined and changed tools stay blocked, and every call is still audited.',
+          'Every tool of your servers runs without an approval prompt, unless an override below asks or denies. Disabled, quarantined and changed tools stay blocked, and every call is still audited.',
       };
     case 'default':
       return {
@@ -72,7 +72,14 @@ const TIGHTEN_LABELS = { ask: 'Always ask', deny: 'Block' } as const;
  * loosens. Whatever lets calls run without asking is chosen on the account page, so a script in this
  * page cannot lift a control.
  */
-export function PermissionModePanel({ connections }: { connections: ReadonlyMap<string, string> }) {
+export function PermissionModePanel({
+  connections,
+  compact = false,
+}: {
+  connections: ReadonlyMap<string, string>;
+  /** One line for a page about something else: the mode, the one tightening, and the way to the rest. */
+  compact?: boolean;
+}) {
   const { client } = useConsole();
   const now = useNow();
   const permissions = useResource(() => client.get('GET /permissions', {}), []);
@@ -103,6 +110,22 @@ export function PermissionModePanel({ connections }: { connections: ReadonlyMap<
           const label = permissionModeLabel(data.mode);
           const review = reviewAction(data);
           const settings = safeExternalUrl(data.settingsUrl);
+          if (compact) {
+            return (
+              <div class="permission-line">
+                <p>
+                  <strong>{label.text}.</strong> {label.detail.split('. ')[0]?.replace(/\.$/, '')}.
+                  {data.upcoming ? ' A change to Automatic is coming.' : ''}
+                </p>
+                {review && (
+                  <button type="button" disabled={busy} onClick={() => tighten(review, { mode: 'default' })}>
+                    {review}
+                  </button>
+                )}
+                <a href={href('/settings/permission')}>All permission settings</a>
+              </div>
+            );
+          }
           return (
             <>
               <KeyValues items={[['Mode', <Status tone={label.tone}>{label.text}</Status>]]} />
@@ -199,7 +222,7 @@ export function PermissionModePanel({ connections }: { connections: ReadonlyMap<
                   <label class="field">
                     Every tool of
                     <select value={target} onChange={(event: InputEvent) => setPicked(event.currentTarget.value)}>
-                      <option value="">Choose a connection</option>
+                      <option value="">Choose a server</option>
                       {[...connections].map(([id, name]) => (
                         <option key={id} value={id}>
                           {name}

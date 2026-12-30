@@ -5,6 +5,13 @@ import type { Principal } from './principal.js';
  * only once the module that enforces it is enabled.
  */
 export const SCOPES = {
+  sshDiscover: 'ssh:discover',
+  sshRun: 'ssh:run',
+  sshRead: 'ssh:files:read',
+  sshWrite: 'ssh:files:write',
+  sshExport: 'ssh:files:export',
+  sshManage: 'ssh:manage',
+  sshApprove: 'ssh:approve',
   /** Read skills (native Skills over MCP and the compatibility tools). */
   skillsRead: 'skills:read',
   /** Search and inspect the caller's authorized upstream tool catalog. */
@@ -72,9 +79,9 @@ export const SCOPES = {
   contributorRead: 'contributor:read',
   /** Propose a mission, submit a publication for review and withdraw one (confirmed). */
   contributorWrite: 'contributor:write',
-  /** Preview a Swarm run and read the caller's own runs, events and results (`SWARM_ENABLED`). */
+  /** Preview a Swarm run and read the caller's own runs, events, results and channel messages (`SWARM_ENABLED`). */
   swarmRead: 'swarm:read',
-  /** Start a Swarm run within the owner's limits, pause, resume, steer or cancel it, and lower a limit. */
+  /** Start or control runs, link them in channels, send messages and lower a limit. */
   swarmRun: 'swarm:run',
   /**
    * Decide what Swarm may spend and stop it: approve a run past a limit, raise the limit of a run,

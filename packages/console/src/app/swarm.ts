@@ -36,7 +36,7 @@ export function budgetMoney(micros: number): string {
 }
 
 /** Only older responses lack a simulated charge. Holds and uncertain usage never enter the estimate. */
-function simulatedCharge({ actualMicros, chargedMicros, capMicros }: Spend): number {
+export function simulatedCharge({ actualMicros, chargedMicros, capMicros }: Spend): number {
   const amount = chargedMicros ?? actualMicros;
   return capMicros === null ? amount : Math.min(amount, capMicros);
 }

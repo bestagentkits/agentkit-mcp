@@ -1,8 +1,10 @@
-import { type ComponentChildren, Fragment } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { type ComponentChildren, createContext, Fragment, type Ref } from 'preact';
+import { useContext, useEffect, useState } from 'preact/hooks';
 import { type ApiResult, type Failure, outcomeUnknown } from './api.js';
+import { useDismiss } from './dismiss.js';
 import { formatTime, freshness, relativeTime, type Tone } from './format.js';
 import { BrandMark } from './icons.js';
+import { useOutcome } from './reveal.js';
 import type { ResourceState } from './state.js';
 
 /** A labelled status pill. The text always names the state; color is never the only signal. */
@@ -20,14 +22,26 @@ export function useNow(): number {
   return now;
 }
 
-/** A timestamp in UTC with its relative age; `unknown` when the value is missing. */
-export function Time({ value, now }: { value: string | number | null | undefined; now: number }) {
+/**
+ * A timestamp as its relative age, with the UTC time on hover; `exact` also writes it out, for places
+ * where the exact moment is the point (an expiry, an export window). `unknown` when the value is missing.
+ */
+export function Time({
+  value,
+  now,
+  exact,
+}: {
+  value: string | number | null | undefined;
+  now: number;
+  exact?: boolean;
+}) {
   const formatted = formatTime(value);
   if (!formatted) return <span class="meta">unknown</span>;
   const iso = new Date(value as string | number).toISOString();
   return (
     <time dateTime={iso} title={formatted}>
-      {relativeTime(value, now)} <span class="meta">({formatted})</span>
+      {relativeTime(value, now)}
+      {exact ? <span class="meta"> ({formatted})</span> : null}
     </time>
   );
 }
@@ -76,20 +90,36 @@ export function failureRemedy(failure: Failure): string | null {
   return null;
 }
 
+/** The codes, for whoever is asked for help: under the words, never in front of them. */
+export function FailureCode({ status, code }: { status: number; code: string }) {
+  return (
+    <div class="meta failure-code">
+      HTTP {status}, {code}
+    </div>
+  );
+}
+
 /** Explains a failed request: what happened, the gateway's own message, and what to do next. */
-export function FailureNotice({ failure, onRetry }: { failure: Failure; onRetry?: () => void }) {
+export function FailureNotice({
+  failure,
+  onRetry,
+  elementRef,
+}: {
+  failure: Failure;
+  onRetry?: () => void;
+  elementRef?: Ref<HTMLDivElement>;
+}) {
   const remedy = failureRemedy(failure);
   return (
-    <div class={`notice ${FAILURE_TONES[failure.kind]}`} role={failure.kind === 'error' ? 'alert' : 'status'}>
+    <div
+      ref={elementRef}
+      class={`notice ${FAILURE_TONES[failure.kind]}`}
+      role={failure.kind === 'error' ? 'alert' : 'status'}
+    >
       <strong>{FAILURE_TITLES[failure.kind]}</strong>
-      {failure.status !== null ? (
-        <span class="meta">
-          {' '}
-          (HTTP {failure.status}, {failure.code})
-        </span>
-      ) : null}
       <div>{failure.message}</div>
       {remedy ? <div class="meta">{remedy}</div> : null}
+      {failure.status !== null ? <FailureCode status={failure.status} code={failure.code} /> : null}
       {onRetry && failure.kind !== 'denied' && failure.kind !== 'unavailable' ? (
         <button type="button" onClick={onRetry}>
           Retry
@@ -166,7 +196,10 @@ export function DataTable<Row>({
   rows,
   rowKey,
   empty,
+  stack,
 }: {
+  /** On a phone each row becomes a labelled block instead of scrolling sideways. */
+  stack?: boolean;
   caption: string;
   columns: readonly Column<Row>[];
   rows: readonly Row[];
@@ -178,7 +211,7 @@ export function DataTable<Row>({
     // A scrolling region must take keyboard focus so it can be scrolled without a pointer.
     // biome-ignore lint/a11y/noNoninteractiveTabindex: the wrapper scrolls; focus is how keyboards scroll it.
     <section class="table-wrap" aria-label={caption} tabIndex={0}>
-      <table>
+      <table class={stack ? 'table-stack' : undefined}>
         <caption>{caption}</caption>
         <thead>
           <tr>
@@ -193,8 +226,9 @@ export function DataTable<Row>({
           {rows.map((row) => (
             <tr key={rowKey(row)}>
               {columns.map((column) => (
-                <td key={column.header} class={column.numeric ? 'num' : undefined}>
-                  {column.render(row)}
+                <td key={column.header} class={column.numeric ? 'num' : undefined} data-label={column.header}>
+                  {/* One box per cell: a stacked cell lays its label and this side by side. */}
+                  <div>{column.render(row)}</div>
                 </td>
               ))}
             </tr>
@@ -202,6 +236,62 @@ export function DataTable<Row>({
         </tbody>
       </table>
     </section>
+  );
+}
+
+/** A menu with no room below opens upwards: none of it may end up under the window or the tab bar. */
+function placeMenu(menu: HTMLDetailsElement): void {
+  menu.classList.remove('opens-up');
+  const items = menu.querySelector('.overflow-items');
+  if (!items) return;
+  const bar = document.querySelector('.tabbar');
+  const floor = bar?.getClientRects().length ? bar.getBoundingClientRect().top : window.innerHeight;
+  const { bottom, height } = items.getBoundingClientRect();
+  if (bottom > floor && menu.getBoundingClientRect().top > height) menu.classList.add('opens-up');
+}
+
+/**
+ * The "…" menu for a row's or a header's secondary actions. It closes after a choice and as any layer
+ * does; its items are ordinary buttons and links, so the keyboard needs nothing special.
+ */
+export function OverflowMenu({ label, children }: { label: string; children: ComponentChildren }) {
+  const [open, setOpen] = useState(false);
+  const shut = () => {
+    if (menu.current) menu.current.open = false;
+    setOpen(false);
+  };
+  const summary = (): HTMLElement | null => menu.current?.querySelector('summary') ?? null;
+  const menu = useDismiss<HTMLDetailsElement>(open, shut, { returnTo: summary });
+  return (
+    <details
+      class="overflow-menu"
+      ref={menu}
+      onToggle={(event) => {
+        const node = event.currentTarget;
+        if (node.open) placeMenu(node);
+        setOpen(node.open);
+      }}
+      onFocusOut={(event) => {
+        const next = event.relatedTarget as Node | null;
+        if (next && !menu.current?.contains(next)) shut();
+      }}
+    >
+      <summary aria-label={label} title={label}>
+        …
+      </summary>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: a key press on an item clicks it, which lands here. */}
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the items are buttons and links with their own keys. */}
+      <div
+        class="overflow-items"
+        onClick={(event) => {
+          if (!(event.target as Element).closest('button, a')) return;
+          shut();
+          summary()?.focus();
+        }}
+      >
+        {children}
+      </div>
+    </details>
   );
 }
 
@@ -218,7 +308,7 @@ export function Panel({
 }) {
   const headingId = id ? `${id}-title` : undefined;
   return (
-    <section class="panel" aria-labelledby={headingId}>
+    <section class="panel" id={id} aria-labelledby={headingId}>
       <div class="panel-head">
         <h2 id={headingId}>{title}</h2>
         {actions}
@@ -242,12 +332,26 @@ export function KeyValues({ items }: { items: readonly [string, ComponentChildre
   );
 }
 
+/** The sign-in that would grant a scope this session lacks, or null when no new sign-in offers it. */
+export const RenewSignIn = createContext<(scope: string) => string | null>(() => null);
+
 /** Explains a view the session may not open, before any request is made. */
 export function Locked({ scope, what }: { scope: string; what: string }) {
+  const renew = useContext(RenewSignIn)(scope);
   return (
     <div class="notice notice-warn" role="status">
-      <strong>Access denied.</strong> {what} needs a session with <code>{scope}</code>. Sign out and sign in with a
-      token that holds it.
+      <strong>Access denied.</strong>
+      {/* One block, so the sentence reads as one line: a notice stacks its children. */}
+      <div>
+        {what} needs a session with <code>{scope}</code>.{' '}
+        {renew ? (
+          <a href={renew} data-native="true">
+            Sign in again to enable
+          </a>
+        ) : (
+          'Sign out and sign in with a token that holds it.'
+        )}
+      </div>
     </div>
   );
 }
@@ -277,16 +381,18 @@ export function ChangeOutcome<T>({
   result: ApiResult<T>;
   success: (data: T) => ComponentChildren;
 }) {
+  // A refusal must be seen, however far the press was from where it is written.
+  const notice = useOutcome(result, !result.ok);
   if (result.ok) {
     return (
-      <div class="notice" role="status">
+      <div ref={notice} class="notice" role="status">
         {success(result.data)}
       </div>
     );
   }
   return (
     <>
-      <FailureNotice failure={result} />
+      <FailureNotice failure={result} elementRef={notice} />
       {outcomeUnknown(result) ? (
         <div class="notice notice-warn" role="alert">
           <strong>Outcome unknown.</strong> The gateway may have applied “{label}”. Reload this page to see the current

@@ -458,6 +458,7 @@ import {
  */
 
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
+
 /**
  * `manage`: mcp:manage gate; `observability`: observability:read gate; `public`; `intent`: transfer
  * intent; `subscriptions`: a bearer token for the subscription routes (`scopes` names the scopes it
@@ -465,7 +466,18 @@ type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
  * kind and grants per call. A `manage` operation under `/observability` sits behind the observability
  * flag too. `swarm`: a bearer token for the Swarm routes, where the service decides what it may do.
  */
-type Access = 'manage' | 'observability' | 'public' | 'intent' | 'subscriptions' | 'device' | 'swarm';
+import { SSH_OPERATIONS, SSH_REQUEST_SCHEMAS, SSH_RESPONSE_SCHEMAS } from './ssh-operations.js';
+
+type Access =
+  | 'ssh'
+  | 'ssh-proof'
+  | 'manage'
+  | 'observability'
+  | 'public'
+  | 'intent'
+  | 'subscriptions'
+  | 'device'
+  | 'swarm';
 
 export interface Operation {
   method: Method;
@@ -489,6 +501,8 @@ export interface Operation {
   buckets?: readonly string[];
   /** Scopes the token must hold, when more than the access gate's one. */
   scopes?: readonly string[];
+  /** An action in a shared POST body can accept one of several caller roles. */
+  actionScopes?: Readonly<Record<string, readonly string[]>>;
   /** `subscriptions` and `swarm` access: scopes the token must not hold (the trusted decision surface). */
   forbidden?: readonly string[];
   /** Takes `?fields=` (a top-level field selection of the answered item or items). */
@@ -504,6 +518,7 @@ const ref = (name: string) => ({ $ref: `${COMPONENT_PREFIX}${name}` });
 
 /** Request bodies: the route validators themselves, with documentation-only refinements. */
 const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
+  ...SSH_REQUEST_SCHEMAS,
   ...SWARM_REQUEST_SCHEMAS,
   CredentialInput: S.CredentialInput,
   NewConnectionRequest: NewConnectionBody.safeExtend({ credential: S.CredentialInput.optional() }),
@@ -627,6 +642,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
 };
 
 const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
+  ...SSH_RESPONSE_SCHEMAS,
   ...SWARM_RESPONSE_SCHEMAS,
   ErrorCode: S.ErrorCode,
   ErrorEnvelope: S.ErrorEnvelope,
@@ -5472,6 +5488,7 @@ const API_DEVICE_OPERATIONS: readonly Operation[] = [
 ];
 
 const ALL_OPERATIONS: readonly Operation[] = [
+  ...SSH_OPERATIONS,
   ...OPERATIONS,
   ...DECISION_OPERATIONS,
   ...EMA_OPERATIONS,
@@ -5792,7 +5809,7 @@ const QUERY_PARAMETERS: Record<string, object> = {
     in: 'query',
     required: false,
     description: 'Only connections of this kind (`rest` is a REST collection)',
-    schema: { type: 'string', enum: ['mcp', 'rest'] },
+    schema: { type: 'string', enum: ['mcp', 'rest', 'database'] },
   },
   proposalState: {
     name: 'status',
@@ -6383,8 +6400,18 @@ function operationObject(op: Operation) {
   for (const [status, codes] of Object.entries(errorTable(op)).sort(([a], [b]) => Number(a) - Number(b))) {
     responses[status] = shared(Number(status), codes) ?? errorResponse(op, Number(status), codes);
   }
+  if (op.tag === 'ssh') {
+    responses.default = {
+      description: 'Access denied, invalid proof, invalid input, expired or unavailable state',
+      content: { 'application/json': { schema: ref('SshRefusal') } },
+    };
+    if (op.access === 'ssh') responses['401'] = { $ref: '#/components/responses/Unauthorized' };
+  }
   const parameters = [
     ...pathParameters(op.path),
+    ...(op.access === 'ssh-proof' ? ['Key', 'Time', 'Nonce'] : op.operationId === 'sshStageFile' ? ['Target'] : []).map(
+      (header) => ({ name: `X-SSH-${header}`, in: 'header', required: true, schema: { type: 'string' } }),
+    ),
     ...[...(op.query ?? []), ...(op.fields ? ['fields'] : []), ...(op.dryRun ? ['dryRun'] : [])].map(
       (name) => QUERY_PARAMETERS[name],
     ),
@@ -6403,12 +6430,21 @@ function operationObject(op: Operation) {
           ? SCOPES.apiVaultDevice
           : null;
   const required = op.scopes ?? (gate ? [gate] : null);
+  const alternatives = op.actionScopes && [...new Set(Object.values(op.actionScopes).flat())];
   return {
     operationId: op.operationId,
     tags: [op.tag],
     summary: op.summary,
     ...(op.description ? { description: op.description } : {}),
-    security: required ? [{ bearerAuth: [...required] }] : [],
+    security:
+      op.access === 'ssh-proof'
+        ? [{ sshProof: [] }]
+        : alternatives
+          ? alternatives.map((scope) => ({ bearerAuth: [scope] }))
+          : required
+            ? [{ bearerAuth: [...required] }]
+            : [],
+    ...(op.actionScopes ? { 'x-action-scopes': op.actionScopes } : {}),
     ...(parameters.length > 0 ? { parameters } : {}),
     ...(op.body ? { requestBody: requestBody(op.body) } : {}),
     ...(op.formBody
@@ -6475,7 +6511,7 @@ export function buildOpenApiDocument() {
         `Every operation tagged other than \`capabilities\`, \`observability\`, \`tenant-diagnostics\`, \`operator-diagnostics\`, \`subscriptions\`, \`oauth-public\`, \`ema-public\`, \`swarm\`, \`swarm-owner\` and \`artifact-transfers\` needs a bearer access token for this gateway's resource (audience \`MCP_RESOURCE_URL\`) holding \`${SCOPES.mcpManage}\`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with \`separation_of_duties\` when the token also holds \`${SCOPES.mcpInvoke}\` (\`x-forbidden-scopes\`) and are rate limited per owner (\`x-rate-limit-buckets\`).`,
         `Operations tagged \`subscriptions\` need a bearer access token for this gateway's resource holding the scopes in \`x-required-scopes\`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding \`${SCOPES.mcpInvoke}\`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's \`api_mutation\` limit (\`x-rate-limit-buckets\`), except a device's snapshot submission, which is paced per device grant. Operations tagged \`subscription-devices\` follow the same rules; their decision routes also list the scopes they refuse in \`x-forbidden-scopes\`.`,
         `Operations tagged \`api-vault-device\` need a bearer access token for this gateway's resource holding \`${SCOPES.apiVaultDevice}\`, issued to a person (\`user\`), and every route but the key listing an \`AK-Device-Proof\` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking \`${SCOPES.mcpManage}\`.`,
-        `Operations tagged \`swarm\` and \`swarm-owner\` need a bearer access token holding the scopes in \`x-required-scopes\`. An agent reaches only the runs its own client and session started. Only a person signed in at the console, with a token holding none of \`x-forbidden-scopes\`, approves spending, and only one on the account page raises or removes a limit.`,
+        `Operations tagged \`swarm\` and \`swarm-owner\` need a bearer access token holding the scopes in \`x-required-scopes\` or one of the scopes for the selected action in \`x-action-scopes\`. An agent reaches only the runs its own client and session started. Only a person signed in at the console, with a token holding none of \`x-forbidden-scopes\`, approves spending, and only one on the account page raises or removes a limit.`,
         `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, code, message, remediation, retryable}\` (the shape MCP tool errors and batch items carry under \`error\`); \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
@@ -6598,11 +6634,19 @@ export function buildOpenApiDocument() {
         name: 'ema-public',
         description: "The EMA token endpoint, authenticated by the organization's client credentials and the ID-JAG",
       },
+      { name: 'ssh', description: 'Optional owner-authorized jobs and transfers through a pinned SSH runner' },
       ...SWARM_TAGS,
     ],
     paths,
     components: {
       securitySchemes: {
+        sshProof: {
+          type: 'apiKey',
+          in: 'header',
+          name: 'X-SSH-Signature',
+          description:
+            'Ed25519 proof over ak-ssh-v1, operation, timestamp, nonce and exact UTF-8 JSON separated by LF. See ADR 0079.',
+        },
         bearerAuth: {
           type: 'http',
           scheme: 'bearer',

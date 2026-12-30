@@ -181,7 +181,12 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     return sdkChallenge(context);
   };
   registerDiagnosticsTools(server, { capabilities: runtime.capabilities, principal });
-  registerSkillCompatTools(server, { skills, principal });
+  const { kitSkills } = runtime.services;
+  registerSkillCompatTools(server, {
+    skills,
+    principal,
+    notices: kitSkills && (async (who) => (await kitSkills.problems(who)).map((problem) => problem.message)),
+  });
   const dynamic: DynamicToolSource[] = [];
   const content: DynamicContentSource[] = [];
   for (const module of enabled) {

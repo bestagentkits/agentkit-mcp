@@ -1,9 +1,11 @@
 import type { SkillInstallationView } from '@agentkit-mcp/core/console-api';
+import type { ComponentChildren } from 'preact';
 import { Locked, RefreshButton, Resource, useNow } from '../components.js';
 import { holds } from '../format.js';
+import { outageOf, Section } from '../outage.js';
 import { href, navigate } from '../router.js';
 import { useConsole, useResource } from '../state.js';
-import { KitSkills } from './kit-skills.js';
+import { CoreView, coreSummary, KitMessages, type KitState, KitView, kitName, useKitSkills } from './kit-skills.js';
 import { CatalogCards } from './skill-cards.js';
 import { LIBRARY, LibraryCards, readLibrary, STORE } from './skill-library.js';
 import { SkillRelease } from './skill-release.js';
@@ -24,7 +26,10 @@ function Skills({ query, store }: Props & { store: boolean }) {
   const readOnly = holds(session.scopes, 'mcp:invoke');
   const now = useNow();
   const library = useResource(manage ? () => readLibrary(client) : null, [manage]);
-  const title = store ? 'Skill Store' : 'My Skills';
+  const kits = useKitSkills(manage && !store, readOnly);
+  const title = store ? 'Skill Store' : 'Skills';
+  const kitsRead = { result: kits.result, reload: kits.refresh };
+  const outage = outageOf([library, kitsRead]);
   if (!manage)
     return (
       <>
@@ -32,56 +37,14 @@ function Skills({ query, store }: Props & { store: boolean }) {
         <Locked scope="mcp:manage" what="Your skill library" />
       </>
     );
-  return (
+  const skillx = (
     <>
-      <div class="panel-head">
-        <h1>{title}</h1>
-        <a href={href(store ? LIBRARY : STORE)} class="button">
-          {store ? 'My Skills' : 'Browse Skill Store'}
-        </a>
-        {!store && <RefreshButton busy={library.loading} onClick={library.reload} />}
-      </div>
-      <p class="meta">
-        {store
-          ? 'Discover public skills on SkillX. Only a verified release can be installed.'
-          : 'Enabled skills are available to your own MCP sessions. Refresh the skill list in your host after a change.'}
-      </p>
-      {readOnly && (
-        <p class="notice notice-warn">Read only. To change your library, sign in with mcp:manage without mcp:invoke.</p>
-      )}
-      {!store && <KitSkills readOnly={readOnly} />}
-      {!store && session.sharedSkills && (
-        <details class="panel">
-          <summary>Gateway examples and operator packages</summary>
-          <h2>Gateway examples</h2>
-          <p>Included with Node and Worker gateways. Custom providers may serve a different set.</p>
-          <ul>
-            {session.sharedSkills.builtin.map((name) => (
-              <li key={name}>{name}</li>
-            ))}
-          </ul>
-          <h2>Operator-provided</h2>
-          {session.sharedSkills.configured.length ? (
-            <>
-              <p>Configured packages. Availability depends on successful registry verification.</p>
-              <ul>
-                {session.sharedSkills.configured.map((pin) => (
-                  <li key={pin}>{pin}</li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p>No operator packages configured.</p>
-          )}
-        </details>
-      )}
-      {!store && <h2>Installed from SkillX</h2>}
       {library.result && !library.result.ok && library.result.code === 'skill_library_unavailable' ? (
         <p class="notice">
           The skill library is turned off on this gateway. The operator can enable SKILL_LIBRARY_ENABLED.
         </p>
       ) : (
-        <Resource state={library} now={now} label="your skill library">
+        <Section outage={outage} state={library} now={now} label="your skill library">
           {(skills) => {
             const props = {
               query,
@@ -98,9 +61,184 @@ function Skills({ query, store }: Props & { store: boolean }) {
               <LibraryCards {...props} />
             );
           }}
-        </Resource>
+        </Section>
       )}
     </>
+  );
+  return (
+    <>
+      <div class="panel-head">
+        {store && (
+          <p class="crumbs">
+            <a href={href(LIBRARY)}>Skills</a>
+            <span aria-hidden="true">›</span>
+          </p>
+        )}
+        <h1>{title}</h1>
+        {!store && !kits.off && (
+          <button type="button" disabled={kits.busy} onClick={kits.refresh}>
+            Check purchases
+          </button>
+        )}
+      </div>
+      {readOnly && (
+        <p class="notice notice-warn">Read only. To change your library, sign in with mcp:manage without mcp:invoke.</p>
+      )}
+      {outage.notices}
+      {store ? (
+        skillx
+      ) : (
+        <SkillViews
+          query={query}
+          kits={outage.covers(kitsRead) ? { ...kits, result: undefined } : kits}
+          library={library.last?.data}
+          libraryFailed={library.result?.ok === false}
+          reloadLibrary={library.reload}
+        >
+          {skillx}
+        </SkillViews>
+      )}
+    </>
+  );
+}
+
+/**
+ * The group the page opens on: the first one with something in it, so nobody lands on an empty list.
+ * Empty until the answers that decide it have arrived.
+ */
+export function firstGroup(groups: {
+  kits: readonly { kit: string; skills: readonly unknown[] }[];
+  kitsRead: boolean;
+  installed: number | undefined;
+  libraryFailed: boolean;
+  core: number;
+  examples: number;
+}): string {
+  const kit = groups.kits.find((entry) => entry.skills.length > 0) ?? groups.kits[0];
+  if (kit) return `kit:${kit.kit}`;
+  if (groups.libraryFailed) return 'installed';
+  if (!groups.kitsRead) return '';
+  if (groups.core > 0) return 'core';
+  if (groups.installed === undefined) return '';
+  if (groups.installed > 0) return 'installed';
+  return groups.examples > 0 ? 'examples' : 'installed';
+}
+
+/** The kits on the left, the skills of the chosen one on the right. */
+function SkillViews({
+  query,
+  kits,
+  library,
+  libraryFailed,
+  reloadLibrary,
+  children,
+}: {
+  query: URLSearchParams;
+  kits: KitState;
+  library: SkillInstallationView[] | undefined;
+  libraryFailed: boolean;
+  reloadLibrary: () => void;
+  children: ComponentChildren;
+}) {
+  const { session } = useConsole();
+  const shared = session.sharedSkills;
+  const owned = kits.kits.filter((kit) => kit.kit !== 'core');
+  const { core } = coreSummary(kits.kits);
+  const chosen =
+    query.get('view') ??
+    (query.get('q') || query.get('status')
+      ? 'installed'
+      : firstGroup({
+          kits: owned,
+          kitsRead: !!kits.result,
+          installed: library?.length,
+          libraryFailed,
+          core: core.length,
+          examples: shared ? shared.builtin.length + shared.configured.length : 0,
+        }));
+  const kit = owned.find((entry) => chosen === `kit:${entry.kit}`);
+  const view = chosen.startsWith('kit:') && !kit ? 'installed' : chosen;
+  const link = (id: string, label: string, note: string) => (
+    <li key={id}>
+      <a href={href(LIBRARY, { view: id })} aria-current={view === id ? 'page' : undefined}>
+        <span>{label}</span> <span class="skill-note">{note}</span>
+      </a>
+    </li>
+  );
+  const installedOf = (entry: (typeof owned)[number]) =>
+    entry.state === 'renewal_required'
+      ? 'Renew'
+      : entry.state === 'unpublished'
+        ? 'Not published'
+        : `${entry.skills.filter((s) => s.selected).length} of ${entry.skills.length}`;
+  return (
+    <div class="with-list">
+      <nav class="skill-nav" aria-label="Skill groups">
+        {owned.length > 0 && (
+          <>
+            <h2>Your kits</h2>
+            <ul>{owned.map((entry) => link(`kit:${entry.kit}`, kitName(entry.kit), installedOf(entry)))}</ul>
+          </>
+        )}
+        <h2>Everyone</h2>
+        <ul>
+          {link('core', 'AgentKit Core', kits.data ? `${core.filter((c) => c.skill.selected).length} installed` : '')}
+          {shared && link('examples', 'Gateway examples', String(shared.builtin.length + shared.configured.length))}
+        </ul>
+        <h2>From SkillX</h2>
+        <ul>{link('installed', 'Installed', library ? String(library.length) : '')}</ul>
+      </nav>
+      <div class="skill-view">
+        <KitMessages state={kits} />
+        {kit && view !== 'installed' ? <KitView kit={kit} state={kits} /> : null}
+        {view === 'core' ? <CoreView state={kits} /> : null}
+        {view === 'examples' && shared ? (
+          <section aria-label="Gateway examples and operator packages">
+            <h2>Gateway examples</h2>
+            <p>Included with Node and Worker gateways. Custom providers may serve a different set.</p>
+            <ul class="kit-skills-list">
+              {shared.builtin.map((name) => (
+                <li key={name} class="kit-skill-row">
+                  <span class="kit-skill-name">{name}</span>
+                </li>
+              ))}
+            </ul>
+            <h2>Operator-provided</h2>
+            {shared.configured.length ? (
+              <>
+                <p>Configured packages. Availability depends on successful registry verification.</p>
+                <ul class="kit-skills-list">
+                  {shared.configured.map((pin) => (
+                    <li key={pin} class="kit-skill-row">
+                      <span class="kit-skill-name">{pin}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p>No operator packages configured.</p>
+            )}
+          </section>
+        ) : null}
+        {view === 'installed' ? (
+          <section aria-labelledby="installed-title">
+            <div class="kit-head">
+              <div>
+                <h2 id="installed-title">Installed from SkillX</h2>
+                <p class="meta">
+                  Enabled skills are available to your own MCP sessions. Refresh the skill list in your host after a
+                  change.
+                </p>
+              </div>
+              <button type="button" onClick={reloadLibrary}>
+                Refresh
+              </button>
+            </div>
+            {children}
+          </section>
+        ) : null}
+      </div>
+    </div>
   );
 }
 
@@ -119,6 +257,9 @@ export function searchLink(input: string) {
   });
 }
 
+/** What the catalog answers when SkillX does not give a usable listing. */
+const UNREACHABLE = new Set(['registry_unavailable', 'not_found', 'release_unusable']);
+
 function Store({
   query,
   skills,
@@ -132,21 +273,23 @@ function Store({
   const q = query.get('q') ?? '';
   const cursor = query.get('cursor') ?? '';
   const filter = query.get('filter') ?? '';
+  const browsing = !identity && !q && !cursor;
   const catalog = useResource(
     () => client.skillCatalog(identity ? { identity, version } : { q, cursor }),
     [identity, version, q, cursor],
   );
   return (
     <>
+      {!identity && <p class="store-lead">Public skills on SkillX. Only a verified release can be installed.</p>}
       <form
-        class="filters"
+        class="store-search"
         onSubmit={(e) => {
           e.preventDefault();
           navigate(searchLink(String(new FormData(e.currentTarget).get('search'))));
         }}
       >
         <label>
-          Search SkillX
+          <span class="visually-hidden">Search SkillX</span>
           <input
             name="search"
             type="search"
@@ -170,6 +313,15 @@ function Store({
       </p>
       {catalog.result && !catalog.result.ok && catalog.result.code === 'entitlement_required' ? (
         <p class="notice notice-warn">{catalog.result.message}</p>
+      ) : catalog.result && !catalog.result.ok && browsing && UNREACHABLE.has(catalog.result.code) ? (
+        // Nothing was typed, so the gateway's advice about a package name would not apply.
+        <div class="notice notice-warn" role="status">
+          <strong title={catalog.result.code}>The skill registry cannot be reached right now.</strong>
+          <div>There is nothing to browse until it answers.</div>
+          <button type="button" onClick={catalog.reload}>
+            Retry
+          </button>
+        </div>
       ) : (
         <Resource state={catalog} now={now} label="SkillX">
           {(data) =>

@@ -1,0 +1,92 @@
+/* The setup checklist: a numbered rail whose marker fills in as each step completes. */
+.steps {
+  counter-reset: step;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.step {
+  counter-increment: step;
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.75rem 1fr;
+  gap: var(--ak-space-4);
+  padding-bottom: var(--ak-space-5);
+}
+
+.step:last-child {
+  padding-bottom: 0;
+}
+
+/* The rail between markers. */
+.step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: calc(0.875rem - 0.5px);
+  top: 1.875rem;
+  bottom: 0.125rem;
+  width: 1px;
+  background: var(--ak-color-border-strong);
+}
+
+.step-marker {
+  display: inline-grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 1px solid var(--ak-color-border-strong);
+  border-radius: var(--ak-radius-full);
+  background: var(--ak-color-surface);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-xs);
+  font-weight: var(--ak-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.step-marker::after {
+  content: counter(step);
+}
+
+.step-ok .step-marker {
+  border-color: transparent;
+  background: var(--ak-color-ok-bg);
+  color: var(--ak-color-ok);
+}
+
+.step-ok .step-marker::after {
+  content: "\2713";
+}
+
+.step-warn .step-marker {
+  border-color: var(--ak-color-accent);
+  background: var(--ak-color-accent-soft);
+  color: var(--ak-color-accent-soft-text);
+}
+
+.step-body {
+  min-width: 0;
+  padding-top: 0.1875rem;
+}
+
+.step-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-2);
+  margin-bottom: var(--ak-space-1);
+}
+
+.step-action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ak-space-1);
+  margin-top: var(--ak-space-2);
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-semibold);
+  text-decoration: none;
+}
+
+.step-action:hover {
+  text-decoration: underline;
+}

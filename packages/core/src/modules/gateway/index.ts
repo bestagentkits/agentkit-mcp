@@ -23,6 +23,7 @@ import { batchChanges, ensureSchema, ensureSchemaCounted, type SqlDatabase } fro
 import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner.js';
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
+import { collectSsh } from '../ssh/maintenance.js';
 import { registerCallBatchTool } from './api-call-batch-tool.js';
 import { registerApiCredentialRequestTool } from './api-credential-request-tool.js';
 import { registerApiDraftTools } from './api-draft-tools.js';
@@ -1225,6 +1226,16 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       // Purge first, bounded to a few statements, so retention never depends on the refresh
       // fitting the invocation's budget; a backlog continues on the next run. Only a run whose
       // migrations left too little for it defers it.
+      const sshCost = { queries: 8, fetches: 1 };
+      if (services.config.enabledModules.includes('ssh') && budget.canAfford(sshCost)) {
+        budget.charge(sshCost);
+        try {
+          await collectSsh(services, now);
+        } catch (error) {
+          logFailure('gateway.scheduled', 'ssh_purge_failed', error);
+          result.failed.push('purge');
+        }
+      }
       const purgeCost = scheduledPurgeCost(auditRounds, counterRounds);
       if (budget.canAfford(purgeCost)) {
         budget.charge(purgeCost);

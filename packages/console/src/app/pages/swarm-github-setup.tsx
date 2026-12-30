@@ -55,7 +55,15 @@ function CopyAddress({ label, address }: { label: string; address: string }) {
 
 const external = { target: '_blank', rel: 'noopener noreferrer' };
 
-export function GitHubAppSetup({ enabled }: { enabled: boolean }) {
+interface SetupProps {
+  enabled: boolean;
+  /** Set once an account is connected, to install the App on more repositories. */
+  installUrl?: string | null | undefined;
+  /** The gateway still needs its operator, or the address asked for the steps with `?setup`. */
+  setup: boolean;
+}
+
+export function GitHubAppSetup({ enabled, installUrl, setup }: SetupProps) {
   const links = typeof window === 'undefined' ? null : gitHubAppRegistration(window.location.origin);
   return (
     <>
@@ -63,6 +71,11 @@ export function GitHubAppSetup({ enabled }: { enabled: boolean }) {
         <>
           <p>The repository owner must install the gateway’s GitHub App and select the repositories you can push to.</p>
           <div class="actions">
+            {installUrl ? (
+              <a class="button" href={installUrl} {...external}>
+                Install GitHub App
+              </a>
+            ) : null}
             <a class="button" href="https://github.com/settings/installations" {...external}>
               Manage repository access
             </a>
@@ -77,60 +90,62 @@ export function GitHubAppSetup({ enabled }: { enabled: boolean }) {
           can still run research without GitHub.
         </p>
       )}
-      <details>
-        <summary>Set up the GitHub App as a gateway operator</summary>
-        {links ? (
-          <>
-            <h3>1. Register a separate app for this gateway</h3>
-            <p>
-              <a class="button" href={links.registration} {...external}>
-                Create a GitHub App
-              </a>{' '}
-              <a href="https://github.com/settings/apps" {...external}>
-                Edit an existing app
-              </a>
-            </p>
-            <p>
-              Choose a unique name. Keep token expiry on, user authorization during installation and device flow off,
-              and the setup URL empty. Allow installation on other accounts only if needed.
-            </p>
-            <CopyAddress label="Callback URL" address={links.callback} />
-            <CopyAddress label="Webhook URL" address={links.webhook} />
-            <p>
-              Use JSON and a random webhook secret of at least 32 characters. Store the same value as{' '}
-              <code>SWARM_GITHUB_WEBHOOK_SECRET</code> on the gateway Worker.
-            </p>
-            <h3>2. Review repository permissions</h3>
-            <p>
-              Allow read and write for Contents and Pull requests. Allow read access to Issues, Checks, Commit statuses
-              and Metadata. Leave Workflows and account permissions off.
-            </p>
-            <h3>3. Configure the private GitHub Worker</h3>
-            <p>
-              In{' '}
-              <a href="https://dash.cloudflare.com/" {...external}>
-                Cloudflare
-              </a>
-              , open Workers &amp; Pages and choose the Swarm GitHub Worker for this environment. In Settings →
-              Variables and Secrets, add <code>GITHUB_APP_ID</code> and <code>GITHUB_APP_CLIENT_ID</code> as text. Save{' '}
-              <code>GITHUB_APP_PRIVATE_KEY</code> and <code>GITHUB_APP_CLIENT_SECRET</code> as secrets. Keep these
-              credentials out of the console and chat.
-            </p>
-            <p>
-              Redeploy the gateway with GitHub enabled, then refresh this page. In the GitHub App settings, choose
-              Install App and select the repositories to share.{' '}
-              <a
-                href="https://github.com/bestagentkits/agentkit-mcp/blob/main/apps/swarm-github/README.md#set-up"
-                {...external}
-              >
-                View the setup guide
-              </a>
-            </p>
-          </>
-        ) : (
-          <p>Open the console over HTTPS to generate registration links.</p>
-        )}
-      </details>
+      {setup ? (
+        <details>
+          <summary>Set up the GitHub App as a gateway operator</summary>
+          {links ? (
+            <>
+              <h3>1. Register a separate app for this gateway</h3>
+              <p>
+                <a class="button" href={links.registration} {...external}>
+                  Create a GitHub App
+                </a>{' '}
+                <a href="https://github.com/settings/apps" {...external}>
+                  Edit an existing app
+                </a>
+              </p>
+              <p>
+                Choose a unique name. Keep token expiry on, user authorization during installation and device flow off,
+                and the setup URL empty. Allow installation on other accounts only if needed.
+              </p>
+              <CopyAddress label="Callback URL" address={links.callback} />
+              <CopyAddress label="Webhook URL" address={links.webhook} />
+              <p>
+                Use JSON and a random webhook secret of at least 32 characters. Store the same value as{' '}
+                <code>SWARM_GITHUB_WEBHOOK_SECRET</code> on the gateway Worker.
+              </p>
+              <h3>2. Review repository permissions</h3>
+              <p>
+                Allow read and write for Contents and Pull requests. Allow read access to Issues, Checks, Commit
+                statuses and Metadata. Leave Workflows and account permissions off.
+              </p>
+              <h3>3. Configure the private GitHub Worker</h3>
+              <p>
+                In{' '}
+                <a href="https://dash.cloudflare.com/" {...external}>
+                  Cloudflare
+                </a>
+                , open Workers &amp; Pages and choose the Swarm GitHub Worker for this environment. In Settings →
+                Variables and Secrets, add <code>GITHUB_APP_ID</code> and <code>GITHUB_APP_CLIENT_ID</code> as text.
+                Save <code>GITHUB_APP_PRIVATE_KEY</code> and <code>GITHUB_APP_CLIENT_SECRET</code> as secrets. Keep
+                these credentials out of the console and chat.
+              </p>
+              <p>
+                Redeploy the gateway with GitHub enabled, then refresh this page. In the GitHub App settings, choose
+                Install App and select the repositories to share.{' '}
+                <a
+                  href="https://github.com/bestagentkits/agentkit-mcp/blob/main/apps/swarm-github/README.md#set-up"
+                  {...external}
+                >
+                  View the setup guide
+                </a>
+              </p>
+            </>
+          ) : (
+            <p>Open the console over HTTPS to generate registration links.</p>
+          )}
+        </details>
+      ) : null}
     </>
   );
 }

@@ -42,7 +42,8 @@ describe('landing page language', () => {
       const desktop = html.match(/<div class="desktop-links">(.*?)<\/div>/s)?.[1];
       const mobile = html.match(/<div class="menu-panel" id="menu-panel">(.*?)<\/div>/s)?.[1];
       expect(desktop).toContain('href="#how"');
-      expect(mobile).toBe(desktop);
+      // The phone menu also lists the console, which a wide header offers as a button instead.
+      expect(mobile?.replace(/\s*<a href="\/console">[^<]*<\/a>/, '')).toBe(desktop);
       expect(html).toContain('id="menu-button" href="#menu"');
       expect(html).toContain('id="menu" href="#menu-button"');
       expect(html).not.toMatch(/<script|\son(?:click|load)=|\sstyle=/i);
@@ -90,10 +91,10 @@ describe('landing page language', () => {
   it('covers the same features, examples, roadmap issues and questions in each language', () => {
     const structure = (content: typeof englishContent) => ({
       shortcuts: content.PRIMARY_FEATURES.map(({ id, icon, title }) => ({ id, icon, title })),
-      groups: [...content.PRIMARY_FEATURES, ...content.OTHER_FEATURES].map(({ id, items, previewIssue }) => ({
+      groups: [...content.PRIMARY_FEATURES, ...content.OTHER_FEATURES].map(({ id, items, note }) => ({
         id,
         entries: items.length,
-        previewIssue,
+        note: note && [note.preview, note.path],
       })),
       issues: content.INCOMING_FEATURES.map(({ issues }) => issues),
       examples: content.USE_CASES.map(({ icon, snippet }) => ({

@@ -4,6 +4,9 @@ A Cloudflare Worker that runs the agents of a Swarm run. The gateway decides and
 executes. [ADR 0049](../../docs/adr/0049-swarm-execution-contracts.md) explains the split, and
 [`packages/swarm`](../../packages/swarm/src) owns the contract. You need it only to use Swarm.
 
+See the [Swarm Pi trial guide](../../docs/swarm-pi-trial.md) for opt-in runtime flags, rollback,
+the offline trial harness and measurement definitions.
+
 A submitted run is stored before the call returns. From then on no open connection is needed: closing
 the client, an eviction, a crash or a deployment does not end the run.
 
@@ -286,6 +289,25 @@ and a task whose linked tasks have all ended cannot send.
   Only the first reply to a question, sent in time, is always taken; it still counts.
 - **What you see:** the timeline says that a message was sent and to whom. The text stays in the run and is
   deleted with it.
+
+## Swarm Channels between sessions
+
+The gateway can link active sessions while their agents are already working, including sessions with a
+single task. On each model request Pi checks the current membership over the private `GATEWAY`
+binding. The next request sees the available tools and the latest visible sequence numbers. A membership
+change keeps the same run and agent. No message starts a paid turn or resumes a paused session.
+
+- `swarm_message_read` lists channels and their members. Give a channel ID to read messages and
+  pass the last `seq` as `after` to read the next page.
+- `swarm_message_send` sends a finding or question to a session by run ID. Omit `to` to broadcast.
+  To reply, use `kind: "reply"` and put the message ID in `replyTo`. The runtime supplies the identity
+  and a stable ID for retries. Even messages labeled owner are untrusted data.
+- `swarm_message_wait` waits inside one tool call for incoming messages or for a specific `replyTo`.
+  The agent waits for 10 seconds by default, 30 at most. Its working time still counts.
+
+Private runs, runs with connected tools and closing reviews have no channel tools. If the gateway binding is absent or discovery
+fails, other work continues. On an upgrade, an already busy object still executing the older runtime
+needs to load the new code before it can see these tools.
 
 ## The order of the tasks
 

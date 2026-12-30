@@ -26,7 +26,7 @@ Links do not open? Use `skills_read`, like `skill://swarm/references/messages.md
 1. Call `swarm_status` without `runId`. It lists your latest runs, newest first, as last known. Pick by `goal` and `createdAt`, in the person's time zone. Report each that fits.
 2. For a run that is not `finished`, call `swarm_status` with its `runId`. Say what [the state means](references/monitoring.md#states).
 3. For a `finished` run, call `swarm_result` and hand over: what came out, what is missing, the cost and what the person should decide.
-4. No run fits? Say so. The list holds only runs started from this app and sign-in. It leaves out very old runs, requests waiting for approval, and those where nobody repeated the call within 30 minutes: these never started. Say that this may be why, ask what they meant, and offer to start it again, but do not start it yourself.
+4. No run fits? Say so. Only runs from this app and sign-in appear. Old runs, pending approvals and requests never started within 30 minutes are omitted. Say that this may be why, ask what they meant, and offer to start it again, but do not start it yourself.
 5. A run whose `content` is `deleting` or `deleted` has no goal in the list. Call `swarm_result` before you say that it is gone: `access_revoked` means only that this app may not open it, and the person may still have it in the console.
 
 ## Start
@@ -39,6 +39,8 @@ Links do not open? Use `skills_read`, like `skill://swarm/references/messages.md
 6. **Only on `approval_required`** nothing runs yet, because a limit is reached or close. [Send the person to the console](references/budget.md#approval). When they are back, repeat the same call unchanged. Approving alone does not start it.
 
 ## Follow
+
+Link live sessions only on request. See [channels](references/monitoring.md#channels).
 
 - You cannot message the person later. Tell them to ask, for example "how is it going?".
 - To wait with them, leave at least 15 seconds between two `swarm_status` calls, longer if the host or an answer says so.
@@ -73,7 +75,7 @@ To lower a spending limit, use [`swarm_limits`](references/budget.md#limits) whe
 - One task gets at most 2 hours. Teams get 8 hours by default or 12 on staging if enabled. Results last until the time in `content.availableUntil`: name it, never one from memory.
 - Costs are simulated, but limits count. They cover AI model and workspace time.
 - [Private runs](references/files.md#private-runs) are refused: no model is approved for them yet.
-- Coding can end in a [draft pull request](references/planning.md). No merges, no messages. [Files](references/files.md) work where the gateway stores them. Offer only what `swarm_result` lists as `ready`.
+- Coding can end in a [draft pull request](references/planning.md). No merges. [Files](references/files.md) work where the gateway stores them. Offer only what `swarm_result` lists as `ready`.
 
 ## When a tool is missing
 

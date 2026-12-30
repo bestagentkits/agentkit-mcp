@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'preact/hooks';
-import { ChangeOutcome, Panel, Resource } from '../components.js';
+import { ChangeOutcome, Resource } from '../components.js';
+import { Icon } from '../icons.js';
 import { failureOf, useChange, useConsole, useResource } from '../state.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
 
@@ -44,39 +45,70 @@ export function CloudflarePanel({ now }: { now: number }) {
     }
   }
   return (
-    <Panel title="Cloudflare infrastructure">
-      <p>
-        Connect an existing Swarm deployment. Cloudflare runs agents in Durable Objects and provides a Container for
-        each sandbox.
+    <section class="swarm-block" aria-label="Cloudflare infrastructure">
+      <p class="swarm-lead">
+        Run agents on your own Cloudflare account instead of the gateway’s. Connect an existing Swarm deployment:
+        Cloudflare runs agents in Durable Objects and provides a Container for each sandbox.
       </p>
       <Resource state={{ ...state, last: undefined }} now={now} label="Cloudflare configuration">
         {(data) => (
           <>
-            {data.connected ? (
-              <div class="swarm-card">
-                <strong>Account ending in {data.accountSuffix}</strong>
-                <p>Durable Objects · {data.runtime}</p>
-                <p>Container · {data.sandbox}</p>
-                <p class="meta">Last verified {data.checkedAt && <Ago value={data.checkedAt} now={now} />}</p>
-                <div class="actions">
-                  <button type="button" disabled={busy} onClick={() => update('test')}>
-                    Test connection
-                  </button>
-                  <ConfirmButton
-                    label="Disconnect Cloudflare"
-                    keepLabel="Stay connected"
-                    busy={busy}
-                    consequences="New sessions use the gateway. Finish sessions and delete retained content first, or wait for expiry. This does not remove resources in Cloudflare."
-                    onConfirm={() => void update('remove')}
-                  />
+            <div class="swarm-runtime">
+              <div class="swarm-runtime-head">
+                <div>
+                  <strong>
+                    {data.active ? 'New sessions use your Cloudflare runtime' : 'New sessions use the gateway runtime'}
+                  </strong>
+                  {data.connected ? (
+                    <p class="meta">
+                      Account ending in {data.accountSuffix}, last verified{' '}
+                      {data.checkedAt && <Ago value={data.checkedAt} now={now} />}
+                    </p>
+                  ) : null}
                 </div>
+                {data.connected ? (
+                  <div class="actions">
+                    <button type="button" disabled={busy} onClick={() => update('test')}>
+                      Test connection
+                    </button>
+                    <ConfirmButton
+                      label="Disconnect Cloudflare"
+                      keepLabel="Stay connected"
+                      busy={busy}
+                      consequences="New sessions use the gateway. Finish sessions and delete retained content first, or wait for expiry. This does not remove resources in Cloudflare."
+                      onConfirm={() => void update('remove')}
+                    />
+                  </div>
+                ) : null}
               </div>
-            ) : null}
-            <p>
-              <strong>New sessions</strong> · {data.active ? 'Your Cloudflare runtime' : 'Gateway runtime'}
-            </p>
+              {data.connected ? (
+                <ul class="swarm-resources">
+                  <li>
+                    <Icon name="server" />
+                    <div class="swarm-resource">
+                      <span>Durable Objects</span>
+                      <code>{data.runtime}</code>
+                    </div>
+                  </li>
+                  <li>
+                    <Icon name="overview" />
+                    <div class="swarm-resource">
+                      <span>Container</span>
+                      <code>{data.sandbox}</code>
+                    </div>
+                  </li>
+                </ul>
+              ) : null}
+            </div>
+            <div class="swarm-block-head">
+              <h2>{data.connected ? 'Use another deployment' : 'Connect a deployment'}</h2>
+              <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">
+                Create a token
+              </a>
+            </div>
             <form
               ref={form}
+              class="swarm-connect"
               onSubmit={(event) => {
                 event.preventDefault();
                 if (busy) return;
@@ -91,7 +123,7 @@ export function CloudflarePanel({ now }: { now: number }) {
                 });
               }}
             >
-              <div class="grid">
+              <div class="swarm-pair">
                 <label class="field">
                   Cloudflare Account ID
                   <input
@@ -179,9 +211,6 @@ export function CloudflarePanel({ now }: { now: number }) {
                     Cancel
                   </button>
                 )}
-                <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer">
-                  Create a token
-                </a>
               </div>
             </form>
           </>
@@ -190,6 +219,6 @@ export function CloudflarePanel({ now }: { now: number }) {
       {change.last && !runtimes && (
         <ChangeOutcome label={change.last.label} result={change.last.result} success={(text) => text} />
       )}
-    </Panel>
+    </section>
   );
 }

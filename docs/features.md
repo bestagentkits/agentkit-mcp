@@ -48,6 +48,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
   checked against the signed manifest. The entitlement is confirmed again with a new lease every
   15 minutes; a kit no longer owned loses its skills then, and a lease agentkit.best revokes drops its
   sync at the next scheduled run. `GET`/`POST /api/v1/skills/library/kits` show and force a sync.
+  A kit that serves no skills because a step failed is never silent: `skills_list_available` and
+  `skills_search` add `notices`, the two routes add `problems` (kit, step, reason and next action),
+  and the gateway logs `kit skills sync failed` with the kit, step and reason.
   SkillX accepts only leases agentkit.best issued for `https://mcp.agentkit.best/mcp`, so staging
   (issuer `staging.agentkit.best`) lists and leases but cannot read kit content. See the
   [auth contract](auth-contract.md#entitlement-leases-for-paid-kit-content-issue-69).
@@ -1040,6 +1043,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   used. Reaching one ends the work that needs more, keeps what was saved and says which limit it was; it
   cannot be raised on a working run, so the work goes on in a new run. On Workers the scheduled run moves unfinished runs on out of the same run budget as the other
   steps; the two take turns to go first, so on `free` either waits at most one run for the other.
+  - [Swarm Channels](swarm.md#swarm-channels) connects existing sessions across run IDs. The
+    gateway checks each send against live membership and the owner can unlink a session at any time.
   - Each event from `swarm_events` or `GET /api/v1/swarm/runs/{runId}/events` carries `version: 1`,
     the format the gateway returns even for earlier runs. Older gateways omit it and use the same format.
     Use `seq` for the order within a run and pass the page's `nextAfter` as `after` to resume.
@@ -1146,7 +1151,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   one versioned `diagnostics/v1` envelope, from the audit log, connection health, approvals, jobs
   and MCP Events deliveries the gateway already keeps.
   - What your agents did ([ADR 0062](adr/0062-what-agents-did.md)): `observability_get_run_summary`,
-    `GET /api/v1/observability/runs` and the console's Overview answer with one entry per run of an app
+    `GET /api/v1/observability/runs` and the console's Home page (under Gateway details) answer with one entry per run of an app
     (no pause longer than 30 minutes), its changes, problems and saved workflows, the Swarm runs the
     caller may see, and what still waits for the person, each with a link. On the console it includes the
     person's own service clients ([ADR 0068](adr/0068-a-person-sees-their-service-clients-work.md)). Never
@@ -1254,16 +1259,17 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   it): a management console for the people who run the gateway, built with Preact into static,
   content-hashed files that both adapters embed and serve under a strict CSP (no inline script or
   style, no CDN, framing refused).
-  - Pages: Overview (server status, version and environment, connection health with when it was
-    last checked, enabled capabilities, pending approvals, recent audit records, open incidents),
-    Audit Explorer, Traces with a waterfall, Telemetry exporter health, Health (snapshot and
-    Attention Inbox, read through the console's typed API contract; with observability off they answer
-    503 and the page shows them as unavailable), Export and share for diagnostics, Skill Store and
-    My Skills (when the skill library is enabled), MCP server discovery, Connections with their
-    tools, Tool Explorer and Access & Approvals.
+  - Pages: Home (what waits for you, recent Swarm sessions, and a collapsed Gateway details section
+    with server status, connection health, what your agents did, open incidents and recent audit
+    records), Needs you (held calls, requests to start a run and server sign-ins), Sessions (Swarm,
+    when that module is on), Skills (Your skills and Skill Store, when the skill library is enabled),
+    Servers (your servers, all tools, Discover), API Vault, Activity (Audit, Traces with a waterfall,
+    Telemetry exporter health, Health with the Attention Inbox, and Export and share for diagnostics;
+    with observability off the gateway answers 503 and the page shows it as unavailable) and Settings
+    (permission mode, Swarm settings, accounts and devices).
     Unknown, offline, stale and denied states are shown as such, never filled in; every view is a
     deep link.
-  - Management: first-run onboarding on the Overview (each step read from the gateway, never
+  - Management: first-run onboarding on Home while setup is incomplete (each step read from the gateway, never
     assumed); add a connection with a review step or import a client configuration with the
     server's preview; enable or disable, test, refresh, quarantine and authorize with OAuth (the
     existing confirmation-code flow), renew a grant on request or reconnect; review new or changed
@@ -1296,3 +1302,20 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   (`packages/core`) using Web-standard APIs only. A shared conformance suite runs the same MCP checks
   against both, including header handling in both protocol eras (MCP-Protocol-Version, Origin and
   CORS, Accept, body size and methods).
+
+## Databases over MCP
+
+A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports foreground calls, explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.
+
+## SSH over MCP
+
+The hosted gateway has SSH over MCP on. On your own gateway, add `ssh` to `MODULES` and follow the
+[local setup](ssh-self-hosting.md).
+`ssh_list_targets` and `ssh_get_target` return the intersection of client scopes, the owner's
+grant and the runner manifest. `ssh_run_action` accepts a catalog action and typed parameters.
+`ssh_list_files` and `ssh_read_file` provide bounded inspection. `ssh_download_file` and
+`ssh_upload_file` use a private authenticated transfer API. `ssh_get_job` and `ssh_cancel_job`
+support recovery across chat sessions. See [ADR 0079](adr/0079-ssh-over-mcp.md) for deadlines,
+approval, evidence and supported adapter behavior. The console provides pairing, grants,
+decisions, receipts and revocation. The `ssh-operations` and `ssh-files` Skills ship with the
+same module for both native and compatibility clients.

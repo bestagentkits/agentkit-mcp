@@ -6,7 +6,9 @@
 export const PREPARE = String.raw`
 const {execFileSync:run}=require('node:child_process')
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto')
-const [dir,base,phase]=process.argv.slice(1)
+const [dir,base,phase,registry]=process.argv.slice(1)
+const npmLocks=Object.create(null)
+let pinBudget=128
 if (!/^\/tmp\/ak-test-[a-f0-9-]{36}$/.test(dir)||!/^[a-f0-9]{40}$/.test(base)) process.exit(78)
 fs.mkdirSync(dir,{mode:0o700})
 const src=dir+'/source',home=dir+'/home'
@@ -57,6 +59,22 @@ for(const name of list){
  if(test)testFiles++
  if(test)tests.update(name+'\0').update(crypto.createHash('sha256').update(data).digest())
  if(meta)hash.update(name+'\0').update(crypto.createHash('sha256').update(data).digest())
+ // Return a bounded set of public SRI pins, never a complete lockfile or a private URL.
+ if(registry==='npm-ci-v1' && pinBudget>0 && (leaf==='package-lock.json'||leaf==='npm-shrinkwrap.json')){
+   try{
+     const pins=Object.create(null)
+     const packages=JSON.parse(data.toString()).packages
+     for(const dependency of Object.values(packages)){
+       const url=dependency?.resolved,pin=dependency?.integrity
+       if(!url||!pin||typeof url!=='string'||typeof pin!=='string'||url.length>256||
+        !/^https:\/\/registry\.npmjs\.org\/[a-zA-Z0-9@._~\/-]+\.tgz$/.test(url)||
+        !/^sha512-[A-Za-z0-9+/]{86}==$/.test(pin)) continue
+       pins[url]=pin
+       if(--pinBudget===0)break
+     }
+     if(Object.keys(pins).length)npmLocks[name]=pins
+   }catch{}
+ }
  const body=meta?(lock?data.subarray(0,1024):data).toString():''
  total+=body.length+name.length
  if(total>390000)process.exit(78)
@@ -69,7 +87,7 @@ for(const cmd of ['node','npm','pnpm','yarn','yarn4','bun','python3','uv','pip']
   versions[cmd]=text.match(/\d+\.\d+\.\d+/)?.[0]
  }catch{}
 }
-console.log(JSON.stringify({files,versions,tree,testFiles,entrypoints:entrypoints.digest('hex'),platform:process.platform+'-'+process.arch,inputs:hash.digest('hex'),tests:tests.digest('hex')}))
+console.log(JSON.stringify({files,npmLocks,versions,tree,testFiles,entrypoints:entrypoints.digest('hex'),platform:process.platform+'-'+process.arch,inputs:hash.digest('hex'),tests:tests.digest('hex')}))
 `;
 
 /** Independent of the repository's command output. No commands are assembled from strings. */

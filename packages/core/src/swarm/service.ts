@@ -15,8 +15,12 @@ import {
   swarmError,
   WEB_PRICE_VERSION,
   type WebAccess,
+  WORKSPACE_PRICE_VERSION,
+  type WorkspaceSize,
   webSearchMicros,
+  workspaceProfile,
   workspaceSliceMicros,
+  workspaceVersion,
 } from '@agentkit-mcp/swarm';
 import type { ArtifactService } from '../artifacts/artifact-service.js';
 import { type AuditEvent, type AuditSink, durableCommit, recordDurably } from '../audit/audit.js';
@@ -29,6 +33,7 @@ import { logFailure } from '../observability/log-line.js';
 import type { SkillProvider } from '../skills/skill-provider.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { JobOrigin } from '../tasks/job-store.js';
+import { type ChannelInput, channelOperation } from './channels.js';
 import type { ConnectedTools } from './connected-tools.js';
 import { fail, failWith, notFound, type SwarmFailure, type SwarmResult } from './failure.js';
 import {
@@ -161,6 +166,7 @@ export interface SwarmServiceDeps {
   billing?: RunBilling;
   /** Where files of runs go. Without it runs work on text alone. */
   artifacts?: ArtifactService | undefined;
+  documentReader?: import('@agentkit-mcp/swarm').DocumentReader | undefined;
   retention?: RetentionSettings;
   /** Set with MCP_EVENTS_ENABLED: the owner's webhooks hear when a run ends or waits for them. */
   events?: boolean;
@@ -171,6 +177,8 @@ export interface SwarmServiceDeps {
   /** How many issues or tasks one request may hold. The operator's setting. */
   issuesPerRun?: number;
   g2Limits?: boolean;
+  /** Hosted channels allow a second run without raising the attempt or duration limits. */
+  channelSlots?: boolean;
   /** The model of new requests. Defaults to the shipped preset. */
   preset?: ModelPreset;
   /** The one owner whose runs use their own OpenCode Go subscription. Personal data: never log or answer it. */
@@ -247,6 +255,8 @@ export interface RunView {
   profile: SwarmTerms['profile'];
   /** Only for the owner on the console, who decides over the run's content. */
   privacy?: SwarmTerms['privacy'];
+  /** A Console hint about isolation. The write still checks live access to every session. */
+  channelEligible?: boolean;
   /** Only for the person, while the run works: its agent may show them a private preview. */
   mayPreview?: true;
   repository: string | null;
@@ -479,8 +489,8 @@ interface Viewer {
 export function createSwarmService(deps: SwarmServiceDeps) {
   const { db, audit, runtime, now } = deps;
   const g2Limits = deps.g2Limits === true;
-  const ownerSlots = runningRunsPerOwner(g2Limits);
-  const store = createSwarmStore(db, { events: deps.events === true, g2Limits });
+  const ownerSlots = runningRunsPerOwner(g2Limits || deps.channelSlots);
+  const store = createSwarmStore(db, { events: deps.events === true, ownerSlots });
   const github = deps.github && createGitHubAccess(db, now, deps.github);
   const billing = deps.billing ?? new SimulatedLedger(db, now);
   const retention = deps.retention ?? DEFAULT_RETENTION;
@@ -506,7 +516,35 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return personal ? { ...(web ?? { ok: true as const, search: null }), personal } : web;
   };
   // The runtime advertises review feedback only when GitHubDelivery is bound.
-  function dedicatedRefusal(web: WebNow, input: WorkInput) {
+  function dedicatedRefusal(web: WebNow, input: WorkInput, owner: string) {
+    if (
+      input.fileReading &&
+      (!input.files.length ||
+        input.profile !== 'coding' ||
+        input.privacy !== 'standard' ||
+        !deps.documentReader ||
+        !web?.ok ||
+        web.documentReader !== input.fileReading ||
+        web.cloudId)
+    ) {
+      return fail(
+        'files_unavailable',
+        'Document text extraction requires approved files on a supported standard coding run.',
+      );
+    }
+    if ((input.tools?.length ?? 0) > CONTRACT_LIMITS.tools && (!web?.ok || !web.extendedReads))
+      return fail('tools_unavailable', 'This runtime supports up to ten connected tools.');
+    if (
+      input.workspace &&
+      (input.profile !== 'coding' ||
+        input.tools ||
+        !web?.ok ||
+        !web.workspaceImage ||
+        web.cloudId ||
+        !presetsNow(owner, web, input.workspace).length)
+    ) {
+      return fail('coding_unavailable', 'That workspace requires an enabled hosted coding run without connected data.');
+    }
     if (!web?.cloudId) return;
     if (!web.ok) return failWith(web.error);
     if (github && input.repository && !web.reviewFeedback)
@@ -521,11 +559,18 @@ export function createSwarmService(deps: SwarmServiceDeps) {
    * The presets as a new run would get them now. The price list that counts paid searches only where
    * search is configured: a runtime from before it refuses every run under a list it does not know.
    */
-  const presetsNow = (owner: string, web: WebNow): ModelPreset[] => {
+  const presetsNow = (owner: string, web: WebNow, size?: WorkspaceSize): ModelPreset[] => {
     const presets = web?.personal ? [web.personal] : presetsOf(owner);
-    return web?.ok && web.search !== null
-      ? presets.map((one) => ({ ...one, priceVersion: WEB_PRICE_VERSION }))
-      : presets;
+    const current =
+      web?.ok && web.search !== null ? presets.map((one) => ({ ...one, priceVersion: WEB_PRICE_VERSION })) : presets;
+    const image = web?.ok && web.workspaceImage;
+    if (!size) return current;
+    if (!image || !/^sha256:[a-f0-9]{64}$/.test(image)) return [];
+    return current.flatMap((p) =>
+      p.priceVersion === WEB_PRICE_VERSION || p.priceVersion === WORKSPACE_PRICE_VERSION
+        ? [{ ...p, priceVersion: workspaceVersion(p.priceVersion, size, image) }]
+        : [],
+    );
   };
   // A subscription is never a fallback for the public provider. Require a signed, positive
   // capability response before asking for consent, recording a run or reserving any budget.
@@ -552,6 +597,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     runtime,
     now,
     artifacts: deps.artifacts,
+    documentReader: deps.documentReader,
     retention,
     ownerClientId: deps.deciderClientId,
   });
@@ -559,7 +605,22 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   /** A run for a caller, without content it may not see any more. */
   const shown = (run: StoredRun, viewer: { decides: boolean }): RunView => ({
     ...viewOf(content.served(run, viewer.decides)),
-    ...(viewer.decides ? { privacy: run.request.privacy } : {}),
+    ...(viewer.decides
+      ? {
+          privacy: run.request.privacy,
+          channelEligible:
+            run.request.privacy === 'standard' &&
+            !run.dedicatedCloud &&
+            !run.connectedTools &&
+            !run.request.tools?.length &&
+            !run.withheld &&
+            !isFinished(run) &&
+            !run.ending &&
+            !run.ownerPaused &&
+            run.state !== 'paused' &&
+            run.deadlineAt > now(),
+        }
+      : {}),
     ...(viewer.decides && hasPreviews && !isFinished(run) && mayPreview(run) ? { mayPreview: true as const } : {}),
   });
   const { reconcile, observe } = createReconciler({
@@ -747,7 +808,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     return ok({ terms: { ...terms, repository }, github: { installationId, userId } });
   }
 
-  const leastOf = ({ profile }: WorkInput) => leastMicros({ profile, priceVersion: preset.priceVersion });
+  const leastOf = ({ profile, workspace }: WorkInput) =>
+    leastMicros({ profile, workspace, priceVersion: preset.priceVersion });
   const goalOf = (goal: string) => (goal.length > MESSAGE_GOAL_CHARS ? `${goal.slice(0, MESSAGE_GOAL_CHARS)}…` : goal);
 
   /** The answer for a run that exists: what started, what it may cost and how to end it. */
@@ -980,7 +1042,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         work,
         files,
         retention,
-        presetsNow(viewer.owner, web)[0] ?? preset,
+        presetsNow(viewer.owner, web, input.workspace)[0] ?? preset,
         found.value.capMicros,
         allowed,
         pins.value,
@@ -1192,7 +1254,9 @@ export function createSwarmService(deps: SwarmServiceDeps) {
     // The runtime would refuse the run, and the approval would be used up for nothing.
     if (
       (approval.terms.reviewFeedback && (!web?.ok || !web.reviewFeedback)) ||
-      !presetsNow(approval.owner, web).some((preset) => stillRunnable(approval.terms, preset, issuesPerRun, offered))
+      !presetsNow(approval.owner, web, workspaceProfile(approval.terms.priceVersion)?.instance).some((preset) =>
+        stillRunnable(approval.terms, preset, issuesPerRun, offered),
+      )
     ) {
       return fail(
         'approval_expired',
@@ -1222,6 +1286,19 @@ export function createSwarmService(deps: SwarmServiceDeps) {
   }
 
   return {
+    async channel(principal: Principal | undefined, input: ChannelInput) {
+      const read = input.action === 'read' || input.action === 'wait';
+      const viewer = viewerOf(principal, read ? SCOPES.swarmRead : SCOPES.swarmRun);
+      if ('ok' in viewer) return refused(principal, 'channel', viewer);
+      const result = await channelOperation(db, viewer.filter, input, now);
+      await audit.record(principal, {
+        action: `swarm.channel.${input.action}`,
+        outcome: result.ok ? 'success' : 'denied',
+        detail: { reason: result.ok ? null : result.error.code },
+      });
+      return result;
+    },
+
     /** What a run would do, and its cap. Stores nothing and spends nothing. */
     async preview(
       principal: Principal | undefined,
@@ -1245,7 +1322,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const plan = planStart(allowance, input.capMicros, leastOf(input));
       if (!plan.ok) return stopped ?? plan;
       const web = await webNow(viewer.owner);
-      const blocked = dedicatedRefusal(web, input);
+      const blocked = dedicatedRefusal(web, input, viewer.owner);
       if (blocked) return blocked;
       const found = await handover.gather(
         viewer.filter,
@@ -1257,7 +1334,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       const pins = await pinsOf(principal, input, found.value.work.repository, found.value.work.installationId, true);
       if (!pins.ok) return stopped ?? pins;
       const { work, files } = found.value;
-      const today = presetsNow(viewer.owner, web)[0] ?? preset;
+      const today = presetsNow(viewer.owner, web, input.workspace)[0] ?? preset;
       const allowed =
         forRule || !input.repository ? offered : await forConnection(viewer.owner, web, !!plan.value.asks);
       const chosen = await withSkills(
@@ -1395,7 +1472,7 @@ export function createSwarmService(deps: SwarmServiceDeps) {
             return fail('approval_mismatch', 'AgentKit MCP access changed. Request a new run.');
           if (asked && asked.terms.cloudId !== web?.cloudId)
             return fail('approval_mismatch', 'The runtime changed. Request a new run.');
-          const blocked = dedicatedRefusal(web, input);
+          const blocked = dedicatedRefusal(web, input, owner);
           if (blocked) return blocked;
           if (web?.cloudId && (asked?.terms.tools?.length || asked?.terms.files.some((file) => file.kind === 'skill')))
             return fail('runtime_unavailable', 'Connected tools and gateway skills require the gateway runtime.');
@@ -1809,8 +1886,25 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       if (input.action === 'pause' && viewer.decides) await store.setOwnerPaused(run, true);
       if (!(await store.mayCommand(run))) return fail('state_conflict', 'The run is not running');
+      const pausing = input.action === 'pause' && !viewer.decides;
+      const refusedPause = (error: SwarmError) =>
+        ['invalid_request', 'idempotency_conflict', 'state_conflict', 'capability_denied'].includes(error.code);
+      if (run.clientPauseId && (input.action === 'resume' || (pausing && commandId !== run.clientPauseId))) {
+        // A pending pause might not have reached the coordinator yet. Replay its exact command first.
+        // A later delivery of the original RPC can then only read the latest snapshot.
+        const pending = await runtime.command(viewer.access, runId, { kind: 'pause', commandId: run.clientPauseId });
+        if (pending.ok) await observe(run, pending.run);
+        else if (!refusedPause(pending.error)) return failWith(pending.error);
+        await store.clientPause(run, run.clientPauseId, undefined);
+      }
+      if (pausing && commandId !== run.clientPauseId && !(await store.clientPause(run, undefined, commandId)))
+        return fail('state_conflict', 'The run changed during the pause. Check its status and retry.');
       const answer = await runtime.command(viewer.access, runId, command);
-      if (!answer.ok) return input.action === 'move_issue' ? moveRefused(answer.error) : failWith(answer.error);
+      if (!answer.ok) {
+        // A missing reply may hide a committed pause. Keep the fence until a successful retry or resume.
+        if (pausing && refusedPause(answer.error)) await store.clientPause(run, commandId, undefined);
+        return input.action === 'move_issue' ? moveRefused(answer.error) : failWith(answer.error);
+      }
       if (input.action === 'resume' && viewer.decides) await store.setOwnerPaused(run, false);
       if (input.action === 'resume' && !viewer.decides && (await store.run(viewer.filter, runId))?.ownerPaused) {
         // The owner paused while this request was on its way, and the owner's pause wins.
@@ -1822,8 +1916,13 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         await observe(run, paused.run);
         return fail('owner_paused', 'The owner paused this run');
       }
-      await recorded();
+      const changedPause = input.action === 'pause' || input.action === 'resume';
+      if (!changedPause) await recorded();
       const view = shown(await observe(run, answer.run), viewer);
+      if (changedPause) {
+        if (pausing) await store.clientPause(run, commandId, undefined);
+        await recorded();
+      }
       if (input.action === 'stop_issue') return ok({ ...view, message: stoppedMessage(run, view, input.issue) });
       return ok(input.action === 'move_issue' ? { ...view, message: orderMessage(view) } : view);
     },
@@ -2406,6 +2505,11 @@ function termsView(terms: SwarmTerms, forDecider: boolean): Pick<QuoteView, 'ter
           'Pi can use AgentKit MCP to read built-in, installed and verified public Store skills. Search keywords go to SkillX. Guidance goes to the model.',
         ]
       : [];
+  const allocation = workspaceProfile(terms.priceVersion);
+  if (allocation)
+    runtime.push(
+      `${allocation.instance} for ${allocation.purpose} with ${allocation.cpu} vCPU, ${allocation.memoryGiB} GiB RAM and ${allocation.diskGB} GB disk per agent. Maximum ${allocation.sliceMicros / 1e6} USD per 5 minutes. Verification up to 15 minutes per phase, 5 per install and 10 per check, within time and budget. Package downloads are limited to approved npm verification installs when enabled. Image ${allocation.image}.`,
+    );
   const rest = {
     ...plain,
     model: { provider: model.provider, model: model.model },

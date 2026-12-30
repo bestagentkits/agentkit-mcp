@@ -36,7 +36,8 @@ export interface EnvironmentRow {
 
 export interface VersionRow {
   version: number;
-  createdAt: string | null;
+  /** The gateway answers epoch milliseconds. */
+  createdAt: string | number | null;
   reason: string;
   operations: number | null;
   environments: number | null;
@@ -174,7 +175,7 @@ export function readVersions(value: unknown): Page<VersionRow> {
     if (version === null || version < 1) return null;
     return {
       version,
-      createdAt: text(e.createdAt),
+      createdAt: int(e.createdAt) ?? text(e.createdAt),
       reason: text(e.reason) ?? 'unknown',
       operations: int(e.operations),
       environments: int(e.environments),

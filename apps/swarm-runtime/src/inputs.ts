@@ -113,4 +113,5 @@ const isEqual = (a: RunInput, b: RunInput) =>
   a.bytes === b.bytes &&
   a.sha256 === b.sha256 &&
   a.kind === b.kind &&
+  JSON.stringify(a.source) === JSON.stringify(b.source) &&
   a.description === b.description;

@@ -1,7 +1,7 @@
 import { createLocalJWKSet, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { durableCommit, sqlAuditSink } from '../../src/audit/audit.js';
-import type { TokenExchanger } from '../../src/auth/token-exchange.js';
+import { TokenExchangeError, type TokenExchanger } from '../../src/auth/token-exchange.js';
 import { bearerTokenOf, type Principal, principalOf } from '../../src/auth/verifier.js';
 import { KIT_LEASE_SWEEP_COST } from '../../src/modules/gateway/index.js';
 import { listKitEntries, listKitSyncs, saveKitSync, writeKitSelection } from '../../src/skills/kit-skill-store.js';
@@ -121,6 +121,8 @@ interface Options {
   /** Status the lease endpoint answers instead of a lease. */
   leaseStatus?: (pkg: { id: string; digest: string }) => number | undefined;
   revoked?: string[];
+  /** Refuse the delegated token exchange. */
+  exchangeError?: () => TokenExchangeError | undefined;
   /** Synthetic single-file skills bound to the newest kit release instead of the default one. */
   manySkills?: SyntheticSkill[];
   skillsByKit?: Record<string, SyntheticSkill[]>;
@@ -189,6 +191,8 @@ async function setup(options: Options = {}) {
     configured: true,
     async exchange(rq) {
       expect(rq.audience).toBe(leaseApiResource(ISSUER));
+      const refusal = options.exchangeError?.();
+      if (refusal) throw refusal;
       return {
         accessToken: `delegated-${rq.principal.subject}`,
         scopes: ['skills:read'],
@@ -319,7 +323,9 @@ async function setup(options: Options = {}) {
     },
     { exchanger, trust, fetch: fetchImpl, now: () => clock.at, jwks },
   );
+  const warnings: string[] = [];
   const kits = createKitSkills({
+    warn: (message) => warnings.push(message),
     db,
     leases,
     skillx: { trust, refreshKeys: async () => [] },
@@ -327,7 +333,7 @@ async function setup(options: Options = {}) {
     now: () => clock.at,
   });
   const count = (fragment: string) => calls.filter((c) => c.url.includes(fragment)).length;
-  return { db, kits, calls, clock, count, fetchImpl };
+  return { db, kits, calls, clock, count, fetchImpl, warnings };
 }
 
 describe('bearerTokenOf', () => {
@@ -891,6 +897,124 @@ describe('kit skills, failure handling', () => {
     clock.at += KIT_SYNC_TTL_MS;
     expect(await kits.provider.list(person())).toEqual([]);
     expect(await kits.provider.get(URI, person())).toBeUndefined();
+  });
+});
+
+describe('kit skills, why a kit is empty', () => {
+  it.each<[string, string, Options]>([
+    ['lease', 'unreachable', { leaseStatus: () => 500 }],
+    ['release', 'unreachable', { bindingsStatus: () => 500 }],
+    ['release', 'not_found', { bindingsStatus: () => 404 }],
+    ['skills', 'unreachable', { fileError: () => true }],
+    ['skills', 'unavailable', { fileMissing: () => true }],
+    ['lease', 'refused', { leaseStatus: () => 403 }],
+  ])('names the %s step (%s) instead of an empty list', async (step, reason, options) => {
+    const { kits, warnings } = await setup(options);
+    expect(await kits.provider.list(person())).toEqual([]);
+    const problems = await kits.problems(person());
+    expect(problems).toEqual([expect.objectContaining({ kit: KIT, step, reason })]);
+    expect(problems[0]?.message).toContain('Synthetic Kit Kit skills are missing');
+    expect(warnings.join()).toContain(`"step":"${step}","reason":"${reason}"`);
+    expect(warnings.join()).not.toContain('token-of-');
+  });
+
+  it('names the entitlement check when the kit listing fails, and clears it once a sync works', async () => {
+    let fail = true;
+    const { kits, clock } = await setup({ listStatus: () => (fail ? 503 : undefined) });
+    expect(await kits.provider.list(person())).toEqual([]);
+    expect(await kits.problems(person())).toEqual([
+      expect.objectContaining({ step: 'entitlement', reason: 'unreachable' }),
+    ]);
+    await expect(kits.sync(person())).rejects.toMatchObject({
+      code: 'kit_skills_unavailable',
+      message: expect.stringContaining('checking your AgentKit purchases'),
+    });
+    fail = false;
+    clock.at += 61_000;
+    expect(await kits.provider.list(person())).toHaveLength(1);
+    expect(await kits.problems(person())).toEqual([]);
+  });
+
+  it('keeps saying a kit has no published skills in another isolate', async () => {
+    const { kits, db } = await setup({
+      kits: () => [{ id: KIT, releases: [{ channel: 'stable', version: '1.1.0', digests: [OLD_DIGEST] }] }],
+    });
+    await kits.provider.list(person());
+    const fresh = createKitSkills({
+      db,
+      leases: {} as KitLeaseClient,
+      skillx: { trust, refreshKeys: async () => [] },
+      channels: ['stable'],
+      now: () => NOW,
+    });
+    expect(await fresh.problems(person())).toEqual([
+      expect.objectContaining({ kit: KIT, step: 'release', reason: 'unpublished' }),
+    ]);
+  });
+
+  it('reports nothing for a kit its owner switched off', async () => {
+    const { kits, clock } = await setup();
+    await kits.provider.list(person());
+    await kits.select(person(), { revision: 0, kit: KIT, enabled: false });
+    expect(await kits.problems(person())).toEqual([]);
+    clock.at += KIT_SYNC_TTL_MS + 1;
+    expect(await kits.provider.list(person())).toEqual([]);
+    expect(await kits.problems(person())).toEqual([]);
+  });
+
+  it('reports nothing for a kit whose only skill another kit serves', async () => {
+    const releases = [{ channel: 'stable', version: '1.0.0', digests: [NEW_DIGEST] }];
+    const { kits } = await setup({
+      kits: () => [
+        { id: 'first', releases },
+        { id: 'second', releases },
+      ],
+      skillsByKit: { first: await syntheticSkills(1, 'first'), second: await syntheticSkills(1, 'second') },
+    });
+    expect(await kits.provider.list(person())).toHaveLength(1);
+    expect(await kits.problems(person())).toEqual([]);
+  });
+
+  it('does not call a sync that is only old a failure, and says loading while it is checked again', async () => {
+    let release = () => {};
+    let hold: Promise<void> | undefined;
+    const { kits, clock } = await setup({ beforeBindings: async () => hold });
+    await kits.provider.list(person());
+    clock.at += 31 * 60_000;
+    expect(await kits.problems(person())).toEqual([]);
+    hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const resync = kits.sync(person());
+    expect(await kits.problems(person())).toEqual([
+      expect.objectContaining({ step: 'entitlement', reason: 'loading' }),
+    ]);
+    release();
+    await resync;
+    expect(await kits.problems(person())).toEqual([]);
+  });
+
+  it('reports a refused purchase check only to someone who may own a kit', async () => {
+    const denied = () => new TokenExchangeError('access_denied', 'refused', 'none');
+    const never = await setup({ exchangeError: denied });
+    await never.kits.provider.list(person());
+    expect(await never.kits.problems(person())).toEqual([]);
+
+    let refuse = false;
+    const owner = await setup({ exchangeError: () => (refuse ? denied() : undefined) });
+    await owner.kits.provider.list(person());
+    refuse = true;
+    owner.clock.at += KIT_SYNC_TTL_MS + 1;
+    await owner.kits.provider.list(person());
+    const [problem] = await owner.kits.problems(person());
+    expect(problem).toMatchObject({ step: 'entitlement', reason: 'refused' });
+    expect(problem?.message).toContain('If you own a kit');
+  });
+
+  it('says nothing to a person who owns no kit', async () => {
+    const { kits } = await setup({ kits: () => [] });
+    await kits.provider.list(person());
+    expect(await kits.problems(person())).toEqual([]);
   });
 });
 

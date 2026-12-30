@@ -2,6 +2,10 @@ import {
   type ArtifactRef,
   CI_FIX_ROUNDS,
   CONTRACT_LIMITS,
+  DOCUMENTS,
+  type DocumentReader,
+  DocumentType,
+  documentModel,
   isPurged,
   PURGE_AREAS,
   type PurgeEvidence,
@@ -18,16 +22,17 @@ import {
   type Guard,
   newArtifactId,
 } from '../artifacts/artifact-store.js';
-import { type ArtifactMimeType, isArtifactMimeType } from '../artifacts/content-inspection.js';
+import { type ArtifactMimeType, inspectContent, isArtifactMimeType } from '../artifacts/content-inspection.js';
 import { type AuditSink, holdsObviousSecret } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
 import { logFailure } from '../observability/log-line.js';
 import type { SqlDatabase, SqlStatement, SqlValue } from '../store/sql.js';
 import { type JobPrincipal, jobError } from '../tasks/job-store.js';
+import { documentTranscript, originalMatches } from './documents.js';
 import { fail, notFound, type SwarmResult } from './failure.js';
 import { type RetentionSettings, SWARM_LIMITS } from './limits.js';
 import type { SkillBundle } from './run-skills.js';
-import { bareReason, type ContentState, type RunRow, type StoredRun, toRun } from './store.js';
+import { bareReason, type ContentState, createSwarmStore, type RunRow, type StoredRun, toRun } from './store.js';
 import {
   artifactIdOf,
   MAIN_ID,
@@ -45,6 +50,7 @@ export interface RunContentDeps {
   now(): number;
   /** Without it, or without a runtime that moves files, runs work on text alone. */
   artifacts?: ArtifactService | undefined;
+  documentReader?: DocumentReader | undefined;
   retention: RetentionSettings;
   /** Holds the files of a client that lost its access, so that only the owner reaches them. */
   ownerClientId: string;
@@ -169,6 +175,13 @@ async function sha256Of(bytes: Uint8Array): Promise<string> {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
   return Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
+/** A PDF can be valid UTF-8. Generic binary uploads can carry any of the three document formats. */
+function rawDocument(mediaType: string, bytes: Uint8Array): boolean {
+  // The longest of their signatures is the eight-byte PNG header.
+  const header = bytes.subarray(0, 8);
+  return DocumentType.options.some((type) => type === mediaType || inspectContent(header, type).verdict === 'accept');
+}
+
 /** Why a file may not pass, if so. One that cannot be checked does not, and never will on another try. */
 function scan(bytes: Uint8Array): 'holds_secret' | 'scan_failed' | null {
   try {
@@ -757,23 +770,56 @@ export function createRunContent(deps: RunContentDeps) {
      * Describe the files a caller wants to attach. Only its own, finalized and unexpired uploads
      * count, and none that holds an obvious credential, since the agent's providers see them.
      */
-    async attach(principal: JobPrincipal, ids: readonly string[]): Promise<SwarmResult<TermsFile[]>> {
+    async attach(
+      principal: JobPrincipal,
+      ids: readonly string[],
+      fileReading?: typeof DOCUMENTS.version,
+    ): Promise<SwarmResult<TermsFile[]>> {
       if (ids.length === 0) return { ok: true, value: [] };
       if (!artifacts || !runtime.files) return fail('files_unavailable', 'Files cannot be attached here');
       const records = await findArtifactsForPrincipal(db, principal, ids, now());
       const files: TermsFile[] = [];
+      if (fileReading) {
+        const sources = records.filter((r) => DocumentType.safeParse(r.mimeType).success);
+        if (
+          !deps.documentReader ||
+          !sources.length ||
+          sources.some((r) => r.size > DOCUMENTS.bytes) ||
+          sources.reduce((total, r) => total + r.size, 0) > DOCUMENTS.totalBytes
+        )
+          return fail('file_not_usable', 'Expected a supported upload up to 10 MiB, or 20 MiB in total');
+      }
       for (const id of ids) {
         const record = records.find((candidate) => candidate.id === id);
         if (record?.status !== 'ready' || record.sha256 === null || record.origin === 'diagnostics') {
           return fail('file_not_usable', `No usable file ${id}`);
         }
         const { filename: name } = await artifacts.view(record);
-        if (record.size < 1 || record.size > CONTRACT_LIMITS.inputBytes) {
+        const extract = fileReading && DocumentType.safeParse(record.mimeType).success;
+        if (record.size < 1 || record.size > (extract ? DOCUMENTS.bytes : CONTRACT_LIMITS.inputBytes)) {
           return fail('file_not_usable', `${name} must have 1 to ${CONTRACT_LIMITS.inputBytes} bytes`);
         }
         if (files.some((file) => file.name === name)) return fail('file_not_usable', `Two files are called ${name}`);
         const bytes = await artifacts.readBytes(record);
         if (!bytes) return fail('file_not_usable', `${name} can no longer be read`);
+        if (extract) {
+          const doc = deps.documentReader && (await documentTranscript(deps.documentReader, record, bytes));
+          if (!doc || record.expiresAt <= now()) return fail('file_not_usable', 'Document could not be read safely');
+          files.push({
+            id,
+            name,
+            mediaType: 'text/plain',
+            bytes: doc.transcript.length,
+            sha256: doc.sha256,
+            source: doc.source,
+          });
+          continue;
+        }
+        if (rawDocument(record.mimeType, bytes))
+          return fail(
+            'file_not_usable',
+            'PDF, PNG and JPEG files require the correct media type and explicit text extraction. You can also attach UTF-8 text.',
+          );
         const finding = scan(bytes);
         if (finding === 'scan_failed') return fail('file_not_usable', `${name} could not be checked for credentials`);
         if (finding) return fail('file_holds_secret', `${name} holds what looks like a credential`);
@@ -833,7 +879,7 @@ export function createRunContent(deps: RunContentDeps) {
       const records = await findArtifactsForPrincipal(db, principal, inputs.map(artifactIdOf), now());
       for (const input of inputs) {
         const record = records.find((candidate) => candidate.id === artifactIdOf(input));
-        if (record?.status !== 'ready' || record.sha256 !== input.sha256) {
+        if (record?.status !== 'ready' || record.sha256 !== (input.source?.sha256 ?? input.sha256)) {
           return swarmError('invalid_request', `The attached file ${input.name} is no longer available`);
         }
         let bytes: Uint8Array | null;
@@ -844,6 +890,34 @@ export function createRunContent(deps: RunContentDeps) {
           return swarmError('runtime_unavailable', 'File storage did not answer');
         }
         if (!bytes) return swarmError('invalid_request', `The attached file ${input.name} can no longer be read`);
+        if (input.source) {
+          const denied = swarmError('access_revoked', 'The document or its approved transcript is no longer available');
+          const source = input.source;
+          if (
+            !deps.documentReader ||
+            source.owner !== principal.owner ||
+            source.runId !== run.id ||
+            source.privacy !== run.request.privacy ||
+            run.request.profile !== 'coding' ||
+            !documentModel(run.request.model) ||
+            !originalMatches(record, source, now())
+          )
+            return denied;
+          const doc = await documentTranscript(deps.documentReader, record, bytes);
+          if (
+            !doc ||
+            doc.sha256 !== input.sha256 ||
+            doc.source.pages !== source.pages ||
+            doc.source.method !== source.method
+          )
+            return denied;
+          // A deletion or cancellation can arrive during extraction. Do not transfer its transcript.
+          if (!(await createSwarmStore(db).documentAccess(principal.owner, run.id, now())).run) return denied;
+          bytes = doc.transcript;
+        } else if (rawDocument(record.mimeType, bytes)) {
+          // Previously approved requests skip attach(). Never upgrade that consent to extraction.
+          return swarmError('invalid_request', 'A raw document cannot be sent. Request text extraction in a new run.');
+        }
         const sent = await runtime.files.putInput(principal, run.id, input, bytes);
         if (!sent.ok) return sent.error;
       }
@@ -952,6 +1026,13 @@ export function dataHandling(terms: SwarmTerms): DataHandlingView {
       'Deleted content cannot be restored by request, but backups the operator keeps of the database can hold it until they expire.',
       'The gateway cannot check copies at the runtime, the sandbox host or the providers: it shows what the runtime reports, and their own retention applies.',
       ...skillLines(terms),
+      ...terms.files.flatMap((file) =>
+        file.source
+          ? [
+              `An offline reader extracts ${file.source.pages} page(s) from ${file.name}. The model receives extracted text only. Extraction adds no fee. Model tokens count toward the run limits.`,
+            ]
+          : [],
+      ),
       ...(terms.repository ? ['Whatever is published to GitHub stays there.'] : []),
     ],
   };

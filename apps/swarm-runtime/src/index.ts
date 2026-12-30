@@ -64,6 +64,11 @@ export default {
         key: env.SWARM_RUNTIME_KEY ?? '',
         runtime: (runId) => runtimeOf(env, runId),
         web: () => ({
+          ...(env.SANDBOX &&
+            env.SWARM_WORKSPACE_IMAGE &&
+            /^sha256:[a-f0-9]{64}$/.test(env.SWARM_WORKSPACE_IMAGE) && { workspaceImage: env.SWARM_WORKSPACE_IMAGE }),
+          ...(env.GATEWAY && env.SWARM_EXTENDED_READS === 'on' && { extendedReads: true as const }),
+          ...(env.GATEWAY && env.SWARM_DOCUMENTS === 'on' && { documentReader: 'text-v1' as const }),
           directModelConfigured: Boolean(env.DEEPSEEK_API_KEY?.trim()),
           ...(env.GATEWAY && { personalModels: true, agentkitMcp: true as const }),
           search: webProvider(env)?.name ?? null,

@@ -12,11 +12,11 @@ import {
   type InputEvent,
   Panel,
   RefreshButton,
-  Resource,
   Status,
   Time,
   useNow,
 } from '../components.js';
+import { outageOf, Section } from '../outage.js';
 import { href, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import {
@@ -27,6 +27,7 @@ import {
   intentTone,
   listedIntentStatus,
   lowestRemaining,
+  MANAGE_SUBSCRIPTIONS,
   newestObservation,
 } from '../subscriptions.js';
 import { allAccounts } from './subscription-decision.js';
@@ -41,11 +42,25 @@ const offsetOf = (query: URLSearchParams) => {
   return /^\d{1,6}$/.test(text) ? Number(text) : 0;
 };
 
+/**
+ * Whether this gateway serves subscriptions; undefined until that is known. A capability document
+ * that cannot be read leaves it to the routes to answer.
+ */
+function useSubscriptionsServed(): boolean | undefined {
+  const { client, capabilities } = useConsole();
+  const own = useResource(capabilities ? null : () => client.get('GET /capabilities'), [!capabilities]);
+  const document = capabilities ?? (own.result?.ok ? own.result.data : undefined);
+  if (document) return document.auth.scopesSupported.includes(MANAGE_SUBSCRIPTIONS);
+  return own.result ? true : undefined;
+}
+
 /** The owner's subscriptions: decisions waiting, accounts with quota, devices and client grants. */
 export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSearchParams; devicesOnly?: boolean }) {
   const { client, session } = useConsole();
   const now = useNow();
-  const allowed = deciderBlock(session.scopes) === null;
+  const served = useSubscriptionsServed();
+  // An instance with subscriptions off answers none of these routes, so none is asked.
+  const allowed = served === true && deciderBlock(session.scopes) === null;
   const offset = offsetOf(query);
   const usage = useResource(
     allowed ? () => client.get('GET /subscriptions/owner/usage', {}, { limit: ACCOUNTS_PAGE, offset }) : null,
@@ -87,105 +102,130 @@ export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSe
     setAlertsKey((key) => key + 1);
   };
 
+  const reads = [usage, intents, pairings, paired, bindings, grants];
+  const outage = outageOf(reads, () => setAlertsKey((key) => key + 1));
+  const off =
+    served === false || reads.some(({ result }) => result && !result.ok && result.code === 'subscriptions_disabled');
+  const title = <h1>{devicesOnly ? 'Devices' : 'Accounts'}</h1>;
+  if (off) {
+    return (
+      <>
+        <div class="panel-head">{title}</div>
+        <div class="notice notice-warn" role="status">
+          <strong>Subscriptions are off on this gateway.</strong>
+          <span>
+            An operator turns them on with <code>SUBSCRIPTIONS_ENABLED=true</code>. Accounts, devices and client access
+            are unavailable until then.
+          </span>
+        </div>
+      </>
+    );
+  }
   return (
     <>
       <div class="panel-head">
-        <h1>{devicesOnly ? 'Devices' : 'Subscriptions'}</h1>
+        {title}
         {allowed ? <RefreshButton busy={usage.loading} onClick={reloadAll} /> : null}
       </div>
-      <p class="meta">
-        Your connected subscriptions and their quota, the devices that report them and the clients you shared them with.
-        Figures are the last readings your devices sent; the console never asks a provider directly. Each section loads
-        on its own, so one that fails leaves the others readable.
-      </p>
-      <DeciderNotice scopes={session.scopes} />
-      {allowed ? (
-        <>
-          <Panel title="Waiting for your decision" id="decisions">
-            <Resource state={intents} now={now} label="access requests">
-              {(data) => <IntentTable intents={data.intents} now={now} />}
-            </Resource>
-            <Resource state={pairings} now={now} label="device pairings">
-              {(data) => <PairingTable pairings={data.items} now={now} />}
-            </Resource>
-          </Panel>
-          <AlertsPanel now={now} reloadKey={alertsKey} />
-          {!devicesOnly && (
-            <Panel title="Accounts" id="accounts">
-              <Resource state={usage} now={now} label="accounts">
+      <div class="settings-column flat titled-by-page">
+        <p class="meta">
+          Your connected subscriptions and their quota, the devices that report them and the clients you shared them
+          with. Figures are the last readings your devices sent; the console never asks a provider directly. Each
+          section loads on its own, so one that fails leaves the others readable.
+        </p>
+        <DeciderNotice scopes={session.scopes} />
+        {outage.notices}
+        {allowed ? (
+          <>
+            <Panel title="Waiting for your decision" id="decisions">
+              <Section outage={outage} state={intents} now={now} label="access requests">
+                {(data) => <IntentTable intents={data.intents} now={now} />}
+              </Section>
+              <Section outage={outage} state={pairings} now={now} label="device pairings">
+                {(data) => <PairingTable pairings={data.items} now={now} />}
+              </Section>
+            </Panel>
+            {outage.active ? null : <AlertsPanel now={now} reloadKey={alertsKey} />}
+            {!devicesOnly && (
+              <Panel title="Accounts" id="accounts">
+                <Section outage={outage} state={usage} now={now} label="accounts">
+                  {(data) => (
+                    <>
+                      <AccountTable accounts={data.accounts} now={now} />
+                      <p class="meta">
+                        A window reads stale after {data.maxAgeSeconds} seconds without a new reading. Unknown is never
+                        zero or unlimited.
+                      </p>
+                      <Pager
+                        offset={offset}
+                        nextOffset={data.nextOffset}
+                        pageSize={ACCOUNTS_PAGE}
+                        link={(next) => href('/subscriptions', { offset: next ? String(next) : undefined })}
+                      />
+                    </>
+                  )}
+                </Section>
+              </Panel>
+            )}
+            <Panel title="Devices" id="devices">
+              <Section outage={outage} state={bindings} now={now} label="devices">
+                {(data) => (
+                  <DeviceTable
+                    bindings={data.bindings}
+                    accounts={usage.last?.data.accounts ?? []}
+                    now={now}
+                    onChanged={() => {
+                      bindings.reload();
+                      usage.reload();
+                    }}
+                  />
+                )}
+              </Section>
+              <Section outage={outage} state={paired} now={now} label="paired devices">
                 {(data) => (
                   <>
-                    <AccountTable accounts={data.accounts} now={now} />
-                    <p class="meta">
-                      A window reads stale after {data.maxAgeSeconds} seconds without a new reading. Unknown is never
-                      zero or unlimited.
-                    </p>
-                    <Pager
-                      offset={offset}
-                      nextOffset={data.nextOffset}
-                      pageSize={ACCOUNTS_PAGE}
-                      link={(next) => href('/subscriptions', { offset: next ? String(next) : undefined })}
-                    />
+                    <ActivePairingTable pairings={data.items} now={now} onChanged={paired.reload} />
+                    {pairedOffset > 0 || data.nextOffset !== null ? (
+                      <nav class="actions" aria-label="Paired device pages">
+                        {pairedOffset > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setPairedOffset(Math.max(0, pairedOffset - PAIRED_PAGE))}
+                          >
+                            Previous devices
+                          </button>
+                        ) : null}
+                        {data.nextOffset !== null ? (
+                          <button type="button" onClick={() => setPairedOffset(data.nextOffset ?? 0)}>
+                            More devices
+                          </button>
+                        ) : null}
+                      </nav>
+                    ) : null}
                   </>
                 )}
-              </Resource>
+              </Section>
             </Panel>
-          )}
-          <Panel title="Devices" id="devices">
-            <Resource state={bindings} now={now} label="devices">
-              {(data) => (
-                <DeviceTable
-                  bindings={data.bindings}
-                  accounts={usage.last?.data.accounts ?? []}
-                  now={now}
-                  onChanged={() => {
-                    bindings.reload();
-                    usage.reload();
-                  }}
-                />
-              )}
-            </Resource>
-            <Resource state={paired} now={now} label="paired devices">
-              {(data) => (
-                <>
-                  <ActivePairingTable pairings={data.items} now={now} onChanged={paired.reload} />
-                  {pairedOffset > 0 || data.nextOffset !== null ? (
-                    <nav class="actions" aria-label="Paired device pages">
-                      {pairedOffset > 0 ? (
-                        <button type="button" onClick={() => setPairedOffset(Math.max(0, pairedOffset - PAIRED_PAGE))}>
-                          Previous devices
-                        </button>
-                      ) : null}
-                      {data.nextOffset !== null ? (
-                        <button type="button" onClick={() => setPairedOffset(data.nextOffset ?? 0)}>
-                          More devices
-                        </button>
-                      ) : null}
-                    </nav>
-                  ) : null}
-                </>
-              )}
-            </Resource>
-          </Panel>
-          {!devicesOnly && (
-            <>
-              <Panel title="Clients with access" id="grants">
-                <Resource state={grants} now={now} label="grants">
-                  {(data) => (
-                    <GrantTable
-                      grants={data.grants}
-                      accounts={usage.last?.data.accounts ?? []}
-                      now={now}
-                      onChanged={grants.reload}
-                    />
-                  )}
-                </Resource>
-              </Panel>
-              <HistorySettingsPanel onChanged={() => setAlertsKey((key) => key + 1)} />{' '}
-            </>
-          )}
-        </>
-      ) : null}
+            {!devicesOnly && (
+              <>
+                <Panel title="Clients with access" id="grants">
+                  <Section outage={outage} state={grants} now={now} label="grants">
+                    {(data) => (
+                      <GrantTable
+                        grants={data.grants}
+                        accounts={usage.last?.data.accounts ?? []}
+                        now={now}
+                        onChanged={grants.reload}
+                      />
+                    )}
+                  </Section>
+                </Panel>
+                {outage.active ? null : <HistorySettingsPanel onChanged={() => setAlertsKey((key) => key + 1)} />}
+              </>
+            )}
+          </>
+        ) : null}
+      </div>
     </>
   );
 }
@@ -219,7 +259,7 @@ function IntentTable({ intents, now }: { intents: readonly SubscriptionIntentVie
             listedIntentStatus(intent, now) === 'unfinished' ? (
               <a href={href(`/subscriptions/intents/${segment(intent.id)}`)}>Finish disconnect</a>
             ) : (
-              <Time value={intent.expiresAt} now={now} />
+              <Time value={intent.expiresAt} now={now} exact />
             ),
         },
       ]}
@@ -245,7 +285,7 @@ function PairingTable({ pairings, now }: { pairings: readonly DeviceGrantView[];
         },
         { header: 'Provider', render: (grant) => `${grant.provider} via ${grant.integration}` },
         { header: 'Signed in with', render: (grant) => <code>{grant.clientId}</code> },
-        { header: 'Expires', render: (grant) => <Time value={grant.expiresAt} now={now} /> },
+        { header: 'Expires', render: (grant) => <Time value={grant.expiresAt} now={now} exact /> },
       ]}
       rows={pairings}
       rowKey={(grant) => grant.id}

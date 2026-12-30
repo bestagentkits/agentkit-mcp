@@ -1,13 +1,16 @@
 import type {
   AttentionRuleEnvelopeView,
+  AttentionRulesPageView,
   AttentionRuleView,
   IncidentEnvelopeView,
 } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { type RuleForm, ruleChange, ruleForm, SEVERITY_CHOICES } from '../attention-rules.js';
-import { ChangeOutcome, DataTable, type InputEvent, Panel, Resource, Status, Time, useNow } from '../components.js';
-import { holds } from '../format.js';
-import { useChange, useConsole, useResource } from '../state.js';
+import { ChangeOutcome, DataTable, type InputEvent, Panel, Status, Time, useNow } from '../components.js';
+import { codeLabel, holds, sentence } from '../format.js';
+import { type Outage, Section } from '../outage.js';
+import { useReveal } from '../reveal.js';
+import { type ResourceState, useChange, useConsole } from '../state.js';
 
 const MANAGE = 'mcp:manage';
 
@@ -44,7 +47,7 @@ export function IncidentActionOutcome({ change }: { change: ReturnType<typeof us
       result={change.last.result}
       success={(data) => (
         <>
-          <Status tone="ok">{data.incident.status}</Status> {data.incident.title}
+          <Status tone="ok">{sentence(data.incident.status)}</Status> {data.incident.title}
           {data.incident.status === 'resolved'
             ? '. It opens again if the condition comes back after its cooldown.'
             : '. It stays in the inbox until it recovers or you resolve it.'}
@@ -57,18 +60,35 @@ export function IncidentActionOutcome({ change }: { change: ReturnType<typeof us
 const unitText = (rule: AttentionRuleView) => (rule.thresholdUnit ? ` ${rule.thresholdUnit}` : '');
 
 /** The Attention Inbox rules and, for a session with mcp:manage, an editor for one of them. */
-export function AttentionRules() {
+export function AttentionRules({ rules, outage }: { rules: ResourceState<AttentionRulesPageView>; outage: Outage }) {
   const { client, session } = useConsole();
   const now = useNow();
   const manage = holds(session.scopes, MANAGE);
-  const rules = useResource(() => client.get('GET /observability/attention/rules'), []);
   const change = useChange<AttentionRuleEnvelopeView>();
-  const [editing, setEditing] = useState<{ rule: AttentionRuleView; before: RuleForm; form: RuleForm } | null>(null);
+  const [editing, setEditing] = useState<{
+    rule: AttentionRuleView;
+    before: RuleForm;
+    form: RuleForm;
+    /** Which press of Edit opened it, so pressing Edit again brings the form back into view. */
+    press: number;
+  } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const presses = useRef(0);
+  const saved = useRef(false);
+  const form = useRef<HTMLFormElement>(null);
+  const outcome = useRef<HTMLDivElement>(null);
+  // The editor is below the table: go to its first field, and afterwards to what happened.
+  useReveal(
+    editing ? `${editing.press} ${editing.rule.rule}` : null,
+    () => form.current?.querySelector<HTMLElement>('input, select') ?? null,
+    (key) =>
+      saved.current ? outcome.current : document.querySelector<HTMLElement>(`button[data-rule="${key.split(' ')[1]}"]`),
+  );
 
   const open = (rule: AttentionRuleView) => {
-    const form = ruleForm(rule);
-    setEditing({ rule, before: form, form });
+    const fields = ruleForm(rule);
+    saved.current = false;
+    setEditing({ rule, before: fields, form: fields, press: ++presses.current });
     setProblem(null);
     change.clear();
   };
@@ -85,9 +105,10 @@ export function AttentionRules() {
       return;
     }
     setProblem(null);
-    const result = await change.run(`Update ${editing.rule.rule}`, () =>
+    const result = await change.run(`Update “${codeLabel(editing.rule.rule)}”`, () =>
       client.patch('PATCH /observability/attention/rules/{rule}', { rule: editing.rule.rule }, built.change),
     );
+    saved.current = result?.ok === true;
     if (result?.ok) setEditing(null);
     if (result) rules.reload();
   };
@@ -98,15 +119,16 @@ export function AttentionRules() {
         Each rule raises an incident from a signal the gateway already records. Thresholds, delays and snoozes tune
         when; changes are audited.{manage ? '' : ' Changing them needs a session with mcp:manage.'}
       </p>
-      <Resource state={rules} now={now} label="attention rules">
+      <Section outage={outage} state={rules} now={now} label="attention rules">
         {(data) => (
           <DataTable
+            stack
             caption="Rules and their effective settings"
             rows={data.items}
             rowKey={(rule) => rule.rule}
             empty="No rule is reported."
             columns={[
-              { header: 'Rule', render: (rule) => <code>{rule.rule}</code> },
+              { header: 'Rule', render: (rule) => <span title={rule.rule}>{codeLabel(rule.rule)}</span> },
               {
                 header: 'Threshold',
                 render: (rule) =>
@@ -117,7 +139,10 @@ export function AttentionRules() {
                   ),
               },
               { header: 'Sustain', render: (rule) => (rule.sustainMinutes ? `${rule.sustainMinutes} min` : 'at once') },
-              { header: 'Severity', render: (rule) => rule.severity ?? <span class="meta">rule’s own</span> },
+              {
+                header: 'Severity',
+                render: (rule) => (rule.severity ? sentence(rule.severity) : <span class="meta">rule’s own</span>),
+              },
               { header: 'Cooldown', render: (rule) => (rule.cooldownMinutes ? `${rule.cooldownMinutes} min` : 'none') },
               {
                 header: 'Snoozed',
@@ -135,7 +160,12 @@ export function AttentionRules() {
                 header: 'Edit',
                 render: (rule) =>
                   manage ? (
-                    <button type="button" onClick={() => open(rule)} aria-label={`Edit ${rule.rule}`}>
+                    <button
+                      type="button"
+                      data-rule={rule.rule}
+                      onClick={() => open(rule)}
+                      aria-label={`Edit ${codeLabel(rule.rule)}`}
+                    >
                       Edit
                     </button>
                   ) : null,
@@ -143,18 +173,18 @@ export function AttentionRules() {
             ]}
           />
         )}
-      </Resource>
+      </Section>
       {editing ? (
         <form
-          aria-label={`Edit rule ${editing.rule.rule}`}
+          ref={form}
+          class="revealed"
+          aria-label={`Edit rule ${codeLabel(editing.rule.rule)}`}
           onSubmit={(event) => {
             event.preventDefault();
             save();
           }}
         >
-          <h3>
-            Edit <code>{editing.rule.rule}</code>
-          </h3>
+          <h3 title={editing.rule.rule}>Edit “{codeLabel(editing.rule.rule)}”</h3>
           <div class="filters">
             {editing.rule.thresholdUnit ? (
               <label class="field">
@@ -195,7 +225,7 @@ export function AttentionRules() {
               >
                 {SEVERITY_CHOICES.map((choice) => (
                   <option key={choice} value={choice}>
-                    {choice === '' ? 'rule’s own' : choice}
+                    {choice === '' ? 'rule’s own' : sentence(choice)}
                   </option>
                 ))}
               </select>
@@ -242,15 +272,17 @@ export function AttentionRules() {
         </form>
       ) : null}
       {change.last ? (
-        <ChangeOutcome
-          label={change.last.label}
-          result={change.last.result}
-          success={(data) => (
-            <>
-              <Status tone="ok">saved</Status> <code>{data.rule.rule}</code> updated.
-            </>
-          )}
-        />
+        <div ref={outcome} class="revealed">
+          <ChangeOutcome
+            label={change.last.label}
+            result={change.last.result}
+            success={(data) => (
+              <>
+                <Status tone="ok">saved</Status> “{codeLabel(data.rule.rule)}” updated.
+              </>
+            )}
+          />
+        </div>
       ) : null}
     </Panel>
   );

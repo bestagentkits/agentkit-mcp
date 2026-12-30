@@ -142,7 +142,7 @@ describe('a workflow run that takes long', () => {
     });
     h.gate.at = 2;
     const { callId, runId } = await h.run();
-    void drive(h, callId);
+    drive(h, callId).catch(() => undefined);
     await vi.waitFor(() => expect(h.sent).toHaveLength(2));
     const { resume_state: state } = (await h.row(runId)) ?? {};
     expect(state).toBeTruthy();

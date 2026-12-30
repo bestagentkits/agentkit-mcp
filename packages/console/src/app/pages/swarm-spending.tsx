@@ -1,6 +1,6 @@
 import type { SwarmLimitsLoweredView, SwarmLimitsView } from '@agentkit-mcp/core/console-api';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { ChangeOutcome, type InputEvent, KeyValues, Panel, Resource } from '../components.js';
+import { ChangeOutcome, type InputEvent, KeyValues, Resource } from '../components.js';
 import { safeExternalUrl } from '../links.js';
 import { type ResourceState, useChange, useConsole } from '../state.js';
 import {
@@ -30,6 +30,20 @@ type AppLimits = SwarmLimitsView['apps'][number];
 const limitRows = (limits: Pick<SwarmLimitsView, Form['field']>): [string, string][] =>
   FORMS.map(({ field, name }) => [name, limitAmount(limits[field])]);
 
+/** Why what was typed is no lower limit, in words that say what to type; null when it is one. */
+export function limitProblem(text: string, currentMicros: number | null): string | null {
+  if (parseLimit(text, currentMicros) !== null) return null;
+  if (!text.trim()) return 'Enter an amount in dollars.';
+  const amount = /^\s*\$?(\d+(?:\.\d{1,2})?)\s*$/.exec(text)?.[1];
+  if (amount === undefined) return 'Use digits, with at most two decimals, such as 5 or 7.50.';
+  const micros = Math.round(Number(amount) * 1_000_000);
+  if (micros < LIMIT_RANGE.smallest) return `The smallest limit is ${formatMoney(LIMIT_RANGE.smallest)}.`;
+  if (currentMicros !== null && micros >= currentMicros) {
+    return `Enter less than ${formatCap(currentMicros)}: here a limit can only be lowered.`;
+  }
+  return `The largest limit is ${formatCap(LIMIT_RANGE.largest)}.`;
+}
+
 /** Sets a limit where there is none, or a smaller one. The amount already filled in works as it is. */
 function LowerLimit({
   form,
@@ -57,6 +71,7 @@ function LowerLimit({
     );
   }
   const next = parseLimit(text, currentMicros);
+  const problem = limitProblem(text, currentMicros);
   const verb = currentMicros === null ? 'Set' : 'Lower';
   const hint = `swarm-limit-${form.kind}${app === undefined ? '' : `-${app}`}`;
   return (
@@ -68,7 +83,7 @@ function LowerLimit({
       }}
     >
       <label class="field">
-        <span class="field-label">{name}, in dollars</span>
+        <span class={app === undefined ? 'visually-hidden' : 'field-label'}>{name}, in dollars</span>
         <input
           type="text"
           inputMode="decimal"
@@ -83,10 +98,14 @@ function LowerLimit({
         {next === null ? `${verb} the limit` : `${verb} to ${formatMoney(next)} ${form.unit}`}
         {app === undefined ? null : <span class="visually-hidden"> for app {app}</span>}
       </button>
-      <p class="meta" id={hint}>
-        At least {formatMoney(LIMIT_RANGE.smallest)}
-        {currentMicros === null ? '' : `, less than ${formatCap(currentMicros)}`}.
-        {form.kind === 'perRun' ? ' It applies to each run. Set a limit for each day to bound the total.' : ''}
+      <p class={problem ? 'swarm-raise-problem' : 'meta'} id={hint} aria-live="polite">
+        {problem ?? (
+          <>
+            At least {formatMoney(LIMIT_RANGE.smallest)}
+            {currentMicros === null ? '' : `, less than ${formatCap(currentMicros)}`}.
+            {form.kind === 'perRun' ? ' It applies to each run. Set a limit for each day to bound the total.' : ''}
+          </>
+        )}
       </p>
     </form>
   );
@@ -100,47 +119,71 @@ function Meter({ used, limit, label }: { used: number; limit: number; label: str
   );
 }
 
-function Today({ data }: { data: SwarmLimitsView }) {
-  const { usedTodayMicros: used, leftTodayMicros: left, perDayMicros, gatewayPerDayMicros } = data;
-  const { usedThisMonthMicros: monthUsed, leftThisMonthMicros: monthLeft, perMonthMicros } = data;
+const ROWS = [
+  { form: FORMS[1] as Form, title: 'Each day' },
+  { form: FORMS[2] as Form, title: 'Each month' },
+  { form: FORMS[0] as Form, title: 'Each run' },
+];
+
+/** What the period of a limit has used and has left, where the gateway says. */
+function usage(form: Form, data: SwarmLimitsView): [string, string][] {
+  const { usedTodayMicros, leftTodayMicros, usedThisMonthMicros, leftThisMonthMicros } = data;
+  if (form.kind === 'perRun') return [];
+  const day = form.kind === 'perDay';
+  const used = day ? usedTodayMicros : usedThisMonthMicros;
+  const left = day ? leftTodayMicros : leftThisMonthMicros;
+  return [
+    [day ? 'Today' : 'This month', usedTodayLabel({ usedTodayMicros: used })],
+    ...(left === null ? [] : [[day ? 'Left today' : 'Left this month', formatMoney(left)] as [string, string]]),
+  ];
+}
+
+/** One limit: what it is, how much of it is used, and the field that lowers it. */
+function LimitRow({
+  form,
+  title,
+  data,
+  busy,
+  onLower,
+}: {
+  form: Form;
+  title: string;
+  data: SwarmLimitsView;
+  busy: boolean;
+  onLower: (micros: number) => void;
+}) {
+  const current = data[form.field];
+  const used =
+    form.kind === 'perDay' ? data.usedTodayMicros : form.kind === 'perMonth' ? data.usedThisMonthMicros : null;
   return (
-    <>
-      {perDayMicros !== null && typeof used === 'number' ? (
-        <Meter used={used} limit={perDayMicros} label="Today’s limit in use" />
-      ) : null}
-      {perMonthMicros !== null && typeof monthUsed === 'number' ? (
-        <Meter used={monthUsed} limit={perMonthMicros} label="This month’s limit in use" />
-      ) : null}
-      <KeyValues
-        items={[
-          ['Today', usedTodayLabel(data)],
-          ...(left === null ? [] : [['Left today', formatMoney(left)] as [string, string]]),
-          ['This month', usedTodayLabel({ usedTodayMicros: monthUsed })],
-          ...(monthLeft === null ? [] : [['Left this month', formatMoney(monthLeft)] as [string, string]]),
-          ...limitRows(data),
-          ...(gatewayPerDayMicros === null
-            ? []
-            : [
-                ['This gateway allows', `${formatCap(gatewayPerDayMicros)} for each person and day`] as [
-                  string,
-                  string,
-                ],
-              ]),
-          [
-            'A new day starts',
-            <time dateTime={new Date(data.dayEndsAt).toISOString()}>{dayEndLabel(data.dayEndsAt)}</time>,
-          ],
-          [
-            'A new month starts',
-            <time dateTime={new Date(data.monthEndsAt).toISOString()}>{monthEndLabel(data.monthEndsAt)}</time>,
-          ],
-        ]}
-      />
-      <p class="meta">
-        A run counts toward the day and month it started, with what is still reserved for it.
-        {data.simulated ? ` ${limitCovers(true)} These are test prices. AgentKit charges nothing.` : ''}
-      </p>
-    </>
+    <li class="swarm-limit">
+      <div class="swarm-limit-main">
+        <h3 class="swarm-limit-title">{title}</h3>
+        <KeyValues items={[[form.name, limitAmount(current)], ...usage(form, data)]} />
+        {current !== null && typeof used === 'number' ? (
+          <Meter
+            used={used}
+            limit={current}
+            label={form.kind === 'perDay' ? 'Today’s limit in use' : 'This month’s limit in use'}
+          />
+        ) : null}
+      </div>
+      <LowerLimit key={`${form.kind} ${current}`} form={form} currentMicros={current} busy={busy} onLower={onLower} />
+    </li>
+  );
+}
+
+function ResetTimes({ data }: { data: SwarmLimitsView }) {
+  return (
+    <p class="meta">
+      A new day starts <time dateTime={new Date(data.dayEndsAt).toISOString()}>{dayEndLabel(data.dayEndsAt)}</time>, a
+      new month <time dateTime={new Date(data.monthEndsAt).toISOString()}>{monthEndLabel(data.monthEndsAt)}</time>. A
+      run counts toward the day and month it started, with what is still reserved for it.
+      {data.gatewayPerDayMicros === null
+        ? ''
+        : ` This gateway allows ${formatCap(data.gatewayPerDayMicros)} for each person and day.`}
+      {data.simulated ? ` ${limitCovers(true)}` : ''}
+    </p>
   );
 }
 
@@ -157,10 +200,10 @@ function AppLimitList({
   if (apps.length === 0) return null;
   return (
     <>
-      <h3>Limits for single apps</h3>
+      <h2>Limits for single apps</h2>
       {apps.map((app) => (
         <section key={app.clientId} class="swarm-app-limits" aria-label={`Limits of app ${app.clientId}`}>
-          <h4>{app.clientId}</h4>
+          <h3>{app.clientId}</h3>
           <KeyValues items={limitRows(app)} />
           <details class="swarm-more">
             <summary>Lower the limits of this app</summary>
@@ -217,7 +260,8 @@ export function SpendingPanel({
     onChanged();
   };
   return (
-    <Panel title="Spending" id="swarm-spending">
+    <section class="swarm-block" aria-label="Spending">
+      <p class="swarm-lead">When a run would pass a limit, Swarm asks you before it goes on.</p>
       {lowering.last ? (
         <div ref={outcome} tabIndex={-1}>
           <ChangeOutcome
@@ -258,34 +302,50 @@ export function SpendingPanel({
           const limited = FORMS.some(({ field }) => data[field] !== null) || data.apps.length > 0;
           return (
             <>
-              <Today data={data} />
-              {FORMS.map((form) => (
-                <LowerLimit
-                  key={`${form.kind} ${data[form.field]}`}
-                  form={form}
-                  currentMicros={data[form.field]}
-                  busy={busy}
-                  onLower={(micros) => lower(form, micros)}
-                />
-              ))}
+              <div class="swarm-block-head">
+                <h2>Limits</h2>
+                {data.simulated ? <span class="meta">Test prices. AgentKit charges nothing.</span> : null}
+              </div>
+              <ul class="swarm-limits">
+                {ROWS.map(({ form, title }) => (
+                  <LimitRow
+                    key={form.kind}
+                    form={form}
+                    title={title}
+                    data={data}
+                    busy={busy}
+                    onLower={(micros) => lower(form, micros)}
+                  />
+                ))}
+              </ul>
+              <ResetTimes data={data} />
               <AppLimitList apps={data.apps} busy={busy} onLower={lower} />
-              {limited ? (
-                settings ? (
-                  <p class="swarm-controls">
-                    <a class="button" href={settings} target="_blank" rel="noopener noreferrer">
-                      Raise or remove on your account page
-                    </a>
-                  </p>
+              <div class="swarm-note">
+                {limited ? (
+                  settings ? (
+                    <>
+                      <p class="swarm-note-text">
+                        Here you can only lower a limit, so a script in this page can never raise one.
+                      </p>
+                      <a class="button" href={settings} target="_blank" rel="noopener noreferrer">
+                        Raise or remove on your account page
+                      </a>
+                    </>
+                  ) : (
+                    <p class="swarm-note-text">
+                      This gateway has no page to raise or remove a limit. Ask whoever runs it.
+                    </p>
+                  )
                 ) : (
-                  <p class="meta">This gateway has no page to raise or remove a limit. Ask whoever runs it.</p>
-                )
-              ) : (
-                <p class="meta">A limit you set here applies at once. Only you can raise or remove it later.</p>
-              )}
+                  <p class="swarm-note-text">
+                    A limit you set here applies at once. Only you can raise or remove it later.
+                  </p>
+                )}
+              </div>
             </>
           );
         }}
       </Resource>
-    </Panel>
+    </section>
   );
 }

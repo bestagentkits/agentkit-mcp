@@ -6,21 +6,37 @@ import {
   type MessageDraft,
   type PeerMessage,
   type PiObservation,
+  READ_LIMITS,
+  type ReadPage,
+  type ReadRange,
   type Result,
   type Sandbox,
   type SendResult,
   type SwarmError,
   type ToolAnswer,
+  textRange,
+  validRanges,
+  type WorkspaceJobs,
+  workspaceProfile,
 } from '@agentkit-mcp/swarm';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
 import type { createRegistry } from '@earendil-works/pi-durable';
-import { num, obj, opt, str } from '@earendil-works/pi-schema';
+import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { AGENTKIT_SKILLS, type AgentKitSkillTool } from './agentkit-mcp.js';
+import { CHANNEL_TOOLS, type ChannelAccess, callChannel } from './channels.js';
 import { cutOff } from './model-gate.js';
+import { PRICED_VERIFY_MS } from './verification.js';
 import type { WebTools } from './web/agent-tools.js';
 
 /** What the tools may ask of the attempt that runs them. */
 export interface ToolHost {
+  builds?: {
+    canStart(): boolean;
+    access(authorityUntil?: number): WorkspaceJobs;
+    pending(): { id: string; mark: string } | undefined;
+    start(id: string, mark: string): void;
+    clear(): void;
+  };
   /** Public web access, with its sources and its money. */
   web: WebTools;
   /** Whether the attempt is ending, so that no further effect may start. */
@@ -30,7 +46,7 @@ export interface ToolHost {
   /** Only the installed tool name, Pi task number and outcome may enter the timeline. */
   observe(observation: PiObservation, signal?: AbortSignal): Promise<void>;
   /** Ask the run for permission. False when the attempt has to end. */
-  allow(capability: Capability): Promise<Result<object> | 'stopped'>;
+  allow(capability: Capability): Promise<Result<{ authorityUntil?: number }> | 'stopped'>;
   /** The bytes of a file the owner attached, under the same conditions as `allow`. */
   readInput(name: string): Promise<Result<{ content: Uint8Array }> | 'stopped'>;
   /** The bytes of a file from the result of other work, under the same conditions. */
@@ -46,6 +62,8 @@ export interface ToolHost {
   ): Promise<SendResult<{ id: string }> | 'stopped'>;
   /** All of one message, or the short form of every one. */
   readMessages(id?: string): Promise<Result<{ messages: PeerMessage[] }> | 'stopped'>;
+  /** Current dispatch only. A registered tool never retains authority over a wake or replacement. */
+  channels?(): ChannelAccess | undefined;
   /** What linked work wrote that neither `shown` nor an earlier result holds, as text for the agent. */
   news(shown: string): string | null;
   /**
@@ -54,7 +72,12 @@ export interface ToolHost {
    */
   delivered(messages: readonly PeerMessage[]): string;
   /** Read the untouched base, or its empty diff for a null path. Null means the workspace owns the answer. */
-  readPinned(path: string | null, signal: AbortSignal): Promise<Result<{ text: string }> | 'stopped' | null>;
+  ranges?(): { dispatchId: string; baseSha?: string };
+  readPinned(
+    path: string | null,
+    signal: AbortSignal,
+    range?: { offset: number; items: number },
+  ): Promise<Result<{ text: string; page?: Omit<ReadPage, 'text'> }> | 'stopped' | null>;
   workspace(): Promise<Sandbox>;
   prepareTests?(sandbox: Sandbox, signal: AbortSignal): Promise<boolean>;
   /** Call a connected tool through the gateway, which checks the run again. */
@@ -145,7 +168,7 @@ const PREVIEW_START_MS = 3 * 60_000;
 const IO_TIMEOUT_MS = 120_000;
 const NOTHING_RAN = 'The tool was stopped before it began. Nothing ran.';
 /** Calls whose same answer says nothing about getting nowhere. */
-const MAY_REPEAT = new Set(['send_message', 'read_messages', 'preview_start', 'preview_stop']);
+const MAY_REPEAT = new Set(['build_job', 'send_message', 'read_messages', 'preview_start', 'preview_stop']);
 /** A command that only waits, for something that is expected to change meanwhile. */
 const ONLY_WAITS = /^\s*sleep\s+[\d.]+[smhd]?\s*$/;
 /** What a sandbox gets on top of a command's own limit to report that it timed out. */
@@ -162,9 +185,13 @@ export function installTools(
     results = [],
     linked,
     profile,
+    priceVersion,
     agentkitMcp,
     tools: connected = [],
-  }: Pick<AttemptDispatch, 'capabilities' | 'inputs' | 'results' | 'linked' | 'profile' | 'tools' | 'agentkitMcp'>,
+  }: Pick<
+    AttemptDispatch,
+    'capabilities' | 'inputs' | 'results' | 'linked' | 'profile' | 'priceVersion' | 'tools' | 'agentkitMcp'
+  >,
 ): void {
   const tool = <Opened>(
     spec: {
@@ -202,6 +229,9 @@ export function installTools(
               if (!counted.ok) return { refusal: refused(counted.error) };
               if (signal.aborted) return { refusal: STOPPED };
             }
+            const job = host.builds?.pending();
+            if (job && spec.name !== 'build_job' && (open || spec.name === 'finish'))
+              return { refusal: { text: `Check or cancel build ${job.id} first.`, isError: true } };
             if (spec.capability) {
               const allowed = await host.allow(spec.capability);
               if (allowed === 'stopped') return { refusal: STOPPED };
@@ -317,6 +347,120 @@ export function installTools(
     }
   };
 
+  // A single Pi tool call owns the whole batch. Pi remains sequential for all writes and other effects.
+  const ranged = (name: 'read_file' | 'diff') =>
+    tool(
+      {
+        name,
+        capability: 'repo.read',
+        repeatable: false,
+        timeoutMs: () => host.openMs + IO_TIMEOUT_MS,
+        description:
+          (name === 'diff'
+            ? 'Read the workspace diff.'
+            : 'Read UTF-8 text. Optionally include one or two other independent files in additional. Each counts as one read.') +
+          ' Offsets are UTF-16 characters. To continue, pass next as offset and the same revision. Omit revision for a fresh read.',
+        parameters:
+          name === 'diff'
+            ? obj({ offset: opt(num()), revision: opt(str()) })
+            : obj({
+                path: str(),
+                offset: num(),
+                additional: opt(arr(obj({ path: str(), offset: num() }), { maxItems: 2 })),
+                revision: opt(str()),
+              }),
+      },
+      async (args, signal, callId) => {
+        const items: ReadRange[] = [
+          { path: name === 'diff' ? null : String(args.path), offset: Number(args.offset ?? 0) },
+          ...(name === 'read_file' && Array.isArray(args.additional) ? args.additional : []),
+        ];
+        const expected = args.revision as string | undefined;
+        if (!validRanges(items))
+          return { text: 'Expected one to three file ranges with nonnegative integer offsets.', isError: true };
+        const source = host.ranges?.();
+        const expired = () =>
+          signal.aborted || host.stopped() || !source || source.dispatchId !== host.ranges?.().dispatchId;
+        const stale: Reply = { text: 'The workspace revision changed. Request a fresh read.', isError: true };
+        if (!source || expired()) return STOPPED;
+        // The enclosing tool counted and authorized the first item.
+        for (let index = 1; index < items.length; index++) {
+          const counted = await host.count(`${callId}:${index}`);
+          if (counted === 'stopped' || expired()) return STOPPED;
+          if (!counted.ok) return refused(counted.error);
+          const allowed = await host.allow('repo.read');
+          if (allowed === 'stopped' || expired()) return STOPPED;
+          if (!allowed.ok) return refused(allowed.error);
+        }
+        const reply = async (pages: ReadPage[], revision?: string): Promise<Reply> => {
+          if (expired()) return STOPPED;
+          if (
+            (expected && revision !== expected) ||
+            pages.length !== items.length ||
+            pages.some(
+              (page) =>
+                page.text.length > Math.floor(READ_LIMITS.characters / items.length) ||
+                page.start + page.text.length !== page.next ||
+                !Number.isSafeInteger(page.start) ||
+                page.start < 0 ||
+                new TextEncoder().encode(JSON.stringify(page.text)).length > READ_LIMITS.itemBytes,
+            )
+          )
+            return stale;
+          // Neither a late answer nor a previously allowed batch may outlive its grant.
+          const allowed = await host.allow('repo.read');
+          if (expired() || allowed === 'stopped') return STOPPED;
+          if (!allowed.ok) return refused(allowed.error);
+          const lines = pages.map(
+            ({ text, start, next, truncated }, i) =>
+              `Item ${i + 1}: start=${start} next=${next} truncated=${truncated}\n${text || (name === 'diff' && start === 0 ? 'No changes' : '')}`,
+          );
+          return { text: [revision && `revision=${revision}`, ...lines].filter(Boolean).join('\n') };
+        };
+        try {
+          // GitHub screens and hashes each complete blob before slicing. Bound source memory
+          // there by fetching one immutable blob at a time. Workspace reads use one batch RPC.
+          const pinned: ReadPage[] = [];
+          for (const { path, offset } of items) {
+            const file = await host.readPinned(path, signal, { offset, items: items.length });
+            if (expired() || file === 'stopped') return STOPPED;
+            if (file && !file.ok) return refused(file.error);
+            if (file)
+              pinned.push(file.page ? { ...file.page, text: file.text } : textRange(file.text, offset, items.length));
+          }
+          if (expired()) return STOPPED;
+          if (pinned.length) {
+            if (!source.baseSha) return stale;
+            return reply(pinned, source.baseSha);
+          }
+          const box = await host.workspace();
+          if (expired()) return STOPPED;
+          return await inWorkspace(signal, box, async (sandbox) => {
+            if (sandbox.readRanges) {
+              const batch = await sandbox.readRanges(items, expected);
+              return reply(batch.pages, batch.revision);
+            }
+            // Rolling upgrades: never synthesize a single immutable view out of separate legacy RPCs.
+            if (expected || items.length !== 1)
+              return { text: 'This workspace supports one fresh read at a time.', isError: true };
+            const first = items[0];
+            if (!first) return stale;
+            const bytes = first.path === null ? await sandbox.diff() : await sandbox.readFile(first.path);
+            let text: string;
+            try {
+              text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+            } catch {
+              return { text: NOT_TEXT, isError: true };
+            }
+            if (text.includes('\0')) return { text: NOT_TEXT, isError: true };
+            return reply([textRange(text, first.offset, 1)]);
+          });
+        } finally {
+          host.used();
+        }
+      },
+    );
+
   const tools: Record<Capability, Tool[]> = {
     'web.search': [
       tool(
@@ -343,6 +487,30 @@ export function installTools(
       ),
     ],
     'sandbox.exec': [
+      ...(host.builds
+        ? [
+            tool(
+              {
+                name: 'build_job',
+                capability: 'sandbox.exec',
+                repeatable: true,
+                description:
+                  'Run a long build in the workspace. action=start takes an id (letters, digits, underscore or dash), command and timeoutSeconds (1 to 3600). Reuse the id only for that command. Check the same id with status (optional waitSeconds up to 90), logs (optional epoch and after cursor), or cancel. Finish or cancel before more workspace work. Only source changes survive a completed build. Cancellation or interruption returns to the last checkpoint.',
+                parameters: obj({
+                  action: str(),
+                  id: str(),
+                  command: opt(str()),
+                  timeoutSeconds: opt(num()),
+                  waitSeconds: opt(num()),
+                  epoch: opt(str()),
+                  after: opt(num()),
+                }),
+                timeoutMs: () => host.openMs + 240_000,
+              },
+              async (args, signal) => buildJob(host, args, signal),
+            ),
+          ]
+        : []),
       tool(
         {
           name: 'shell',
@@ -441,39 +609,43 @@ export function installTools(
       ),
     ],
     'repo.read': [
-      tool<ReadSource>(
-        {
-          name: 'read_file',
-          description: `Read a text file in the workspace from a character offset, ${MAX_OUTPUT} characters at most.`,
-          parameters: obj({ path: str(), offset: num() }),
-          capability: 'repo.read',
-          repeatable: true,
-        },
-        async ({ path, offset }, signal, _callId, opened) => {
-          const fromOffset = (text: string) => ({ text: excerpt(text, Number(offset), text.length).part });
-          if ('reply' in opened) return opened.reply.isError ? opened.reply : fromOffset(opened.reply.text);
-          return inWorkspace(signal, opened.sandbox, async (sandbox) =>
-            fromOffset(new TextDecoder().decode(await sandbox.readFile(String(path)))),
-          );
-        },
-        ({ path }, signal) => openRead(String(path), signal),
-      ),
-      tool<ReadSource>(
-        {
-          name: 'diff',
-          description: 'Show every change made in the workspace so far.',
-          parameters: obj({}),
-          capability: 'repo.read',
-          repeatable: true,
-        },
-        async (_args, signal, _callId, opened) =>
-          'reply' in opened
-            ? opened.reply
-            : inWorkspace(signal, opened.sandbox, async (sandbox) => ({
-                text: new TextDecoder().decode(await sandbox.diff()) || 'No changes',
-              })),
-        (_args, signal) => openRead(null, signal),
-      ),
+      ...(host.ranges
+        ? [ranged('read_file'), ranged('diff')]
+        : [
+            tool<ReadSource>(
+              {
+                name: 'read_file',
+                description: `Read a text file in the workspace from a character offset, ${MAX_OUTPUT} characters at most.`,
+                parameters: obj({ path: str(), offset: num() }),
+                capability: 'repo.read',
+                repeatable: true,
+              },
+              async ({ path, offset }, signal, _callId, opened) => {
+                const fromOffset = (text: string) => ({ text: excerpt(text, Number(offset), text.length).part });
+                if ('reply' in opened) return opened.reply.isError ? opened.reply : fromOffset(opened.reply.text);
+                return inWorkspace(signal, opened.sandbox, async (sandbox) =>
+                  fromOffset(new TextDecoder().decode(await sandbox.readFile(String(path)))),
+                );
+              },
+              ({ path }, signal) => openRead(String(path), signal),
+            ),
+            tool<ReadSource>(
+              {
+                name: 'diff',
+                description: 'Show every change made in the workspace so far.',
+                parameters: obj({}),
+                capability: 'repo.read',
+                repeatable: true,
+              },
+              async (_args, signal, _callId, opened) =>
+                'reply' in opened
+                  ? opened.reply
+                  : inWorkspace(signal, opened.sandbox, async (sandbox) => ({
+                      text: new TextDecoder().decode(await sandbox.diff()) || 'No changes',
+                    })),
+              (_args, signal) => openRead(null, signal),
+            ),
+          ]),
       tool(
         {
           name: 'checkpoint',
@@ -669,6 +841,16 @@ export function installTools(
       ...(linked || results.some(({ files }) => files.length > 0) ? [readResult] : []),
       ...(linked?.length ? [sendMessage] : []),
       ...(linked ? [readMessages] : []),
+      ...(host.channels?.()
+        ? CHANNEL_TOOLS.map((spec) =>
+            tool({ ...spec, repeatable: true }, async (args, signal, callId) => {
+              const access = host.channels?.();
+              if (!access) return STOPPED;
+              const answer = await callChannel(access, spec.name, args, callId, signal);
+              return answer === 'stopped' ? STOPPED : answer;
+            }),
+          )
+        : []),
       tool(
         {
           name: 'request_approval',
@@ -685,7 +867,8 @@ export function installTools(
       tool(
         {
           name: 'finish',
-          timeoutMs: () => 2 * IO_TIMEOUT_MS,
+          // A recovered finish may have to check both the pinned base and the saved patch.
+          timeoutMs: () => 2 * IO_TIMEOUT_MS + (workspaceProfile(priceVersion) ? 2 * PRICED_VERIFY_MS : 0),
           description: `End the assignment with a summary. Set completed to "yes", or to "no" when it could not be done. In checks, name each check you ran and its result, one per line. In gaps, name what is missing in the work or was not checked, one per line.${profile === 'research' ? ' In contradictions, name where sources disagree, one per line, with their ids.' : ''}`,
           parameters: obj({
             summary: str(),
@@ -799,4 +982,105 @@ function excerpt(text: string, offset: number, max: number): { start: number; pa
   const whole = (at: number) => ((text.codePointAt(at - 1) ?? 0) > 0xffff ? at - 1 : at);
   const start = whole(Math.min(Math.max(0, Math.floor(offset) || 0), text.length));
   return { start, part: text.slice(start, whole(Math.min(start + max, text.length))) };
+}
+
+async function buildJob(host: ToolHost, args: Record<string, unknown>, signal: AbortSignal): Promise<Reply> {
+  const id = String(args.id),
+    builds = host.builds;
+  if (!builds || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) return { text: 'Choose a short build id.', isError: true };
+  const pending = builds.pending();
+  if (pending && pending.id !== id) return { text: `Check or cancel build ${pending.id} first.`, isError: true };
+  try {
+    if (args.action === 'logs') {
+      const output = await builds
+        .access()
+        .logs(
+          id,
+          typeof args.epoch === 'string' && Number.isSafeInteger(args.after)
+            ? { epoch: args.epoch, after: Number(args.after) }
+            : null,
+        );
+      // The sandbox log page is larger than a Pi reply. Advance only over the part Pi receives.
+      const { part } = excerpt(output.text, 0, INPUT_CHARS);
+      const after = output.from + part.length;
+      return {
+        text:
+          JSON.stringify({
+            epoch: output.epoch,
+            after,
+            missed: output.missed,
+            more: output.more || after < output.next,
+          }) +
+          '\n' +
+          part,
+      };
+    }
+    if (!['start', 'status', 'cancel'].includes(String(args.action)))
+      return { text: 'Use start, status, logs or cancel.', isError: true };
+    const timeoutMs = Number(args.timeoutSeconds ?? 3600) * 1000;
+    let authorityUntil: number | undefined;
+    if (args.action === 'start') {
+      if (!builds.canStart())
+        return { text: 'New background jobs are disabled. Check or cancel the existing job.', isError: true };
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 3600000 || !args.command)
+        return { text: 'Supply a command and a timeout from 1 to 3600 seconds.', isError: true };
+      if (!pending) {
+        const box = await host.workspace();
+        if (!box.jobs) return { text: 'Background jobs are unavailable on this workspace.', isError: true };
+        await host.prepareTests?.(box, signal);
+        if (signal.aborted || host.stopped()) return STOPPED;
+        const saved = await host.checkpoint('Before a background build', signal);
+        if (!saved.ok) return refused(saved.error);
+      }
+      // Fetch the current absolute bound after setup. A later renewal may authorize another job,
+      // but must not extend one whose start receipt was lost.
+      const grant = await host.allow('sandbox.exec');
+      if (grant === 'stopped' || !grant.ok || signal.aborted || host.stopped()) return STOPPED;
+      authorityUntil = grant.authorityUntil;
+      if (!authorityUntil || !Number.isSafeInteger(authorityUntil) || authorityUntil <= Date.now())
+        return {
+          text: 'The build needs an active grant. Check existing work or ask the owner to renew.',
+          isError: true,
+        };
+      if (!pending) {
+        // A parallel start may have crossed the checkpoint and permission calls first.
+        if (builds.pending()) return { text: 'A build is already in progress. Check its status first.', isError: true };
+        builds.start(id, host.writing(timeoutMs + SLACK_MS));
+      }
+    }
+    const jobs = builds.access(authorityUntil);
+    let result =
+      args.action === 'start'
+        ? await jobs.start(id, { argv: ['sh', '-c', String(args.command)], timeoutMs, maxOutputBytes: MAX_OUTPUT })
+        : args.action === 'cancel'
+          ? await jobs.cancel(id)
+          : await jobs.status(id);
+    const until = Date.now() + Math.min(90, Math.max(0, Number(args.waitSeconds ?? 0))) * 1000;
+    while (args.action === 'status' && result.state === 'running' && Date.now() < until) {
+      await scheduler.wait(Math.min(5000, until - Date.now()));
+      if (signal.aborted || host.stopped()) return STOPPED;
+      const grant = await host.allow('sandbox.exec');
+      if (grant === 'stopped' || !grant.ok) {
+        await jobs.cancel(id);
+        return STOPPED;
+      }
+      result = await jobs.status(id);
+    }
+    const held = builds.pending();
+    if (result.state !== 'running' && held?.id === id) {
+      host.written(held.mark);
+      builds.clear();
+    }
+    return { text: JSON.stringify(result), isError: result.state !== 'running' && result.exitCode !== 0 };
+  } catch (error) {
+    const answer = answerIn(error);
+    // A delayed start can arrive after a missing log or status. Hold the writer mark until the
+    // sandbox returns a terminal receipt, including an explicit cancellation tombstone.
+    if (builds.pending()?.id === id && answer?.code === 'not_found') {
+      return { text: 'The start has not been confirmed. Check the same id again or cancel it.', isError: true };
+    }
+    return answer
+      ? refused(answer)
+      : { text: 'The job reply was lost. Check its status with the same id.', isError: true };
+  }
 }

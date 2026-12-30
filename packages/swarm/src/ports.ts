@@ -20,8 +20,9 @@ import type {
   SwarmEvent,
 } from './contracts.js';
 import type { Result, SwarmError } from './errors.js';
-import type { OutputCursor } from './live-output.js';
+import type { LiveOutput, OutputCursor } from './live-output.js';
 import type { Micros } from './money.js';
+import type { ReadBatch, ReadRange } from './read-ranges.js';
 
 /** The gateway's view of a runtime. Every call is safe to repeat. */
 export interface SwarmRuntime {
@@ -47,6 +48,11 @@ export interface SwarmRuntime {
 }
 
 export interface WebAccess {
+  /** Absent unless derived input authorization is available. */
+  documentReader?: 'text-v1' | undefined;
+  /** Pinned image advertised by a runtime offering the opt-in workspace pilot. */
+  extendedReads?: true;
+  workspaceImage?: string | undefined;
   agentkitMcp?: true | undefined;
   /** Presence of a direct provider credential, never its value. Older runtimes omit this. */
   directModelConfigured?: boolean | undefined;
@@ -214,6 +220,7 @@ export interface AttemptDispatch extends AttemptRef {
   installationId: number | null;
   /** The connected tools of the run; present only with the capability `tools.read`. */
   tools?: RunRequest['tools'];
+  toolPolicy?: RunRequest['toolPolicy'];
   agentkitMcp?: true;
   /** What the attempt may read of the owner's files. It asks the coordinator before each reading. */
   inputs: readonly RunInput[];
@@ -289,6 +296,10 @@ export interface SandboxProvider {
   destroy(key: string): Promise<void>;
 }
 export interface SandboxSpec {
+  readRanges?: true;
+  /** Only present for an explicitly priced and image-pinned workspace. */
+  priceVersion?: string;
+  deadlineAt?: number;
   /** One per attempt, so destroying a replaced attempt's workspace cannot touch its successor's. */
   key: string;
   target: AssignmentRequest['target'];
@@ -298,7 +309,7 @@ export interface SandboxSpec {
 }
 export interface SandboxCommand {
   /** Runtime-only. Suppress live content and withhold repository access during automatic checks. */
-  verification?: { packages: boolean; cacheScope?: string };
+  verification?: { packages: boolean; cacheScope?: string; npmPins?: Record<string, string> };
   argv: readonly string[];
   cwd?: string;
   timeoutMs: number;
@@ -311,7 +322,23 @@ export interface SandboxCommandResult {
   truncated: boolean;
   timedOut: boolean;
 }
+/** A job id belongs to one attempted assignment, never to a VM supplied by a caller. */
+export interface WorkspaceJob {
+  id: string;
+  deadlineAt: number;
+  state: 'running' | 'completed' | 'cancelled' | 'interrupted' | 'timed_out';
+  exitCode: number | null;
+  truncated: boolean;
+}
+export interface WorkspaceJobs {
+  start(id: string, command: Omit<SandboxCommand, 'signal'>): Promise<WorkspaceJob>;
+  status(id: string): Promise<WorkspaceJob>;
+  logs(id: string, cursor?: OutputCursor | null): Promise<LiveOutput>;
+  cancel(id: string): Promise<WorkspaceJob>;
+}
 export interface Sandbox {
+  /** Available on a metered workspace only, when the service confirms this version. */
+  readonly jobs?: WorkspaceJobs;
   /**
    * How the workspace came to be: still running, stopped and back with all its work, from a snapshot,
    * from base plus patch, or new. Only the first two prove that no work is missing.
@@ -322,6 +349,8 @@ export interface Sandbox {
   readonly verificationV1?: true;
   /** Rejects with `cancelled` once an aborted command has ended, or when it was never started. */
   exec(command: SandboxCommand): Promise<SandboxCommandResult>;
+  /** One immutable view. A restart or a mutation invalidates the optional continuation revision. */
+  readRanges?(items: readonly ReadRange[], revision?: string): Promise<ReadBatch>;
   readFile(path: string): Promise<Uint8Array>;
   writeFile(path: string, content: Uint8Array): Promise<void>;
   /** The full change against the pinned base, new and binary files included. */

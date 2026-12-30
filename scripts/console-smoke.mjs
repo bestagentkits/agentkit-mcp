@@ -81,6 +81,7 @@ const gateway = spawn(process.execPath, ['--disable-warning=ExperimentalWarning'
     DATA_ENCRYPTION_KEYS: JSON.stringify({ smoke: randomBytes(32).toString('base64') }),
     OBSERVABILITY_ENABLED: 'true',
     CONSOLE_ENABLED: 'true',
+    API_VAULT_ENABLED: 'true',
   },
 });
 let gatewayLog = '';
@@ -162,7 +163,7 @@ try {
     response?.headers()['content-security-policy']?.includes("script-src 'self'"),
     'the shell carries the strict CSP',
   );
-  await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
+  await page.getByRole('heading', { name: 'Sign in to your console' }).waitFor();
   check(
     (await page.getByLabel('Access token', { exact: true }).isVisible()) &&
       (await page.getByLabel('Access token', { exact: true }).inputValue()) === '',
@@ -180,7 +181,7 @@ try {
 
   await page.getByLabel('Access token', { exact: true }).fill(mint('mcp:manage observability:read'));
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
+  await page.getByRole('heading', { name: /Home/, level: 1 }).waitFor();
   const cookies = await context.cookies();
   check(
     cookies.some((cookie) => cookie.name.endsWith('akmcp_console')) && new URL(page.url()).pathname === '/console',
@@ -197,45 +198,61 @@ try {
   );
 
   const nav = page.getByRole('navigation', { name: 'Console' });
-  for (const [link, heading] of [
-    ['Audit Explorer', 'Audit Explorer'],
-    ['Traces', 'Traces'],
-    ['Telemetry', 'Telemetry'],
-    ['Health', 'Health'],
-    ['Export and share', 'Export and share'],
-    ['My Servers', 'My Servers'],
-    ['Tool Explorer', 'Tool explorer'],
-    ['Discover', 'Discover servers'],
-    ['Skill Store', 'Skill Store'],
-    ['My Skills', 'My Skills'],
-    ['Access & Approvals', 'Approvals'],
-    ['Overview', 'Overview'],
+  // The theme lives in the account menu at the foot of the sidebar, which a phone keeps behind "More".
+  const chooseTheme = async (theme) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('.account summary').click();
+    await page.getByRole('radio', { name: theme }).check({ force: true });
+    await page.locator('.account').evaluate((menu) => {
+      menu.open = false;
+    });
+  };
+  // Each area is one sidebar link; its sections are tabs above the page.
+  for (const [area, section, heading] of [
+    ['Activity', 'Audit', 'Audit'],
+    ['Activity', 'Traces', 'Traces'],
+    ['Activity', 'Telemetry', 'Telemetry'],
+    ['Activity', 'Health', 'Health'],
+    ['Activity', 'Export and share', 'Export and share'],
+    ['Servers', 'Your servers', 'Servers'],
+    ['Servers', 'All tools', 'Servers'],
+    ['Servers', 'Discover', 'Servers'],
+    ['Skills', 'Skill Store', 'Skill Store'],
+    ['Skills', 'Your skills', 'Skills'],
+    ['API Vault', null, 'API Vault'],
+    ['Needs you', null, 'Needs you'],
+    ['Settings', 'Permission mode', 'Permission mode'],
+    ['Home', null, /Home/],
   ]) {
-    await nav.getByRole('link', { name: link }).click();
-    await page.getByRole('heading', { name: heading, level: 1 }).waitFor();
+    await nav.getByRole('link', { name: area }).click();
+    const current = section
+      ? page.getByRole('navigation', { name: `${area} sections` }).getByRole('link', { name: section })
+      : nav.getByRole('link', { name: area });
+    if (section) await current.click();
+    await page.getByRole('heading', { name: heading, level: 1, exact: typeof heading === 'string' }).waitFor();
     check(
-      (await nav.getByRole('link', { name: link }).getAttribute('aria-current')) === 'page',
-      `${link} opens and is marked current`,
+      (await current.getAttribute('aria-current')) === 'page' &&
+        (await nav.getByRole('link', { name: area }).getAttribute('aria-current')) === 'page',
+      `${section ?? area} opens and is marked current`,
     );
   }
 
-  check((await nav.getByRole('link', { name: 'Swarm' }).count()) === 0, 'Swarm is not listed while its module is off');
+  check((await nav.getByRole('link', { name: 'Sessions' }).count()) === 0, 'Sessions is not listed while Swarm is off');
   await page.goto(`${origin}/console/swarm`);
   await page.getByRole('heading', { name: 'Not found', level: 1 }).waitFor();
   check(true, 'the Swarm page does not exist while its module is off');
   await page.goto(`${origin}/console`);
 
   // First-run onboarding reads what the gateway reports: with no connection, adding one is next.
-  await page.getByText('Server setup checklist').click();
   await page.getByRole('heading', { name: 'Get started' }).waitFor();
   check(
-    (await page.locator('section[aria-labelledby="get-started-title"]').textContent())?.includes('Add a connection'),
-    'onboarding points at adding a connection',
+    (await page.locator('section[aria-labelledby="get-started-title"]').textContent())?.includes('Add a server'),
+    'onboarding points at adding a server',
   );
 
   // Management changes go through the proxy with the CSRF header; each answer is shown, never resent.
   await page.goto(`${origin}/console/connections/new`);
-  await page.getByRole('heading', { name: 'Add a connection', level: 1 }).waitFor();
+  await page.getByRole('heading', { name: 'Add a server', level: 1 }).waitFor();
   await page
     .getByLabel('Configuration JSON')
     .fill(JSON.stringify({ mcpServers: { local: { command: 'npx', args: ['server'] } } }));
@@ -250,15 +267,36 @@ try {
     'an import preview refuses a local command and stores no connection',
   );
 
+  await page.getByRole('combobox', { name: /^Credential/ }).selectOption('database');
+  await page.getByLabel('Name', { exact: true }).fill('orders');
+  await page.getByLabel('Database runner HTTPS URL').fill('https://runner.test/mcp');
+  const runnerGrant = randomUUID();
+  await page.getByLabel('Runner grant', { exact: true }).fill(runnerGrant);
+  await page.getByRole('button', { name: 'Review', exact: true }).press('Enter');
+  const dbReview = page.getByRole('region', { name: 'Review the new server' });
+  await dbReview.waitFor();
+  check(!(await dbReview.textContent())?.includes(runnerGrant), 'the database review hides the grant');
+  for (const theme of ['Light', 'Dark']) {
+    await chooseTheme(theme);
+    for (const width of [390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      check(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        `database form fits ${width} px (${theme})`,
+      );
+    }
+  }
+  await chooseTheme('System');
+  await page.reload();
   await page.getByLabel('Name', { exact: true }).fill('smoke');
   await page.getByLabel('Streamable HTTP URL', { exact: true }).fill('https://127.0.0.1/mcp');
   await page.getByRole('combobox', { name: /^Credential/ }).selectOption('api_key');
   await page.getByLabel('Header value', { exact: true }).fill('smoke-secret-value');
   await page.getByRole('button', { name: 'Review', exact: true }).click();
-  const review = page.getByRole('region', { name: 'Review the new connection' });
+  const review = page.getByRole('region', { name: 'Review the new server' });
   await review.waitFor();
   check(!(await review.textContent())?.includes('smoke-secret-value'), 'the review never shows the credential value');
-  await review.getByRole('button', { name: 'Add connection' }).click();
+  await review.getByRole('button', { name: 'Add server' }).click();
   await page.getByText('blocked_destination', { exact: false }).first().waitFor();
   check(
     (await page.getByLabel('Header value', { exact: true }).inputValue()) === '',
@@ -266,6 +304,7 @@ try {
   );
 
   await page.goto(`${origin}/console/connections`);
+  await page.locator('details.server-exposure > summary').click();
   await page.getByRole('heading', { name: 'Exposure profile' }).waitFor();
   await page.getByRole('combobox', { name: /^Mode/ }).selectOption('direct');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -278,10 +317,10 @@ try {
   );
 
   await page.goto(`${origin}/console/observability/health`);
-  await page.getByRole('button', { name: 'Edit approval_waiting' }).click();
+  await page.getByRole('button', { name: 'Edit Approval waiting' }).click();
   await page.getByLabel(/^Threshold/).fill('15');
   await page.getByRole('button', { name: 'Save rule' }).click();
-  await page.getByText('approval_waiting updated', { exact: false }).waitFor();
+  await page.getByText('“Approval waiting” updated', { exact: false }).waitFor();
   const rules = await gatewayRead('/observability/attention/rules');
   check(
     rules?.items.find((item) => item.rule === 'approval_waiting')?.threshold === 15,
@@ -304,7 +343,7 @@ try {
   );
 
   // Stopping every agent: asked once, held on every page, undone on the banner; keyboard only.
-  const stopButton = page.getByRole('banner').getByRole('button', { name: 'Stop all agents' });
+  const stopButton = nav.locator('[data-stop-agents]');
   const question = page.getByRole('group', { name: 'Stop all agents?' });
   // The focus is set right after the question is drawn; a key pressed before that lands on the safe answer.
   const asked = () =>
@@ -313,9 +352,10 @@ try {
   await question.waitFor();
   await asked();
   check(true, 'the question about stopping starts on the harmless answer');
-  const fitsAt = async (name) => {
-    for (const theme of ['light', 'dark']) {
-      await page.getByLabel('Theme').selectOption(theme);
+  const fitsAt = async (name, reopen) => {
+    for (const theme of ['Light', 'Dark']) {
+      await chooseTheme(theme);
+      await reopen?.();
       for (const width of [390, 768, 1024, 1440]) {
         await page.setViewportSize({ width, height: 800 });
         check(
@@ -327,15 +367,23 @@ try {
         }
       }
     }
-    await page.getByLabel('Theme').selectOption('system');
-    await page.setViewportSize({ width: 1280, height: 800 });
+    await chooseTheme('System');
   };
-  await fitsAt('stop-question');
+  await fitsAt('stop-question', async () => {
+    await question.waitFor({ state: 'detached' });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await stopButton.press('Enter');
+    await asked();
+  });
+  await stopButton.press('Enter');
+  await asked();
   await question.getByRole('button', { name: 'Keep working' }).focus();
   await page.keyboard.press('Escape');
   await question.waitFor({ state: 'detached' });
+  // The focus goes back a tick after the question is gone.
+  await page.waitForFunction(() => document.activeElement?.hasAttribute('data-stop-agents'), null, { timeout: 2000 });
   check(
-    (await page.evaluate(() => document.activeElement?.closest('header') !== null)) &&
+    (await page.evaluate(() => document.activeElement?.hasAttribute('data-stop-agents') === true)) &&
       (await gatewayRead('/permissions'))?.stoppedAt === null,
     'Escape stops nothing and returns the focus to the button',
   );
@@ -358,6 +406,7 @@ try {
 
   // What the agents did, from the calls made before this browser opened.
   await page.goto(`${origin}/console`);
+  await page.locator('details.home-details > summary').click();
   const runs = page.getByRole('region', { name: 'What your agents did' });
   await runs.locator('.run-list details').first().waitFor();
   const firstRun = runs.locator('.run-list summary').first();
@@ -407,13 +456,13 @@ try {
     console.log('skip the trace explorer stored no request to draw');
   }
 
-  await page.getByLabel('Theme').selectOption('dark');
+  await chooseTheme('Dark');
   check((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', 'the dark theme applies');
-  await page.getByLabel('Theme').selectOption('system');
+  await chooseTheme('System');
   check((await page.evaluate(() => document.documentElement.dataset.theme)) === undefined, 'the system theme applies');
 
   await page.goto(`${origin}/console`);
-  await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
+  await page.getByRole('heading', { name: /Home/, level: 1 }).waitFor();
   await page.keyboard.press('Tab');
   check(
     (await page.evaluate(() => document.activeElement?.textContent)) === 'Skip to content',
@@ -421,27 +470,86 @@ try {
   );
   await page.keyboard.press('Tab');
   check(
-    (await page.evaluate(() => document.activeElement?.closest('header')?.className)) === 'topbar',
-    'the next Tab moves into the top bar',
+    await page.evaluate(() => document.activeElement?.closest('#sidenav') !== null),
+    'the next Tab moves into the sidebar',
   );
 
   await page.setViewportSize({ width: 390, height: 800 });
-  const menu = page.getByRole('button', { name: 'Menu' });
-  check(await menu.isVisible(), 'the menu toggle appears on a narrow screen');
+  const menu = page.getByRole('button', { name: 'More' });
+  check(await menu.isVisible(), 'the More button appears on a narrow screen');
   await menu.press('Enter');
   await nav.waitFor({ state: 'visible', timeout: 5000 });
   check((await menu.getAttribute('aria-expanded')) === 'true', 'the menu toggle reports its state');
-  await nav.getByRole('link', { name: 'My Skills' }).click();
+  await nav.getByRole('link', { name: 'Skills' }).click();
   await page.getByText('The skill library is turned off', { exact: false }).waitFor();
   await page.reload();
-  await page.getByRole('heading', { name: 'My Skills', level: 1 }).waitFor();
+  await page.getByRole('heading', { name: 'Skills', level: 1, exact: true }).waitFor();
   check(
     await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
     'mobile library fits the viewport',
   );
   await page.goBack();
-  await page.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
+  await page.getByRole('heading', { name: /Home/, level: 1 }).waitFor();
   await page.setViewportSize({ width: 1280, height: 800 });
+
+  for (const path of [
+    '',
+    '/approvals',
+    '/connections',
+    '/connections/new',
+    '/tools',
+    '/discover',
+    '/skills/store',
+    '/skills/library',
+    '/api-vault',
+    '/observability/audit',
+    '/observability/traces',
+    '/observability/telemetry',
+    '/observability/health',
+    '/observability/diagnostics',
+    '/settings/permission',
+  ]) {
+    await page.goto(`${origin}/console${path}`);
+    await page.locator('main h1').first().waitFor();
+    await page.waitForLoadState('networkidle');
+    const wide = [];
+    for (const width of [390, 768, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) wide.push(width);
+    }
+    check(wide.length === 0, `${path || '/home'} fits 390 to 1440 px (too wide at: ${wide.join(', ') || 'none'})`);
+    await page.setViewportSize({ width: 1280, height: 800 });
+  }
+
+  // What lies over the page closes on a press outside it and on Escape, and the focus is not lost.
+  const overlays = async (name, open, shown) => {
+    for (const [how, close] of [
+      ['a press outside', () => page.mouse.click(1275, 795)],
+      ['Escape', () => page.keyboard.press('Escape')],
+    ]) {
+      await open();
+      await shown.waitFor({ state: 'visible' });
+      // A <details> reports that it opened a task later; a person is never that fast.
+      await page.waitForTimeout(100);
+      await close();
+      await shown.waitFor({ state: 'hidden', timeout: 3000 });
+      check(true, `${name} closes on ${how}`);
+      await page.waitForTimeout(50);
+      check(
+        await page.evaluate(() => document.activeElement !== document.body),
+        `${name} keeps the focus after ${how}`,
+      );
+    }
+  };
+  await page.goto(`${origin}/console/api-vault`);
+  const newCollection = page.getByRole('button', { name: 'New collection' });
+  await overlays('the new collection dialog', () => newCollection.press('Enter'), page.locator('dialog[open]'));
+  await overlays('search', () => page.keyboard.press('Control+k'), page.locator('dialog[open]'));
+  await overlays(
+    'the account menu',
+    () => page.locator('.account summary').press('Enter'),
+    page.getByRole('radio', { name: 'System' }),
+  );
 
   // The setup page an agent's one link opens. No real server can be reached from here, so the gateway's
   // answers are stood in for: one server of each kind of need, and the one change is recorded.
@@ -501,7 +609,7 @@ try {
   await page.goto(`${origin}/console/setup/notes/billing/issues/missing`);
   await page.getByText('3 of 5 servers need you.').waitFor();
   for (const theme of ['light', 'dark']) {
-    await page.getByLabel('Theme').selectOption(theme);
+    await chooseTheme(theme === 'light' ? 'Light' : 'Dark');
     for (const width of [390, 768, 1024, 1440]) {
       await page.setViewportSize({ width, height: 800 });
       check(
@@ -516,8 +624,7 @@ try {
       }
     }
   }
-  await page.getByLabel('Theme').selectOption('system');
-  await page.setViewportSize({ width: 1280, height: 800 });
+  await chooseTheme('System');
   await page.getByRole('button', { name: 'Turn on notes' }).press('Enter');
   await page.getByText('2 of 5 servers need you.').waitFor();
   check(turnedOn?.enabled === true, 'the setup page turns a server on with the keyboard and checks again');
@@ -551,8 +658,9 @@ try {
   );
   await page.unroute('**/console/api/**');
 
+  await page.locator('.account summary').click();
   await page.getByRole('button', { name: 'Sign out' }).click();
-  await page.getByRole('heading', { name: 'Sign in to the console' }).waitFor();
+  await page.getByRole('heading', { name: 'Sign in to your console' }).waitFor();
   check(
     !(await context.cookies()).some((cookie) => cookie.name.endsWith('akmcp_console')),
     'signing out returns to the sign-in page and clears the session cookie',

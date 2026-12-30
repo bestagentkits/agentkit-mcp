@@ -2,6 +2,8 @@ import {
   type Checkpoint,
   type LiveOutput,
   type OutputCursor,
+  type ReadBatch,
+  type ReadRange,
   type Result,
   type Sandbox,
   type SandboxCommand,
@@ -10,6 +12,7 @@ import {
   type SwarmError,
   type SwarmErrorCode,
   swarmError,
+  type WorkspaceJob,
 } from '@agentkit-mcp/swarm';
 
 /** A typed failure. `error.retryable` says whether repeating the call can help. */
@@ -37,7 +40,8 @@ export type ExecRequest = Omit<SandboxCommand, 'signal'> & { commandId: string }
  * for two weeks after `destroy`. Times are in milliseconds.
  */
 export interface WorkspaceMeter {
-  /** The running time that is paid for in total. 0 means that nobody ever paid, so there is no limit. */
+  priceVersion?: string;
+  /** Total paid running time. Zero permits unmetered legacy work only without a pinned profile. */
   paidMs: number;
   /** The time used so far, including that of a container that runs now. Never less than what is known. */
   usedMs: number;
@@ -113,12 +117,26 @@ export interface PreviewRequest {
 }
 
 /** One workspace. Failures are values, because an error class does not survive a service binding. */
+export type JobCommand =
+  // A V1 controller must never mistake a new start for a request it can safely execute.
+  | { action: 'start-v2'; id: string; command: Omit<SandboxCommand, 'signal'>; authorityUntil: number }
+  | { action: 'status' | 'cancel'; id: string };
 export interface WorkspaceRpc {
-  open(
-    request: OpenRequest,
-  ): Promise<Result<Pick<Sandbox, 'origin' | 'imageDigest' | 'verificationV1'> & { offlineCheckout?: true }>>;
+  job(request: JobCommand): Promise<Result<{ job: WorkspaceJob }>>;
+  jobLogs(id: string, cursor: OutputCursor | null): Promise<Result<{ output: LiveOutput }>>;
+  open(request: OpenRequest): Promise<
+    Result<
+      Pick<Sandbox, 'origin' | 'imageDigest' | 'verificationV1'> & {
+        readSession?: string;
+        offlineCheckout?: true;
+        priceVersion?: string;
+        jobsV2?: true;
+      }
+    >
+  >;
   exec(request: ExecRequest): Promise<Result<SandboxCommandResult>>;
   cancel(commandId: string): Promise<void>;
+  readRanges(session: string, items: readonly ReadRange[], revision?: string): Promise<Result<ReadBatch>>;
   readFile(path: string): Promise<Result<{ content: Uint8Array }>>;
   writeFile(path: string, content: Uint8Array): Promise<Result<object>>;
   diff(): Promise<Result<{ patch: Uint8Array }>>;
@@ -126,12 +144,13 @@ export interface WorkspaceRpc {
   stop(): Promise<Result<object>>;
   destroy(): Promise<Result<object>>;
   /**
-   * Raises the paid running time to `paidMs` in total; a lower value changes nothing, so 0 only reads. It
-   * does not wait for other calls and does not count as use. Shortly before the paid time ends the
+   * Raises the paid running time to `paidMs` in total. Zero without a version only reads.
+   * Zero with a version registers a tariff before any reservation and cannot start a workspace.
+   * It does not count as use. Shortly before the paid time ends the
    * workspace saves its change and stops, also while a command runs, which then answers `budget_exhausted`.
    * `not_found` when there is no record.
    */
-  fund(paidMs: number): Promise<Result<{ meter: WorkspaceMeter }>>;
+  fund(paidMs: number, priceVersion?: string): Promise<Result<{ meter: WorkspaceMeter }>>;
   /**
    * The latest output of the commands, or null when there is none or it is gone. Like `fund` it neither waits
    * nor counts as use, and it never starts a container.
@@ -164,7 +183,10 @@ type Addressed<Rpc> = {
 };
 
 /** The same operations as the service binding offers them: addressed by workspace key. */
-export type SandboxServiceRpc = Addressed<Omit<WorkspaceRpc, 'fund' | 'output' | keyof PreviewRpc>>;
+export type SandboxServiceRpc = Addressed<
+  Omit<WorkspaceRpc, 'fund' | 'output' | keyof PreviewRpc | 'job' | 'jobLogs' | 'readRanges'>
+> &
+  Partial<Addressed<Pick<WorkspaceRpc, 'job' | 'jobLogs' | 'readRanges'>>>;
 
 type PreviewRpc = Pick<WorkspaceRpc, 'startPreview' | 'stopPreview' | 'previewStatus'>;
 

@@ -4,6 +4,7 @@ import {
   type AttemptExecutor,
   type AttemptRef,
   DEEPSEEK_PRICE_VERSION,
+  DOCUMENTS,
   type OutputCursor,
   type PreviewCommand,
   type PurgeEvidence,
@@ -23,6 +24,7 @@ import {
   type SyncSql,
   WEB_PRICE_VERSION,
   WORKSPACE_PRICE_VERSION,
+  workspaceProfile,
 } from '@agentkit-mcp/swarm';
 import { canKeepPatch } from '@agentkit-mcp/swarm/credentials';
 import type { PreviewAddress } from '@agentkit-mcp/swarm-preview/runtime';
@@ -173,10 +175,30 @@ export class SwarmRun extends DurableObject<Env> {
 
   async putInput(
     principal: RunPrincipal,
-    _runId: string,
+    runId: string,
     input: RunInput,
     content: Uint8Array,
   ): Promise<Result<object>> {
+    if (input.source) {
+      const source = input.source;
+      if (
+        this.env.SWARM_DOCUMENTS !== 'on' ||
+        !this.env.GATEWAY ||
+        principal.owner !== source.owner ||
+        source.runId !== runId ||
+        source.expiresAt <= Date.now() ||
+        input.id !== `in:${source.artifactId}` ||
+        input.mediaType !== 'text/plain' ||
+        input.kind ||
+        content.byteLength > DOCUMENTS.transcriptBytes
+      )
+        return refuse('capability_denied', 'Invalid document input');
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(content);
+      } catch {
+        return refuse('invalid_request', 'Invalid document transcript');
+      }
+    }
     if (content.byteLength !== input.bytes || (await sha256(content)) !== input.sha256) {
       return refuse('invalid_request', 'The file does not match its description');
     }
@@ -344,7 +366,24 @@ export class SwarmRun extends DurableObject<Env> {
   private refusal(request: RunRequest): SwarmError | null {
     const model = resolveModel(request.model, request.principal.owner, this.env, request.privacy);
     if (!model.ok) return model.error;
-    if (!PRICE_VERSIONS.includes(request.budget.priceVersion)) {
+    if (
+      request.inputs?.some(
+        ({ source }) =>
+          source && (this.env.SWARM_DOCUMENTS !== 'on' || !this.env.GATEWAY || source.expiresAt <= Date.now()),
+      )
+    )
+      return refuse('capability_denied', 'Document extraction is unavailable').error;
+    const allocation = workspaceProfile(request.budget.priceVersion);
+    if (
+      allocation &&
+      (request.profile !== 'coding' ||
+        request.tools ||
+        !this.env.SANDBOX ||
+        allocation.image !== this.env.SWARM_WORKSPACE_IMAGE)
+    ) {
+      return refuse('sandbox_unavailable', 'The approved workspace size or image is unavailable').error;
+    }
+    if (!allocation && !PRICE_VERSIONS.includes(request.budget.priceVersion)) {
       const message = `budget.priceVersion: this runtime charges by ${PRICE_VERSIONS.join(' or ')}`;
       return refuse('invalid_request', message).error;
     }
@@ -354,6 +393,8 @@ export class SwarmRun extends DurableObject<Env> {
     if (request.profile === 'coding' && !this.env.SANDBOX) {
       return refuse('sandbox_unavailable', 'This runtime has no sandbox for coding runs').error;
     }
+    if (request.toolPolicy && this.env.SWARM_EXTENDED_READS !== 'on')
+      return refuse('capability_denied', 'Expanded connected reads are unavailable').error;
     if (request.tools && !this.env.GATEWAY) {
       return refuse('runtime_unavailable', 'This Swarm runtime cannot use connected tools yet').error;
     }
@@ -388,6 +429,9 @@ export class SwarmRun extends DurableObject<Env> {
   activity(...args: Parameters<SwarmCoordinator['activity']>) {
     return this.coordinator.activity(...args);
   }
+  recordStage(...args: Parameters<SwarmCoordinator['recordStage']>) {
+    this.coordinator.recordStage(...args);
+  }
   observe(...args: Parameters<SwarmCoordinator['observe']>) {
     return this.coordinator.observe(...args);
   }
@@ -400,6 +444,9 @@ export class SwarmRun extends DurableObject<Env> {
   }
   settleWorkspace(...args: Parameters<SwarmCoordinator['settleWorkspace']>) {
     return this.coordinator.settleWorkspace(...args);
+  }
+  countConnectedRead(...args: Parameters<SwarmCoordinator['countConnectedRead']>) {
+    return this.coordinator.countConnectedRead(...args);
   }
   countToolCall(...args: Parameters<SwarmCoordinator['countToolCall']>) {
     return this.coordinator.countToolCall(...args);
@@ -493,7 +540,12 @@ export class SwarmRun extends DurableObject<Env> {
   async readInput(ref: AttemptRef, name: string): Promise<Result<{ content: Uint8Array }>> {
     const allowed = this.coordinator.authorizeInput(ref, name);
     if (!allowed.ok) return allowed;
+    const source = allowed.input.source;
+    if (source && (source.expiresAt <= Date.now() || this.env.SWARM_DOCUMENTS !== 'on'))
+      return refuse('access_revoked', 'Document access expired');
     const content = await this.inputs.read(allowed.input);
+    if (source && !this.coordinator.authorizeInput(ref, name).ok)
+      return refuse('access_revoked', 'Document access ended');
     return content ? { ok: true, content } : refuse('invalid_request', 'This file is no longer available');
   }
 
@@ -509,7 +561,7 @@ export class SwarmRun extends DurableObject<Env> {
   }
 }
 
-function durableSql(storage: DurableObjectStorage): SyncSql {
+export function durableSql(storage: DurableObjectStorage): SyncSql {
   return {
     all: <T>(sql: string, ...params: (string | number | null)[]) => storage.sql.exec(sql, ...params).toArray() as T[],
     transaction: (fn) => storage.transactionSync(fn),

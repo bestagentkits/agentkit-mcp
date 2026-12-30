@@ -147,18 +147,66 @@ AK Render, validate it and choose whether to render it. The export omits names, 
 and costs. Keep the original Markdown, patches and test evidence for review. Downloaded copies remain
 on your device when the run is deleted.
 
+## Swarm Channels
+
+To link two running sessions, open **Swarm → Session channels** on a session, select the other
+one and choose **Link sessions**. The Console can link sessions from different apps of the same
+owner. It can also show the history, send a message and unlink a session. Use the same existing
+session IDs. Files, logs, steering and the task graph remain separate.
+
+For MCP, use the same app and grant that started both sessions. Choose sessions with
+`swarm_status`. The five tools also have one REST route, `POST /api/v1/swarm/channels`.
+For REST include the action below. For MCP omit `action`.
+
+| MCP tool               | Action   | Arguments                                                                                                                                                                                                |
+| ---------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `swarm_channel_create` | `create` | `name`, two or more distinct `runIds` and a fresh `requestId`. Keep the returned `channels[0].channelId`.                                                                                                |
+| `swarm_channel_link`   | `link`   | `channelId` and `runId`. Add `unlink: true` to remove a session.                                                                                                                                         |
+| `swarm_message_send`   | `send`   | `runId`, `channelId`, `requestId` and `text`. Set `to` to one session ID or omit it for broadcast. Use `kind` of `finding`, `question` or `reply`. Use the original message ID in `replyTo` for a reply. |
+| `swarm_message_read`   | `read`   | `runId` lists channels. Add `channelId` to read up to 100 messages and pass the last `seq` as `after` to continue.                                                                                       |
+| `swarm_message_wait`   | `wait`   | `runId` and `channelId`, optionally `after`, `replyTo` and `timeoutMs`. Default 5 seconds, maximum 10. A timeout means no matching message was seen.                                                     |
+
+The owner or app can inspect the channel, including direct messages. A public send is labeled
+`owner` or `client`. Only the runtime speaks as an agent. To broadcast, omit both `to` and
+`replyTo`. Empty addresses are rejected. For a lost response, repeat the same
+request ID and content. Each sender in each channel can send 20 messages including 5 questions
+and 5 broadcasts, at most 2,000 characters each. A channel has up to 8 members and 32 distinct
+sessions over its lifetime. Each owner can retain 100 channels. A new membership sees future
+messages only. The first participant's content purge deletes the entire channel, even after unlink.
+
+Check `replyAllowed` on each message before offering a reply. The gateway checks again when
+you send. A reply cannot reach a previous membership after the sender leaves and rejoins.
+Changing membership in the Console disconnects the originating app, so new replies to that app
+are refused. A retry with the same request ID can still recover an existing receipt while the
+sender retains access. Pausing a session from the app or the Console suspends live messaging
+for that session. The owner can still read retained history.
+
+Use standard hosted runs on the same gateway without connected tools. Private runs and dedicated
+Cloudflare deployments remain isolated. The hosted gateways allow two concurrent sessions per
+owner. The self-hosted default is one. Check headroom in `swarm_preview`. For a two-session smoke
+test, choose explicit small per-run caps within the available allowance. Without one, the first
+run can reserve the whole daily allowance. Linking does not change a reservation.
+
+Deploy the gateway and migration 0092, then the runtime with its private `GATEWAY` binding.
+Respect the runtime deployer's active-run check. Verify both builds before testing. Link two
+already active single-task runs and have one send a question and the other reply. Verify the
+original IDs, a single reply on retry and loss of access after unlink. An older busy runtime
+object must load the new code before it can discover a channel. Messages do not wake sleeping,
+paused or finished work. To roll back, drain the runtime and roll back the runtime then gateway.
+Leave the additive tables and cleanup triggers in place. See [ADR 0077](adr/0077-swarm-channels.md).
+
 ## Optional G2 operating limits
 
 The owner-only staging gateway opts in with `SWARM_G2_LIMITS_ENABLED=true`. It requires Swarm and the staging
 issuer and resource URL. Leaving the flag unset preserves today's defaults. Check a fresh preview before
 starting work.
 
-| Limit                                        | Default | G2 trial |
-| -------------------------------------------- | ------: | -------: |
-| Simultaneous runs per owner                  |       1 |        2 |
-| One assignment                               | 2 hours |  2 hours |
-| Team deadline                                | 8 hours | 12 hours |
-| Attempts per assignment, including the first |       2 |        4 |
+| Limit                                                                           | Default | G2 trial |
+| ------------------------------------------------------------------------------- | ------: | -------: |
+| Simultaneous runs per owner (self-hosted default, hosted production allows two) |       1 |        2 |
+| One assignment                                                                  | 2 hours |  2 hours |
+| Team deadline                                                                   | 8 hours | 12 hours |
+| Attempts per assignment, including the first                                    |       2 |        4 |
 
 The trial keeps the existing issue limit, three active workers per team and all spending checks. It does
 not extend a two-hour tool grant or authorize an automatic paid rerun. Previous approvals keep the agreed
@@ -289,12 +337,21 @@ for triggers, delegated callers, connected-tool runs and dedicated Cloudflare de
 list of URIs for snapshots only or `[]` to turn off both paths
 ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)).
 
+## Experimental coding features
+
+Check the [trial guide](swarm-pi-trial.md) before enabling new features. A compatible deployment can
+offer a signed `workspace` size and `fileReading: "text-v1"` for offline text extraction from approved uploads.
+Preview the terms before starting. Both options require a matching runtime. Neither grants further network
+or publication access. Omit them to use the existing defaults.
+
 ## Connected tools
 
-With `SWARM_TOOLS_ENABLED`, `swarm_preview` and `swarm_start` take `tools`, at most ten `{connection, tool}`
+With `SWARM_TOOLS_ENABLED`, `swarm_preview` and `swarm_start` take `tools`, by default at most ten `{connection, tool}`
 of the caller's own connected servers that only read, for example "check the open pull requests with the
 `search_pull_requests` tool of my GitHub connection". The caller also needs `mcp:discover` and `mcp:invoke`.
 
+- With [expanded reads](swarm-pi-trial.md#connected-reads-and-drafts) enabled at both ends, a run that
+  names 11–20 tools can make up to 300 connected calls. Lower overall tool limits still apply.
 - A run with tools starts like any other: the owner is asked only where their spending limits require it.
   The plan names the tools and says that what they answer goes to the model provider and is kept with the run.
 - A coding run with tools returns a patch for the owner to inspect. Each read must accept empty arguments.
@@ -314,7 +371,7 @@ of the caller's own connected servers that only read, for example "check the ope
   A reference gives no extra access and never contains a credential. Research calls by name alone still
   resolve the current operation at start. Device leases and `akvault://` references cannot be used.
 - No file is stored for an answer: one that is binary or too large is left out or refused.
-- The gateway makes every call itself, with the owner's credential, at most 100 for a run. It stops with
+- The gateway makes every call itself, with the owner's credential, by default at most 100 for a run. It stops with
   **Stop everything**, a revoked client, a disabled connection, a changed tool, or the run's end. Revoking the
   client's sign-in or key at your account does not reach a run that already started.
 - Tools that can write, shared connections, device routes, built-in modules and trigger rules are refused,
@@ -412,18 +469,18 @@ A new price or model is a code change: a price change needs a new price version 
 
 ## Troubleshooting
 
-| You see                                                  | Cause and next step                                                                                                          |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| The gateway does not start                               | The message names the missing setting ([configuration](configuration.md))                                                    |
-| Nobody gets `swarm:manage`                               | The authorization server's console client id must equal `CONSOLE_OAUTH_CLIENT_ID`                                            |
-| `principal_not_allowed` when starting                    | With `SWARM_OWNER_ONLY`, only the person in `SWARM_OPENCODE_OWNER` can start runs                                            |
-| `coding_unavailable`                                     | Coding is not set up: the gateway needs `SWARM_GITHUB_ENABLED` and its GitHub binding. Node gateways run research only       |
-| `credential_missing` or `provider_denied`                | Check the selected key, reconnect ChatGPT or verify the owner setting for the runtime's OpenCode Go key                      |
-| A run ends at once: the service does not know the prices | The gateway was deployed first. Update the sandbox and runtime, then ask again with a new `idempotencyKey`                   |
-| `run_limit`, `emergency_stopped`, `app_stopped`          | One run works at a time per person; a person stopped everything or this app, and only they can allow it again on the console |
-| A run waits, or seems finished but does not end          | Rate limit, empty provider account or a command still writing ([operate it](../apps/swarm-runtime/README.md#operate-it))     |
-| A run ends without a pull request                        | The result says why, and the patch can be downloaded ([the pull request](../apps/swarm-runtime/README.md#the-pull-request))  |
-| No preview button, or the preview closes                 | Previews need the domain, `PREVIEWS=on` and the label key; a preview closes when the agent finishes or waits                 |
+| You see                                                  | Cause and next step                                                                                                         |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| The gateway does not start                               | The message names the missing setting ([configuration](configuration.md))                                                   |
+| Nobody gets `swarm:manage`                               | The authorization server's console client id must equal `CONSOLE_OAUTH_CLIENT_ID`                                           |
+| `principal_not_allowed` when starting                    | With `SWARM_OWNER_ONLY`, only the person in `SWARM_OPENCODE_OWNER` can start runs                                           |
+| `coding_unavailable`                                     | Coding is not set up: the gateway needs `SWARM_GITHUB_ENABLED` and its GitHub binding. Node gateways run research only      |
+| `credential_missing` or `provider_denied`                | Check the selected key, reconnect ChatGPT or verify the owner setting for the runtime's OpenCode Go key                     |
+| A run ends at once: the service does not know the prices | The gateway was deployed first. Update the sandbox and runtime, then ask again with a new `idempotencyKey`                  |
+| `run_limit`, `emergency_stopped`, `app_stopped`          | Check concurrent slots in the preview. Only the owner can lift their stop on the console.                                   |
+| A run waits, or seems finished but does not end          | Rate limit, empty provider account or a command still writing ([operate it](../apps/swarm-runtime/README.md#operate-it))    |
+| A run ends without a pull request                        | The result says why, and the patch can be downloaded ([the pull request](../apps/swarm-runtime/README.md#the-pull-request)) |
+| No preview button, or the preview closes                 | Previews need the domain, `PREVIEWS=on` and the label key; a preview closes when the agent finishes or waits                |
 
 On AgentKit's staging, `pnpm check:swarm:staging` reads what exists and names what is missing.
 
@@ -497,7 +554,7 @@ previous script and its matching package.
 ## Check status questions in Vietnamese and English
 
 The local surface tests build both prompts from the shipped Swarm skill and the actual tool
-listing. They include all seven alternatives, even the ones that change a run. They check the
+listing. They include all Swarm tools, even the ones that change a run. They check the
 decision rule and never call a live provider by default.
 
 For a supervised model check, use an approved OpenCode Go environment with `OPENCODE_API_KEY`

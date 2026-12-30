@@ -75,7 +75,7 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
         {connection.status === 'auth_required'
           ? 'The server asked for authorization. '
           : reconnect
-            ? 'This connection uses an OAuth grant. '
+            ? 'This server uses an OAuth grant. '
             : ''}
         A refreshable grant renews itself when the gateway uses it; <strong>Renew now</strong> renews it at once with
         its refresh token. Reconnect to replace the grant, for example after it was revoked or can no longer be renewed.
@@ -98,13 +98,13 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
                 data.renewed ? (
                   <>
                     <Status tone="ok">renewed</Status> The gateway holds a fresh access token, valid until{' '}
-                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} />.
+                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} exact />.
                   </>
                 ) : (
                   <>
                     <Status tone="ok">current</Status> Another request renewed the grant at the same moment, so this one
                     sent no second renewal. The grant is valid until{' '}
-                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} />.
+                    <Time value={data.health.auth.oauth?.expiresAt ?? null} now={now} exact />.
                   </>
                 )
               }
@@ -165,7 +165,7 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
             items={[
               ['Authorization server', <code>{started.issuer}</code>],
               ['Requested scope', started.scope ?? 'the server’s default'],
-              ['Link expires', <Time value={started.expiresAt} now={now} />],
+              ['Link expires', <Time value={started.expiresAt} now={now} exact />],
             ]}
           />
           <ol>
@@ -180,7 +180,7 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
               and approve access. It opens in a new tab.
             </li>
             <li>
-              Press <strong>Continue</strong> on the gateway’s page; it finishes there and says when the connection is
+              Press <strong>Continue</strong> on the gateway’s page; it finishes there and says when the server is
               ready. Then{' '}
               <button
                 type="button"
@@ -189,7 +189,7 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
                   onChanged();
                 }}
               >
-                refresh this connection
+                refresh this server
               </button>
               .
             </li>

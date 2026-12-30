@@ -4,6 +4,8 @@
  * runtime; anything missing or malformed reads as `unknown` instead of being guessed.
  */
 
+import { href, segment } from './router.js';
+
 export interface SignalView {
   name: string;
   status: string;
@@ -28,7 +30,12 @@ export interface IncidentView {
   severity: string;
   status: string;
   lastSeenAt: string | null;
+  rule: string | null;
+  /** What the incident is about: its kind, id and, when the gateway names it, its name. */
+  resourceType: string | null;
+  resourceId: string | null;
   resource: string | null;
+  /** The gateway's own next step, written for operators as API calls. */
   nextStep: string | null;
 }
 
@@ -91,9 +98,39 @@ export function readIncidents(value: unknown): { items: IncidentView[]; dropped:
       severity: text(e.severity) ?? 'unknown',
       status: text(e.status) ?? 'unknown',
       lastSeenAt: text(e.lastSeenAt),
-      resource: text(resource?.name) ?? text(resource?.id),
+      rule: text(e.rule),
+      resourceType: text(resource?.type),
+      resourceId: text(resource?.id),
+      resource: text(resource?.name),
       nextStep: text(record(e.nextStep)?.description),
     });
   }
   return { items, dropped: raw.length - items.length, truncated: v?.truncated === true };
+}
+
+/** The page of this console where the owner can act on an incident; null when no page helps. */
+export function incidentStep(
+  item: Pick<IncidentView, 'rule' | 'resourceType' | 'resourceId' | 'resource'>,
+): { href: string; text: string } | null {
+  const { rule, resourceType, resourceId, resource } = item;
+  switch (resourceType) {
+    case 'connection': {
+      if (!resourceId) return null;
+      const collection = rule === 'api_error_rate' || rule === 'api_latency';
+      return {
+        href: href(`/${collection ? 'api-vault' : 'connections'}/${segment(resourceId)}`),
+        text: `Open ${resource ?? (collection ? 'the API' : 'the server')}`,
+      };
+    }
+    case 'approvals':
+      return { href: href('/approvals'), text: 'Open Needs you' };
+    case 'exporter':
+      return { href: href('/observability/telemetry'), text: 'Open Telemetry' };
+    case 'rate_limit':
+      return { href: href('/observability/audit', { errorCode: 'rate_limited' }), text: 'See the refused calls' };
+    case 'jobs':
+      return { href: href('/observability/audit', { action: 'gateway.job.*' }), text: 'See the job records' };
+    default:
+      return null;
+  }
 }

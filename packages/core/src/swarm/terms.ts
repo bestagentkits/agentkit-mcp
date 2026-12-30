@@ -1,6 +1,8 @@
 import {
   type Capability,
   CONTRACT_LIMITS,
+  type DocumentSource,
+  EXTENDED_READS,
   type RepositoryTarget,
   RepositoryTargetSchema,
   type RunRequest,
@@ -18,7 +20,7 @@ import {
   SWARM_OPENCODE_PRESET,
 } from './limits.js';
 import type { EarlierDraft } from './team.js';
-import { ConnectedToolsInput, type PinnedTool } from './tool-inputs.js';
+import { ConnectedToolsInput, type PinnedTool, readToolInputs } from './tool-inputs.js';
 
 export const RunId = z.string().regex(/^swr_[0-9a-f]{32}$/);
 
@@ -40,6 +42,7 @@ const work = {
     .enum(['research', 'coding'])
     .default('research')
     .describe('research reads the web; coding needs `repository`.'),
+  workspace: z.enum(['standard-1', 'standard-3', 'standard-4']).optional().describe('Coding size. Preview the rate.'),
   repository: RepositoryTargetSchema.optional().describe('Coding only.'),
   tasks: z
     .array(z.object({ task: z.string().trim().min(1).max(CONTRACT_LIMITS.goalChars), after }).strict())
@@ -47,6 +50,7 @@ const work = {
     .max(LISTED)
     .optional()
     .describe('Research only: one agent each. `after`: positions (from 1) it needs.'),
+  fileReading: z.literal('text-v1').optional().describe('Coding. Send extracted PDF or image text to the model.'),
   files: z
     .array(z.string().max(64))
     .max(CONTRACT_LIMITS.inputs)
@@ -159,11 +163,20 @@ const inputsWith = <T extends RepositoryTarget | RepositoryPick>(
   repository: z.ZodType<T>,
   skills = false,
   tools = false,
+  extended = false,
 ) => {
   const field = {
     repository: repository.optional().describe('Coding only.'),
     ...(skills ? { skills: skillsField } : {}),
-    ...(tools ? { tools: toolsField } : {}),
+    ...(tools
+      ? {
+          tools: extended
+            ? readToolInputs(EXTENDED_READS.tools)
+                .optional()
+                .describe(toolsField.description ?? 'Read tools')
+            : toolsField,
+        }
+      : {}),
   };
   return {
     preview: previewFields
@@ -181,9 +194,11 @@ const inputsWith = <T extends RepositoryTarget | RepositoryPick>(
 const TARGET_INPUTS: ReturnType<typeof inputsWith> = { preview: PreviewInput, start: StartInput };
 const PICK_INPUTS = inputsWith(RepositoryPick);
 /** The inputs of this gateway. Without GitHub connections, skills and tools they are what they were before them. */
-export const inputsFor = (github: boolean, skills = false, tools = false) => {
+export const inputsFor = (github: boolean, skills = false, tools = false, extended = false) => {
   if (!skills && !tools) return github ? PICK_INPUTS : TARGET_INPUTS;
-  return github ? inputsWith(RepositoryPick, skills, tools) : inputsWith(RepositoryTargetSchema, skills, tools);
+  return github
+    ? inputsWith(RepositoryPick, skills, tools, extended)
+    : inputsWith(RepositoryTargetSchema, skills, tools, extended);
 };
 /** Both forms, for the one API document of all deployments. */
 export const DOCUMENTED_INPUTS = inputsWith(
@@ -196,6 +211,8 @@ export const DOCUMENTED_INPUTS = inputsWith(
 );
 
 export interface TermsFile {
+  /** Source metadata for the text in this input, without a run id until the owner starts it. */
+  source?: Omit<DocumentSource, 'runId' | 'owner'>;
   /** The artifact the caller uploaded. */
   id: string;
   name: string;
@@ -516,9 +533,11 @@ const askedFor = (input: WorkInput, { capMicros, ...stored }: Pick<PresetTerms, 
   instructions: input.instructions ?? input.goal,
   profile: input.profile,
   privacy: input.privacy,
+  ...(input.workspace && { workspace: input.workspace }),
   repository: namedRepository(input.repository),
   capMicros: input.capMicros ?? capMicros,
   files: input.files,
+  ...(input.fileReading && { fileReading: input.fileReading }),
   ...(input.skills ? { skills: input.skills } : {}),
   ...(input.tools ? { tools: input.tools } : {}),
   // Like the cap, one left out means the one the request already has.
@@ -639,11 +658,25 @@ export function runRequest(
     expiresAt: deadlineAt + SWARM_LIMITS.retentionMs,
     ...(terms.tools
       ? {
+          ...(terms.tools.length > CONTRACT_LIMITS.tools && { toolPolicy: EXTENDED_READS.version }),
           tools: terms.tools.map(({ alias, description, inputSchema }) => ({ alias, description, inputSchema })),
         }
       : {}),
     ...(terms.files.length > 0
-      ? { inputs: terms.files.map(({ assignmentId: _, uri: __, ...file }) => ({ ...file, id: inputId(file.id) })) }
+      ? {
+          inputs: terms.files.map(({ assignmentId: _, uri: __, source, ...file }) => ({
+            ...file,
+            id: inputId(file.id),
+            ...(source && {
+              source: {
+                ...source,
+                owner: run.principal.owner,
+                runId: run.runId,
+                expiresAt: Math.min(deadlineAt, source.expiresAt),
+              },
+            }),
+          })),
+        }
       : {}),
     ...(run.github
       ? { github: { ...run.github, ...(terms.reviewFeedback && { reviewFeedback: true as const }) } }

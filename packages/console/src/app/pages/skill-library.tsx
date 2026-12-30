@@ -1,7 +1,8 @@
 import type { SkillInstallationView as Skill } from '@agentkit-mcp/core/console-api';
 import { useState } from 'preact/hooks';
 import type { ApiResult, ConsoleClient } from '../api.js';
-import { ChangeOutcome, KeyValues, Status, Time, useNow } from '../components.js';
+import { ChangeOutcome, KeyValues, Time, useNow } from '../components.js';
+import { Dismissable } from '../dismiss.js';
 import { href, navigate } from '../router.js';
 import { useChange, useConsole } from '../state.js';
 
@@ -57,14 +58,20 @@ export function LibraryCards({
         onSubmit={(e) => {
           e.preventDefault();
           const form = new FormData(e.currentTarget);
-          navigate(href(LIBRARY, { q: String(form.get('q')).trim(), status: String(form.get('status')) }));
+          navigate(
+            href(LIBRARY, {
+              view: 'installed',
+              q: String(form.get('q')).trim(),
+              status: String(form.get('status')),
+            }),
+          );
         }}
       >
-        <label>
+        <label class="field">
           Find installed skills
           <input name="q" type="search" value={q} placeholder="Publisher or skill" />
         </label>
-        <label>
+        <label class="field">
           Status
           <select name="status" value={status}>
             <option value="">All skills</option>
@@ -73,7 +80,7 @@ export function LibraryCards({
           </select>
         </label>
         <button type="submit">Filter</button>
-        {q || status ? <a href={href(LIBRARY)}>Clear filters</a> : null}
+        {q || status ? <a href={href(LIBRARY, { view: 'installed' })}>Clear filters</a> : null}
       </form>
       {change.last && <ChangeOutcome {...change.last} success={() => <>{change.last?.label} completed.</>} />}
       {!visible.length && (
@@ -81,24 +88,38 @@ export function LibraryCards({
           {skills.length ? (
             'No skills match these filters.'
           ) : (
-            <>
+            <span>
               Your library is empty. <a href={href(STORE)}>Browse the Skill Store</a> to install your first skill.
-            </>
+            </span>
           )}
         </p>
       )}
-      <div class="market-grid">
+      <ul class="rows library-rows">
         {visible.map((skill) => {
           const { identity, enabled, version, revision, previous } = skill;
           const path = skillPath(identity);
           return (
-            <article class="market-card" key={identity}>
-              <div class="market-meta">
-                <Status tone={enabled ? 'ok' : 'unknown'}>{enabled ? 'Enabled' : 'Disabled'}</Status> v{version} ·
-                Revision {revision}
+            <li key={identity}>
+              <div class="row-main">
+                <h3 class="row-title">{identity}</h3>
+                <p class="row-sub">
+                  {enabled ? 'Enabled' : 'Disabled'} · v{version} · Revision {revision} · <code>{skill.uri}</code>
+                </p>
               </div>
-              <h2>{identity}</h2>
-              <code>{skill.uri}</code>
+              <input
+                type="checkbox"
+                role="switch"
+                class="switch"
+                checked={enabled}
+                aria-checked={enabled}
+                disabled={disabled}
+                aria-label={`${identity} enabled`}
+                onChange={() =>
+                  apply(`${enabled ? 'Disable' : 'Enable'} ${identity}`, () =>
+                    client.patch('PATCH /skills/library/{publisher}/{slug}', path, { revision, enabled: !enabled }),
+                  )
+                }
+              />
               <details>
                 <summary>Release history and digest</summary>
                 <KeyValues
@@ -121,17 +142,6 @@ export function LibraryCards({
                 )}
               </details>
               <div class="filters">
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() =>
-                    apply(`${enabled ? 'Disable' : 'Enable'} ${identity}`, () =>
-                      client.patch('PATCH /skills/library/{publisher}/{slug}', path, { revision, enabled: !enabled }),
-                    )
-                  }
-                >
-                  {enabled ? 'Disable' : 'Enable'}
-                </button>
                 <a class="button" href={href(STORE, { identity })}>
                   Check for updates
                 </a>
@@ -153,7 +163,7 @@ export function LibraryCards({
                 </button>
               </div>
               {remove?.identity === identity && remove.revision === revision && (
-                <div class="notice notice-warn">
+                <Dismissable tag="div" class="notice notice-warn" onDismiss={() => setRemove(null)}>
                   Remove {identity} and its rollback history from your library?
                   <div class="filters">
                     <button type="button" onClick={() => setRemove(null)}>
@@ -171,12 +181,12 @@ export function LibraryCards({
                       Confirm removal
                     </button>
                   </div>
-                </div>
+                </Dismissable>
               )}
-            </article>
+            </li>
           );
         })}
-      </div>
+      </ul>
     </>
   );
 }

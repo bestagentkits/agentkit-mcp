@@ -1,4 +1,12 @@
-import type { LiveOutput, OutputCursor, ToolAnswer, ToolCall } from '@agentkit-mcp/swarm';
+import type {
+  DocumentGrant,
+  LiveOutput,
+  OutputCursor,
+  SwarmChannelInput,
+  SwarmChannelResult,
+  ToolAnswer,
+  ToolCall,
+} from '@agentkit-mcp/swarm';
 import type { GitHubDeliveryRpc } from '@agentkit-mcp/swarm-github/client';
 import {
   createSandboxProvider,
@@ -13,6 +21,9 @@ import {
 } from '@agentkit-mcp/swarm-sandbox/client';
 
 export interface Env {
+  SWARM_WORKSPACE_IMAGE?: string;
+  SWARM_LONG_JOBS?: string;
+  SWARM_EXTENDED_READS?: string;
   SWARM_RUN: DurableObjectNamespace;
   SWARM_AGENT: DurableObjectNamespace;
   /** Shared with the gateway and valid for nothing else. */
@@ -41,6 +52,10 @@ export interface Env {
   PREVIEWS?: string;
   /** Automatic checks require a compatible sandbox that can suppress private setup output. */
   SWARM_VERIFY?: string;
+  /** Independent pilots. Absent or off keeps ordinary turns and single reads. */
+  SWARM_COMPACTION?: string;
+  SWARM_READ_RANGES?: string;
+  SWARM_DOCUMENTS?: string;
   /** Run ids and SHA-256 hashes of owner ids that may serve no preview, separated by commas. */
   PREVIEW_BLOCKED?: string;
   /** Secret, shared with the preview Worker: the key of the tag in an address. */
@@ -52,9 +67,12 @@ export interface Env {
    * owner's credentials. Without it a run that names tools is refused.
    */
   GATEWAY?: {
+    swarmDocuments?(grant: DocumentGrant): Promise<boolean | 'paused'>;
     call(call: ToolCall): Promise<ToolAnswer>;
     /** The gateway resolves the run's authority itself. No credential travels with an MCP message. */
     swarmMcp(request: { runId: string; assignmentId: string; message: unknown }): Promise<unknown>;
+    /** Private service binding. Only the runtime supplies these identities. */
+    swarmChannel?(owner: string, runId: string, input: SwarmChannelInput): Promise<SwarmChannelResult>;
     swarmModelCredential?(request: {
       owner: string;
       runId: string;
@@ -69,10 +87,15 @@ export async function destroyWorkspace({ SANDBOX: service }: Env, key: string): 
   if (service) await createSandboxProvider({ service, loadPatch: async () => null }).destroy(key);
 }
 
-/** Pays for workspace time up to `paidMs` in total; 0 only reads. Throws when the sandbox cannot do that. */
-export async function fundWorkspace({ SANDBOX: service }: Env, key: string, paidMs: number): Promise<WorkspaceMeter> {
+/** Pays up to a cumulative total. Zero pins the supplied tariff, or only reads if no version is supplied. */
+export async function fundWorkspace(
+  { SANDBOX: service }: Env,
+  key: string,
+  paidMs: number,
+  priceVersion?: string,
+): Promise<WorkspaceMeter> {
   if (!service) throw new SandboxError('sandbox_unavailable', 'This runtime has no sandbox');
-  return createSandboxProvider({ service, loadPatch: async () => null }).fund(key, paidMs);
+  return createSandboxProvider({ service, loadPatch: async () => null }).fund(key, paidMs, priceVersion);
 }
 
 /** What a workspace printed, or null when there is nothing. Throws when the sandbox cannot say. Checks no access. */

@@ -1,0 +1,729 @@
+/* biome-ignore-all lint/style/noDescendingSpecificity: the flagged pairs never match the same element. */
+/* Brand */
+.brand-mark {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  object-fit: contain;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ak-space-2);
+  min-height: var(--ak-control-height);
+  padding: 0 var(--ak-space-2);
+  border-radius: var(--ak-radius-md);
+  color: var(--ak-color-text);
+  font-size: 0.9375rem;
+  font-weight: var(--ak-weight-semibold);
+  letter-spacing: -0.015em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.brand:hover {
+  color: var(--ak-color-text);
+}
+
+.brand-product {
+  color: var(--ak-color-text-muted);
+  font-weight: var(--ak-weight-medium);
+}
+
+/*
+ * App shell: the sidebar on the app background, the page on a raised card beside it. On a phone the
+ * sidebar is behind "More" in the bottom bar, and a top bar keeps search and Stop all in reach.
+ */
+.shell {
+  display: grid;
+  grid-template-columns: var(--ak-sidebar-width) minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+.topbar,
+.tabbar {
+  display: none;
+}
+
+.sidenav {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ak-space-4);
+  height: 100dvh;
+  padding: var(--ak-space-3);
+  font-size: var(--ak-text-sm);
+}
+
+/*
+ * Only the links scroll: the account menu at the foot must be free to open over the page. The shadows
+ * at an edge show that the links go on that way; the covers scroll away with them.
+ */
+.sidenav-scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--ak-space-4);
+  min-height: 0;
+  margin: 0 calc(-1 * var(--ak-space-3));
+  padding: 0 var(--ak-space-3);
+  overflow-y: auto;
+  background:
+    linear-gradient(var(--ak-color-bg) 40%, transparent) top / 100% 2.5rem no-repeat local,
+    linear-gradient(transparent, var(--ak-color-bg) 60%) bottom / 100% 2.5rem no-repeat local,
+    linear-gradient(var(--ak-color-border-strong), transparent) top / 100% 0.75rem no-repeat scroll,
+    linear-gradient(transparent, var(--ak-color-border-strong)) bottom / 100% 0.75rem no-repeat scroll;
+}
+
+.sidenav ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.search-button {
+  justify-content: flex-start;
+  width: 100%;
+  padding: 0 0.4375rem 0 0.625rem;
+  color: var(--ak-color-text-subtle);
+  font-weight: 400;
+}
+
+.search-button > span {
+  margin-right: auto;
+}
+
+kbd {
+  padding: 0 var(--ak-space-2);
+  border-radius: 5px;
+  background: var(--ak-color-surface-muted);
+  color: var(--ak-color-text-muted);
+  font: 500 var(--ak-text-xs) / 1.25rem var(--ak-font-sans);
+}
+
+.nav-link,
+.nav-locked {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2rem;
+  padding: var(--ak-space-1) 0.625rem;
+  border-radius: var(--ak-radius-sm);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
+  text-decoration: none;
+}
+
+.nav-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.one-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-link:hover {
+  background: var(--ak-color-surface-muted);
+  color: var(--ak-color-text);
+}
+
+.nav-link[aria-current="page"] {
+  background: var(--ak-color-accent-soft);
+  color: var(--ak-color-text);
+}
+
+.nav-link[aria-current="page"] > .icon {
+  color: var(--ak-color-accent);
+}
+
+.sidenav .nav-link[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--ak-space-3));
+  top: 0.4375rem;
+  bottom: 0.4375rem;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--ak-gradient-brand);
+}
+
+.nav-locked {
+  align-items: flex-start;
+  cursor: not-allowed;
+  opacity: 0.8;
+}
+
+.nav-locked .icon {
+  margin-top: 0.1875rem;
+}
+
+.nav-label small {
+  display: block;
+  font-size: var(--ak-text-xs);
+  font-weight: 400;
+}
+
+.nav-badge {
+  display: grid;
+  place-items: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.375rem;
+  border-radius: 0.625rem;
+  background: var(--ak-color-warn-bg);
+  color: var(--ak-color-warn);
+  font-size: var(--ak-text-xs);
+  font-weight: var(--ak-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-count {
+  color: var(--ak-color-text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-dot {
+  flex: none;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  background: var(--ak-color-signal-warn);
+}
+
+/*
+ * A recent session's mark: a warn dot with a halo waits for the person, a signal dot works, a tick is
+ * done and a ring ended short (red when it failed). The state is also in the link's text and title.
+ */
+.run-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+}
+
+.run-mark::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+}
+
+.run-mark.needs::before {
+  background: var(--ak-color-signal-warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ak-color-signal-warn) 30%, transparent);
+}
+
+.run-mark.live::before {
+  background: var(--ak-color-signal);
+}
+
+.run-mark.ended::before {
+  border: 1.5px solid var(--ak-color-text-subtle);
+}
+
+.run-mark.failed::before {
+  border: 1.5px solid var(--ak-color-error);
+}
+
+.run-mark.done {
+  color: var(--ak-color-ok);
+}
+
+.run-mark.done::before {
+  content: none;
+}
+
+.run-mark > .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.nav-group {
+  margin: 0;
+  padding: 0 0.625rem var(--ak-space-1);
+  color: var(--ak-color-text-subtle);
+  font-size: var(--ak-text-xs);
+  font-weight: var(--ak-weight-medium);
+}
+
+.sidenav-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ak-space-3);
+  margin-top: auto;
+}
+
+.spend {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--ak-space-1);
+  padding: 0 0.625rem;
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-xs);
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+}
+
+.spend strong {
+  color: var(--ak-color-text);
+}
+
+.spend meter {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 0.25rem;
+}
+
+.account-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-1);
+}
+
+.account {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.account > summary {
+  gap: var(--ak-space-2);
+  min-width: 0;
+  padding: 0 var(--ak-space-1);
+  list-style: none;
+  font-weight: var(--ak-weight-medium);
+}
+
+.account > summary::-webkit-details-marker {
+  display: none;
+}
+
+.account-menu {
+  position: absolute;
+  bottom: calc(100% + var(--ak-space-2));
+  left: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ak-space-2);
+  width: min(19rem, calc(100vw - 2 * var(--ak-space-3)));
+  max-height: calc(100dvh - 5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--ak-space-3);
+  background: var(--ak-color-surface);
+  border: 1px solid var(--ak-color-border-strong);
+  border-radius: var(--ak-radius-lg);
+  box-shadow: var(--ak-shadow-md);
+}
+
+.account-menu p {
+  margin: 0;
+}
+
+.account-name {
+  overflow-wrap: anywhere;
+  font-weight: var(--ak-weight-semibold);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--ak-space-2);
+  min-height: var(--ak-control-height);
+  padding: 0 var(--ak-space-2);
+  border-radius: var(--ak-radius-sm);
+  color: var(--ak-color-text);
+  font-size: var(--ak-text-sm);
+  font-weight: var(--ak-weight-medium);
+  text-decoration: none;
+}
+
+.menu-value {
+  margin-left: auto;
+  color: var(--ak-color-text-subtle);
+  font-size: var(--ak-text-xs);
+  font-weight: 400;
+  text-align: right;
+}
+
+.menu-item:hover {
+  background: var(--ak-color-surface-muted);
+}
+
+.account-env {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--ak-space-2);
+  padding-top: var(--ak-space-2);
+  border-top: 1px solid var(--ak-color-border);
+  color: var(--ak-color-text-subtle);
+  font-size: var(--ak-text-xs);
+}
+
+.segmented {
+  display: flex;
+  gap: 2px;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--ak-radius-md);
+  background: var(--ak-color-surface-muted);
+}
+
+.segmented legend {
+  padding: 0 0 var(--ak-space-1);
+  color: var(--ak-color-text-subtle);
+  font-size: var(--ak-text-xs);
+}
+
+.segmented label {
+  position: relative;
+  flex: 1;
+  text-align: center;
+}
+
+.segmented input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.segmented span {
+  display: block;
+  padding: var(--ak-space-1);
+  border-radius: var(--ak-radius-sm);
+  font-size: var(--ak-text-xs);
+}
+
+.segmented input:checked + span {
+  background: var(--ak-color-surface);
+  box-shadow: var(--ak-shadow-sm);
+  font-weight: var(--ak-weight-semibold);
+}
+
+.segmented input:focus-visible + span {
+  outline: var(--ak-focus-width) solid var(--ak-color-focus);
+}
+
+/* Red at rest and under the pointer: more specific than the quiet button it is drawn as. */
+button.stop-button {
+  flex: none;
+  padding: 0 var(--ak-space-2);
+  color: var(--ak-color-error);
+}
+
+button.stop-button:hover:not(:disabled) {
+  background: var(--ak-color-error-bg);
+  color: var(--ak-color-error);
+}
+
+.who-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--ak-radius-full);
+  background: var(--ak-color-surface-muted);
+  color: var(--ak-color-text);
+  font-size: var(--ak-text-xs);
+  font-weight: var(--ak-weight-semibold);
+}
+
+.who-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: var(--ak-space-2) var(--ak-space-2) var(--ak-space-2) 0;
+  background: var(--ak-color-surface);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-lg);
+  box-shadow: var(--ak-shadow-sm);
+}
+
+/* Tabs of an area: quiet pills above the page. */
+.area-tabs {
+  margin: calc(-1 * var(--ak-space-4)) 0 var(--ak-space-6);
+  padding-bottom: var(--ak-space-3);
+  border-bottom: 1px solid var(--ak-color-border);
+}
+
+.area-tabs ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ak-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.area-tabs .icon {
+  display: none;
+}
+
+.area-tabs .nav-link[aria-current="page"] {
+  color: var(--ak-color-accent-soft-text);
+}
+
+/* Settings: the pages listed beside the one that is open, under a "Settings › Page" line. */
+.settings-layout {
+  display: grid;
+  grid-template-columns: 13.75rem minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  flex: 1;
+  margin: calc(-1 * var(--ak-space-6)) calc(-1 * var(--ak-space-6)) 0;
+}
+
+.settings-path {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-2);
+  min-height: 3.25rem;
+  margin: 0;
+  padding: var(--ak-space-2) var(--ak-space-6);
+  border-bottom: 1px solid var(--ak-color-border);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+}
+
+.settings-path strong {
+  color: var(--ak-color-text);
+  font-weight: var(--ak-weight-medium);
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ak-space-4);
+  min-width: 0;
+  padding: var(--ak-space-4) var(--ak-space-3);
+  border-right: 1px solid var(--ak-color-border);
+}
+
+.settings-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ak-space-4);
+}
+
+.settings-nav ul {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-nav .nav-link,
+.settings-nav .nav-locked {
+  align-items: center;
+  white-space: nowrap;
+}
+
+.settings-reason {
+  margin: 0;
+  padding: 0 0.625rem;
+  color: var(--ak-color-text-subtle);
+  font-size: var(--ak-text-xs);
+}
+
+.settings-content {
+  min-width: 0;
+  padding: var(--ak-space-6) var(--ak-space-6) 0;
+}
+
+@media (max-width: 64rem) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+  }
+
+  .settings-nav {
+    border-right: 0;
+    border-bottom: 1px solid var(--ak-color-border);
+  }
+
+  .settings-nav ul {
+    flex-flow: row wrap;
+    gap: var(--ak-space-1);
+  }
+}
+
+@media (max-width: 48rem) {
+  .settings-layout {
+    margin: calc(-1 * var(--ak-space-5)) calc(-1 * var(--ak-space-4)) 0;
+  }
+
+  .settings-path,
+  .settings-content {
+    padding-inline: var(--ak-space-4);
+  }
+
+  /* One row that scrolls sideways, so the page itself starts near the top. */
+  .settings-nav {
+    gap: var(--ak-space-2);
+    padding-block: var(--ak-space-2);
+  }
+
+  .settings-groups {
+    position: relative;
+    flex-direction: row;
+    gap: var(--ak-space-1);
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    background:
+      linear-gradient(to right, var(--ak-color-surface) 40%, transparent) left / 2.5rem 100% no-repeat local,
+      linear-gradient(to left, var(--ak-color-surface) 40%, transparent) right / 2.5rem 100% no-repeat local,
+      linear-gradient(to right, var(--ak-color-border-strong), transparent) left / 0.75rem 100% no-repeat scroll,
+      linear-gradient(to left, var(--ak-color-border-strong), transparent) right / 0.75rem 100% no-repeat scroll;
+  }
+
+  .settings-groups ul {
+    flex-wrap: nowrap;
+  }
+
+  .settings-groups .nav-group {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+}
+
+/* Nothing behind a dialog or the phone's menu scrolls, and a scroll that ends inside one stays there. */
+html:has(dialog:modal),
+html:has(.menu-open) {
+  overflow: hidden;
+}
+
+dialog,
+.command-list,
+.sidenav-scroll,
+.vault-choices {
+  overscroll-behavior: contain;
+}
+
+/* Search and commands */
+.command {
+  width: min(40rem, calc(100vw - 2rem));
+  max-height: min(32rem, 80dvh);
+  margin-top: 10dvh;
+  padding: 0;
+  background: var(--ak-color-surface);
+  color: var(--ak-color-text);
+  border: 1px solid var(--ak-color-border-strong);
+  border-radius: var(--ak-radius-lg);
+  box-shadow: var(--ak-shadow-md);
+}
+
+.command[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.command::backdrop {
+  background: color-mix(in srgb, var(--ak-color-bg) 70%, transparent);
+}
+
+.command-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ak-space-2);
+  padding: 0 var(--ak-space-3);
+  border-bottom: 1px solid var(--ak-color-border);
+  color: var(--ak-color-text-subtle);
+}
+
+.command-search:focus-within {
+  border-bottom-color: var(--ak-color-focus);
+}
+
+.command-search > input {
+  flex: 1;
+  min-width: 0;
+  min-height: 3rem;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+/* The row's own line shows the focus; the field draws no box inside it. */
+.command-search > input:focus-visible {
+  box-shadow: none;
+}
+
+/* The shadows at an edge show that the list goes on that way; the covers scroll away with it. */
+.command-list {
+  overflow-y: auto;
+  padding: var(--ak-space-2);
+  background:
+    linear-gradient(var(--ak-color-surface) 40%, transparent) top / 100% 2.5rem no-repeat local,
+    linear-gradient(transparent, var(--ak-color-surface) 60%) bottom / 100% 2.5rem no-repeat local,
+    linear-gradient(var(--ak-color-border-strong), transparent) top / 100% 0.75rem no-repeat scroll,
+    linear-gradient(transparent, var(--ak-color-border-strong)) bottom / 100% 0.75rem no-repeat scroll;
+}
+
+.command-list .nav-group {
+  padding-top: var(--ak-space-2);
+}
+
+.command-item {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-3);
+  min-height: var(--ak-control-height);
+  padding: 0 var(--ak-space-2);
+  border-radius: var(--ak-radius-sm);
+  font-size: var(--ak-text-sm);
+  cursor: pointer;
+}
+
+.command-item .meta {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.command-item[aria-selected="true"] {
+  background: var(--ak-color-accent-soft);
+}
+
+/* A phone has no Escape key. */
+.command-close {
+  display: none;
+}
+
+@media (max-width: 48rem) {
+  .command-close {
+    display: inline-flex;
+    flex: none;
+  }
+}

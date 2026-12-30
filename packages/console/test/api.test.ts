@@ -55,6 +55,12 @@ describe('classifyFailure', () => {
     expect(classifyFailure(500, 'nonsense', 1)).toMatchObject({ kind: 'error', code: 'unknown' });
   });
 
+  it('reads a refusal that names its code beside the message', () => {
+    expect(
+      classifyFailure(403, { code: 'authorization_grant_required', message: 'The SSH request could not proceed.' }, 1),
+    ).toMatchObject({ code: 'authorization_grant_required', message: 'The SSH request could not proceed.' });
+  });
+
   it('reads the retry delay from the header, then the body, then a safe default', () => {
     expect(classifyFailure(429, {}, 1, '12').retryAfter).toBe(12);
     expect(classifyFailure(429, { retryAfter: 7 }, 1, null).retryAfter).toBe(7);

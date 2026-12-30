@@ -34,7 +34,7 @@ export function setupSummary(servers: readonly Pick<SetupServerView, 'needs' | '
     return `${left} of ${servers.length} ${servers.length === 1 ? 'server' : 'servers'} ${left === 1 ? 'needs' : 'need'} you.`;
   }
   if (servers.some((server) => server.needs.length > 0)) {
-    return 'The run can start. Do what is left below first if it will take long.';
+    return 'The session can start. Do what is left below first if it will take long.';
   }
   return servers.some((server) => server.toolsWaiting > 0)
     ? 'Everything else is ready. Review the new or changed tools below if your agent asked for one of them, then go back to it.'
@@ -85,10 +85,16 @@ export function SetupPage({ servers }: { servers: readonly string[] }) {
   }
   return (
     <>
-      <h1>Finish setup</h1>
+      <div class="panel-head">
+        <p class="crumbs">
+          <a href={href('/connections')}>Servers</a>
+          <span aria-hidden="true">›</span>
+        </p>
+        <h1>Finish setup</h1>
+      </div>
       <p class="meta">
-        An agent asked for this link before a run, so it does not have to stop in the middle. What you enter goes to
-        this gateway, never to the agent.
+        An agent asked for this link before it starts, so its session does not have to stop in the middle. What you
+        enter goes to this gateway, never to the agent.
       </p>
       {/* Beside the servers, not around them: a check that fails keeps what was typed and started below. */}
       {failure ? <FailureNotice failure={failure} onRetry={reload} /> : null}
@@ -353,7 +359,7 @@ function SignInStep(props: StepProps) {
         )}
         <p class="meta">
           It opens in a new tab. Approve there, then come back: this page checks again by itself. The link ends{' '}
-          <Time value={started.expiresAt} now={now} />.
+          <Time value={started.expiresAt} now={now} exact />.
         </p>
         <p>
           <button type="button" disabled={starting.busy !== null} onClick={start}>

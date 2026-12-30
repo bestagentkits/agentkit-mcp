@@ -364,6 +364,129 @@ describe.skipIf(process.platform !== 'linux')('the output of a workspace', () =>
 });
 
 // The scripts need GNU tools, as the image has them.
+describe.skipIf(process.platform !== 'linux')('bounded range reads', () => {
+  async function opened() {
+    const box = start();
+    const result = await box.open(request({ readRanges: true }));
+    if (!result.ok || !result.readSession) throw Error('ranged open failed');
+    return { box, session: result.readSession };
+  }
+  const file = (path: string, offset = 0) => ({ path, offset });
+  test('compares three legacy reads with one batch for the same three files', async () => {
+    const { box, session } = await opened();
+    const items = ['one', 'two', 'three'].map((name) => file(name));
+    for (const { path } of items) writeFileSync(join(container.directory, path), Buffer.alloc(1024 * 1024, 65));
+    for (const batch of [false, true]) {
+      const times: number[] = [];
+      let transferred = 0,
+        largest = 0;
+      for (let pass = 0; pass < 5; pass++) {
+        const start = performance.now();
+        if (batch) {
+          const result = await box.readRanges(session, items);
+          if (!result.ok) throw Error(result.error.message);
+          const n = Buffer.byteLength(JSON.stringify(result));
+          transferred += n;
+          largest = Math.max(largest, n);
+        } else {
+          for (const item of items) {
+            const result = await box.readFile(item.path);
+            if (!result.ok) throw Error(result.error.message);
+            transferred += result.content.byteLength;
+            largest = Math.max(largest, result.content.byteLength);
+            expect(new TextDecoder().decode(result.content).slice(0, 16000)).toHaveLength(16000);
+          }
+        }
+        times.push(performance.now() - start);
+      }
+      // Peak resident set in a fresh client decoding the largest transfer. No DO memory telemetry in local workerd.
+      const peakKiB = Number(
+        execFileSync(process.execPath, [
+          '-e',
+          `
+        const b=Buffer.alloc(${largest},65);
+        const text=new TextDecoder().decode(b);
+        console.log(process.resourceUsage().maxRSS);
+      `,
+        ]),
+      );
+      console.info(
+        'Local read fixture',
+        JSON.stringify({
+          batch,
+          samples: times.length,
+          items: 3,
+          rpc: batch ? 1 : 3,
+          tools: 3,
+          transferred: transferred / 5,
+          largest,
+          peakKiB,
+          p95Ms: Math.ceil(Math.max(...times)),
+        }),
+      );
+      expect(largest).toBeLessThanOrEqual(batch ? 256 * 1024 : 1024 * 1024);
+    }
+  }, 30000);
+  test('slices at source through a UTF-8 chunk boundary at 16 MiB, ordered within one RPC', async () => {
+    const { box, session } = await opened();
+    const max = 16 * 1024 * 1024;
+    const large = join(container.directory, 'large');
+    writeFileSync(large, Buffer.concat([Buffer.alloc(65535, 65), Buffer.from('🧰'), Buffer.alloc(max - 65539, 66)]));
+    const before = container.calls.filter((x) => x === 'exec').length;
+    const read = await box.readRanges(session, [file('removed.txt'), file('large', 65536), file('kept.txt')]);
+    if (!read.ok) throw Error(read.error.message);
+    expect(container.calls.filter((x) => x === 'exec')).toHaveLength(before + 1);
+    expect(read.pages.map((x) => x.text.slice(0, 2))).toEqual(['re', '🧰', 'ke']);
+    expect(read.pages[1]).toMatchObject({ start: 65535, next: 81535, truncated: true });
+    expect(Buffer.byteLength(JSON.stringify(read))).toBeLessThan(256 * 1024);
+    expect(await box.readRanges(session, [file('large', max - 4)], read.revision)).toMatchObject({
+      pages: [{ text: 'BB', truncated: false }],
+    });
+    writeFileSync(large, Buffer.alloc(max + 1, 65));
+    expect((await box.readRanges(session, [file('large')])).ok).toBe(false);
+  });
+  test('denies a mixed batch without partial results, including invalid UTF-8 and binary data after the page', async () => {
+    const { box, session } = await opened();
+    for (const byte of [0, 255]) {
+      writeFileSync(join(container.directory, 'bad'), Buffer.concat([Buffer.alloc(70000, 65), Buffer.of(byte)]));
+      const result = await box.readRanges(session, [file('kept.txt'), file('bad')]);
+      expect(result.ok).toBe(false);
+      expect(result).not.toHaveProperty('pages');
+    }
+    expect((await box.readRanges(session, [file('kept.txt'), file('../secret')])).ok).toBe(false);
+    expect((await box.readRanges('another tenant', [file('kept.txt')])).ok).toBe(false);
+    expect((await box.readRanges(session, Array(4).fill(file('kept.txt')))).ok).toBe(false);
+  });
+  test('retries only the same revision and rejects a queued read racing a write or a restart', async () => {
+    const { box, session } = await opened();
+    const items = [file('kept.txt'), file('removed.txt')];
+    const previous = await box.readRanges(session, items);
+    if (!previous.ok) throw Error(previous.error.message);
+    expect(await box.readRanges(session, items, previous.revision)).toEqual(previous);
+    const [write, read] = await Promise.all([
+      box.writeFile('kept.txt', bytes('modified')),
+      box.readRanges(session, items),
+    ]);
+    expect(write.ok).toBe(true);
+    expect(read).toMatchObject({ ok: false, error: { code: 'state_conflict' } });
+    expect((await box.readRanges(session, items, previous.revision)).ok).toBe(false);
+    expect(await box.readRanges(session, items)).toMatchObject({
+      pages: [{ text: 'modified' }, { text: 'removed\n' }],
+    });
+    expect((await start().readRanges(session, items)).ok).toBe(false);
+  });
+  test('pages a large screened diff at source', async () => {
+    const { box, session } = await opened();
+    await box.writeFile('kept.txt', bytes('a repeated line\n'.repeat(12500)));
+    const result = await box.readRanges(session, [{ path: null, offset: 0 }]);
+    if (!result.ok) throw Error(result.error.message);
+    expect(result.pages[0]).toMatchObject({ next: 48000, truncated: true });
+    expect(await box.readRanges(session, [{ path: null, offset: 48000 }], result.revision)).toMatchObject({
+      pages: [{ start: 48000, next: 96000, truncated: true }],
+    });
+  });
+});
+
 describe.skipIf(process.platform !== 'linux')('a workspace', () => {
   test('starts at the pinned commit, without internet and with its own policy', async () => {
     const sandbox = start();

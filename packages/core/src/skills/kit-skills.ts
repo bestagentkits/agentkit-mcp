@@ -34,6 +34,7 @@ import {
 import { buildReleaseSkill } from '../skillx/skillx-skill-provider.js';
 import { type VerifiedRelease, verifyReleaseManifest } from '../skillx/verify.js';
 import type { ChangeCommit, SqlDatabase } from '../store/sql.js';
+import { type KitProblem, type KitProblemReason, type KitStep, kitProblem, kitStepText } from './kit-problems.js';
 import {
   dropKits,
   dropQuarantinedEntry,
@@ -88,6 +89,8 @@ export interface KitSkillsOptions {
   now?: () => number;
   /** Keeps a sync that outlives its listing alive (Workers: `waitUntil`). */
   background?: (work: Promise<unknown>) => void;
+  /** Sync failure log; defaults to `console.warn`. Lines carry the kit ID, step and reason only. */
+  warn?: (message: string) => void;
 }
 
 /** One synced kit as the management API shows it. */
@@ -104,6 +107,8 @@ export interface KitSkills {
   provider: SkillProvider;
   /** The owner's synced kits, as stored. */
   status(owner: string): Promise<KitSyncView[]>;
+  /** Why a kit serves this person no skills; empty when nothing is wrong. Never syncs. */
+  problems(principal: Principal | undefined): Promise<KitProblem[]>;
   /** Sync now (entitlement checked again) and answer the result. */
   sync(principal: Principal): Promise<KitSyncView[]>;
   /** A leased directory. Reading it never switches on a skill. */
@@ -160,6 +165,14 @@ function missing(error: unknown): boolean {
 /** A release this gateway can never serve (no SKILL.md, over the limits, unmapped files). */
 function unservable(error: unknown): boolean {
   return error instanceof SkillxError && (error.code === 'source.unsupported' || error.code === 'source.untrusted');
+}
+
+/** The typed reason of a failed sync step. */
+function reasonOf(error: unknown): KitProblemReason {
+  if (refusesAccess(error)) return 'refused';
+  if (missing(error)) return 'not_found';
+  if (error instanceof KitLeaseError && error.code === 'rate_limited') return 'rate_limited';
+  return 'unreachable';
 }
 
 /** Only a person's own token syncs kits: service, enterprise and delegated principals never do. */
@@ -223,6 +236,9 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
   const now = options.now ?? Date.now;
   const inflight = new Map<string, { revision: number; work: Promise<void> }>();
   const failedAt = new Map<string, number>();
+  /** What the owner's last sync in this isolate could not do. */
+  const reported = new Map<string, KitProblem[]>();
+  const warn = options.warn ?? ((message: string) => console.warn(message));
   const recorded = new Set<string>();
   /** Releases that failed to build for good, by identity and digest: never retried by this isolate. */
   const unbuildable = new Set<string>();
@@ -277,6 +293,16 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     return lease;
   }
 
+  function logProblem({ kit, step, reason }: Pick<KitProblem, 'kit' | 'step' | 'reason'>): void {
+    warn(`kit skills sync failed: ${JSON.stringify({ kit, step, reason })}`);
+  }
+
+  function report(owner: string, problem: KitProblem): void {
+    logProblem(problem);
+    if (reported.size >= 4096) reported.clear();
+    reported.set(owner, [...(reported.get(owner) ?? []), problem]);
+  }
+
   /** Sync one kit to `candidate`; false when its bindings are not published (try the next one). */
   async function syncKit(
     principal: Principal,
@@ -284,9 +310,12 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     candidate: LeasePackage & { channel: KitChannel; version: string },
     budget: { fetches: number; skipped: number; reservePerRead: number },
     selection: { revision: number; selected: Set<string> | null; claimed: Set<string> },
+    progress: { step: KitStep },
   ): Promise<boolean> {
     const owner = principal.subject;
+    progress.step = 'lease';
     const lease = await leaseFor(principal, token, candidate);
+    progress.step = 'release';
     const existing = await listKitEntries(db, owner, candidate.id);
     const known = new Map<string, VerifiedRelease>();
     for (const row of existing) {
@@ -295,6 +324,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     }
     const skippedBefore = budget.skipped;
     let skippedPublished = 0;
+    let unbuildableWanted = 0;
     const wanted = (identity: string) =>
       !selection.claimed.has(identity) &&
       (!selection.selected || selection.selected.has(`${candidate.id}/${identity}`));
@@ -309,11 +339,13 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
         (identity, digest, state) => {
           if (state !== 'published') return true;
           if (wanted(identity) && !unbuildable.has(`${identity}@${digest}`)) return false;
+          if (wanted(identity)) unbuildableWanted++;
           skippedPublished++;
           return true;
         },
       )
     ).filter((b) => b.state === 'published');
+    progress.step = 'skills';
     let complete = budget.skipped === skippedBefore;
     // Bound but unbuildable releases still mean the bindings are published: keep this candidate.
     if (bound.length === 0 && complete && skippedPublished === 0) return false;
@@ -376,6 +408,12 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
       { keep, add },
       selection.revision,
     );
+    // Only skills this kit was expected to serve count: not ones switched off or served by another kit.
+    const expected = unbuildableWanted + bound.filter(({ manifest }) => wanted(manifest.identity)).length;
+    const unread = budget.skipped > skippedBefore;
+    if ((expected > 0 || unread) && add.length === 0 && !keep.some(wanted)) {
+      report(owner, kitProblem('skills', unread ? 'loading' : 'unavailable', candidate.id));
+    }
     for (const identity of keep) if (wanted(identity)) selection.claimed.add(identity);
     for (const entry of add) selection.claimed.add(entry.identity);
     return true;
@@ -385,15 +423,27 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     const owner = principal.subject;
     const token = bearerTokenOf(principal);
     if (!token) return;
+    reported.delete(owner);
     await skillx.refreshKeys().catch(() => undefined);
     let kits: LeasableKit[];
     try {
       kits = await leases.leasableKits(token, principal);
     } catch (error) {
       if (refusesAccess(error) || missing(error)) {
+        // A server without the listing counts as no kit, so only a refusal is shown to the person.
+        if (missing(error)) logProblem({ step: 'entitlement', reason: 'not_found' });
+        else {
+          // The server also refuses an account that owns no kit, so that refusal is only logged
+          // unless this person had a kit.
+          const denied = error instanceof TokenExchangeError && error.code === 'access_denied';
+          const hadKit = (await listKitSyncs(db, owner)).some((s) => s.kitId !== NO_KIT_MARKER);
+          if (denied && !hadKit) logProblem({ step: 'entitlement', reason: 'refused' });
+          else report(owner, kitProblem('entitlement', 'refused'));
+        }
         await markNoKits(db, owner, now());
         return;
       }
+      report(owner, kitProblem('entitlement', reasonOf(error)));
       throw error;
     }
     const owned = kits.filter((kit) => candidates(kit, channels).length > 0);
@@ -416,10 +466,12 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
       let synced = false;
       let refused = 0;
       let unbound = 0;
+      let notFound = false;
+      const progress: { step: KitStep } = { step: 'lease' };
       const tried = candidates(kit, channels);
       for (const candidate of tried) {
         try {
-          if (await syncKit(principal, token, candidate, budget, selection)) {
+          if (await syncKit(principal, token, candidate, budget, selection, progress)) {
             synced = true;
             break;
           }
@@ -432,17 +484,21 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
           if (missing(error)) {
             // SkillX does not know this kit release (or serves no leases): nothing to sync from it.
             unbound++;
+            notFound = true;
             continue;
           }
           transient = error;
+          report(owner, kitProblem(progress.step, reasonOf(error), kit.id));
           break;
         }
       }
       if (synced) continue;
       if (refused === tried.length) {
         // Every release refused: the entitlement ended between the listing and the lease.
+        report(owner, kitProblem('lease', 'refused', kit.id));
         await dropKits(db, owner, [kit.id]);
       } else if (refused + unbound === tried.length) {
+        report(owner, kitProblem('release', notFound ? 'not_found' : 'unpublished', kit.id));
         // No release of the kit has published skills yet: record that, so the kit is asked about
         // again only once the sync is due, never on every listing.
         await saveKitSync(
@@ -552,6 +608,33 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     }));
   }
 
+  /** The last sync's failures, plus what the stored syncs show about kits that serve nothing. */
+  async function problems(principal: Principal | undefined): Promise<KitProblem[]> {
+    if (!eligible(principal)) return [];
+    const owner = principal.subject;
+    const syncs = (await listKitSyncs(db, owner)).filter((s) => s.kitId !== NO_KIT_MARKER);
+    const holding = new Set((await listKitEntries(db, owner)).map((row) => row.kitId));
+    const served = new Set(
+      syncs.filter((s) => holding.has(s.kitId) && now() - s.syncedAt < KIT_SERVE_LIMIT_MS).map((s) => s.kitId),
+    );
+    // A kit with nothing selected is expected to serve nothing.
+    const { selected } = await readKitSelection(db, owner);
+    const wants = (kit?: string) =>
+      !selected || [...selected].some((key) => kit === undefined || key.startsWith(`${kit}/`));
+    const out = (reported.get(owner) ?? []).filter(
+      (p) => wants(p.kit) && (p.kit ? !served.has(p.kit) : served.size === 0),
+    );
+    // Only a recorded fact is a failure: a sync that is merely old has not been checked again yet.
+    for (const { kitId, kitDigest } of syncs) {
+      if (kitDigest || served.has(kitId) || !wants(kitId) || out.some((p) => p.kit === kitId)) continue;
+      out.push(kitProblem('release', 'unpublished', kitId));
+    }
+    if (out.length === 0 && served.size === 0 && wants() && inflight.has(owner)) {
+      out.push(kitProblem('entitlement', 'loading'));
+    }
+    return out;
+  }
+
   /** Read leased names only. Sync still verifies every binding, signed manifest and file. */
   async function catalog(principal: Principal, digests?: Map<string, string>): Promise<KitCatalog> {
     const owner = principal.subject;
@@ -563,6 +646,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
         403,
       );
     }
+    let step: KitStep = 'entitlement';
     try {
       const owned = await leases.leasableKits(token, principal);
       const { revision, selected } = await readKitSelection(db, owner);
@@ -573,7 +657,9 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
         kits.push(item);
         for (const candidate of candidates(kit, channels)) {
           try {
+            step = 'lease';
             const lease = await leaseFor(principal, token, candidate);
+            step = 'release';
             const bindings = await leases.bindings(lease, candidate);
             const active = synced.find(
               (s) => s.kit === kit.id && s.kitDigest === candidate.digest && now() - s.syncedAt < KIT_SERVE_LIMIT_MS,
@@ -618,7 +704,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
       }
       return { revision, kits };
     } catch (error) {
-      throw managementError(error);
+      throw managementError(error, step);
     }
   }
 
@@ -670,7 +756,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     return { ...current, revision: current.revision + 1 };
   }
 
-  function managementError(error: unknown): KitSkillsError {
+  function managementError(error: unknown, step?: KitStep): KitSkillsError {
     if (error instanceof KitLeaseError && error.code === 'rate_limited') {
       return new KitSkillsError('rate_limited', 'Too many kit lease requests for this account. Try again later.', 429);
     }
@@ -683,7 +769,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
     }
     return new KitSkillsError(
       'kit_skills_unavailable',
-      'AgentKit or SkillX is unreachable. Try again in a few minutes.',
+      `AgentKit or SkillX is unreachable${step ? ` while ${kitStepText(step)}` : ''}. Try again in a few minutes.`,
       503,
     );
   }
@@ -731,6 +817,7 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
   return {
     provider,
     status: view,
+    problems,
     catalog,
     select,
     async sync(principal) {
@@ -745,7 +832,10 @@ export function createKitSkills(options: KitSkillsOptions): KitSkills {
       try {
         await sync(principal);
       } catch (error) {
-        throw managementError(error);
+        const refusal = managementError(error);
+        const failed = reported.get(principal.subject)?.find((p) => p.reason === 'unreachable');
+        if (refusal.code !== 'kit_skills_unavailable' || !failed) throw refusal;
+        throw new KitSkillsError(refusal.code, failed.message, refusal.status);
       }
       return view(principal.subject);
     },

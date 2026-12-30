@@ -28,3 +28,7 @@ export function applyTheme(choice: ThemeChoice): void {
     // Storage may be unavailable (private mode); the choice still applies to this page.
   }
 }
+
+/** Whether the page is drawn dark: the choice, or what the system prefers while the choice follows it. */
+export const effectiveDark = (choice: ThemeChoice, systemDark: boolean): boolean =>
+  choice === 'system' ? systemDark : choice === 'dark';

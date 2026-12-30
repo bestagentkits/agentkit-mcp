@@ -112,7 +112,7 @@ same value on both sides after any restore. The deployment can only inspect secr
 - For search, configure [the runtime](../apps/swarm-runtime/README.md) only after accepting the provider terms.
   For previews, use a new isolated domain, route and independent label key on both the runtime and preview
   Worker. Never route production traffic to the staging domain. Follow the [preview guide](../apps/swarm-preview/README.md).
-- Check `server_info`, the console and a research `swarm_preview`. Confirm the simulated ledger, one active run
+- Check `server_info`, the console and a research `swarm_preview`. Confirm the simulated ledger, two concurrent runs
   per person, up to ten issues per request and the existing daily caps of USD 20 per person and USD 100 total.
   Model, search and compute costs are real. No production customer charges or staging-only admin controls
   are enabled by this deployment.
@@ -139,13 +139,16 @@ pnpm check:swarm:staging    # only reads: what exists and what is missing before
   `apps/swarm-runtime/` or `packages/swarm/`, CI also runs
   `node scripts/deploy-swarm.mjs --env staging --runtime-only` before smoke tests.
   Changes under `apps/swarm-github/` update the isolated GitHub Worker with
-  `--github-only` before a runtime update. Both checks require the gateway's
+  `--github-only` before a runtime update. Changes to sandbox or shared Swarm source
+  also update the sandbox Worker using `--sandbox-only` with `--containers-rollout=none`.
+  This preserves the deployed container metadata. Changes to workspace build inputs or
+  configuration alongside Worker source require a full staging deploy. All checks require the gateway's
   `SwarmGatewayTools` entrypoint and remote D1 read access.
   A run still starting or running, an unknown phase, or an unreadable count stops
   the runtime deploy. A run in `reconciling` has finished executing and only the
   simulated ledger remains unsettled (see `swarm/store.ts`). Let existing work finish,
   keep new starts paused, then retry the command and `pnpm smoke:staging`. The check is a
-  snapshot. It cannot prevent a concurrent start. GitHub, sandbox and preview changes
+  snapshot. It cannot prevent a concurrent start. Image, service binding and preview changes
   still use the full deploy above. Deploy a new price version before merging
   ([order](#swarm-deployment-order)).
 - **A missing Worker is safe.** Cloudflare refuses a gateway bound to a Worker that does not exist

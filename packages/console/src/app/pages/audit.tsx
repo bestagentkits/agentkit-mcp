@@ -1,4 +1,5 @@
 import type { AuditPageView, DiagnosticRecord } from '@agentkit-mcp/core/console-api';
+import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import type { Failure, Query } from '../api.js';
 import {
@@ -13,10 +14,14 @@ import {
   Time,
   useNow,
 } from '../components.js';
-import { holds, outcomeTone, sinceFor, WINDOW_PRESETS } from '../format.js';
+import { codeLabel, holds, outcomeTone, sentence, sinceFor, WINDOW_PRESETS } from '../format.js';
+import { Icon } from '../icons.js';
+import { linkTo, useReveal } from '../reveal.js';
 import { href, navigate, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
-import { AuditTable } from './overview.js';
+import { ExplorerHeader } from './activity-header.js';
+import { AuditChart, countLabel } from './audit-chart.js';
+import { AuditRecords, ServerFilter, useServerNames } from './audit-table.js';
 
 const READ = 'observability:read';
 const OUTCOMES = ['success', 'allowed', 'approval_required', 'denied', 'error'] as const;
@@ -62,6 +67,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
   const { client, session } = useConsole();
   const now = useNow();
   const read = holds(session.scopes, READ);
+  const names = useServerNames();
   const filters = readAuditFilters(query);
   const recordId = query.get('record');
   const filterKey = JSON.stringify(filters);
@@ -69,6 +75,10 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
   const [older, setOlder] = useState<AuditPageView[]>([]);
   const [olderFailure, setOlderFailure] = useState<Failure | undefined>();
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const narrowed = Boolean(
+    filters.outcome || filters.severity || filters.action || filters.connectionId || filters.errorCode,
+  );
+  const [filtersOpen, setFiltersOpen] = useState(narrowed);
 
   useEffect(() => {
     setDraft(filters);
@@ -84,12 +94,19 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
     read && recordId ? () => client.get('GET /observability/logs/{id}', { id: recordId }) : null,
     [read, recordId],
   );
+  const recordLink = (id: string | undefined) =>
+    href('/observability/audit', { ...Object.fromEntries(query), record: id });
+  useReveal(
+    recordId,
+    () => document.getElementById('record-title'),
+    (id) => linkTo(recordLink(id)),
+  );
 
   if (!read) {
     return (
       <>
-        <h1>Audit Explorer</h1>
-        <Locked scope={READ} what="The Audit Explorer" />
+        <h1>Audit</h1>
+        <Locked scope={READ} what="Audit" />
       </>
     );
   }
@@ -97,24 +114,17 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
   const pages = first.result?.ok ? [first.result.data, ...older] : [];
   const lastPage = pages[pages.length - 1];
   const rows: DiagnosticRecord[] = pages.flatMap((page) => page.items);
+  const errorCodes = [...new Set([...rows.map((row) => row.errorCode), draft.errorCode])].filter(
+    (code): code is string => Boolean(code),
+  );
 
   const apply = (event: Event) => {
     event.preventDefault();
-    navigate(
-      href('/observability/audit', {
-        hours: String(draft.hours),
-        outcome: draft.outcome,
-        severity: draft.severity,
-        action: draft.action.trim(),
-        connectionId: draft.connectionId.trim(),
-        errorCode: draft.errorCode.trim(),
-      }),
-      true,
-    );
+    show({ ...draft, hours: filters.hours });
   };
   const set = (key: keyof AuditFilters) => (event: InputEvent) => {
     const value = event.currentTarget.value;
-    setDraft({ ...draft, [key]: key === 'hours' ? Number(value) : value });
+    setDraft({ ...draft, [key]: value });
   };
   const loadOlder = async () => {
     if (!lastPage?.nextCursor) return;
@@ -128,14 +138,31 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
     } else setOlderFailure(answer);
   };
 
+  const show = (next: AuditFilters) =>
+    navigate(
+      href('/observability/audit', {
+        hours: String(next.hours),
+        outcome: next.outcome,
+        severity: next.severity,
+        action: next.action.trim(),
+        connectionId: next.connectionId.trim(),
+        errorCode: next.errorCode.trim(),
+      }),
+      true,
+    );
+
   return (
     <>
-      <div class="panel-head">
-        <h1>Audit Explorer</h1>
-        <RefreshButton busy={first.loading} onClick={first.reload} />
-      </div>
-      <p>
+      <ExplorerHeader
+        title="Audit"
+        hours={filters.hours}
+        onHours={(hours) => show({ ...filters, hours })}
+        filtersId="audit-filters"
+        filtersOpen={filtersOpen}
+        onToggle={() => setFiltersOpen(!filtersOpen)}
+      >
         <a
+          class="button"
           href={href('/observability/diagnostics', {
             source: 'audit',
             hours: String(filters.hours),
@@ -146,27 +173,19 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
             errorCode: filters.errorCode,
           })}
         >
-          Export or share these records
+          <Icon name="export" />
+          Export or share
         </a>
-      </p>
-      <form class="filters" onSubmit={apply} aria-label="Audit filters">
-        <label class="field">
-          Window
-          <select value={String(draft.hours)} onChange={set('hours')}>
-            {WINDOW_PRESETS.map((preset) => (
-              <option key={preset.hours} value={String(preset.hours)}>
-                {preset.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <RefreshButton busy={first.loading} onClick={first.reload} />
+      </ExplorerHeader>
+      <form id="audit-filters" class="filters" hidden={!filtersOpen} onSubmit={apply} aria-label="Audit filters">
         <label class="field">
           Outcome
           <select value={draft.outcome} onChange={set('outcome')}>
             <option value="">Any</option>
             {OUTCOMES.map((value) => (
               <option key={value} value={value}>
-                {value}
+                {codeLabel(value)}
               </option>
             ))}
           </select>
@@ -177,7 +196,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
             <option value="">Any</option>
             {SEVERITIES.map((value) => (
               <option key={value} value={value}>
-                {value}
+                {sentence(value)}
               </option>
             ))}
           </select>
@@ -186,93 +205,125 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
           Action
           <input value={draft.action} onInput={set('action')} placeholder="gateway.tool.*" maxLength={100} />
         </label>
-        <label class="field">
-          Connection id
-          <input value={draft.connectionId} onInput={set('connectionId')} maxLength={128} />
-        </label>
-        <label class="field">
-          Error code
-          <input value={draft.errorCode} onInput={set('errorCode')} maxLength={64} />
-        </label>
+        <ServerFilter names={names} value={draft.connectionId} onInput={set('connectionId')} />
+        {errorCodes.length ? (
+          <label class="field">
+            Error
+            <select value={draft.errorCode} onInput={set('errorCode')}>
+              <option value="">Any</option>
+              {errorCodes.map((code) => (
+                <option key={code} value={code}>
+                  {codeLabel(code)}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <button type="submit" class="primary">
           Search
         </button>
       </form>
 
-      {recordId ? (
-        <Panel
-          title="Record"
-          id="record"
-          actions={
-            <a href={href('/observability/audit', { ...Object.fromEntries(query), record: undefined })}>Close</a>
-          }
-        >
-          <Resource state={record} now={now} label="the audit record">
-            {(data) => <RecordDetail record={data.record} now={now} />}
+      <div class="flat titled-by-page">
+        {recordId ? (
+          <Panel title="Record" id="record" actions={<a href={recordLink(undefined)}>Close</a>}>
+            <Resource state={record} now={now} label="the audit record">
+              {(data) => <RecordDetail record={data.record} names={names} now={now} />}
+            </Resource>
+          </Panel>
+        ) : null}
+
+        <Panel title="Records" id="records">
+          <Resource state={first} now={now} label="audit records" maxAgeMs={60 * 60_000}>
+            {(data) => {
+              const complete = !lastPage?.nextCursor && !data.partial;
+              const failed = rows.filter((row) => row.outcome === 'error').length;
+              return (
+                <>
+                  <p class="headline">
+                    {complete ? countLabel(rows.length, failed) : `Newest ${rows.length} records, ${failed} failed`}
+                  </p>
+                  <p class="meta">
+                    Window <Time value={data.window.since} now={now} /> to <Time value={data.window.until} now={now} />.
+                    Audit records are kept {data.retentionDays} days, diagnostic records {data.diagnosticRetentionDays}{' '}
+                    days.
+                    {data.partial ? ` Partial answer: ${data.partialReasons.join(', ')}.` : ''}
+                  </p>
+                  {complete ? (
+                    <AuditChart
+                      rows={rows}
+                      since={new Date(data.window.since).getTime()}
+                      until={new Date(data.window.until).getTime()}
+                    />
+                  ) : null}
+                  <AuditRecords
+                    rows={rows}
+                    names={names}
+                    now={now}
+                    caption={`${rows.length} records, newest first`}
+                    open={recordLink}
+                  />
+                  {olderFailure ? <FailureNotice failure={olderFailure} onRetry={loadOlder} /> : null}
+                  {lastPage?.nextCursor ? (
+                    <button type="button" onClick={loadOlder} disabled={loadingOlder} aria-busy={loadingOlder}>
+                      {loadingOlder ? 'Loading…' : 'Load older records'}
+                    </button>
+                  ) : rows.length > 0 ? (
+                    <p class="meta">No older records in this window.</p>
+                  ) : null}
+                </>
+              );
+            }}
           </Resource>
         </Panel>
-      ) : null}
-
-      <Panel title="Records" id="records">
-        <Resource state={first} now={now} label="audit records" maxAgeMs={60 * 60_000}>
-          {(data) => (
-            <>
-              <p class="meta">
-                Window <Time value={data.window.since} now={now} /> to <Time value={data.window.until} now={now} />.
-                Audit records are kept {data.retentionDays} days, diagnostic records {data.diagnosticRetentionDays}{' '}
-                days.
-                {data.partial ? ` Partial answer: ${data.partialReasons.join(', ')}.` : ''}
-              </p>
-              <AuditTable rows={rows} now={now} caption={`${rows.length} records, newest first`} />
-              {olderFailure ? <FailureNotice failure={olderFailure} onRetry={loadOlder} /> : null}
-              {lastPage?.nextCursor ? (
-                <button type="button" onClick={loadOlder} disabled={loadingOlder} aria-busy={loadingOlder}>
-                  {loadingOlder ? 'Loading…' : 'Load older records'}
-                </button>
-              ) : rows.length > 0 ? (
-                <p class="meta">No older records in this window.</p>
-              ) : null}
-            </>
-          )}
-        </Resource>
-      </Panel>
+      </div>
     </>
   );
 }
 
-function RecordDetail({ record, now }: { record: DiagnosticRecord; now: number }) {
+function RecordDetail({
+  record,
+  names,
+  now,
+}: {
+  record: DiagnosticRecord;
+  names: ReadonlyMap<string, string>;
+  now: number;
+}) {
   const { correlation, principal } = record;
+  const coded = (code: string) => <span title={code}>{codeLabel(code)}</span>;
+  const items: [string, ComponentChildren][] = [
+    ['Record', <code>{record.id}</code>],
+    ['Action', <code>{record.action}</code>],
+    ['Outcome', <Status tone={outcomeTone(record.outcome)}>{coded(record.outcome)}</Status>],
+    ['Severity', record.severity ? sentence(record.severity) : null],
+    ['Error', record.errorCode ? coded(record.errorCode) : null],
+    ['Event time', <Time value={record.eventTime} now={now} />],
+    ['Target', record.target ? <code>{record.target}</code> : null],
+    ['Principal', principal.kind],
+    ['Client', principal.clientId],
+    ['Actor chain', principal.actorChain?.join(' → ') ?? null],
+    [
+      'Trace',
+      correlation.traceId ? (
+        <a href={href(`/observability/traces/${segment(correlation.traceId)}`)}>{correlation.traceId}</a>
+      ) : null,
+    ],
+    ['Invocation', correlation.invocationId ? <code>{correlation.invocationId}</code> : null],
+    [
+      'Server',
+      correlation.connectionId ? (
+        <a href={href(`/connections/${segment(correlation.connectionId)}`)} title={correlation.connectionId}>
+          {names.get(correlation.connectionId) ?? 'Server'}
+        </a>
+      ) : null,
+    ],
+    ['Approval', correlation.approvalId ? <code>{correlation.approvalId}</code> : null],
+  ];
   return (
     <>
-      <KeyValues
-        items={[
-          ['Action', <code>{record.action}</code>],
-          ['Outcome', <Status tone={outcomeTone(record.outcome)}>{record.outcome}</Status>],
-          ['Severity', record.severity],
-          ['Error code', record.errorCode],
-          ['Event time', <Time value={record.eventTime} now={now} />],
-          ['Target', record.target ? <code>{record.target}</code> : null],
-          ['Principal', principal.kind],
-          ['Client', principal.clientId],
-          ['Actor chain', principal.actorChain?.join(' → ') ?? null],
-          [
-            'Trace',
-            correlation.traceId ? (
-              <a href={href(`/observability/traces/${segment(correlation.traceId)}`)}>{correlation.traceId}</a>
-            ) : (
-              'not recorded'
-            ),
-          ],
-          ['Invocation', correlation.invocationId ? <code>{correlation.invocationId}</code> : null],
-          [
-            'Connection',
-            correlation.connectionId ? (
-              <a href={href(`/connections/${segment(correlation.connectionId)}`)}>{correlation.connectionId}</a>
-            ) : null,
-          ],
-          ['Approval', correlation.approvalId ? <code>{correlation.approvalId}</code> : null],
-        ]}
-      />
+      {/* A row the record has nothing to say for is left out. */}
+      <KeyValues items={items.filter(([, value]) => value !== null && value !== undefined && value !== '')} />
       <h3>Detail</h3>
       <p class="meta">Gateway-written and redacted; never arguments, results or credentials.</p>
       <pre>{JSON.stringify(record.detail, null, 2)}</pre>

@@ -1,8 +1,9 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { type OutputCursor, type Result, refuse } from '@agentkit-mcp/swarm';
+import { type OutputCursor, type ReadRange, type Result, refuse } from '@agentkit-mcp/swarm';
 import { type EgressPolicy, forward } from './egress.js';
 import {
   type ExecRequest,
+  type JobCommand,
   type OpenRequest,
   PREVIEW_VISIT_HEADERS,
   type PreviewRequest,
@@ -12,9 +13,9 @@ import {
   type WorkspaceRpc,
   type WorkspaceTimeRpc,
 } from './protocol.js';
-import { registryRead } from './registry-cache.js';
 import type { SandboxEnv } from './sandbox.js';
 
+export { DocumentExtraction, DocumentParser } from './documents.js';
 export { SwarmSandbox } from './sandbox.js';
 
 type ServiceEnv = SandboxEnv & { SANDBOXES: { getByName(key: string): WorkspaceRpc } };
@@ -27,11 +28,20 @@ export class SandboxService
   open(key: string, request: OpenRequest) {
     return answer(this.env.SANDBOXES.getByName(key).open(request));
   }
+  job(key: string, request: JobCommand) {
+    return answer(this.env.SANDBOXES.getByName(key).job(request));
+  }
+  jobLogs(key: string, id: string, cursor: OutputCursor | null) {
+    return answer(this.env.SANDBOXES.getByName(key).jobLogs(id, cursor));
+  }
   exec(key: string, request: ExecRequest) {
     return answer(this.env.SANDBOXES.getByName(key).exec(request));
   }
   cancel(key: string, commandId: string) {
     return this.env.SANDBOXES.getByName(key).cancel(commandId);
+  }
+  readRanges(key: string, session: string, items: readonly ReadRange[], revision?: string) {
+    return answer(this.env.SANDBOXES.getByName(key).readRanges(session, items, revision));
   }
   readFile(key: string, path: string) {
     return answer(this.env.SANDBOXES.getByName(key).readFile(path));
@@ -51,8 +61,8 @@ export class SandboxService
   destroy(key: string) {
     return answer(this.env.SANDBOXES.getByName(key).destroy());
   }
-  fund(key: string, paidMs: number) {
-    return answer(this.env.SANDBOXES.getByName(key).fund(paidMs));
+  fund(key: string, paidMs: number, priceVersion?: string) {
+    return answer(this.env.SANDBOXES.getByName(key).fund(paidMs, priceVersion));
   }
   output(key: string, cursor: OutputCursor | null) {
     return answer(this.env.SANDBOXES.getByName(key).output(cursor));
@@ -91,14 +101,14 @@ async function answer<T extends object>(call: Promise<Result<T>>): Promise<Resul
 /** Receives every request of a container. Its Durable Object sets `props`; the container cannot. */
 export class OutboundGateway extends WorkerEntrypoint<SandboxEnv, EgressPolicy> {
   fetch(request: Request): Promise<Response> {
-    return forward(request, this.ctx.props, this.env.REPOSITORY_CREDENTIALS, (allowed) =>
-      registryRead(
-        allowed,
-        this.ctx.props.cacheScope,
-        (request) => this.send(request),
-        () => caches.open('swarm-registry-v1'),
-      ),
-    );
+    return forward(request, this.ctx.props, this.env.REPOSITORY_CREDENTIALS, (allowed) => this.send(allowed), {
+      version: this.env.SWARM_REGISTRY_POLICY,
+      store: async () => {
+        // Recheck the live switch even on a previously issued verification grant.
+        if (this.env.SWARM_PACKAGE_CACHE !== 'on') throw new Error('cache disabled');
+        return caches.open('swarm-registry-v2');
+      },
+    });
   }
 
   protected send(request: Request): Promise<Response> {

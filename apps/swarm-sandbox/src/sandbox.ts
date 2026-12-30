@@ -5,20 +5,31 @@ import {
   type LiveOutput,
   OutputBuffer,
   type OutputCursor,
+  READ_LIMITS,
+  type ReadBatch,
+  type ReadPage,
+  type ReadRange,
   type RepositoryTarget,
   RepositoryTargetSchema,
   type Result,
   refuse,
   type SandboxCommandResult,
   type StoredOutput,
+  textRange,
+  validRanges,
+  WORKSPACE_SLICE_MS,
+  WORKSPACE_START_SLICES,
+  workspaceProfile,
 } from '@agentkit-mcp/swarm';
 import { canKeepPatch } from '@agentkit-mcp/swarm/credentials';
 import { PACKAGE_HOSTS, REPOSITORY_HOST, type RepositoryCredentials } from './egress.js';
+import { Jobs } from './jobs.js';
 import { deleteSnapshot } from './native-snapshots.js';
 import { closedPreview, PREVIEW_LIMITS, PreviewServer } from './preview.js';
 import { PreviewForwarder, type Socket } from './preview-forward.js';
 import {
   type ExecRequest,
+  type JobCommand,
   type OpenRequest,
   PREVIEW_VISIT_HEADERS,
   type PreviewCloseReason,
@@ -28,6 +39,8 @@ import {
   type WorkspaceMeter,
   type WorkspaceRpc,
 } from './protocol.js';
+import { READ_RANGES } from './read-script.js';
+import { LOCKED_NPM } from './registry-cache.js';
 import {
   APPLY,
   CAPTURE,
@@ -43,6 +56,8 @@ import {
 } from './scripts.js';
 
 export interface SandboxEnv {
+  SWARM_LONG_JOBS?: string;
+  SWARM_REGISTRY_POLICY?: string;
   /** Optional: without it only public repositories can be checked out. */
   REPOSITORY_CREDENTIALS?: RepositoryCredentials;
   NATIVE_SNAPSHOTS?: string;
@@ -111,6 +126,10 @@ function snapshotDeadline(ledger?: Ledger): number {
 
 /** What exists for this workspace, and so what `destroy` has to remove. */
 interface Ledger {
+  priceVersion?: string;
+  deadlineAt?: number;
+  /** A replacement of the VM never inherits the previous instance's jobs. */
+  instanceId?: string;
   target: RepositoryTarget | null;
   installationId: number | null;
   capabilities: readonly Capability[];
@@ -138,6 +157,8 @@ interface Ledger {
 interface StoredMeter extends WorkspaceMeter {
   /** When the record goes, if the workspace is destroyed or was never used. */
   keptUntil: number;
+  /** Only a rejected first image may be replaced before the tariff is accepted. */
+  refusedImage?: true;
 }
 
 /** How long to wait for the container's answer, and what happens without one. */
@@ -150,6 +171,7 @@ interface RunOptions {
   stderr: 'ignore' | 'combined';
   stdin?: Uint8Array | undefined;
   /** Called as soon as the command has ended, before anything else is asked of the container. */
+  current?: () => boolean;
   onExit?: () => void;
   /** Gets all output as it arrives, also what is too much for the result. */
   onOutput?: (bytes: Uint8Array) => void;
@@ -181,6 +203,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private busy = 0;
   /** Grows with every `destroy`, which ends all operations accepted before it. */
   private generation = 0;
+  // Never persisted. An old reader cannot follow a replacement workspace or survive a restart.
+  private readSession?: string;
+  private revision = crypto.randomUUID();
   private readonly commands = new Map<string, 'queued' | 'running' | 'cancelled' | 'unpaid'>();
   /** Until when a command is refused whose cancel came first. */
   private readonly cancelledEarly = new Map<string, number>();
@@ -198,6 +223,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   /** While the alarm saves, no other call may ask for the save again. */
   private savingAtPaidEnd = false;
   private readonly preview: PreviewServer;
+  private readonly jobs: Jobs;
   /** Grows with every `stopPreview`, which also ends a start that was asked for before it. */
   private previewStops = 0;
   private previewStopReason: 'stopped' | 'publishing' = 'stopped';
@@ -213,6 +239,53 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   constructor(ctx: DurableObjectState, env: SandboxEnv) {
     super(ctx, env);
     this.preview = new PreviewServer(ctx, () => this.previewLimits);
+    this.jobs = new Jobs(ctx, {
+      serial: (work) => this.serial(work),
+      kill: async () => {
+        if (this.container().running) await this.end(this.container(), 'build stopped');
+      },
+      park: async () => {
+        // Never acknowledge a late success when a concurrent teardown preempted the save.
+        if (!this.container().running) throw stopped();
+        await this.park('workspace_stopped');
+        if (this.container().running) throw stopped();
+      },
+      alive: async (instance) => {
+        const ledger = await ctx.storage.get<Ledger>('ledger');
+        if (!this.container().running || !ledger || ledger.instanceId !== instance) return false;
+        if (ledger.target && ledger.installationId !== null) {
+          const service = this.env.REPOSITORY_CREDENTIALS;
+          if (
+            !service?.mayRestore ||
+            !(await within(
+              GRACE_MS,
+              service.mayRestore(
+                {
+                  installationId: ledger.installationId,
+                  repositoryId: ledger.target.repositoryId,
+                },
+                ledger.target.repository,
+              ),
+            ).catch(() => false))
+          )
+            return false;
+        }
+        // A long, quiet process can outlast the container's idle timeout. Refresh it at each alarm.
+        await this.keepAlive(this.container(), this.orEnd);
+        this.seen();
+        if (this.meter) await ctx.storage.put('meter', this.meter);
+        return (
+          this.env.SWARM_LONG_JOBS === 'on' &&
+          this.container().running &&
+          ledger.ready &&
+          ledger.instanceId === instance &&
+          ledger.capabilities.includes('sandbox.exec') &&
+          (ledger.deadlineAt ?? 0) > Date.now() &&
+          this.paidLeft() > SAVE_BEFORE_MS &&
+          !(await ctx.storage.get('destroying'))
+        );
+      },
+    });
     const { container } = ctx;
     if (!container?.running) return;
     // Without an answer this object goes on, because it may have been started to end the container.
@@ -221,6 +294,10 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         .then(async () => {
           await this.observe();
           this.seen();
+          if (this.meter?.priceVersion) {
+            const ledger = await ctx.storage.get<Ledger>('ledger');
+            if (ledger) await this.bindNetwork(ledger);
+          }
           // Continues a server that the last instance left stopped, before any operation and without keeping
           // `destroy` or the output waiting.
           if (await this.preview.unsettled()) void this.serial(() => this.preview.settle()).catch(() => {});
@@ -232,12 +309,30 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   open(request: OpenRequest) {
     return this.operation(async () => {
       const target = checkedTarget(request);
+      // A failed supervisor or replacement VM must be reconciled before a new opening.
+      if (this.meter?.priceVersion) await this.jobs.check(!request.capabilities.includes('sandbox.exec'));
+      this.readSession = request.readRanges ? crypto.randomUUID() : undefined;
+      this.revision = crypto.randomUUID();
       if (this.meter?.final && this.meter.paidMs > 0) throw removed();
       const { checkpoint, installationId } = request;
       if ((checkpoint?.patch || checkpoint?.snapshotId) && checkpoint.baseSha !== (target?.baseSha ?? null)) {
         throw new SandboxError('checkpoint_invalid', 'The checkpoint belongs to another base commit');
       }
       const known = await this.ctx.storage.get<Ledger>('ledger');
+      const profile = workspaceProfile(request.priceVersion);
+      if ((known && known.priceVersion !== request.priceVersion) || request.priceVersion !== this.meter?.priceVersion)
+        throw new SandboxError('state_conflict', 'The workspace was funded at a different rate');
+      if (
+        request.priceVersion !== undefined &&
+        (!profile ||
+          request.capabilities.includes('tools.read') ||
+          !Number.isSafeInteger(request.deadlineAt) ||
+          !request.deadlineAt ||
+          request.deadlineAt <= Date.now() ||
+          !this.meter?.paidMs ||
+          this.meter.paidMs < WORKSPACE_START_SLICES * WORKSPACE_SLICE_MS)
+      )
+        throw new SandboxError('capability_denied', 'A priced workspace needs matching approval, time and funding');
       if (request.attachOnly && !(known?.ready && this.container().running)) throw stopped();
       if (known && !sameTarget(known.target, target)) {
         throw new SandboxError('state_conflict', 'This workspace belongs to another repository or commit');
@@ -260,6 +355,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         } catch {
           // The binding can disappear during rollout. No upstream error crosses into the workspace.
         }
+        if (allowed !== true && known?.priceVersion) await this.jobs.check(true);
         if (allowed === false) throw new SandboxError('access_revoked', 'GitHub no longer grants this repository');
         if (allowed !== true) {
           throw new SandboxError('sandbox_unavailable', 'Could not confirm GitHub access to restore this workspace');
@@ -268,12 +364,21 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const container = this.container();
       const image = container.images.workspace;
       if (!image) throw new SandboxError('sandbox_unavailable', 'No workspace image is configured');
+      if (
+        profile &&
+        (this.imageDigest(image) !== profile.image || (known?.ready && known.imageDigest !== profile.image))
+      )
+        throw new SandboxError('sandbox_unavailable', 'The workspace image differs from the quote');
       const ledger: Ledger = {
         imageDigest: null,
         parked: null,
         snapshots: [],
         ready: false,
         ...known,
+        ...(profile && {
+          priceVersion: profile.version,
+          deadlineAt: Math.min(request.deadlineAt!, known?.deadlineAt ?? Infinity),
+        }),
         target,
         installationId,
         capabilities: request.capabilities,
@@ -285,16 +390,23 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         return {
           origin: 'attached' as const,
           imageDigest: ledger.imageDigest,
+          ...(profile && {
+            priceVersion: profile.version,
+            ...(this.env.SWARM_LONG_JOBS === 'on' && { jobsV2: true as const }),
+          }),
           verificationV1: true as const,
+          ...(this.readSession && { readSession: this.readSession }),
           ...(confined && { offlineCheckout: true as const }),
         };
       }
       if (request.attachOnly) throw stopped();
+      if (profile) await this.jobs.idle();
       if (installationId !== null && !this.env.REPOSITORY_CREDENTIALS) {
         throw new SandboxError('invalid_request', 'This sandbox cannot read repositories through GitHub');
       }
       ledger.ready = false;
       ledger.imageDigest = this.imageDigest(image);
+      ledger.instanceId = crypto.randomUUID();
       await this.ctx.storage.put('ledger', ledger);
       const origin = await this.restore(ledger, image, checkpoint, request.patch);
       if (ledger.parked) delete ledger.parked.untouched;
@@ -302,7 +414,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       return {
         origin,
         imageDigest: ledger.imageDigest,
+        ...(profile && {
+          priceVersion: profile.version,
+          ...(this.env.SWARM_LONG_JOBS === 'on' && { jobsV2: true as const }),
+        }),
         verificationV1: true as const,
+        ...(this.readSession && { readSession: this.readSession }),
         ...(confined && { offlineCheckout: true as const }),
       };
     });
@@ -310,9 +427,10 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
 
   /** Older rules cannot be removed. Replace every rule, including the repository broker, on each grant change. */
   private async bindNetwork(
-    { target, installationId, capabilities }: Ledger,
+    { target, installationId, capabilities, priceVersion, deadlineAt }: Ledger,
     verification?: ExecRequest['verification'],
     checkout = false,
+    durationMs = 0,
   ) {
     const packages =
       !capabilities.includes('tools.read') &&
@@ -320,18 +438,91 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       capabilities.includes('sandbox.packages') &&
       (verification?.packages ?? true);
     const scoped = packages && this.env.SWARM_PACKAGE_CACHE === 'on' && verification?.cacheScope;
+    const pins = verification?.npmPins;
+    const install = priceVersion &&
+      packages &&
+      durationMs > 0 &&
+      verification?.packages &&
+      this.env.SWARM_REGISTRY_POLICY === LOCKED_NPM &&
+      pins &&
+      Object.keys(pins).length <= 128 &&
+      JSON.stringify(pins).length <= 48_000 && {
+        version: LOCKED_NPM as typeof LOCKED_NPM,
+        attempt: this.ctx.id.toString(),
+        pins,
+        expiresAt: Math.min(deadlineAt ?? 0, Date.now() + durationMs, Date.now() + 300_000),
+      };
     const gateway = this.ctx.exports.OutboundGateway({
       props: {
         repository:
           verification || (capabilities.includes('tools.read') && !checkout)
             ? null
             : target && { repositoryId: target.repositoryId, repository: target.repository, installationId },
-        packages,
+        packages: !!packages && !priceVersion,
+        ...(install && { install }),
         ...(scoped && /^[a-f0-9]{64}$/.test(scoped) ? { cacheScope: scoped } : {}),
       },
     });
     for (const host of [REPOSITORY_HOST, ...PACKAGE_HOSTS]) {
       await this.answered(this.container().interceptOutboundHttps(host, gateway));
+    }
+  }
+
+  async job(request: JobCommand) {
+    try {
+      const job = await this.serial(async () => {
+        if (await this.ctx.storage.get('destroying')) throw removed();
+        await this.observe();
+        if (!this.meter?.priceVersion || this.meter.final) throw new SandboxError('not_found', 'No funded workspace');
+        return this.jobs.handle(request, async ({ command }) => {
+          const ledger = await this.readyLedger();
+          if (
+            this.env.SWARM_LONG_JOBS !== 'on' ||
+            !ledger.instanceId ||
+            !ledger.deadlineAt ||
+            !workspaceProfile(ledger.priceVersion) ||
+            !ledger.capabilities.includes('sandbox.exec') ||
+            ledger.capabilities.includes('tools.read') ||
+            !this.meter?.paidMs ||
+            this.paidLeft() <= SAVE_BEFORE_MS ||
+            command.verification
+          ) {
+            throw new SandboxError('capability_denied', 'No active build grant for this workspace');
+          }
+          this.revision = crypto.randomUUID();
+          await this.preview.stop('workspace_stopped');
+          const cwd = await this.directory(command.cwd);
+          const generation = this.generation;
+          return {
+            instance: ledger.instanceId,
+            deadlineAt: ledger.deadlineAt,
+            run: (timeoutMs, onOutput, current) =>
+              this.run(command.argv, {
+                cwd,
+                timeoutMs,
+                maxBytes: command.maxOutputBytes,
+                stderr: 'combined',
+                onOutput,
+                current: () => current() && generation === this.generation,
+              }),
+          };
+        });
+      });
+      return { ok: true as const, job };
+    } catch (error) {
+      return failure(error);
+    }
+  }
+
+  async jobLogs(id: string, cursor: OutputCursor | null) {
+    try {
+      const output = await this.serial(async () => {
+        if (await this.ctx.storage.get('destroying')) throw removed();
+        return this.jobs.logs(id, cursor);
+      });
+      return { ok: true as const, output };
+    } catch (error) {
+      return failure(error);
     }
   }
 
@@ -350,8 +541,9 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       if (argv.length === 0 || argv.some((part) => part.includes('\0'))) {
         throw new SandboxError('invalid_request', 'argv must name a command');
       }
-      if (!(timeoutMs > 0 && timeoutMs <= MAX_COMMAND_MS)) {
-        throw new SandboxError('invalid_request', `timeoutMs must be above 0 and at most ${MAX_COMMAND_MS}`);
+      const limit = ledger.priceVersion ? 600_000 : MAX_COMMAND_MS;
+      if (!(timeoutMs > 0 && timeoutMs <= limit)) {
+        throw new SandboxError('invalid_request', `timeoutMs must be above 0 and at most ${limit}`);
       }
       if (!(maxOutputBytes >= 0 && maxOutputBytes <= MAX_OUTPUT_BYTES)) {
         throw new SandboxError('invalid_request', `maxOutputBytes must be from 0 to ${MAX_OUTPUT_BYTES}`);
@@ -360,6 +552,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       const live = (await this.liveOutput()) ?? new OutputBuffer();
       if (this.commands.get(commandId) === 'unpaid') throw paidTimeOver();
       if (this.commands.get(commandId) === 'cancelled') throw commandCancelled();
+      this.revision = crypto.randomUUID();
       this.commands.set(commandId, 'running');
       let state: ReturnType<typeof this.commands.get>;
       let finished: Finished | undefined;
@@ -368,7 +561,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       if (generation === this.generation) this.live = live;
       try {
         if (request.verification) {
-          await this.bindNetwork(ledger, request.verification);
+          await this.bindNetwork(ledger, request.verification, false, timeoutMs);
           const waiting = this.commands.get(commandId);
           if (waiting === 'unpaid') throw paidTimeOver();
           if (waiting === 'cancelled') throw commandCancelled();
@@ -433,6 +626,73 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     await this.reaping;
   }
 
+  /** One serial slot covers the entire read, including pausing any live preview. */
+  readRanges(session: string, items: readonly ReadRange[], revision?: string): Promise<Result<ReadBatch>> {
+    const queued = this.revision;
+    return this.operation(async () => {
+      const ledger = await this.readyLedger();
+      if (!this.readSession || session !== this.readSession) throw stopped();
+      if (!ledger.capabilities.includes('repo.read'))
+        throw new SandboxError('capability_denied', 'Reading is not authorized');
+      if (!validRanges(items)) throw new SandboxError('invalid_request', 'Expected one to three file ranges');
+      if (queued !== this.revision || (revision !== undefined && revision !== queued))
+        throw new SandboxError('state_conflict', 'Workspace revision changed. Start a new read.');
+      const preview = await this.preview.spared();
+      const pages = await this.preview.atRest(async () => {
+        const files = items.filter((item) => item.path !== null);
+        const pages = files.length ? await this.filePages(files, items.length) : [];
+        // Screen the full change, never just a fragment that might straddle a credential.
+        const patch =
+          files.length === items.length
+            ? ''
+            : new TextDecoder('utf-8', { fatal: true }).decode(await this.capture(ledger));
+        let index = 0;
+        return items.map((item) => {
+          if (item.path === null) return textRange(patch, item.offset, items.length);
+          const page = pages[index++];
+          if (!page) throw new SandboxError('invalid_request', 'Incomplete workspace read');
+          return page;
+        });
+      });
+      // A preview can write between batches. A continuation can no longer prove the same revision.
+      if (preview) this.revision = crypto.randomUUID();
+      if (!this.container().running || session !== this.readSession) throw stopped();
+      return { revision: queued, pages };
+    });
+  }
+
+  private async filePages(files: readonly ReadRange[], count: number): Promise<ReadPage[]> {
+    const limits = [files, Math.floor(READ_LIMITS.characters / count), READ_LIMITS.itemBytes, MAX_CONTENT_BYTES];
+    const result = await this.run(['node', '--input-type=commonjs', '-e', READ_RANGES, JSON.stringify(limits)], {
+      cwd: ROOT,
+      timeoutMs: SETUP_MS,
+      maxBytes: READ_LIMITS.bytes,
+      stderr: 'ignore',
+    });
+    if (result.truncated || result.exitCode !== 0)
+      throw new SandboxError(
+        'invalid_request',
+        'Expected readable UTF-8 files inside the workspace, up to 16 MiB each',
+      );
+    const pages: ReadPage[] = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.output));
+    if (
+      !Array.isArray(pages) ||
+      pages.length !== files.length ||
+      !pages.every(
+        (page) =>
+          typeof page.text === 'string' &&
+          page.text.length <= Math.floor(READ_LIMITS.characters / count) &&
+          Number.isSafeInteger(page.start) &&
+          page.start >= 0 &&
+          page.start + page.text.length === page.next &&
+          typeof page.truncated === 'boolean' &&
+          new TextEncoder().encode(JSON.stringify(page)).byteLength <= READ_LIMITS.itemBytes + 128,
+      )
+    )
+      throw new SandboxError('invalid_request', 'Invalid workspace read result');
+    return pages;
+  }
+
   readFile(path: string) {
     return this.operation(async () => {
       await this.readyLedger();
@@ -444,6 +704,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     return this.operation(async () => {
       await this.readyLedger();
       if (content.byteLength > MAX_CONTENT_BYTES) throw tooLarge();
+      this.revision = crypto.randomUUID();
       await this.files(WRITE, path, [String(content.byteLength)], content);
       return {};
     });
@@ -460,7 +721,8 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     return this.operation(async () => {
       const ledger = await this.readyLedger();
       const { imageDigest } = ledger;
-      if (!this.snapshotsEnabled() || !imageDigest) return { snapshotId: null };
+      // A full VM can contain untracked credentials. A priced build permits checked patches only.
+      if (ledger.priceVersion || !this.snapshotsEnabled() || !imageDigest) return { snapshotId: null };
       const days = this.env.DEPLOY_ENV === 'staging' && this.env.SWARM_G2_LIMITS_ENABLED === 'true' ? 3 : 1;
       const expiresAt = Math.min(Date.now() + days * 86_400_000, snapshotDeadline(ledger));
       if (expiresAt <= Date.now()) return { snapshotId: null };
@@ -492,6 +754,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
 
   stop(): Promise<Result<object>> {
     return this.operation(async () => {
+      await this.jobs.check(true);
       await this.park('workspace_stopped');
       return {};
     });
@@ -513,6 +776,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     this.previewStarts += 1;
     return this.operation(async () => {
       const { capabilities } = await this.readyLedger();
+      this.revision = crypto.randomUUID();
       if (!capabilities.includes('sandbox.exec')) {
         throw new SandboxError(
           'capability_denied',
@@ -575,15 +839,43 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     }
   }
 
-  async fund(paidMs: number): Promise<Result<{ meter: WorkspaceMeter }>> {
+  async fund(paidMs: number, priceVersion?: string): Promise<Result<{ meter: WorkspaceMeter }>> {
     try {
       if (!(Number.isSafeInteger(paidMs) && paidMs >= 0)) {
         throw new SandboxError('invalid_request', 'paidMs must be a whole number of milliseconds, 0 or more');
       }
       await this.observe();
+      if (paidMs || priceVersion !== undefined) {
+        // A repeated payment can still read its final receipt. Never register a new tariff or
+        // increase a payment once teardown starts.
+        if (
+          (!paidMs || paidMs > (this.meter?.paidMs ?? 0)) &&
+          (this.meter?.final || (await this.ctx.storage.get('destroying')))
+        )
+          throw removed();
+        if (this.meter && this.meter.priceVersion !== priceVersion && !(this.meter.refusedImage && priceVersion))
+          throw new SandboxError('state_conflict', 'Cannot resize a workspace in place');
+      }
+      if (priceVersion !== undefined) {
+        const profile = workspaceProfile(priceVersion);
+        const image = this.ctx.container?.images.workspace;
+        if (!profile || paidMs % WORKSPACE_SLICE_MS)
+          throw new SandboxError('sandbox_unavailable', 'The workspace rate or image is unavailable');
+        const refused = !image || profile.image !== this.imageDigest(image);
+        // Persist a zero-use receipt before any reservation, or on a legacy caller's first
+        // rejected payment. Never replace a meter that may have counted work.
+        if ((!this.meter || this.meter.refusedImage) && (!paidMs || refused)) {
+          this.meter = { ...newMeter(true), priceVersion, ...(refused && { refusedImage: true as const }) };
+          await this.ctx.storage.put('meter', this.meter);
+          await this.alarmBeforePaidEnd(this.meter.keptUntil);
+        }
+        if (refused) throw new SandboxError('sandbox_unavailable', 'The workspace rate or image is unavailable');
+      }
       if (paidMs > (this.meter?.paidMs ?? 0)) {
-        if (this.meter?.final || (await this.ctx.storage.get('destroying'))) throw removed();
+        if (this.meter?.final) throw removed();
         this.meter ??= newMeter(true);
+        delete this.meter.refusedImage;
+        if (priceVersion) this.meter.priceVersion = priceVersion;
         this.meter.paidMs = Math.max(this.meter.paidMs, paidMs);
         this.meter.keptUntil = Date.now() + RETENTION_MS;
         await this.ctx.storage.put('meter', this.meter);
@@ -595,7 +887,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
           'There is no record of the time of this workspace, or it is not kept any more',
         );
       }
-      const { keptUntil: _, ...meter } = this.meter;
+      const { keptUntil: _, refusedImage: _refused, ...meter } = this.meter;
       return { ok: true, meter: { ...meter, ...usedUntilNow(this.meter) } };
     } catch (error) {
       return failure(error);
@@ -657,6 +949,16 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       if (await this.ctx.storage.get('destroying')) return await this.serial(() => this.cleanUp());
       const ledger = await this.ctx.storage.get<Ledger>('ledger');
       snapshotDue = snapshotDeadline(ledger);
+      if (
+        ledger?.priceVersion &&
+        (await this.ctx.storage.get<{ job: { state: string } }>('activeJob'))?.job.state === 'running'
+      ) {
+        const next = await this.serial(() => this.jobs.check(saving));
+        if (next !== undefined) {
+          await setAlarm(next);
+          return;
+        }
+      }
       if (snapshotDue <= now) {
         // Let cancellation and paid shutdown proceed even if the snapshot API is unavailable.
         snapshotDue = now + RETRY_MS;
@@ -898,7 +1200,11 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
       await this.ctx.storage.delete('saveAttempts');
       const expiry = snapshotDeadline(await this.ctx.storage.get<Ledger>('ledger'));
       if (generation !== this.generation) throw stopped();
-      await this.ctx.storage.setAlarm(this.beforePaidEnd(Math.min(now + this.idleMs, Math.max(now, expiry))));
+      const nextJob = this.meter?.priceVersion
+        ? await this.ctx.storage.get<{ job: { state: string; deadlineAt: number } }>('activeJob')
+        : undefined;
+      const due = nextJob?.job.state === 'running' ? Math.min(now + 30_000, nextJob.job.deadlineAt) : Infinity;
+      await this.ctx.storage.setAlarm(this.beforePaidEnd(Math.min(now + this.idleMs, Math.max(now, expiry), due)));
     };
     try {
       const value = await this.serial(async () => {
@@ -922,6 +1228,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private async readyLedger(): Promise<Ledger> {
     const ledger = await this.ctx.storage.get<Ledger>('ledger');
     if (!ledger?.ready || !this.container().running) throw stopped();
+    if (ledger.priceVersion) await this.jobs.idle();
     return ledger;
   }
 
@@ -1010,7 +1317,14 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private canUseSnapshot(ledger: Ledger, checkpoint: Checkpoint): boolean {
     const { snapshots, imageDigest } = ledger;
     const own = snapshots.find(({ id }) => id === checkpoint.snapshotId);
-    if (!this.snapshotsEnabled() || !own || !imageDigest || Date.now() >= snapshotDeadline(ledger)) return false;
+    if (
+      ledger.priceVersion ||
+      !this.snapshotsEnabled() ||
+      !own ||
+      !imageDigest ||
+      Date.now() >= snapshotDeadline(ledger)
+    )
+      return false;
     return own.imageDigest === imageDigest && checkpoint.imageDigest === imageDigest;
   }
 
@@ -1045,7 +1359,12 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
         await this.ctx.storage.put('meter', meter);
         throw stopped();
       }
-      container.start({ ...source, instance: 'standard-1', entrypoint: ENTRYPOINT, enableInternet: false });
+      container.start({
+        ...source,
+        instance: workspaceProfile(meter.priceVersion)?.instance ?? 'standard-1',
+        entrypoint: ENTRYPOINT,
+        enableInternet: false,
+      });
       this.ended = false;
     } finally {
       this.changing -= 1;
@@ -1133,8 +1452,10 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
     if (ledger) await this.removeSnapshots(ledger);
     // Everything but the record of the time goes. It has no content, answers how long the containers ran,
     // and refuses a paid start that comes too late.
-    const keys = [...(await this.ctx.storage.list()).keys()].filter((key) => key !== 'meter');
-    await this.ctx.storage.delete(keys);
+    const keys = [...(await this.ctx.storage.list()).keys()].filter((key) => key !== 'meter' && key !== 'destroying');
+    for (let i = 0; i < keys.length; i += 100) await this.ctx.storage.delete(keys.slice(i, i + 100));
+    // Keep the destruction fence until every batch has been removed, even across eviction.
+    await this.ctx.storage.delete('destroying');
     await this.ctx.storage.setAlarm(this.meter.keptUntil);
   }
 
@@ -1234,6 +1555,7 @@ export class SwarmSandbox extends DurableObject<SandboxEnv> implements Workspace
   private async run(argv: readonly string[], options: RunOptions): Promise<Finished> {
     const { cwd, timeoutMs, maxBytes, stderr, stdin } = options;
     const server = await this.preview.spared();
+    if (options.current && !options.current()) throw stopped();
     const wrapper = server ? [RUN_SPARING, 'sh', String(server.sid), server.since] : [RUN, 'sh'];
     const started = Date.now();
     const command = this.container().exec(['sh', '-c', ...wrapper, String(timeoutMs / 1000), ...argv], {

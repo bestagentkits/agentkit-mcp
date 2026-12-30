@@ -16,6 +16,8 @@
     "@agentkit-mcp/core": "workspace:*"
   },
   "devDependencies": {
+    "@fontsource-variable/geist": "6.0.1",
+    "@fontsource-variable/geist-mono": "6.0.1",
     "client-zip": "2.5.0",
     "esbuild": "0.28.2",
     "preact": "11.3.0"

@@ -437,24 +437,22 @@ function Rules() {
             />
           );
           return (
-            <>
-              <Panel title="Your rules" id="swarm-rules">
-                {live.length > 0 ? (
-                  <ul class="swarm-list">{live.map(card)}</ul>
-                ) : (
-                  <p>
-                    <strong>No rule yet.</strong> Make one below: name a repository, check what it would do, and turn it
-                    on.
-                  </p>
-                )}
-                {ended.length > 0 ? (
-                  <details class="swarm-more">
-                    <summary>Ended rules ({ended.length})</summary>
-                    <ul class="swarm-list">{ended.map(card)}</ul>
-                  </details>
-                ) : null}
-              </Panel>
-            </>
+            <Panel title="Your rules" id="swarm-rules">
+              {live.length > 0 ? (
+                <ul class="swarm-list">{live.map(card)}</ul>
+              ) : (
+                <p>
+                  <strong>No rule yet.</strong> Make one below: name a repository, check what it would do, and turn it
+                  on.
+                </p>
+              )}
+              {ended.length > 0 ? (
+                <details class="swarm-more">
+                  <summary>Ended rules ({ended.length})</summary>
+                  <ul class="swarm-list">{ended.map(card)}</ul>
+                </details>
+              ) : null}
+            </Panel>
           );
         }}
       </Resource>
@@ -484,10 +482,13 @@ export function SwarmTriggersPage() {
   const { session } = useConsole();
   return (
     <>
-      <p>
-        <a href={href('/swarm')}>Back to Swarm</a>
-      </p>
-      <h1>Work from GitHub</h1>
+      <div class="panel-head">
+        <div class="swarm-crumbs">
+          <a href={href('/swarm')}>Sessions</a>
+          <span aria-hidden="true">›</span>
+          <h1>Work from GitHub</h1>
+        </div>
+      </div>
       {!holds(session.scopes, MANAGE_SWARM) ? (
         <Locked scope={MANAGE_SWARM} what="Work from GitHub" />
       ) : !session.swarmGitHubTriggers ? (

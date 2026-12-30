@@ -70,6 +70,7 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
   });
 
   await page.goto(`${origin}/console/swarm/${RUN}`);
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
   const graph = page.getByRole('region', { name: 'Task graph' }).locator('section.swarm-graph');
   const nodes = graph.locator('.swarm-graph-node');
   await nodes.first().waitFor();
@@ -109,6 +110,7 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
     await page.evaluate(() => !document.querySelector('main b') && !document.querySelector('.swarm-graph b')),
     'a title in the graph is text, never markup',
   );
+  await page.mouse.move(0, 0); // a resting pointer over a node would take the highlight
   await graph.locator('[data-node="t31"]').focus();
   check(
     (await graph.locator('.swarm-graph-edge.is-near').getAttribute('data-from')) === 't26',
@@ -157,6 +159,7 @@ export async function smokeSwarmGraph({ page, origin, check, shoot }) {
     }),
     'all of a very large graph is inside its box after fitting',
   );
+  await page.mouse.move(0, 0); // a resting pointer over a node would take the highlight
   await graph.locator('[data-node="t31"]').focus();
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.activeElement?.id === 'task-t31');

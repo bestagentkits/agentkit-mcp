@@ -22,6 +22,27 @@ function question({ name, baseSha }: { name: string; baseSha: string }, path = '
 }
 
 describe('pinned repository reads', () => {
+  it('screens the entire blob before paging the immutable source', async () => {
+    const { github, delivery } = start({
+      text: `🧰${'a'.repeat(50000)}`,
+      binary: Buffer.concat([Buffer.alloc(60000, 65), Buffer.of(0)]),
+    });
+    const req = { ...question(github, 'text'), range: { offset: 1, items: 3 } };
+    const page = await delivery().readPinned(req);
+    expect(page).toMatchObject({
+      ok: true,
+      page: { start: 0, next: 16000, truncated: true },
+      text: `🧰${'a'.repeat(15998)}`,
+    });
+    expect(await delivery().readPinned({ ...req, path: 'binary' })).toMatchObject({
+      ok: false,
+      reason: 'invalid_request',
+    });
+    expect(await delivery().readPinned({ ...req, range: { offset: 0, items: 4 } })).toMatchObject({
+      ok: false,
+      reason: 'invalid_request',
+    });
+  });
   it('reads the exact commit through a token restricted to the one repository and contents:read', async () => {
     const { github, delivery } = start();
     const request = question(github, './src/a b/é.txt');

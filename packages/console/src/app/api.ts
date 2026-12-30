@@ -1,4 +1,5 @@
 import type * as T from '@agentkit-mcp/core/console-api';
+import type { SshView } from './ssh.js';
 
 export interface CloudflareView {
   connected: boolean;
@@ -9,6 +10,7 @@ export interface CloudflareView {
   active?: boolean;
 }
 export type SwarmProvidersView = T.SwarmProvidersView;
+export type SwarmChannelData = T.SwarmChannelData;
 
 /**
  * The console's typed client. Every route it calls is listed in {@link Endpoints} as
@@ -18,6 +20,12 @@ export type SwarmProvidersView = T.SwarmProvidersView;
  * `/api/v1` with the session's token, so the browser never holds a token.
  */
 export interface Endpoints {
+  'GET /ssh': SshView;
+  'POST /ssh/pair': { code: string; expiresAt: number };
+  'POST /ssh/runners': { ok: true };
+  'POST /ssh/grants': { ok: true };
+  'POST /ssh/revoke': { ok: true };
+  'POST /ssh/decide': { ok: true };
   'GET /tools': T.ToolCatalogList;
   'DELETE /connections/{id}': null;
   'GET /skills/library': T.SkillInstallationList;
@@ -137,6 +145,7 @@ export interface Endpoints {
   'POST /api-credential-requests/{id}/fulfill': unknown;
   'POST /api-credential-requests/{id}/decline': unknown;
   'GET /swarm/runs': { runs: T.SwarmRunView[] };
+  'POST /swarm/channels': SwarmChannelData;
   'GET /swarm/runs/{runId}': T.SwarmRunView;
   'GET /swarm/runs/{runId}/events': T.SwarmEventsView;
   'GET /swarm/runs/{runId}/assignments/{assignmentId}/output': T.SwarmOutputView;
@@ -188,6 +197,12 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'PUT /decisions/provider',
   'DELETE /decisions/provider',
   'GET /capabilities',
+  'GET /ssh',
+  'POST /ssh/pair',
+  'POST /ssh/runners',
+  'POST /ssh/grants',
+  'POST /ssh/revoke',
+  'POST /ssh/decide',
   'GET /connections',
   'POST /connections',
   'POST /connections/import/preview',
@@ -290,6 +305,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /api-credential-requests/{id}/fulfill',
   'POST /api-credential-requests/{id}/decline',
   'GET /swarm/runs',
+  'POST /swarm/channels',
   'GET /swarm/runs/{runId}',
   'GET /swarm/runs/{runId}/events',
   'GET /swarm/runs/{runId}/assignments/{assignmentId}/output',
@@ -393,7 +409,10 @@ export function buildPath(template: string, params: Readonly<Record<string, stri
 /** Read the error envelope of either shape the gateway answers with. */
 function errorOf(body: unknown): { code: string; message: string } {
   if (typeof body === 'object' && body !== null) {
-    const { error, message, error_description: description } = body as Record<string, unknown>;
+    const { error, code, message, error_description: description } = body as Record<string, unknown>;
+    if (error === undefined && typeof code === 'string') {
+      return { code, message: typeof message === 'string' ? message : code };
+    }
     if (typeof error === 'string') {
       return { code: error, message: typeof message === 'string' ? message : String(description ?? error) };
     }

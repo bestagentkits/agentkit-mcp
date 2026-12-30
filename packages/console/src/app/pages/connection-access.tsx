@@ -1,6 +1,7 @@
 import type { ConnectionSetupResult, ConnectionView } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, Panel } from '../components.js';
+import { Dismissable } from '../dismiss.js';
 import { href, navigate } from '../router.js';
 import { useChange, useConsole } from '../state.js';
 import { HEADER_NAME } from './connection-new.js';
@@ -14,14 +15,22 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
   const replace = useChange<ConnectionSetupResult>();
   const remove = useChange<null>();
   const busy = Boolean(replace.busy || remove.busy);
-  const valid = HEADER_NAME.test(header) && value.trim().length > 0;
+  const database = connection.kind === 'database';
+  const valid = database ? /^[A-Za-z0-9_-]{32,256}$/.test(value) : HEADER_NAME.test(header) && value.trim().length > 0;
+  const secret = useRef<HTMLInputElement>(null);
+  const disconnectButton = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  // A question that opens takes the focus on the way out.
+  useEffect(() => {
+    if (confirm) cancel.current?.focus();
+  }, [confirm]);
 
   async function save() {
-    const credential = { type: 'api_key', headers: { [header]: value } };
+    const credential = { type: 'api_key', headers: { [header]: database ? `Bearer ${value}` : value } };
     setValue('');
     setConfirm(null);
     const result = await replace.run('Replace credential', () =>
-      client.patch('PATCH /connections/{id}', { id }, { credential, baseUrl: connection.url }),
+      client.patch('PATCH /connections/{id}', { id }, { credential, ...(database ? {} : { baseUrl: connection.url }) }),
     );
     if (result) onChanged();
   }
@@ -34,15 +43,32 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
 
   return (
     <Panel title="Manage access" id="connection-access">
-      <details>
-        <summary>Replace credential with an API key or token</summary>
-        <p class="meta">Use a header for secrets. Include the Bearer prefix when your server requires it.</p>
-        <div class="filters">
+      <details
+        onToggle={(event) => {
+          // Folding the section away forgets a typed secret, reviewed or not.
+          if (event.currentTarget.open) return;
+          setValue('');
+          setConfirm(null);
+        }}
+      >
+        <summary>{database ? 'Replace database runner grant' : 'Replace credential with an API key or token'}</summary>
+        <p class="meta">
+          {database
+            ? 'Replacing the grant requires a new tool review. Enter only the runner grant.'
+            : 'Use a header for secrets. Include the Bearer prefix when your server requires it.'}
+        </p>
+        <form
+          class="filters replace-credential"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (valid && !busy) setConfirm('replace');
+          }}
+        >
           <label class="field">
             Header name
             <input
               value={header}
-              disabled={busy}
+              disabled={busy || database}
               autoComplete="off"
               maxLength={64}
               onInput={(e: InputEvent) => {
@@ -52,8 +78,9 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             />
           </label>
           <label class="field">
-            New header value
+            {database ? 'New runner grant' : 'New header value'}
             <input
+              ref={secret}
               type="password"
               value={value}
               disabled={busy}
@@ -65,12 +92,24 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
               }}
             />
           </label>
-          <button type="button" disabled={!valid || busy} onClick={() => setConfirm('replace')}>
+          <button type="submit" disabled={!valid || busy}>
             Review replacement
           </button>
-        </div>
+        </form>
         {confirm === 'replace' && valid && (
-          <section class="notice notice-warn" aria-label="Confirm credential replacement">
+          <Dismissable
+            tag="section"
+            class="notice notice-warn"
+            aria-label="Confirm credential replacement"
+            // Correcting a field keeps what was typed; closing the question forgets the secret.
+            inside=".replace-credential"
+            onDismiss={() => {
+              setConfirm(null);
+              setValue('');
+            }}
+            // The Review button is disabled once the field is empty: focus goes back to the field.
+            returnTo={() => secret.current}
+          >
             <p>
               This replaces all credentials for {name} with one {header} header, attempts to revoke any existing OAuth
               grant and tests the server. The header is sent to {connection.url}.
@@ -80,6 +119,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             </button>{' '}
             <button
               type="button"
+              ref={cancel}
               onClick={() => {
                 setConfirm(null);
                 setValue('');
@@ -87,7 +127,7 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
             >
               Cancel
             </button>
-          </section>
+          </Dismissable>
         )}
         {replace.last && (
           <ChangeOutcome
@@ -104,21 +144,28 @@ export function ConnectionAccess({ connection, onChanged }: { connection: Connec
       </details>
       <p class="meta">Disable temporarily to keep this server’s settings. Disconnecting permanently removes them.</p>
       {confirm === 'remove' ? (
-        <section class="notice notice-warn" aria-label="Confirm disconnection">
+        <Dismissable
+          tag="section"
+          class="notice notice-warn"
+          aria-label="Confirm disconnection"
+          onDismiss={() => setConfirm(null)}
+          returnTo={() => disconnectButton.current}
+        >
           <p>
-            Disconnect <strong>{name}</strong>? Its credential, catalog, approvals and connection policies will be
-            deleted. Revoke access with the provider if needed.
+            Disconnect <strong>{name}</strong>? Its credential, catalog, approvals and server policies will be deleted.
+            Revoke access with the provider if needed.
           </p>
           <button type="button" disabled={busy} onClick={disconnect}>
             Confirm disconnect
           </button>{' '}
-          <button type="button" onClick={() => setConfirm(null)}>
+          <button type="button" ref={cancel} onClick={() => setConfirm(null)}>
             Cancel
           </button>
-        </section>
+        </Dismissable>
       ) : (
         <button
           type="button"
+          ref={disconnectButton}
           disabled={busy}
           onClick={() => {
             setValue('');

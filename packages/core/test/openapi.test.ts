@@ -36,6 +36,7 @@ import type {
 import type { jobView } from '../src/modules/gateway/rest-jobs.js';
 import { SUBSCRIPTION_ERRORS } from '../src/modules/gateway/subscription-surface.js';
 import type { approvalView, connectionView, toolDetail } from '../src/modules/gateway/views.js';
+import { sshModule } from '../src/modules/ssh/index.js';
 import { createSwarmModule } from '../src/modules/swarm/index.js';
 import { buildOpenApiDocument, documentedOperations } from '../src/openapi/document.js';
 import type * as S from '../src/openapi/schemas.js';
@@ -194,7 +195,10 @@ describe('OpenAPI contract', () => {
   const mountedRoutes = async (env: Record<string, string>) => {
     const built = await createTestApp(
       { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...env },
-      { db: openNodeSqlite(), modules: [createSwarmModule({ runtime: {} as SwarmRuntime }), createGatewayModule()] },
+      {
+        db: openNodeSqlite(),
+        modules: [sshModule, createSwarmModule({ runtime: {} as SwarmRuntime }), createGatewayModule()],
+      },
     );
     return new Set(
       built.app.routes
@@ -221,6 +225,8 @@ describe('OpenAPI contract', () => {
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
+      MODULES: 'gateway,ssh',
+      AUTH_MODE: 'required',
       SWARM_GITHUB_ENABLED: 'true',
       SWARM_PREVIEW_DOMAIN: 'previews.example',
       ...TRIGGERS_ON,
@@ -333,13 +339,13 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(35);
+    expect(swarm.length).toBe(36);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no GitHub route with SWARM_GITHUB_ENABLED off', async () => {
     const mounted = await mountedRoutes(SWARM_ON);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(25);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(26);
     expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
   });
 
@@ -359,7 +365,7 @@ describe('OpenAPI contract', () => {
   it('mounts no live output route with SWARM_LIVE_OUTPUT_ENABLED off', async () => {
     const mounted = await mountedRoutes({ ...SWARM_ON, SWARM_LIVE_OUTPUT_ENABLED: 'false' });
     expect([...mounted].filter((op) => op.endsWith('/output'))).toEqual([]);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(24);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(25);
   });
 
   it('mounts the preview route only with SWARM_PREVIEW_DOMAIN', async () => {
@@ -391,6 +397,8 @@ describe('OpenAPI contract', () => {
       ...DEVICE_ON(),
       ...SUBSCRIPTIONS_ON,
       ...SWARM_ON,
+      MODULES: 'gateway,ssh',
+      AUTH_MODE: 'required',
       SWARM_PREVIEW_DOMAIN: 'previews.example',
       SWARM_GITHUB_ENABLED: 'true',
       ...TRIGGERS_ON,
@@ -418,6 +426,17 @@ describe('OpenAPI contract', () => {
           tags.includes('api-vault-webhooks')
         ) {
           expect(op.security, `${method} ${path}`).toEqual([]);
+          continue;
+        }
+        if (tags.includes('ssh')) {
+          const scopes = path.endsWith('/decide')
+            ? ['ssh:approve']
+            : path.endsWith('/files')
+              ? ['ssh:files:write']
+              : path.endsWith('/{artifactId}')
+                ? ['ssh:files:read', 'ssh:files:export']
+                : ['ssh:manage'];
+          expect(op.security).toEqual(path.includes('/runner/') ? [{ sshProof: [] }] : [{ bearerAuth: scopes }]);
           continue;
         }
         // The subscription routes name their own scopes; the access service checks them and the
@@ -470,6 +489,18 @@ describe('OpenAPI contract', () => {
         // An agent's Swarm calls take one Swarm scope; what the owner decides takes swarm:manage on a
         // token that runs nothing. Stopping is never rate limited.
         if (tags.includes('swarm') || tags.includes('swarm-owner')) {
+          if (path === '/swarm/channels') {
+            const read = ['swarm:read', 'swarm:manage'];
+            const write = ['swarm:run', 'swarm:manage'];
+            expect(op['x-action-scopes']).toEqual({ create: write, link: write, send: write, read, wait: read });
+            expect(op.security).toEqual([
+              { bearerAuth: ['swarm:run'] },
+              { bearerAuth: ['swarm:manage'] },
+              { bearerAuth: ['swarm:read'] },
+            ]);
+            expect(op['x-rate-limit-buckets']).toEqual(['tool_call', 'api_mutation']);
+            continue;
+          }
           const decides = tags.includes('swarm-owner');
           // Limit changes and repository lookup take the account page token, which the console never holds.
           const account = (path === '/swarm/limits' && method === 'put') || path === '/swarm/limits/resolve';
@@ -546,6 +577,7 @@ describe('OpenAPI contract', () => {
       }
     }
     expect(mixed.sort()).toEqual([
+      'post /swarm/channels',
       'post /swarm/limits/lower',
       'post /swarm/quotes',
       'post /swarm/runs',

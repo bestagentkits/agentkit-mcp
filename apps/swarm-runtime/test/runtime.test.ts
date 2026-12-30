@@ -16,11 +16,15 @@ import {
   type RunRequest,
   type RunSnapshot,
   SETUP_VERSIONS,
+  type SwarmChannelInput,
+  type SwarmChannelMessage,
   type SwarmRuntime,
   WORKSPACE_PRICE_VERSION,
   WORKSPACE_SLICE_MS,
   type WorkspaceMeter,
+  workspaceProfile,
   workspaceSliceMicros,
+  workspaceVersion,
 } from '@agentkit-mcp/swarm';
 import { exampleAssignment, exampleRun } from '@agentkit-mcp/swarm/testing';
 import { SandboxError } from '@agentkit-mcp/swarm-sandbox/client';
@@ -37,6 +41,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import sandboxSource from '../../swarm-sandbox/src/sandbox.ts?raw';
 import { SwarmAgent } from '../src/agent-object.js';
 import { ContentStore, describeArtifact, MAX_ARTIFACT_BYTES } from '../src/artifacts.js';
+import { callChannel } from '../src/channels.js';
 import type { Env } from '../src/env.js';
 import runtimeWorker from '../src/index.js';
 import { PRIVATE_MODELS, resolveModel, worstCase } from '../src/models.js';
@@ -202,6 +207,18 @@ async function rejection(call: () => Promise<unknown>): Promise<string> {
 }
 
 const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
+const verificationScan = () =>
+  JSON.stringify({
+    files: {
+      'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+      'package-lock.json': '{}',
+    },
+    tree: 'c'.repeat(40),
+    inputs: 'd'.repeat(64),
+    tests: 'e'.repeat(64),
+    platform: 'linux-x64',
+    versions: SETUP_VERSIONS,
+  });
 const use = (name: string, args: Record<string, unknown>) =>
   fauxAssistantMessage([fauxToolCall(name, args as never)], { stopReason: 'toolUse' });
 let blocked = gate();
@@ -301,6 +318,273 @@ afterEach(async () => {
   // The next test scripts the same world, so nothing of this one may still act on it.
   for (const runId of started) await quiet(runId);
   vi.restoreAllMocks();
+});
+
+const reportTrial = console.info;
+describe('metered compaction', () => {
+  it.each([false, true])('compares a scripted long-session cohort with the pilot enabled=%s', async (enabled) => {
+    world.compact = enabled;
+    const durations: number[] = [];
+    let tokens = 0,
+      cacheHits = 0,
+      accepted = 0,
+      summaries = 0;
+    for (let i = 0; i < 5; i++) {
+      let commands = 0;
+      world.exec = async () => ({ exitCode: 0, output: 'x'.repeat(45000), truncated: false, timedOut: false });
+      world.model = (context) => {
+        if (transcript(context).includes('Summarize a coding session')) return say('Command history preserved');
+        return ++commands <= 4 ? use('shell', { command: 'test ' + commands, timeoutSeconds: 1 }) : say('Fixture done');
+      };
+      const run = coding();
+      const start = Date.now();
+      await submit(run);
+      const done = await ended(run.runId);
+      durations.push(Date.now() - start);
+      if (done.state === 'completed' && done.assignments[0]?.summary === 'Fixture done') accepted++;
+      const calls = await runInDurableObject(runStub(run.runId), (_agent, state) =>
+        state.storage.sql
+          .exec<{ usage: string; summary: number }>(
+            "SELECT usage,call_id LIKE 'compact:%' AS summary FROM swarm_call WHERE kind='model' AND state='settled'",
+          )
+          .toArray(),
+      );
+      for (const row of calls) {
+        const usage = JSON.parse(row.usage);
+        tokens += usage.inputUnits + usage.cachedInputUnits + usage.outputUnits;
+        cacheHits += usage.cachedInputUnits;
+        summaries += row.summary;
+      }
+    }
+    reportTrial(
+      'Compaction fixture',
+      JSON.stringify({
+        enabled,
+        samples: durations.length,
+        accepted,
+        tokens,
+        cacheHits,
+        summaries,
+        p95Ms: Math.max(...durations),
+      }),
+    );
+    expect(accepted).toBe(5);
+    expect(summaries > 0).toBe(enabled);
+    expect(tokens).toBeGreaterThan(0);
+  });
+
+  it('settles a separate summary and waits for an ordinary answer', async () => {
+    world.compact = true;
+    world.exec = async () => ({
+      exitCode: 1,
+      output: 'x'.repeat(45000) + 'failed check',
+      truncated: false,
+      timedOut: false,
+    });
+    let summaries = 0;
+    world.model = (context) => {
+      if (transcript(context).includes('Summarize a coding session')) {
+        summaries++;
+        return say('A private note, not the final answer');
+      }
+      if (summaries || world.requests.length > 5) return say('Actual answer');
+      return use('shell', { command: 'test ' + world.requests.length, timeoutSeconds: 1 });
+    };
+    const run = coding();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(summaries).toBe(1);
+    expect(toolsOf(world.requests.find((c) => transcript(c).includes('Summarize a coding session')))).toEqual([]);
+    expect(done.assignments[0]?.summary).toBe('Actual answer');
+    expect(transcript(world.requests.at(-1))).toContain('A private note');
+    expect(transcript(world.requests.at(-1))).toContain('failed check');
+    expect(transcript(world.requests.at(-1))).toContain('Fix the reported issue');
+    const calls = await runInDurableObject(runStub(run.runId), (_agent, state) =>
+      state.storage.sql.exec("SELECT state FROM swarm_call WHERE call_id LIKE 'compact:%'").toArray(),
+    );
+    expect(calls).toEqual([{ state: 'settled' }]);
+  });
+  const paused = async (after = false) => {
+    const hold = gate();
+    world.heartbeatMs = SOON;
+    world.compact = true;
+    world.exec = async () => ({ exitCode: 0, output: 'x'.repeat(45000), truncated: false, timedOut: false });
+    let summary = false,
+      waiting = false;
+    world.model = async (context) => {
+      if (transcript(context).includes('Summarize a coding session')) {
+        if (!after) {
+          waiting = true;
+          await hold.wait();
+        }
+        summary = true;
+        return say('Summary only');
+      }
+      if (summary) {
+        if (after) {
+          waiting = true;
+          await hold.wait();
+        }
+        return say('Actual answer');
+      }
+      return use('shell', { command: 'test ' + world.requests.length, timeoutSeconds: 1 });
+    };
+    const run = coding();
+    await submit(run);
+    await until(() => waiting, Boolean, 'compaction boundary');
+    return { hold, run };
+  };
+  it('does not acknowledge a late owner update while the summary is pending', async () => {
+    const { hold, run } = await paused();
+    await command(run.runId, { kind: 'steer', text: 'Keep the test unchanged', assignmentId: 'issue-1' });
+    await told(run.runId);
+    hold.open();
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.summary).toBe('Actual answer');
+    expect(transcript(world.requests.at(-1))).toContain('Keep the test unchanged');
+  });
+  it('drops a cancelled summary without an answer', async () => {
+    const { hold, run } = await paused();
+    await command(run.runId, { kind: 'cancel' });
+    hold.open();
+    const done = await ended(run.runId);
+    expect(done.state).toBe('cancelled');
+    expect(done.assignments[0]?.summary).not.toBe('Summary only');
+  });
+  it.each([true, false])('does not duplicate a summary after interruption (committed=%s)', async (after) => {
+    const { hold, run } = await paused(after);
+    world.model = () => say('Actual answer');
+    await restartAll();
+    await runDurableObjectAlarm(await agentStub(run.runId));
+    hold.open();
+    const done = await ended(run.runId);
+    expect(world.requests.filter((c) => transcript(c).includes('Summarize a coding session'))).toHaveLength(1);
+    if (after) {
+      expect(done.assignments[0]?.summary).toBe('Actual answer');
+      expect(transcript(world.requests.at(-1))).toContain('Summary only');
+    } else {
+      expect(done.state).toBe('failed');
+      expect(done.spend.unknownMicros).toBeGreaterThan(0);
+    }
+  });
+  it('rejects a provider tool call during compaction without executing it or publishing its answer', async () => {
+    world.compact = true;
+    world.exec = async () => ({ exitCode: 0, output: 'x'.repeat(45000), truncated: false, timedOut: false });
+    world.model = (context) =>
+      transcript(context).includes('Summarize a coding session')
+        ? use('finish', { summary: 'forged', completed: 'yes' })
+        : use('shell', { command: 'test ' + world.requests.length, timeoutSeconds: 1 });
+    const run = coding();
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.assignments[0]?.reason?.code).toBe('no_progress');
+    expect(done.assignments[0]?.summary).not.toBe('forged');
+  });
+});
+
+describe('bounded range reads', () => {
+  it.each([
+    { ranges: true, strict: true },
+    { ranges: true, strict: false },
+    { ranges: false, strict: true },
+  ])('respects GitHub refusals (ranges=$ranges, strict=$strict)', async ({ ranges, strict }) => {
+    world.ranges = ranges;
+    world.github.onRead = async ({ path, range }) =>
+      strict && range
+        ? {
+            ...noDelivery('invalid_request', 'The request is not valid'),
+            error: { code: 'invalid_request', message: 'The request is not valid', retryable: false },
+            offerPatch: false,
+          }
+        : { ok: true, text: `skip content of ${path}` };
+    const first = { path: 'a.txt', offset: 5 };
+    const second = { path: 'b.txt', offset: 5 };
+    const calls = ranges
+      ? [use('read_file', { ...first, additional: [second] })]
+      : [use('read_file', first), use('read_file', second)];
+    world.model = () => calls.shift() ?? say('Done');
+    const run = coding({ github: { installationId: 77, userId: 501 } });
+    await submit(run);
+    await ended(run.runId);
+    const refused = strict && ranges;
+    const paths = refused ? ['a.txt'] : ['a.txt', 'b.txt'];
+    expect(world.github.reads).toEqual(
+      paths.map((path) => ({
+        installationId: 77,
+        target: run.assignments[0]?.target,
+        path,
+        ...(ranges && { range: { offset: 5, items: 2 } }),
+      })),
+    );
+    const results = world.requests.map(toolResult).join(' ');
+    expect(results).not.toContain('skip');
+    if (refused) {
+      expect(results).toContain('invalid_request');
+      expect(results).not.toContain('content of');
+    } else {
+      expect(results).toContain('content of a.txt');
+      expect(results).toContain('content of b.txt');
+    }
+    expect(world.opened).toEqual([]);
+  });
+  it('passes a source range per item with one Pi invocation and counts every returned file', async () => {
+    world.ranges = true;
+    world.github.connected = true;
+    world.github.onRead = async ({ path }) => ({ ok: true, text: 'file ' + path });
+    world.model = (context) =>
+      toolResult(context)
+        ? say('Done')
+        : use('read_file', {
+            path: 'first',
+            offset: 0,
+            additional: [
+              { path: 'second', offset: 0 },
+              { path: 'third', offset: 0 },
+            ],
+          });
+    const run = coding();
+    run.limits = { ...run.limits, maxToolCalls: 3 };
+    await submit(run);
+    const done = await ended(run.runId);
+    expect(done.state).toBe('completed');
+    expect(done.counts?.toolCalls).toEqual({ max: 3, used: 3 });
+    expect(world.github.reads.map(({ path, range }) => [path, range])).toEqual(
+      ['first', 'second', 'third'].map((path) => [path, { offset: 0, items: 3 }]),
+    );
+    expect(transcript(world.requests.at(-1))).toMatch(
+      /revision=.*Item 1.*file first.*Item 2.*file second.*Item 3.*file third/,
+    );
+  });
+  it.each(['cancel', 'revoke'] as const)(
+    'discards a late first file after %s and issues no additional reads',
+    async (kind) => {
+      const hold = gate();
+      world.ranges = true;
+      world.github.connected = true;
+      world.github.onRead = async () => {
+        await hold.wait();
+        return { ok: true, text: 'stale private file' };
+      };
+      world.model = (context) =>
+        toolResult(context)
+          ? say('Done')
+          : use('read_file', { path: 'first', offset: 0, additional: [{ path: 'second', offset: 0 }] });
+      const run = coding();
+      await submit(run);
+      await until(
+        () => world.github.reads.length,
+        (n) => n === 1,
+        'first pinned request',
+      );
+      await command(run.runId, { kind });
+      hold.open();
+      const done = await ended(run.runId);
+      expect(done.state).not.toBe('completed');
+      expect(world.github.reads).toHaveLength(1);
+      expect(world.requests).toHaveLength(1);
+    },
+  );
 });
 
 describe('a run', () => {
@@ -1690,6 +1974,26 @@ describe('the provider', () => {
 
   const personal = { provider: 'deepseek', model: 'deepseek-flash', credentialId: 'credential-123' };
 
+  // An ended run can already be wiping its agent. Inspect real stored state before the
+  // coordinator accepts the finish, then release it even when the inspection fails.
+  async function inspectBeforeCleanup(run: RunRequest) {
+    const held = gate();
+    let finishing = false;
+    world.onFinish = () => {
+      finishing = true;
+      return held.wait();
+    };
+    try {
+      await submit(run);
+      await until(() => finishing, Boolean, 'the agent reporting completion');
+      const stored = await dump(await agentStub(run.runId));
+      expect(stored.includes(run.runId)).toBe(true);
+      return stored;
+    } finally {
+      held.open();
+    }
+  }
+
   it('redeems a personal model key on each turn without persisting it or using an operator key', async () => {
     world.providerKey = false;
     const run = request({ model: personal });
@@ -1703,7 +2007,7 @@ describe('the provider', () => {
       expect(await out.text()).not.toContain(personal.credentialId);
       return sent.length === 1 ? streamed({ name: 'read_messages', args: {} }) : streamed('Done');
     };
-    await submit(run);
+    const stored = await inspectBeforeCleanup(run);
     expect((await ended(run.runId)).assignments[0]?.summary).toBe('Done');
     expect(lookup).toHaveBeenCalledTimes(2);
     expect(lookup).toHaveBeenCalledWith({
@@ -1713,12 +2017,7 @@ describe('the provider', () => {
       provider: personal.provider,
     });
     expect(sent).toEqual(['Bearer personal-example', 'Bearer personal-example']);
-    const kept = [
-      JSON.stringify(await events(run.runId)),
-      await dump(runStub(run.runId)),
-      await dump(await agentStub(run.runId)),
-      logged.join('\n'),
-    ];
+    const kept = [JSON.stringify(await events(run.runId)), await dump(runStub(run.runId)), stored, logged.join('\n')];
     for (const place of kept) expect(place).not.toContain('personal-example');
   });
 
@@ -1797,7 +2096,7 @@ describe('the provider', () => {
         headers: { 'content-type': 'text/event-stream' },
       });
     };
-    await submit(run);
+    const stored = await inspectBeforeCleanup(run);
     const done = await ended(run.runId);
     expect(requests.length).toBe(1);
     const [out] = requests;
@@ -1808,7 +2107,7 @@ describe('the provider', () => {
     expect(body).toMatchObject({ model: model.model, max_output_tokens: 32768, store: false });
     expect(done.assignments[0]?.summary).toBe('Done');
     expect(done.spend.actualMicros).toBe(42);
-    expect(await dump(await agentStub(run.runId))).not.toContain(access);
+    expect(stored).not.toContain(access);
     expect(await dump(runStub(run.runId))).not.toContain(access);
   });
 
@@ -4505,19 +4804,7 @@ describe('the draft pull request', () => {
         const respond = (output: string) => ({ exitCode: 0, output, truncated: false, timedOut: false });
         if (argv[0] === 'node') {
           executed.push(files.size ? 'patch' : 'base');
-          return respond(
-            JSON.stringify({
-              files: {
-                'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
-                'package-lock.json': '{}',
-              },
-              tree: 'c'.repeat(40),
-              inputs: 'd'.repeat(64),
-              tests: 'e'.repeat(64),
-              platform: 'linux-x64',
-              versions: SETUP_VERSIONS,
-            }),
-          );
+          return respond(verificationScan());
         }
         if (argv.includes('npm')) {
           executed.push(argv.includes('ci') ? 'install' : 'test');
@@ -6227,6 +6514,222 @@ describe('the closing review', () => {
   });
 });
 
+describe('Swarm Channels', () => {
+  const channelId = `sch_${'1'.repeat(32)}`;
+  const names = ['swarm_message_read', 'swarm_message_send', 'swarm_message_wait'];
+  const tools = (context: TranscriptContext | undefined) => toolsOf(context).filter((name) => names.includes(name));
+
+  it('links two already running solo sessions and delivers a question and reply in their original attempts', async () => {
+    // Use the session ID format the gateway accepts on its channel binding.
+    const solo = (goal: string) => request({ goal, runId: `swr_${crypto.randomUUID().replaceAll('-', '')}` });
+    const first = solo('Ask about the database');
+    const second = solo('Choose a database');
+    const held = gate();
+    let linked = false;
+    const messages: SwarmChannelMessage[] = [];
+    const senders: string[] = [];
+    const calls = new Set<string>();
+    world.gateway.channel = async (owner, runId, input) => {
+      if (!linked) return { ok: true, channels: [] };
+      if (input.action === 'read') {
+        if (!input.channelId)
+          return {
+            ok: true,
+            channels: [
+              {
+                channelId,
+                name: 'Untrusted channel name',
+                runIds: [first.runId, second.runId],
+                latest: messages.length,
+              },
+            ],
+          };
+        return { ok: true, messages: messages.filter(({ seq }) => seq > (input.after ?? 0)) };
+      }
+      senders.push(owner);
+      calls.add(input.requestId);
+      const id = `msg-${messages.length + 1}`;
+      messages.push({
+        id,
+        seq: messages.length + 1,
+        from: runId,
+        kind: input.kind ?? 'finding',
+        text: input.text,
+        to: input.to ?? first.runId,
+        replyTo: input.replyTo ?? null,
+        at: Date.now(),
+      });
+      return { ok: true, messageId: id };
+    };
+    const left: TranscriptContext[] = [];
+    const right: TranscriptContext[] = [];
+    world.model = async (context) => {
+      const agent = transcript(context).includes(first.goal) ? left : right;
+      agent.push(context);
+      if (agent.length === 1) {
+        await held.wait();
+        return use('web_search', { query: 'persistence' });
+      }
+      if (agent.length === 2) return use('swarm_message_read', {});
+      if (agent.length === 3)
+        return agent === left
+          ? use('swarm_message_send', { channelId, to: second.runId, kind: 'question', text: 'Which database?' })
+          : use('swarm_message_wait', { channelId });
+      if (agent.length === 4)
+        return agent === left
+          ? use('swarm_message_wait', { channelId, replyTo: 'msg-1' })
+          : use('swarm_message_send', { channelId, kind: 'reply', replyTo: 'msg-1', text: 'Use SQLite.' });
+      return say('Completed');
+    };
+
+    await submit(first);
+    await submit(second);
+    await asked(2);
+    const attempts = [await lastAttempt(first.runId), await lastAttempt(second.runId)];
+    linked = true;
+    held.open();
+    expect((await ended(first.runId)).state).toBe('completed');
+    expect((await ended(second.runId)).state).toBe('completed');
+    for (const [index, run] of [first, second].entries())
+      expect(await attemptIds(run.runId)).toEqual([attempts[index]]);
+    for (const requests of [left, right]) {
+      expect(tools(requests[0])).toEqual([]);
+      expect(transcript(requests[0])).not.toContain(channelId);
+      expect(tools(requests[1])).toEqual(names);
+      expect(transcript(requests[1])).toContain(channelId);
+      expect(transcript(requests[1])).not.toContain('Untrusted channel name');
+      expect(transcript(requests[2])).toContain(channelId);
+    }
+    expect(senders).toEqual([first.principal.owner, second.principal.owner]);
+    expect(calls.size).toBe(2);
+    expect(messages).toMatchObject([
+      { from: first.runId, to: second.runId, kind: 'question' },
+      { from: second.runId, to: first.runId, kind: 'reply', replyTo: 'msg-1' },
+    ]);
+    expect(transcript(right[3])).toContain('Which database?');
+    expect(transcript(left[4])).toContain('Untrusted session data');
+    expect(transcript(left[4])).toContain('Use SQLite.');
+    expect(JSON.stringify(await events(first.runId))).not.toContain('Use SQLite.');
+  });
+
+  it('never broadcasts a draft when a directed message or reply has an empty address', async () => {
+    const call = vi.fn(async () => ({ ok: true as const, messageId: 'sent' }));
+    const access = { runId: 'sender', call };
+    const signal = new AbortController().signal;
+    for (const address of [{ to: '' }, { to: '  ' }, { replyTo: '' }, { replyTo: null }]) {
+      const result = await callChannel(
+        access,
+        'swarm_message_send',
+        { channelId, text: 'Private', ...address },
+        'call',
+        signal,
+      );
+      expect(result).toMatchObject({ isError: true });
+    }
+    expect(call).not.toHaveBeenCalled();
+    await callChannel(access, 'swarm_message_send', { channelId, text: 'Broadcast' }, 'call', signal);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the whole wait budget if no matching reply arrives', async () => {
+    const access = { runId: 'sender', call: async () => ({ ok: true as const, messages: [] }) };
+    const started = Date.now();
+    const result = await callChannel(
+      access,
+      'swarm_message_wait',
+      { channelId, timeoutMs: 250 },
+      'wait',
+      new AbortController().signal,
+    );
+    expect(result).toMatchObject({ text: expect.stringContaining('"timedOut":true') });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+  });
+
+  it('checks for a delayed reply before a short wait ends and filters every poll at the gateway', async () => {
+    const run = request();
+    const replyTo = `scm_${'2'.repeat(32)}`;
+    const polls: SwarmChannelInput[] = [];
+    let firstPoll: number | undefined;
+    world.gateway.channel = async (_owner, _run, input) => {
+      if (!input.channelId)
+        return { ok: true, channels: [{ channelId, name: 'Inbox', runIds: [run.runId], latest: 5 }] };
+      polls.push(input);
+      firstPoll ??= Date.now();
+      if (Date.now() - firstPoll < 100) return { ok: true, messages: [] };
+      return {
+        ok: true,
+        messages: [
+          {
+            id: `scm_${'3'.repeat(32)}`,
+            seq: 6,
+            at: firstPoll + 100,
+            from: 'peer',
+            to: run.runId,
+            text: 'The delayed reply',
+            replyTo,
+            kind: 'reply',
+          },
+        ],
+      };
+    };
+    world.model = (context) =>
+      toolResult(context)
+        ? say('Received')
+        : use('swarm_message_wait', { channelId, after: 5, replyTo, timeoutMs: 500 });
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(transcript(world.requests[1])).toContain('The delayed reply');
+    expect(polls.length).toBeGreaterThanOrEqual(2);
+    for (const poll of polls) expect(poll).toEqual({ action: 'read', channelId, after: 5, incoming: true, replyTo });
+  });
+
+  it('times out on unrelated traffic and loses the channel on unlink without ending the session', async () => {
+    const run = request();
+    let linked = true;
+    world.gateway.channel = async (_owner, _run, input) => {
+      if (!linked) return { ok: true, channels: [] };
+      if (!input.channelId)
+        return { ok: true, channels: [{ channelId, name: 'Inbox', runIds: [run.runId], latest: 8 }] };
+      linked = false;
+      return {
+        ok: true,
+        messages: [
+          {
+            id: 'other',
+            seq: 8,
+            at: 1,
+            from: 'peer',
+            to: run.runId,
+            text: 'Other traffic',
+            replyTo: 'elsewhere',
+            kind: 'reply',
+          },
+        ],
+      };
+    };
+    world.model = (context) =>
+      toolResult(context) ? say('Went on') : use('swarm_message_wait', { channelId, replyTo: 'wanted', timeoutMs: 0 });
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(tools(world.requests[0])).toEqual(names);
+    expect(tools(world.requests[1])).toEqual([]);
+    expect(transcript(world.requests[1])).toContain('timedOut');
+    expect(transcript(world.requests[1])).not.toContain('Other traffic');
+  });
+
+  it('keeps a failed discovery private and leaves unrelated work running', async () => {
+    world.gateway.channel = async () => {
+      throw new Error('private binding failure');
+    };
+    world.model = () => say('Completed');
+    const run = request();
+    await submit(run);
+    expect((await ended(run.runId)).state).toBe('completed');
+    expect(tools(world.requests[0])).toEqual([]);
+    expect(transcript(world.requests[0])).not.toContain('private binding failure');
+  });
+});
+
 describe('messages between linked tasks', () => {
   const TOOLS = ['read_messages', 'send_message'];
   /** `a` and `b` work at the same time, once `start` is done. */
@@ -6885,6 +7388,165 @@ describe('files', () => {
     return Object.fromEntries(Object.entries(areas).map(([area, { state }]) => [area, state]));
   };
   const ALL_DELETED = { workspace: 'deleted', snapshots: 'deleted', files: 'deleted', history: 'deleted' };
+
+  describe('referenced documents', () => {
+    const document = async (run: RunRequest) => {
+      const file = await fileOf('in:example', '{"page":1,"text":"Build passed"}', 'brief.pdf');
+      const source = {
+        version: 'text-v1',
+        owner: principal.owner,
+        runId: run.runId,
+        artifactId: 'example',
+        sha256: 'a'.repeat(64),
+        mediaType: 'application/pdf',
+        bytes: 12345,
+        retention: 'run',
+        expiresAt: run.deadlineAt,
+        privacy: 'standard',
+        pages: 1,
+        method: 'pdf-text',
+        chargeMicros: 0,
+      } as const;
+      return { content: file.content, input: { ...file.input, source } };
+    };
+    it('checks the exact reference on a read and each dispatch, sends only cited text and purges it', async () => {
+      const run = coding();
+      const { content, input } = await document(run);
+      world.gateway.documents = vi.fn(async () => true);
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = (context) =>
+        toolResult(context) ? say('Build passed [brief.pdf p. 1]') : use('read_input', { name: input.name, offset: 0 });
+      await submit({ ...run, inputs: [input] });
+      const done = await ended(run.runId);
+      expect(done.assignments[0]?.summary).toBe('Build passed [brief.pdf p. 1]');
+      expect(world.gateway.documents).toHaveBeenCalledTimes(3);
+      expect(transcript(world.requests.at(-1))).toContain('Build passed');
+      expect(transcript(world.requests.at(-1))).not.toContain(input.source.sha256);
+      expect((await evidence(run.runId)).files).toBe('deleted');
+      expect(await held(run.runId)).toBe(0);
+    });
+    it('blocks cross-owner, expired and unsupported references before provider access', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      const put = (file = input) => files.putInput(principal, run.runId, file, content);
+      expect((await put()).ok).toBe(false);
+      world.gateway.documents = async () => true;
+      for (const override of [{ owner: 'other' }, { runId: 'other' }, { expiresAt: 1 }]) {
+        expect((await put({ ...input, source: { ...input.source, ...override } })).ok).toBe(false);
+      }
+      must(await put());
+      for (const override of [{ privacy: 'private' as const }, { model: { provider: 'other', model: 'unknown' } }])
+        expect((await client.submit({ ...run, ...override, inputs: [input] })).ok).toBe(false);
+      expect(world.requests).toHaveLength(0);
+      await files.purge(owner, run.runId);
+    });
+    it('releases the next reservation without sending the transcript after revocation', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      let calls = 0;
+      world.gateway.documents = async () => ++calls <= 2;
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = () => use('read_input', { name: input.name, offset: 0 });
+      await submit({ ...run, inputs: [input] });
+      const done = await ended(run.runId);
+      expect(done.assignments[0]?.reason?.code).toBe('access_revoked');
+      expect(world.requests).toHaveLength(1);
+      expect(done.spend.heldMicros).toBe(0);
+    });
+    it('waits for the gateway pause to clear on resume before sending a document', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      let checks = 0;
+      world.gateway.documents = async () => (++checks === 1 ? 'paused' : true);
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = () => say('Done');
+      await submit({ ...run, inputs: [input] });
+      const done = await ended(run.runId);
+      expect(done.state).toBe('completed');
+      expect(checks).toBe(2);
+      expect(world.requests).toHaveLength(1);
+      expect(done.spend).toMatchObject({ heldMicros: 0, unknownMicros: 0 });
+    });
+
+    it('parks on a document refusal after client pause before stop delivery and rechecks on resume', async () => {
+      const run = coding();
+      const { input, content } = await document(run);
+      const answer = gate();
+      const stop = gate();
+      let checks = 0;
+      world.heartbeatMs = TOO_LATE;
+      world.onStop = stop.wait;
+      world.gateway.documents = async () => {
+        if (++checks > 1) return true;
+        await answer.wait();
+        return false;
+      };
+      must(await files.putInput(principal, run.runId, input, content));
+      world.model = () => say('Done');
+      await submit({ ...run, inputs: [input] });
+      try {
+        await until(() => checks, Boolean, 'pending document check');
+        expect((await inspect(run.runId)).spend.heldMicros).toBeGreaterThan(0);
+        must(await client.command(access, run.runId, { kind: 'pause', commandId: 'client:pause' }));
+        answer.open();
+        const parked = await until(
+          () => inspect(run.runId),
+          (snapshot) => snapshot.assignments[0]?.state === 'paused' || isTerminalRunState(snapshot.state),
+          'paused assignment',
+        );
+        expect(parked.assignments[0]?.state).toBe('paused');
+        expect(parked.spend).toMatchObject({ actualMicros: 0, heldMicros: 0, unknownMicros: 0 });
+        expect(world.requests).toHaveLength(0);
+      } finally {
+        answer.open();
+        stop.open();
+      }
+      must(await client.command(access, run.runId, { kind: 'resume', commandId: 'client:resume' }));
+      expect((await ended(run.runId)).state).toBe('completed');
+      expect(checks).toBe(2);
+      expect(world.requests).toHaveLength(1);
+    });
+    it.each(['cancel', 'revoke'] as const)(
+      'discards late document approval after %s before stop delivery',
+      async (kind) => {
+        const run = coding();
+        const { input, content } = await document(run);
+        const approval = gate();
+        const stop = gate();
+        let started = false;
+        world.onStop = stop.wait;
+        world.onTerminate = stop.wait;
+        world.gateway.documents = async () => {
+          started = true;
+          await approval.wait();
+          return true;
+        };
+        must(await files.putInput(principal, run.runId, input, content));
+        world.model = () => say('Done');
+        await submit({ ...run, inputs: [input] });
+        try {
+          await until(() => started, Boolean, 'document check');
+          expect((await inspect(run.runId)).spend.heldMicros).toBeGreaterThan(0);
+          await command(run.runId, { kind });
+          approval.open();
+          // The coordinator has committed the stop, but the agent has not received its notification.
+          await until(
+            () => inspect(run.runId),
+            ({ spend }) => world.requests.length > 0 || (spend.heldMicros === 0 && spend.unknownMicros === 0),
+            'release of the unsent call',
+          );
+          expect(world.requests).toHaveLength(0);
+        } finally {
+          approval.open();
+          stop.open();
+        }
+        const done = await ended(run.runId);
+        expect(done.state).toBe('cancelled');
+        expect(done.spend).toMatchObject({ heldMicros: 0, unknownMicros: 0, actualMicros: 0 });
+        expect(world.requests).toHaveLength(0);
+      },
+    );
+  });
 
   it('takes an input once and refuses another content under its id', async () => {
     const run = request();
@@ -7689,6 +8351,143 @@ describe('workspace time', () => {
     expect((await slices(run.runId)).map(({ actual }) => actual)).toEqual([0, 0]);
   });
 
+  /** Hold each patch command until the test advances the meter or interrupts the final check. */
+  const verifying = async (ending = 'text') => {
+    const priceVersion = workspaceVersion(WORKSPACE_PRICE_VERSION, 'standard-3', 'sha256:' + 'b'.repeat(64));
+    const run = counted({
+      capabilities: ['sandbox.exec', 'repo.read', 'sandbox.packages'],
+      budget: { capMicros: 1_000_000, priceVersion, approvalId: 'approval-1' },
+    });
+    world.verify = true;
+    world.heartbeatMs = 50;
+    const install = gate();
+    const test = gate();
+    world.onCancel = vi.fn(install.open);
+    const commands: number[] = [];
+    world.exec = async ({ argv, timeoutMs }, files) => {
+      const respond = (output: string) => ({ exitCode: 0, output, truncated: false, timedOut: false });
+      if (argv[0] === 'node') return respond(verificationScan());
+      if (!argv.includes('npm')) return respond('');
+      const ci = argv.includes('ci');
+      if (files.size) {
+        commands.push(timeoutMs);
+        await (ci ? install : test).wait();
+      }
+      return respond(ci ? '' : '# tests 3\n# pass 3\n# fail 0');
+    };
+    world.model = (context) =>
+      !toolResult(context)
+        ? write()
+        : ending === 'finish'
+          ? use('finish', { summary: 'Changed', completed: 'yes' })
+          : say('Changed');
+    await submit(run);
+    await until(() => commands.length, Boolean, 'patch install');
+    return { runId: run.runId, install, test, commands };
+  };
+
+  it.each(['finish', 'text'])('renews the priced workspace while verifying a %s completion', async (ending) => {
+    const { runId, install, test, commands } = await verifying(ending);
+    try {
+      useUp(4);
+      await logs('pay 3');
+      install.open();
+      await until(
+        () => commands.length,
+        (n) => n === 2,
+        'patch test',
+      );
+      useUp(9);
+      await logs('pay 4');
+      useUp(11);
+    } finally {
+      install.open();
+      test.open();
+    }
+    const done = await ended(runId);
+    expect(done.assignments[0]?.summary).toContain('TEST_PASSED');
+    expect(commands).toEqual([300_000, 600_000]);
+    expect(await undecided(runId)).toEqual([0, 0]);
+    expect((await slices(runId)).map((s) => s.actual)).toEqual([18_336, 18_336, 3_668, 0]);
+  });
+
+  it('cancels a priced final check even after Pi finished', async () => {
+    const { runId, commands } = await verifying();
+    await command(runId, { kind: 'cancel' });
+    expect((await ended(runId)).state).toBe('cancelled');
+    expect(world.onCancel).toHaveBeenCalledOnce();
+    expect(commands).toEqual([300_000]);
+    expect(await undecided(runId)).toEqual([0, 0]);
+  });
+
+  it('keeps the priced final answer when paused just before the source is rechecked', async () => {
+    const { runId, install, test, commands } = await verifying();
+    const stop = gate();
+    world.onStop = stop.wait;
+    const exec = world.exec;
+    world.exec = async (...args) => {
+      if (args[0].argv[0] === 'rm') {
+        world.exec = exec;
+        await command(runId, { kind: 'pause' });
+      }
+      return exec(...args);
+    };
+    install.open();
+    test.open();
+    try {
+      const state = await until(
+        () => inspect(runId),
+        (run) => run.assignments[0]?.state === 'paused' || isTerminalRunState(run.state),
+        'the source check',
+      );
+      expect(state.assignments[0]?.state).toBe('paused');
+    } finally {
+      stop.open();
+    }
+    await quiet(runId);
+    await command(runId, { kind: 'resume' });
+    const resumed = await ended(runId);
+    expect(resumed.assignments[0]?.summary).toContain('TEST_PASSED');
+    expect(world.requests).toHaveLength(2);
+    expect(commands).toEqual([300_000, 600_000, 300_000, 600_000]);
+    expect(await undecided(runId)).toEqual([0, 0]);
+  });
+
+  it.each([
+    ['text', true],
+    ['text', false],
+    ['finish', true],
+    ['finish', false],
+  ] as const)(
+    'rechecks the saved patch before resuming a priced final check (%s, changed=%s)',
+    async (ending, changed) => {
+      const { runId, test, commands } = await verifying(ending);
+      await command(runId, { kind: 'pause' });
+      await inState(runId, 'paused');
+      expect(world.onCancel).toHaveBeenCalledOnce();
+      expect(commands).toEqual([300_000]);
+      if (changed) {
+        const parked = world.parked.get(await lastAttempt(runId));
+        expect(parked).toBeDefined();
+        parked?.set('a.txt', 'unexpected');
+      }
+      test.open();
+      await command(runId, { kind: 'resume' });
+      const resumed = await ended(runId);
+      if (changed) {
+        expect(resumed.assignments[0]?.reason?.code).toBe('no_progress');
+        expect((await patchOf(resumed)).get('a.txt')).not.toBe('unexpected');
+        expect(commands).toEqual([300_000]);
+      } else {
+        expect(resumed.assignments[0]?.summary).toContain('TEST_PASSED');
+        expect((await patchOf(resumed)).get('a.txt')).toBe('fix');
+        expect(commands).toEqual([300_000, 300_000, 600_000]);
+      }
+      expect(world.requests).toHaveLength(2);
+      expect(await undecided(runId)).toEqual([0, 0]);
+    },
+  );
+
   it('is renewed while a command runs, one slice at a time', async () => {
     const command = gate();
     world.heartbeatMs = 50;
@@ -8304,7 +9103,18 @@ describe('workspace time', () => {
 
   it('is priced for the container that the sandbox starts', () => {
     // Another size costs another amount, so it needs its own price list.
-    expect([...sandboxSource.matchAll(/instance: '([^']+)'/g)].map(([, size]) => size)).toEqual(['standard-1']);
+    expect(sandboxSource).toContain("instance: workspaceProfile(meter.priceVersion)?.instance ?? 'standard-1'");
+    expect(workspaceProfile(WORKSPACE_PRICE_VERSION)).toBeNull();
+    const image = 'sha256:' + 'a'.repeat(64);
+    for (const [size, rate] of [
+      ['standard-1', 6168],
+      ['standard-3', 18336],
+      ['standard-4', 33420],
+    ] as const) {
+      const pinned = workspaceVersion(WORKSPACE_PRICE_VERSION, size, image);
+      expect(workspaceProfile(pinned)).toMatchObject({ instance: size, image });
+      expect(workspaceSliceMicros(pinned)).toBe(rate);
+    }
     expect([WORKSPACE_SLICE_MS, workspaceSliceMicros(WORKSPACE_PRICE_VERSION)]).toEqual([5 * MINUTE, SLICE_MICROS]);
   });
 });

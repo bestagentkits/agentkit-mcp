@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks';
 
 /** The console's pages; each has one path under `/console`, so every view is a deep link. */
 export type Route =
+  | { page: 'ssh' }
   | { page: 'tools' }
   | { page: 'discover' }
   | { page: 'store' }
@@ -32,6 +33,7 @@ export type Route =
   | { page: 'swarm_triggers' }
   | { page: 'swarm_run'; id: string; files?: true }
   | { page: 'swarm_preview'; id: string; assignmentId: string }
+  | { page: 'permission' }
   | { page: 'not_found' };
 
 export const BASE = '/console';
@@ -40,10 +42,22 @@ export const GITHUB_PATH = `${BASE}/swarm/github`;
 /** The same page after a console sign-in came between: a path, because a sign-in returns to no query. */
 export const GITHUB_INTERRUPTED_PATH = `${GITHUB_PATH}/interrupted`;
 
+/** The first page of an area whose own address has no page. */
+const AREA_HOMES: Readonly<Record<string, string>> = {
+  [`${BASE}/settings`]: `${BASE}/settings/permission`,
+  [`${BASE}/observability`]: `${BASE}/observability/audit`,
+  [`${BASE}/skills`]: `${BASE}/skills/library`,
+};
+
+/** Where an area's address leads, or undefined for any other path. */
+export const areaHome = (pathname: string): string | undefined => AREA_HOMES[pathname.replace(/\/+$/, '')];
+
 /** Parse a console pathname. Unknown paths are `not_found`, never another page. */
 export function parseRoute(pathname: string): Route {
   const path = pathname.replace(/\/+$/, '');
+  if (path === `${BASE}/ssh`) return { page: 'ssh' };
   if (path === `${BASE}/tools`) return { page: 'tools' };
+  if (path === `${BASE}/settings/permission`) return { page: 'permission' };
   if (path === `${BASE}/discover`) return { page: 'discover' };
   if (path === `${BASE}/skills/store`) return { page: 'store' };
   if (path === `${BASE}/skills/library`) return { page: 'library' };
@@ -117,6 +131,12 @@ export function parseRoute(pathname: string): Route {
   return { page: 'not_found' };
 }
 
+/** The `?view=` of a page; `models` is the older address of the model providers, still in bookmarks. */
+export function viewOf(query: URLSearchParams): string | undefined {
+  const view = query.get('view') ?? undefined;
+  return view === 'models' ? 'providers' : view;
+}
+
 /** Build a console href; parameters become encoded segments or query values. */
 export function href(path: string, query: Readonly<Record<string, string | undefined>> = {}): string {
   const search = new URLSearchParams();
@@ -137,16 +157,49 @@ export function navigate(to: string, replace = false): void {
     return;
   }
   if (replace) window.history.replaceState(null, '', url);
-  else window.history.pushState(null, '', url);
+  else {
+    const newPage = url.pathname !== window.location.pathname;
+    // The entry being left keeps where the person was, for Back.
+    window.history.replaceState({ ...window.history.state, scrollY: window.scrollY }, '');
+    window.history.pushState(null, '', url);
+    if (newPage) window.scrollTo(0, 0);
+  }
   for (const listener of listeners) listener();
 }
 
-/** Current pathname and query, re-rendering on navigation and Back/Forward. */
-export function useLocation(): { route: Route; query: URLSearchParams; key: string } {
-  const read = () => `${window.location.pathname}${window.location.search}`;
-  const [key, setKey] = useState(read);
+/** Input that means the person has taken over the scroll position. */
+const TAKES_OVER = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+/** How long a page may take to load what it showed before. */
+const RESTORE_MS = 5_000;
+let stopRestoring = () => {};
+
+/** Return to where the person was, once the page has loaded enough to be that tall again. */
+function restoreScroll(top: number): void {
+  const address = window.location.href;
+  const until = Date.now() + RESTORE_MS;
+  let frame = 0;
+  const stop = () => {
+    window.cancelAnimationFrame(frame);
+    for (const type of TAKES_OVER) window.removeEventListener(type, stop);
+  };
+  const step = () => {
+    if (window.location.href !== address) return stop();
+    const tallEnough = document.documentElement.scrollHeight - window.innerHeight >= top;
+    if (!tallEnough && Date.now() < until) {
+      frame = window.requestAnimationFrame(step);
+      return;
+    }
+    window.scrollTo(0, top);
+    stop();
+  };
+  for (const type of TAKES_OVER) window.addEventListener(type, stop, { passive: true });
+  frame = window.requestAnimationFrame(step);
+  stopRestoring = stop;
+}
+
+/** Re-runs `update` on navigation and Back/Forward. */
+function useNavigation(update: () => void): void {
   useEffect(() => {
-    const update = () => setKey(read());
     listeners.add(update);
     window.addEventListener('popstate', update);
     return () => {
@@ -154,7 +207,50 @@ export function useLocation(): { route: Route; query: URLSearchParams; key: stri
       window.removeEventListener('popstate', update);
     };
   }, []);
+}
+
+/**
+ * Current pathname and query, re-rendering on navigation and Back/Forward. The key names the page: a
+ * change of tab alone is not another page, so the shell keeps the focus where it is.
+ */
+export function useLocation(): { route: Route; query: URLSearchParams; key: string } {
+  const read = () => {
+    const home = areaHome(window.location.pathname);
+    if (home) window.history.replaceState(window.history.state, '', `${home}${window.location.search}`);
+    const query = new URLSearchParams(window.location.search);
+    query.delete('tab');
+    return `${window.location.pathname}?${query}`;
+  };
+  const [key, setKey] = useState(read);
+  useNavigation(() => setKey(read()));
+  useEffect(() => {
+    // The browser would restore before the page has its data; the console does it when it has.
+    window.history.scrollRestoration = 'manual';
+    const back = (event: PopStateEvent) => {
+      stopRestoring();
+      const top = (event.state as { scrollY?: unknown } | null)?.scrollY;
+      if (typeof top === 'number') restoreScroll(top);
+    };
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, []);
   return { route: parseRoute(window.location.pathname), query: new URLSearchParams(window.location.search), key };
+}
+
+/**
+ * The open tab of a page, kept in `?tab=`: opening one is a step in history, so Back returns to the
+ * tab before and a reload stays where it was.
+ */
+export function useTab(): [string | null, (tab: string) => void] {
+  const read = () => new URLSearchParams(window.location.search).get('tab');
+  const [tab, setTab] = useState(read);
+  useNavigation(() => setTab(read()));
+  const open = (next: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('tab', next);
+    navigate(`${url.pathname}${url.search}`);
+  };
+  return [tab, open];
 }
 
 /** Click handler for in-app links: plain left clicks navigate in place; others keep browser behavior. */

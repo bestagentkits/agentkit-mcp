@@ -9,6 +9,7 @@ import {
   createStaticSkillProvider,
   createSwarmModule,
   DEFAULT_MODULES,
+  type DocumentReader,
   ensureSchema,
   type GatewayConfig,
   type GitHubConnector,
@@ -19,11 +20,13 @@ import {
   parseConfig,
   provideQuickJSWasm,
   type R2BucketLike,
+  runtimeChannel,
   type ServiceBinding,
   type SkillProvider,
   type SqlDatabase,
   sqlAuditSink,
   stagingOperatorControl,
+  swarmDocuments,
   swarmModelCredential,
   swarmRuntimeOverBinding,
   type ToolAnswer,
@@ -193,6 +196,8 @@ export interface Env {
   SWARM_G2_LIMITS_ENABLED?: string;
   /** Service binding to the Swarm runtime Worker. */
   SWARM_RUNTIME?: ServiceBinding;
+  /** Explicit pilot binding to the offline DocumentExtraction service. */
+  SWARM_DOCUMENT_READER?: DocumentReader;
   /** `true` lets a person connect GitHub and coding runs name a repository (needs `SWARM_ENABLED` and the `SWARM_GITHUB` binding); off when unset. */
   SWARM_GITHUB_ENABLED?: string;
   /** `true` lets runs fix failing checks of their own draft. Deploy the runtime and the GitHub Worker first. */
@@ -201,6 +206,7 @@ export interface Env {
   SWARM_SKILLS_ENABLED?: string;
   /** `true` permits connected reads in research and offline patch-only coding runs (needs `SWARM_ENABLED`); off when unset. */
   SWARM_TOOLS_ENABLED?: string;
+  SWARM_TOOLS_EXTENDED_ENABLED?: string;
   SWARM_GITHUB_TRIGGERS_ENABLED?: string;
   SWARM_GITHUB_WEBHOOK_SECRET?: string;
   /** `false` stops the owner from watching the output of coding agents (within `SWARM_ENABLED`); on when unset. */
@@ -258,6 +264,7 @@ const swarmModuleFor = (env: Env, config: GatewayConfig) =>
   createSwarmModule({
     runtime: config.swarmEnabled ? swarmRuntimeOverBinding(config, env.SWARM_RUNTIME) : undefined,
     github: env.SWARM_GITHUB,
+    documentReader: env.SWARM_DOCUMENT_READER,
     githubStatus: env.SWARM_GITHUB_STATUS,
     gatewayContext: gatewayContextLoader({ background: keepAliveInRequest }),
   });
@@ -272,8 +279,8 @@ const modulesFor = (env: Env, config: GatewayConfig) => {
 
 type App = ReturnType<typeof createGatewayApp>;
 let cached: { key: string; app: Promise<App> } | undefined;
-/** One provider for each set of built-in skills: with the Swarm skill, and without it. */
-const skillProviders = new Map<boolean, Promise<SkillProvider>>();
+/** One provider per combination of optional Swarm, database and SSH Skills. */
+const skillProviders = new Map<string, Promise<SkillProvider>>();
 
 /** Parse the string variables; bindings are never part of the configuration. */
 function configFor(env: Env): GatewayConfig {
@@ -281,6 +288,7 @@ function configFor(env: Env): GatewayConfig {
     DB: _db,
     ARTIFACTS: _artifacts,
     SWARM_RUNTIME: _swarmRuntime,
+    SWARM_DOCUMENT_READER: _documentReader,
     SWARM_GITHUB: _swarmGitHub,
     SWARM_GITHUB_STATUS: _swarmGitHubStatus,
     BACKGROUND_CALLS: _backgroundCalls,
@@ -290,13 +298,18 @@ function configFor(env: Env): GatewayConfig {
 }
 
 function builtinSkillsFor(config: GatewayConfig): Promise<SkillProvider> {
-  const known = skillProviders.get(config.swarmEnabled);
+  const key = [
+    config.swarmEnabled,
+    config.enabledModules.includes('gateway'),
+    config.enabledModules.includes('ssh'),
+  ].join('/');
+  const known = skillProviders.get(key);
   if (known) return known;
   const provider = createStaticSkillProvider(builtinSkillFiles(config)).catch((error: unknown) => {
-    skillProviders.delete(config.swarmEnabled); // let the next request retry instead of failing forever
+    skillProviders.delete(key); // let the next request retry instead of failing forever
     throw error;
   });
-  skillProviders.set(config.swarmEnabled, provider);
+  skillProviders.set(key, provider);
   return provider;
 }
 
@@ -372,6 +385,8 @@ function appFor(env: Env): Promise<App> {
     env.SWARM_CI_FIX_ENABLED,
     env.SWARM_SKILLS_ENABLED,
     env.SWARM_TOOLS_ENABLED,
+    env.SWARM_TOOLS_EXTENDED_ENABLED,
+    Boolean(env.SWARM_DOCUMENT_READER),
     env.SWARM_GITHUB_TRIGGERS_ENABLED,
     env.SWARM_GITHUB_WEBHOOK_SECRET,
     Boolean(env.SWARM_GITHUB),
@@ -472,9 +487,26 @@ export async function callSwarmTool(env: Env, call: unknown, ctx?: WaitUntil): P
   return withRequestContext(ctx, () => swarmModuleFor(env, config).callTool(services, call));
 }
 
+/** The private Worker binding authenticates the runtime. The caller never supplies a sender in the message. */
+export async function callSwarmChannel(env: Env, owner: string, runId: string, input: unknown) {
+  try {
+    if (env.DB && env.SWARM_RUNTIME && configFor(env).swarmEnabled)
+      return await runtimeChannel(env.DB, owner, runId, input);
+  } catch {
+    // Keep binding and SQL exceptions out of the model context.
+  }
+  return { ok: false as const, error: { code: 'runtime_unavailable', message: 'Swarm Channels unavailable' } };
+}
+
 export async function callSwarmMcp(env: Env, request: unknown, ctx?: WaitUntil) {
   if (!env.DB || !env.SWARM_RUNTIME) return null;
   return withRequestContext(ctx, async () => (await appFor(env)).swarmMcp(request));
+}
+
+export async function checkSwarmDocuments(env: Env, grant: Parameters<typeof swarmDocuments>[1]) {
+  if (!env.DB || !env.SWARM_DOCUMENT_READER || !env.SWARM_RUNTIME || !env.ARTIFACTS) return false;
+  const config = configFor(env);
+  return config.swarmEnabled && config.artifactsEnabled && swarmDocuments(env.DB, grant);
 }
 
 /** A single provider request over the runtime binding. Never expose a database or decryption error. */

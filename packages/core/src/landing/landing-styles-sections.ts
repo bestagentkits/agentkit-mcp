@@ -1,6 +1,6 @@
 /**
  * Rules for the sections below the hero: numbered bands, the agent panel, use-case cards, setup
- * steps, the console mockup, the feature list, the roadmap tags, the FAQ and the closing call to
+ * steps, the console screenshots, the feature list, the roadmap tags, the FAQ and the closing call to
  * action. Colours come from the page tokens in landing-styles.ts, so both themes follow them.
  */
 export const SECTION_CSS = `
@@ -79,27 +79,15 @@ pre.code code{font:inherit;background:none;border:0;padding:0;white-space:pre}
 .callouts li{display:flex;align-items:baseline;gap:14px;font-size:16px;line-height:1.55;padding:12px 0;border-top:1px solid var(--line);color:var(--fg-2)}
 .callouts li::before{content:"";width:28px;height:1px;background:var(--accent-strong);flex:0 0 auto;transform:translateY(-4px)}
 .callouts b{color:var(--fg)}
-.window{border-radius:18px;background:var(--surface);border:1px solid var(--line);overflow:hidden;box-shadow:0 40px 100px -50px var(--glow)}
-.window-bar{overflow-wrap:anywhere;display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--line);font:500 12px/1.4 var(--mono);color:var(--fg-2)}
-.dots{display:flex;gap:6px}
-.dots i{width:9px;height:9px;border-radius:50%;background:var(--line-2);border:1px solid var(--line)}
-.console{display:grid;grid-template-columns:150px minmax(0,1fr)}
-.console-nav{display:grid;align-content:start;gap:2px;padding:14px 10px;border-right:1px solid var(--line);font-size:13px;color:var(--fg-2)}
-.console-nav span{padding:8px 10px;border-radius:8px}
-.console-nav .on{background:var(--accent-bg);color:var(--fg);box-shadow:inset 2px 0 0 var(--accent)}
-.console-main{padding:16px 18px 20px;min-width:0}
-.console-main h4{margin:6px 0 10px;font:600 11px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--accent)}
-.rows{display:grid;gap:8px;margin-bottom:14px}
-.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line)}
-.row .name{display:grid;gap:3px;font:600 13.5px/1.3 var(--mono);color:var(--fg);min-width:0}
-.row small{font:400 12px/1.4 var(--font);color:var(--fg-2)}
-.mini-btns{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}
-.mini-btns span{font:600 11.5px/1 var(--font);padding:7px 10px;border-radius:999px;border:1px solid var(--line);color:var(--fg);white-space:nowrap}
-.mini-btns .yes{background:var(--btn-bg);color:var(--btn-fg);border-color:transparent}
-.pill{display:inline-flex;align-items:center;font:600 11px/1 var(--mono);letter-spacing:.04em;padding:6px 9px;border-radius:999px;white-space:nowrap}
-.pill-ok{background:var(--ok-bg);color:var(--ok)}
-.pill-warn{background:var(--warn-bg);color:var(--warn)}
-.caption{margin:12px 0 0;font:400 12px/1.4 var(--mono);color:var(--fg-2)}
+.shot{margin:0;min-width:0}
+.shot picture{display:block}
+.shot img{display:block;width:100%;height:auto;border-radius:14px;border:1px solid var(--line);background:var(--surface);box-shadow:0 40px 100px -50px var(--glow)}
+.shot figcaption{margin-top:12px;font-size:14px;line-height:1.55;color:var(--fg-2)}
+.shot-phone{justify-self:center;width:min(280px,100%);text-align:center}
+.shot-phone img{border-radius:28px}
+.shots{display:grid;gap:36px;margin-top:64px}
+.shot-pair{display:grid;gap:36px 24px;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr))}
+.shot-note{margin:0;font:400 12px/1.4 var(--mono);color:var(--fg-2)}
 
 /* the feature list: giant group names, quiet details */
 .values{margin:36px 0 0;padding:0}
@@ -158,6 +146,8 @@ html:lang(vi) .value dt{line-height:1.13}
 }
 @media (min-width:1200px){
   .cases{grid-template-columns:repeat(4,minmax(0,1fr))}
+  /* Two cards left for the last row share its width. */
+  .case:nth-child(4n+1):nth-last-child(2),.case:nth-child(4n+2):last-child{grid-column:span 2}
 }
 @media (max-width:1023px){
   .sticky{position:static}
@@ -165,15 +155,9 @@ html:lang(vi) .value dt{line-height:1.13}
 @media (max-width:640px){
   .pains li,.steps li{grid-template-columns:48px minmax(0,1fr);gap:8px}
   .num{font-size:34px}
-  .console{grid-template-columns:1fr}
-  .console-nav{display:flex;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line);padding:8px}
-  .console-nav span{white-space:nowrap}
-  .row{flex-direction:column;align-items:flex-start}
-  .mini-btns{justify-content:flex-start}
   .msg{grid-template-columns:minmax(0,1fr);gap:6px}
 }
 @media (max-width:359px){
-  .window-bar .dots{display:none}
-  .window-bar,.chat-hd{font-size:11px}
+  .chat-hd{font-size:11px}
 }
 `;

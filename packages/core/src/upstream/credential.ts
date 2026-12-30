@@ -74,6 +74,8 @@ const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
  * Letting a stored credential set them could break framing, smuggle requests or spoof protocol state.
  */
 const FORBIDDEN_HEADERS = new Set([
+  'x-agentkit-database',
+  'x-agentkit-database-revision',
   'host',
   'content-length',
   'content-type',

@@ -437,8 +437,8 @@ Module routes under `/api/v1/` always require a valid token, whatever the mode
 | `subscriptions:report` | A paired device's own calls: read the owner's identity salt, ask to pair, submit snapshots for its binding, read its own grant's status, update its registration and give its grant up (`GET /api/v1/subscriptions/devices/identity-salt`, `POST /api/v1/subscriptions/devices/pairings` and `/grants/{id}`). Never a default scope; the `ak` CLI asks for it alone. Reads no quota, decides nothing, grants no tool | The device grant service ([`device-grants.ts`](../packages/core/src/subscriptions/device-grants.ts)) on every call: the scope **and** the caller's own device grant (same owner, client and session). Person only: narrowed away from delegated, service and enterprise principals. A decider must not hold it (`separation_of_duties`), so a device's token, which runs where coding agents run, never approves consent or pairings. Served and advertised only with `SUBSCRIPTIONS_ENABLED`; not yet registered at the authorization server, see open items | Enforced (service layer and `/api/v1/subscriptions/devices`) |
 | `subscriptions:schedule` | Ask for advisory scheduling recommendations (`subscription_schedule`, `GET /api/v1/subscriptions/schedule`): rank the pools of the accounts the owner granted this client `read` access to by device availability, model group, freshness, remaining quota and the owner's scheduling policy, with reasons. Never dispatches work; grants no inference, shell, tool or management right | The scheduling service ([`scheduling-access.ts`](../packages/core/src/subscriptions/scheduling-access.ts)) on every call: this scope **and** `subscriptions:read`, and only accounts with an active `read` grant to the token's client and session. `user` or `delegated`; never service or enterprise principals. A decider must not hold it (`separation_of_duties`). Served and advertised only with `SUBSCRIPTIONS_ENABLED` and `SUBSCRIPTION_SCHEDULING_ENABLED`; registered for `user` or `delegated` principals by bestagentkits/ak-web#990 (issue bestagentkits/ak-web#989), not yet shipped, see open item 12 | Enforced (service layer; `subscription_schedule` and `/api/v1/subscriptions/schedule`) |
 | `api-vault:device` | The `ak` device runner's own calls on the API Vault device route (`/api/v1/api-vault-device`): enroll a device key, poll for grants, start, refuse or answer a grant, rotate and revoke its key. Never a default scope; reads no definition, decides nothing, grants no tool | The device runtime ([`rest-api-device-runtime.ts`](../packages/core/src/modules/gateway/rest-api-device-runtime.ts)) on every call: the scope, a `user` principal (`403 principal_not_allowed` otherwise) **and** a device proof by the device's current key. Person only: narrowed away from delegated, service and enterprise principals. A device-enrollment decider must not hold it (`separation_of_duties`). Served only with `API_VAULT_ENABLED` and `API_VAULT_DEVICE_ENABLED`, and never listed in `scopes_supported`: MCP clients request every listed scope, and the runner asks for this one by name; not yet registered at the authorization server, see open items | Enforced (device runtime routes) |
-| `swarm:read` | Preview a Swarm run and read the status, events and result of the runs this client started under this grant | Tools and routes only with `SWARM_ENABLED`; [Swarm](#swarm-swarm_enabled) | Enforced |
-| `swarm:run` | Start a Swarm run within the owner's and the operator's limits, or ask for one past the owner's, and pause, resume, cancel or steer it. Lower a spending limit, never raise or remove one. Never approves, raises the limit of a run or changes a price | Same | Enforced |
+| `swarm:read` | Preview a Swarm run and read status, events, results and channel messages for runs this client started under this grant | Tools and routes only with `SWARM_ENABLED`; [Swarm](#swarm-swarm_enabled) | Enforced |
+| `swarm:run` | Start a Swarm run within the owner's and the operator's limits, or ask for one past the owner's, and pause, resume, cancel or steer it. Link runs and send channel messages. Lower a spending limit, never raise or remove one. Never approves, raises the limit of a run or changes a price | Same | Enforced |
 | `swarm:manage` | Decide on a trusted surface what a Swarm run may spend past the owner's limits, raise the limit of a run, answer a run's approval request, stop every run, and stop an app or allow it again. Never a default scope, never advertised, refused to delegated, service and enterprise principals and to a token that also holds `swarm:run` or `mcp:invoke` | Same; only the console's client (`CONSOLE_OAUTH_CLIENT_ID`) | Enforced |
 
 `mcp:manage` is never a default scope. Holding `mcp:invoke` together with `mcp:manage` reduces the
@@ -862,6 +862,15 @@ is no tool, route or advertised scope.
 
 - **Visibility.** A client sees only the runs it started under its own grant; the owner's console
   sees all of the owner's runs. Everything else answers `not_found`.
+- **Swarm Channels.** `swarm_channel_create`, `swarm_channel_link` (including unlink) and
+  `swarm_message_send` require `swarm:run`. `swarm_message_read` and `swarm_message_wait` require
+  `swarm:read`. The same rules apply to `POST /swarm/channels` with actions `create`, `link`, `send`,
+  `read` and `wait`. The owner's console can use this route with `swarm:manage`.
+  An MCP client can use only channels it created under its current grant. If the owner changes
+  that membership in the console, control passes to the owner and the client loses access.
+  The gateway derives the sender. A caller cannot impersonate an agent by naming its run.
+  Channel text is untrusted data and grants no authority. Linking runs shares neither their
+  transcripts nor their internal messages between tasks.
 - **Tasks.** With `MCP_TASKS_ENABLED`, `tasks/get` of a run's job needs `swarm:read` and
   `tasks/cancel` needs `swarm:run` as well, like `swarm_control`. An `mcp:manage` token can also cancel
   the job through `POST /api/v1/jobs/{id}/cancel`, like any other job of the owner.
@@ -1803,6 +1812,12 @@ not installed: the library still refuses `@agentkit/*` installs with 403 `entitl
   documents), so it fits a Worker request's subrequest limit; a larger kit finishes over the next
   listings. A kit with no published bindings is recorded as such and asked about again only once the
   sync is due. An authorization server without the listing (404) counts as no kit.
+- **Failed steps**: a kit left without skills names the step (`entitlement`, `lease`, `release` or
+  `skills`) and a reason in the listing tools' `notices` and the management API's `problems`, and is
+  logged the same way. A kit with no selected skill, or whose skills another kit serves, is not
+  reported, and an old sync is not a failure by itself. A refused delegation is shown only to a person
+  who had a kit. Messages hold a kit ID and fixed text only. Failure details are kept per
+  isolate; only what the stored sync shows (such as no published skills) is known to every isolate.
 
 - **Lease audience** is this gateway's `MCP_RESOURCE_URL`: `https://mcp.agentkit.best/mcp` in
   production, `https://staging.mcp.agentkit.best/mcp` on staging. agentkit.best accepts exactly this
@@ -1820,3 +1835,34 @@ AgentKit-Lease <jws>`; each bound manifest is read by `releaseDigest` (`?package
 - **Revocation**: the gateway owns it. It polls `GET /api/agentkit/leases/revoked` with its own
   `client_credentials` token and the opaque cursor, and stops presenting a listed lease. A held lease
   is replaced before `iat + 15 min`, the longest SkillX honours one.
+
+## Database connections
+
+A [database runner](databases.md) uses the connections management API under the same owner and management scope. Register the fixed HTTPS endpoint with kind `database` and a sealed bearer grant entered on a trusted surface. Only explicitly reviewed, read-only operations can run. The usual discovery, invocation, policy, profile and stop checks apply. An invocation approval requires a foreground repeat with matching arguments. The grant selects one tenant for every authorized client of this connection. Separate tenants need separate owners. Workspace sharing, OAuth enrollment and unattended execution are unavailable for these connections.
+
+## SSH authorization
+
+The optional `ssh` module serves direct OAuth users with explicit client and `grant_id` claims.
+Delegated, service, enterprise and client principals receive no SSH authority. General
+`mcp:invoke`, `mcp:manage` and HTTP device grants confer no SSH permissions.
+
+| Scope              | Authority after a matching owner grant                                                  |
+| ------------------ | --------------------------------------------------------------------------------------- |
+| `ssh:discover`     | List and inspect authorized aliases and capabilities                                    |
+| `ssh:run`          | Submit a listed typed action for an allowed service, follow or cancel the caller's jobs |
+| `ssh:files:read`   | List and read bounded UTF-8 excerpts, follow or cancel those jobs                       |
+| `ssh:files:export` | With read permission, request an approved download and retrieve its private artifact    |
+| `ssh:files:write`  | Stage an artifact and request an approved create-only upload                            |
+| `ssh:manage`       | Trusted console only, review state, pair and revoke runners, issue and revoke grants    |
+| `ssh:approve`      | Trusted console only, approve or deny an immutable pending job                          |
+
+Neither console scope is advertised to ordinary MCP clients. The issuer must independently
+restrict these scopes to the pinned console client and exact callback. Management rejects
+`mcp:invoke` and SSH execution and file scopes. The requester cannot approve its own work.
+Job follow-up requires the original tool permissions. The server checks the owner, issuer,
+client, runner, target and grant at every transition. A new OAuth grant cannot read an old
+job or file. Target entitlements are client-specific until revoked or expired. To stop an
+already accepted job, use console revocation or owner stop. Revoking OAuth alone is subject
+to the validity of issued access tokens and does not notify an offline runner.
+
+See [ADR 0079](adr/0079-ssh-over-mcp.md) for the separate runner proof and recovery contract.

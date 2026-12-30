@@ -101,7 +101,7 @@ export const SetupServerView = z
   .object({
     name: z.string(),
     connectionId: z.string().nullable().describe('Null when no server of this name is connected'),
-    kind: z.enum(['mcp', 'rest']).nullable(),
+    kind: z.enum(['mcp', 'rest', 'database']).nullable(),
     authType: z.string().nullable(),
     url: z.string().nullable().describe('Where a key is sent: the server, or the active environment of a collection'),
     environment: z

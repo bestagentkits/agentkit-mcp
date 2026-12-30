@@ -86,23 +86,42 @@ function ScopeList({ scopes }: { scopes: readonly string[] }) {
   );
 }
 
-export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSignedIn: (session: SessionView) => void }) {
+/** How long the page waits to learn which ways in there are before it offers the token field alone. */
+const OPTIONS_TIMEOUT_MS = 5000;
+
+export function SignIn({
+  client,
+  ended = false,
+  onSignedIn,
+}: {
+  client: ConsoleClient;
+  /** A session was lost while the console was open. */
+  ended?: boolean;
+  onSignedIn: (session: SessionView) => void;
+}) {
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [callbackError] = useState(takeCallbackError);
   const [sso, setSso] = useState(false);
+  /** `late`: the token field was shown before the answer came, so it must stay where it is. */
+  const [options, setOptions] = useState<'waiting' | 'late' | 'known'>('waiting');
   const [scopes, setScopes] = useState<readonly string[]>(['mcp:manage', 'observability:read']);
 
   useEffect(() => {
     let live = true;
+    const giveUp = window.setTimeout(() => setOptions('late'), OPTIONS_TIMEOUT_MS);
     client.signInOptions().then((answer) => {
-      if (!live || !answer.ok) return;
+      if (!live) return;
+      window.clearTimeout(giveUp);
+      setOptions((now) => (now === 'waiting' ? 'known' : now));
+      if (!answer.ok) return;
       setSso(answer.data.authorizationServer === true);
       if (Array.isArray(answer.data.scopes) && answer.data.scopes.length > 0) setScopes(answer.data.scopes);
     });
     return () => {
       live = false;
+      window.clearTimeout(giveUp);
     };
   }, [client]);
 
@@ -156,36 +175,56 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
     </>
   );
 
+  // Nothing to type into until it is known where the token field goes: a field that moves loses what
+  // was typed and the focus.
+  if (options === 'waiting') {
+    return (
+      <AuthFrame busy>
+        <p class="meta" role="status">
+          Loading the ways to sign in…
+        </p>
+      </AuthFrame>
+    );
+  }
+
   return (
     <AuthFrame>
-      <h1>Sign in to the console</h1>
+      <h1>Sign in to your console</h1>
+      <p class="tagline">See what your agents did, and decide what they may do next.</p>
       {callbackError !== null ? (
         <div class="notice notice-error" role="alert">
           {signInErrorMessage(callbackError) ?? 'The sign-in did not complete. Try again.'}
         </div>
       ) : null}
+      {ended ? (
+        <div class="notice notice-warn" role="status">
+          Your session ended. Sign in again to continue.
+        </div>
+      ) : null}
+      {/* A full navigation: the gateway redirects to AgentKit, so the in-app router must not take it. */}
       {sso ? (
-        <>
-          <p>
-            Sign in with your AgentKit account. The console asks only for <ScopeList scopes={scopes} />, never{' '}
-            <code>mcp:invoke</code>.
-          </p>
-          <p class="meta">
-            The gateway keeps your tokens sealed in an HttpOnly cookie and renews the access token as it expires, for at
-            most eight hours. Signing out revokes the renewal at AgentKit.
-          </p>
-          {/* A full navigation: the gateway redirects to AgentKit, so the in-app router must not take it. */}
-          <a class="button-primary button-block" href={loginHref()} data-native="true">
-            Sign in with AgentKit
-          </a>
-          <details class="sign-in-fallback">
-            <summary>Sign in with an access token instead</summary>
-            {tokenForm}
-          </details>
-        </>
+        <a class="button-primary button-block" href={loginHref()} data-native="true">
+          Sign in with AgentKit
+        </a>
+      ) : null}
+      {sso && options === 'known' ? (
+        <details class="sign-in-fallback">
+          <summary>Use an access token</summary>
+          {tokenForm}
+        </details>
       ) : (
         tokenForm
       )}
+      {sso ? (
+        <details class="sign-in-more">
+          <summary>What the console may do</summary>
+          <p class="meta">
+            It asks only for <ScopeList scopes={scopes} />, never <code>mcp:invoke</code>. The gateway keeps your tokens
+            sealed in an HttpOnly cookie and renews the access token as it expires, for at most eight hours. Signing out
+            revokes the renewal at AgentKit.
+          </p>
+        </details>
+      ) : null}
       {failure ? (
         failure.kind === 'offline' || failure.kind === 'rate_limited' || failure.kind === 'unavailable' ? (
           <FailureNotice failure={failure} />
@@ -195,6 +234,7 @@ export function SignIn({ client, onSignedIn }: { client: ConsoleClient; onSigned
           </div>
         )
       ) : null}
+      <p class="sign-in-host">{window.location.host}</p>
     </AuthFrame>
   );
 }

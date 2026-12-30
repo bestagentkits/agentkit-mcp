@@ -1,0 +1,9 @@
+{
+  "name": "agentkit-local-issuer",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "oidc-provider": "9.16.4"
+  }
+}

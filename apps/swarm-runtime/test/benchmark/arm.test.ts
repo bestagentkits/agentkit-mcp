@@ -245,6 +245,9 @@ test(`${batch}, ${arm} arm`, async () => {
     save('snapshot.json', run);
     save('events.json', state.events);
     save('calls.json', calls);
+    const measurements = await fetch(`${stack.url}/measurements/${runId}`, { signal: AbortSignal.timeout(30_000) });
+    if (!measurements.ok) throw new Error('Could not export benchmark timing');
+    save('measurements.json', await measurements.json());
     const deliveries = new Map<string, Delivery>();
     for (const { id, state, checkpoint } of run.assignments) {
       if (state !== 'succeeded' || !checkpoint?.patch?.bytes) continue;
