@@ -33,7 +33,7 @@ scope đầy đủ nằm trong
 3. Sau khi đăng nhập, mở menu tài khoản ở chân thanh bên (trên điện thoại là **More**) để xem bạn đang
    đăng nhập bằng tài khoản nào, đổi giao diện hoặc đăng xuất.
 
-Thanh bên gồm **Home**, **Needs you**, **Sessions** (khi bật Swarm), **Skills**, **Servers**,
+Thanh bên gồm **Home**, **Needs you**, **Sessions** (khi bật Swarm), **Skills**, **Servers**, **Databases**,
 **API Vault**, **Activity** và **Settings**; các mục con của mỗi khu vực là tab ở đầu trang, và
 **Ctrl/⌘ K** để tìm nhanh. Trên điện thoại, mục chính nằm ở thanh dưới, **More** mở phần còn lại.
 
@@ -118,6 +118,13 @@ Form import nhận JSON `mcpServers` của các MCP client phổ biến và dạ
 Preview trước, chọn entry cần tạo rồi apply. Preview chỉ hiện tên header. Entry local command/stdio
 bị từ chối vì gateway không chạy command. Nội dung cấu hình được xoá sau apply; nếu import bị
 gián đoạn, xem lại danh sách connection trước khi retry.
+
+## Kết nối cơ sở dữ liệu
+
+Mở **Databases** → **Connect a database**, chọn nhà cung cấp rồi nhập thông tin đăng nhập chỉ
+đọc qua HTTPS. Kiểm tra kết nối, chọn phạm vi dòng, trường trả về và bộ lọc. Duyệt định nghĩa
+trong **Published Tools**. **Query Playground** dùng token MCP riêng của cùng tài khoản.
+Xem [hướng dẫn](databases.md) để thử một truy vấn và tìm hiểu khi nào cần runner riêng.
 
 ## Quản lý server và catalog
 

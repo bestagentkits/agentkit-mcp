@@ -1,0 +1,513 @@
+import '../../styles/database-setup.css';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { type Failure, outcomeUnknown } from '../api.js';
+import { type InputEvent, Panel, Status } from '../components.js';
+import { Icon } from '../icons.js';
+import { useChange, useConsole, useResource } from '../state.js';
+import { addFormProblem, CONNECTION_NAME, credentialOf } from './connection-new.js';
+import { FieldAccess } from './database-setup-access.js';
+import {
+  type Credentials,
+  credentials,
+  directSource,
+  type InspectedObject,
+  type Preset,
+  portsFor,
+  presets,
+  type Source,
+  type ToolGrant,
+} from './database-setup-model.js';
+
+interface SetupActions {
+  onCancel: () => void;
+  onCreated: (id: string) => void;
+}
+
+function safeFailure(failure: Failure, inspect = false) {
+  // Database and proxy errors can contain a DSN. Only display fixed recovery instructions.
+  if (failure.kind === 'rate_limited') return 'Too many requests. Wait a minute and try again.';
+  if (failure.kind === 'denied') return 'Your account cannot make this change. Check your management permissions.';
+  if (failure.status === 409)
+    return 'The name is taken or the connection changed. Refresh Connections and check before trying again.';
+  if (!inspect && outcomeUnknown(failure))
+    return 'The gateway did not confirm the change. Check Connections before trying again.';
+  if (failure.code === 'invalid_source' || inspect)
+    return 'Could not read this schema. Check the endpoint, credentials, network access and read permissions.';
+  return 'The gateway could not save these settings. Check your connection details and access choices.';
+}
+
+function SourceInputs({
+  preset,
+  form,
+  change,
+}: {
+  preset: Preset;
+  form: Credentials;
+  change: (patch: Partial<Credentials>) => void;
+}) {
+  const { engine } = preset;
+  const input = (
+    label: string,
+    key: keyof Omit<Credentials, 'byUrl'>,
+    placeholder = '',
+    secret = false,
+    optional = false,
+  ) => {
+    const props = {
+      id: `db-source-${key}`,
+      value: form[key],
+      placeholder,
+      required: !optional,
+      autoCapitalize: 'none' as const,
+      autocomplete: 'off',
+      spellcheck: false,
+      maxLength: key === 'url' ? 8192 : 4096,
+      onInput: (e: InputEvent) => change({ [key]: e.currentTarget.value }),
+    };
+    return (
+      <label class="field" key={key} for={props.id}>
+        {label}
+        {secret ? <input type="password" {...props} /> : <input type="text" {...props} />}
+      </label>
+    );
+  };
+  if (engine === 'sqlite') return input('Snapshot filename', 'database', 'reports.sqlite');
+  if (engine === 'd1')
+    return (
+      <>
+        <div class="db-setup-pair">
+          {input('Account ID', 'account', '32 characters')}
+          {input('Database ID', 'database', 'Database UUID')}
+        </div>
+        {input('D1 Read token', 'password', '', true)}
+      </>
+    );
+  if (engine === 'runner')
+    return (
+      <>
+        {input('Runner HTTPS URL', 'url', 'https://runner.example.com/mcp')}
+        {input('Runner grant', 'password', 'Grant without the Bearer prefix', true)}
+      </>
+    );
+  const ports = portsFor(preset);
+  return (
+    <>
+      <fieldset class="db-setup-modes" aria-label="Connection method">
+        <button type="button" aria-pressed={!form.byUrl} onClick={() => form.byUrl && change(credentials(preset))}>
+          Enter fields
+        </button>
+        <button
+          type="button"
+          aria-pressed={form.byUrl}
+          onClick={() => !form.byUrl && change({ ...credentials(preset), byUrl: true })}
+        >
+          Paste URL
+        </button>
+      </fieldset>
+      {form.byUrl ? (
+        <>
+          {input('Connection URL', 'url', 'Paste the full connection string', true)}
+          <p class="meta">
+            {engine === 'mongodb'
+              ? 'Use one hostname and include the database name. Only authSource is accepted as an option.'
+              : 'Include the database name. Only sslmode=require is accepted as an option.'}
+          </p>
+        </>
+      ) : (
+        <>
+          <div class="db-setup-host">
+            {input('Host', 'host', preset.host ?? 'db.example.com')}
+            {ports.length > 0 && (
+              <label class="field">
+                Port
+                <select value={form.port} onChange={(e: InputEvent) => change({ port: e.currentTarget.value })}>
+                  {ports.map((port) => (
+                    <option key={port}>{port}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+          <div class="db-setup-pair">
+            {input('Database', 'database', 'reporting')}
+            {engine === 'mongodb' && input('Authentication database (optional)', 'authSource', 'admin', false, true)}
+          </div>
+          <div class="db-setup-pair">
+            {input('Username', 'username', 'report_reader')}
+            {input('Password', 'password', '', true)}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
+
+function Actions({ label, busy, cancel }: { label: string; busy: string | null; cancel: () => void }) {
+  return (
+    <div class="actions">
+      <button type="submit" class="primary" aria-busy={!!busy} disabled={!!busy}>
+        {busy ?? label}
+      </button>
+      <button type="button" onClick={cancel} disabled={!!busy}>
+        Cancel
+      </button>
+    </div>
+  );
+}
+
+function CredentialStep({
+  engines,
+  selected,
+  setSelected,
+  name,
+  setName,
+  onInspected,
+  onCreated,
+  onCancel,
+}: SetupActions & {
+  engines: string[];
+  selected: Preset;
+  setSelected: (preset: Preset) => void;
+  name: string;
+  setName: (name: string) => void;
+  onInspected: (source: Source, objects: InspectedObject[]) => void;
+}) {
+  const { client } = useConsole();
+  const [form, setForm] = useState(() => credentials(selected));
+  const [error, setError] = useState('');
+  const [review, setReview] = useState(false);
+  const inspect = useChange<{ objects: InspectedObject[] }>();
+  const create = useChange<{ connection: { id: string } }>();
+  const busy = inspect.busy ?? create.busy;
+  const runner = selected.engine === 'runner';
+  const change = (patch: Partial<Credentials>) => {
+    setForm({ ...form, ...patch });
+    setError('');
+  };
+  const submit = async () => {
+    if (busy) return;
+    setError('');
+    if (!CONNECTION_NAME.test(name)) {
+      setError('Start with a lowercase letter. Use up to 32 lowercase letters, digits, underscores or hyphens.');
+      return;
+    }
+    if (runner) {
+      const enrollment = {
+        name,
+        auth: 'database' as const,
+        url: form.url,
+        headerName: 'Authorization',
+        headerValue: form.password,
+      };
+      const problem = addFormProblem(enrollment);
+      if (problem) {
+        setError(problem);
+        return;
+      }
+      if (!review) {
+        setReview(true);
+        return;
+      }
+      const body = {
+        name,
+        kind: 'database',
+        url: form.url,
+        credential: credentialOf(enrollment),
+      };
+      setReview(false);
+      setForm(credentials(selected));
+      const result = await create.run('Connecting…', () => client.post('POST /connections', {}, body));
+      if (result?.ok) onCreated(result.data.connection.id);
+      else if (result) setError(safeFailure(result));
+      return;
+    }
+    const source = directSource(selected, form);
+    if (!source.value) {
+      setError(source.error);
+      return;
+    }
+    setForm({ ...form, password: '', url: '' });
+    const result = await inspect.run('Testing connection…', () =>
+      client.post('POST /databases/inspect', {}, { source: source.value }),
+    );
+    if (!result) return;
+    if (!result.ok) {
+      setError(safeFailure(result, true));
+      return;
+    }
+    const objects = result.data.objects.filter((object) => Object.keys(object.fields).length > 0);
+    if (!objects.length) {
+      setError('Connected, but there are no readable fields. Check the role and supported column types.');
+      return;
+    }
+    onInspected(source.value, objects);
+  };
+  return (
+    <Panel
+      title={review ? 'Review runner' : 'Connection details'}
+      id="db-setup-connect"
+      actions={<Status tone="unknown">{runner ? 'Runner' : 'Step 1 of 2'}</Status>}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+        aria-label="Database connection"
+        autocomplete="off"
+      >
+        <fieldset class="db-setup-fields" disabled={!!busy}>
+          {review ? (
+            <div>
+              <p>
+                Connect <strong>{name}</strong> to <code>{new URL(form.url).origin}</code> with this grant?
+              </p>
+              <p class="meta">
+                The gateway seals the grant. Your database password stays on the runner. Review each tool before it can
+                run.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setReview(false);
+                  setForm({ ...form, password: '' });
+                }}
+              >
+                Edit details
+              </button>
+            </div>
+          ) : (
+            <>
+              <div class="db-setup-pair">
+                <label class="field">
+                  Connector
+                  <select
+                    value={selected.label}
+                    onChange={(e: InputEvent) => {
+                      const next = presets.find((p) => p.label === e.currentTarget.value);
+                      if (next) {
+                        setSelected(next);
+                        setForm(credentials(next));
+                        setError('');
+                      }
+                    }}
+                  >
+                    {presets.map((p) => (
+                      <option
+                        key={p.label}
+                        value={p.label}
+                        disabled={p.engine !== 'runner' && !engines.includes(p.engine)}
+                      >
+                        {p.label}
+                        {p.engine !== 'runner' && !engines.includes(p.engine) ? ' · use a runner' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label class="field">
+                  Connection name
+                  <input
+                    value={name}
+                    placeholder="support"
+                    maxLength={32}
+                    required
+                    autocomplete="off"
+                    spellcheck={false}
+                    autoCapitalize="none"
+                    onInput={(e: InputEvent) => {
+                      setName(e.currentTarget.value);
+                      setError('');
+                    }}
+                  />
+                </label>
+              </div>
+              <p class="meta">{selected.hint}</p>
+              <SourceInputs key={selected.label} preset={selected} form={form} change={change} />
+              <p class="db-setup-note">
+                <Icon name="key" />
+                <span>
+                  {runner
+                    ? 'Only the runner grant goes to the gateway. Use a separate grant per tenant.'
+                    : 'The gateway checks your schema now and seals your connection when you save. Use a read-only credential. For a private network, choose Database runner.'}
+                </span>
+              </p>
+            </>
+          )}
+          {error && (
+            <p class="notice" role="alert">
+              {error}
+            </p>
+          )}
+          <Actions
+            busy={busy}
+            label={runner ? (review ? 'Connect runner' : 'Review runner') : 'Test connection'}
+            cancel={onCancel}
+          />
+        </fieldset>
+      </form>
+    </Panel>
+  );
+}
+
+function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines: string[] }) {
+  const { client } = useConsole();
+  const [selected, setSelected] = useState(
+    () => presets.find((p) => engines.includes(p.engine) || p.engine === 'runner') as Preset,
+  );
+  const [name, setName] = useState('');
+  // Keep the source off screen for the field-selection step. Drop it after the one save attempt.
+  const [tested, setTested] = useState<{ source: Source; objects: InspectedObject[] }>();
+  const [error, setError] = useState('');
+  const save = useChange<{ connection: { id: string } }>();
+  const panel = useRef<HTMLDivElement>(null);
+  const previous = useRef(false);
+  useEffect(() => {
+    if (previous.current !== !!tested) {
+      const heading = panel.current?.querySelector<HTMLElement>('h2');
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus();
+      }
+    }
+    previous.current = !!tested;
+  }, [tested]);
+  async function submit(grant: ToolGrant) {
+    if (!tested || save.busy) return;
+    const body = { name, source: tested.source, ...grant };
+    const response = await save.run('Saving…', () => client.post('POST /databases', {}, body));
+    if (!response) return;
+    setTested(undefined);
+    if (response.ok) onCreated(response.data.connection.id);
+    else setError(safeFailure(response));
+  }
+  return (
+    <div ref={panel} class="db-setup">
+      {error && (
+        <p role="alert" class="notice">
+          {error}
+        </p>
+      )}
+      {tested ? (
+        <FieldAccess
+          name={name}
+          engine={tested.source.engine}
+          objects={tested.objects}
+          onCancel={onCancel}
+          onSave={submit}
+          busy={save.busy}
+          onBack={() => setTested(undefined)}
+        />
+      ) : (
+        <CredentialStep
+          engines={engines}
+          name={name}
+          setName={setName}
+          selected={selected}
+          setSelected={setSelected}
+          onCreated={onCreated}
+          onCancel={onCancel}
+          onInspected={(source, objects) => {
+            setError('');
+            setTested({ source, objects });
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function InsecureContext() {
+  return (
+    <p class="notice" role="alert">
+      Open the dashboard over HTTPS or on localhost before entering database credentials.
+    </p>
+  );
+}
+
+export function DatabaseSetup(actions: SetupActions) {
+  const { client } = useConsole();
+  const capabilities = useResource(() => client.get('GET /databases/capabilities'), [client]);
+  if (window.isSecureContext === false) return <InsecureContext />;
+  if (capabilities.loading) return <p role="status">Loading connectors…</p>;
+  return (
+    <>
+      {!capabilities.result?.ok && (
+        <p class="notice" role="alert">
+          Cannot load the direct connectors.{' '}
+          <button type="button" onClick={capabilities.reload}>
+            Retry
+          </button>
+        </p>
+      )}
+      <SetupWizard {...actions} engines={capabilities.result?.ok ? capabilities.result.data.engines : []} />
+    </>
+  );
+}
+
+export function DatabaseRotate({
+  id,
+  engine,
+  revision,
+  onSaved,
+  onCancel,
+}: {
+  id: string;
+  engine: string;
+  revision: string;
+  onSaved: () => void;
+  onCancel: () => void;
+}) {
+  const { client } = useConsole();
+  const preset = presets.find((p) => p.engine === engine);
+  const [form, setForm] = useState(() => credentials(preset ?? { label: '', engine: 'runner', hint: '' }));
+  const [error, setError] = useState('');
+  const save = useChange();
+  if (!preset || engine === 'runner' || engine === 'sqlite')
+    return <p>This source has no direct credential to rotate here.</p>;
+  if (window.isSecureContext === false) return <InsecureContext />;
+  async function rotate() {
+    if (!preset || save.busy) return;
+    const source = directSource(preset, form);
+    if (!source.value) {
+      setError(source.error);
+      return;
+    }
+    setForm(credentials(preset));
+    const result = await save.run('Replacing…', () =>
+      client.post('POST /databases/{id}/rotate', { id }, { revision, source: source.value }),
+    );
+    if (result?.ok) onSaved();
+    else if (result) setError(safeFailure(result));
+  }
+  return (
+    <form
+      class="db-setup"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void rotate();
+      }}
+      autocomplete="off"
+      aria-label="Replace database credential"
+    >
+      <fieldset class="db-setup-fields" disabled={!!save.busy}>
+        <p class="meta">
+          Enter the same {preset.label} target with a new read-only credential. Review the tools again after saving.
+        </p>
+        <SourceInputs
+          preset={preset}
+          form={form}
+          change={(patch) => {
+            setError('');
+            setForm({ ...form, ...patch });
+          }}
+        />
+        {error && (
+          <p class="notice" role="alert">
+            {error}
+          </p>
+        )}
+        <Actions busy={save.busy} label="Replace credential" cancel={onCancel} />
+      </fieldset>
+    </form>
+  );
+}

@@ -24,6 +24,7 @@ export type IconName =
   | 'sign-out'
   | 'home'
   | 'inbox'
+  | 'database'
   | 'server'
   | 'key'
   | 'activity'
@@ -41,6 +42,7 @@ export type IconName =
   | 'check-circle';
 
 const PATHS: Record<IconName, string> = {
+  database: 'M3 5c0-4 18-4 18 0s-18 4-18 0v14c0 4 18 4 18 0V5M3 12c0 4 18 4 18 0',
   store: 'M3 10l2-7h14l2 7a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0M5 13v8h14v-8M10 21v-5h4v5',
   library: 'M4 4v16M8 4v16M13 5l5-1 3 15-5 1z',
   discover: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M16 8l-3 6-5 2 2-6z',

@@ -1311,6 +1311,17 @@ Paid AgentKit kit skills are synced per person and read under signed entitlement
 | E: content keeps serving after a refund or revocation                    | Every read needs a lease agentkit.best issues at that moment (or one held for at most 15 minutes after `iat`); a sync is re-confirmed every 15 minutes; a refused lease drops the kit at once; the scheduled sweep drops syncs whose lease was revoked. Before reusing a held lease, every isolate checks the revoked IDs the sweep records. Metadata (skill names and descriptions) stays listed for at most 15 minutes after the entitlement ended, or 30 minutes while re-confirmation keeps failing | Partial: bounded by the 15-minute lease window |
 | T: tampered manifest, binding or file                                    | Manifests and kit bindings are verified against SkillX signing keys, files against the signed manifest's sha256 and size, on every read                                                                                                                                                                                                                                                                                                                                                                 | Mitigated                                      |
 
+## Direct database trust
+
+[ADR 0081](adr/0081-direct-databases.md) places the driver and decryption boundary inside the
+gateway for direct connections. Use a dedicated read-only login on a reporting view. Inspection
+can reveal metadata visible to that login. Scope provider grants and egress separately. Only
+use role-only mode when the database enforces the entire row boundary. Review tools again
+after credential rotation and verify access with two tenants. Use an isolated runner for private
+targets and whenever the gateway must not handle database credentials. Console scripts see
+credentials as they are entered and authorized results while displayed. Require HTTPS, trusted
+browsers and request-body redaction at ingress. Keep credentials out of agent context.
+
 ## Database runner trust
 
 [ADR 0078](adr/0078-databases-over-mcp.md) covers the database connection. Treat a runner grant as direct read access to its scoped data. A trusted operator limits the database role, network, tenant column, fields and allowed filters. The gateway verifies the owner, reviews fingerprints and records dispatch before sending. The runner independently checks the bound revision and builds the query. A compromised runner, a misleading view or a grant shared with the wrong owner can disclose data. Use separate owners and test two tenants with the same reference. Disable connections and revoke grants at both ends. Treat schema and rows as untrusted. Check proxy, database and client logging separately.

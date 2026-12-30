@@ -612,6 +612,419 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/CapabilitiesDocument"
+  /databases/capabilities:
+    get:
+      operationId: databaseCapabilities
+      tags:
+        - connections
+      summary: "Which direct connectors this host can run"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DatabaseCapabilities"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /databases/inspect:
+    post:
+      operationId: inspectDatabase
+      tags:
+        - connections
+      summary: "Test a write-only database login and list selectable fields without saving it"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/InspectDatabase"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DatabaseSchema"
+        "400":
+          description: "Invalid request: `invalid_request`, `source_unavailable`, `unsupported_connector`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - source_unavailable
+            - unsupported_connector
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /databases:
+    post:
+      operationId: createDatabase
+      tags:
+        - connections
+      summary: "Connect a database and quarantine its read tools for owner review"
+      description: "Choose a tenant field and value, or explicitly use the database role as the row boundary. Login and source URL are sealed together. Use only a dedicated read-only role."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/CreateDatabase"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionSetupResult"
+        "400":
+          description: "Invalid request: `invalid_request`, `source_unavailable`, `unsupported_connector`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - source_unavailable
+            - unsupported_connector
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "409":
+          description: "Conflict: `limit_reached`, `name_taken`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - limit_reached
+            - name_taken
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /databases/{id}:
+    get:
+      operationId: getDatabase
+      tags:
+        - connections
+      summary: "Read the selected schema and saved operations without the source or grant"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/DatabaseDetails"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /databases/{id}/operations:
+    post:
+      operationId: addDatabaseOperation
+      tags:
+        - connections
+      summary: "Define a named read on existing approved fields and request fresh review"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/AddDatabaseOperation"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionSetupResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `name_taken`, `stale_revision`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - name_taken
+            - stale_revision
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /databases/{id}/rotate:
+    post:
+      operationId: rotateDatabaseLogin
+      tags:
+        - connections
+      summary: "Replace a login on the same database and require fresh review"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/RotateDatabase"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ConnectionSetupResult"
+        "400":
+          description: "Invalid request: `invalid_request`, `source_unavailable`, `unsupported_connector`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - source_unavailable
+            - unsupported_connector
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "409":
+          description: "Conflict: `stale_revision`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - stale_revision
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /connections:
     get:
       operationId: listConnections
@@ -34750,6 +35163,8 @@ components:
         - snapshot_too_old
         - source_exists
         - source_mismatch
+        - source_unavailable
+        - stale_revision
         - stale_snapshot
         - stale_timestamp
         - stale_writer
@@ -34778,6 +35193,7 @@ components:
         - unauthorized_client
         - unavailable
         - unknown_role
+        - unsupported_connector
         - unsupported_payload
         - unsupported_ref
         - unsupported_server
@@ -35473,6 +35889,176 @@ components:
         - effect
         - origin
         - createdAt
+      additionalProperties: false
+    DatabaseCapabilities:
+      type: object
+      properties:
+        engines:
+          type: array
+          items:
+            type: string
+            enum:
+              - postgres
+              - supabase
+              - mysql
+              - mongodb
+              - d1
+              - sqlite
+      required:
+        - engines
+      additionalProperties: false
+    DatabaseDetails:
+      anyOf:
+        - type: object
+          properties:
+            managed:
+              type: boolean
+              const: false
+          required:
+            - managed
+          additionalProperties: false
+        - type: object
+          properties:
+            managed:
+              type: boolean
+              const: true
+            engine:
+              type: string
+              enum:
+                - postgres
+                - supabase
+                - mysql
+                - mongodb
+                - d1
+                - sqlite
+            revision:
+              type: string
+              format: uuid
+              pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            objects:
+              minItems: 1
+              maxItems: 32
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                  fields:
+                    type: object
+                    propertyNames:
+                      type: string
+                      pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                    additionalProperties:
+                      type: string
+                      enum:
+                        - string
+                        - boolean
+                        - number
+                  filters:
+                    type: object
+                    propertyNames:
+                      type: string
+                      pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                    additionalProperties:
+                      type: string
+                      enum:
+                        - string
+                        - boolean
+                        - number
+                required:
+                  - name
+                  - fields
+                  - filters
+                additionalProperties: false
+            operations:
+              maxItems: 64
+              type: array
+              items:
+                type: object
+                properties:
+                  name:
+                    type: string
+                    pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                  object:
+                    type: string
+                    pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                  version:
+                    type: integer
+                    exclusiveMinimum: 0
+                  fields:
+                    minItems: 1
+                    maxItems: 32
+                    type: array
+                    items:
+                      type: string
+                      pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                  parameters:
+                    maxItems: 32
+                    type: array
+                    items:
+                      type: string
+                      pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                  limit:
+                    type: integer
+                    minimum: 1
+                    maximum: 200
+                required:
+                  - name
+                  - object
+                  - version
+                  - fields
+                  - parameters
+                  - limit
+                additionalProperties: false
+            tools:
+              minItems: 1
+              maxItems: 64
+              type: array
+              items:
+                type: string
+                pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+            tenantField:
+              type: string
+              pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+          required:
+            - managed
+            - engine
+            - revision
+            - objects
+            - operations
+            - tools
+          additionalProperties: false
+    DatabaseSchema:
+      type: object
+      properties:
+        objects:
+          maxItems: 256
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+              fields:
+                type: object
+                propertyNames:
+                  type: string
+                  pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                additionalProperties:
+                  type: string
+                  enum:
+                    - string
+                    - boolean
+                    - number
+            required:
+              - name
+              - fields
+            additionalProperties: false
+      required:
+        - objects
       additionalProperties: false
     ConnectionList:
       type: object
@@ -52980,6 +53566,256 @@ components:
         - jobId
         - digest
         - status
+      additionalProperties: false
+    AddDatabaseOperation:
+      type: object
+      properties:
+        revision:
+          type: string
+          format: uuid
+          pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        operation:
+          type: object
+          properties:
+            name:
+              type: string
+              pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+            object:
+              type: string
+              pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+            version:
+              type: integer
+              exclusiveMinimum: 0
+            fields:
+              minItems: 1
+              maxItems: 32
+              type: array
+              items:
+                type: string
+                pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+            parameters:
+              maxItems: 32
+              type: array
+              items:
+                type: string
+                pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+            limit:
+              type: integer
+              minimum: 1
+              maximum: 200
+          required:
+            - name
+            - object
+            - version
+            - fields
+            - parameters
+            - limit
+          additionalProperties: false
+      required:
+        - revision
+        - operation
+      additionalProperties: false
+    CreateDatabase:
+      type: object
+      properties:
+        objects:
+          minItems: 1
+          maxItems: 32
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+              fields:
+                type: object
+                propertyNames:
+                  type: string
+                  pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                additionalProperties:
+                  type: string
+                  enum:
+                    - string
+                    - boolean
+                    - number
+              filters:
+                type: object
+                propertyNames:
+                  type: string
+                  pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+                additionalProperties:
+                  type: string
+                  enum:
+                    - string
+                    - boolean
+                    - number
+            required:
+              - name
+              - fields
+              - filters
+            additionalProperties: false
+        operations:
+          maxItems: 64
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+              object:
+                type: string
+                pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+              version:
+                type: integer
+                exclusiveMinimum: 0
+              fields:
+                minItems: 1
+                maxItems: 32
+                type: array
+                items:
+                  type: string
+                  pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+              parameters:
+                maxItems: 32
+                type: array
+                items:
+                  type: string
+                  pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+              limit:
+                type: integer
+                minimum: 1
+                maximum: 200
+            required:
+              - name
+              - object
+              - version
+              - fields
+              - parameters
+              - limit
+            additionalProperties: false
+        tools:
+          minItems: 1
+          maxItems: 64
+          type: array
+          items:
+            type: string
+            pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+        tenantField:
+          type: string
+          pattern: "^[a-zA-Z_][a-zA-Z0-9_]{0,62}$"
+        name:
+          type: string
+          pattern: "^[a-z][a-z0-9_-]{0,31}$"
+        source:
+          type: object
+          properties:
+            engine:
+              type: string
+              enum:
+                - postgres
+                - supabase
+                - mysql
+                - mongodb
+                - d1
+                - sqlite
+            url:
+              type: string
+              minLength: 1
+              maxLength: 8192
+              description: "Private connection URL or registered snapshot file. Write only."
+            token:
+              description: "Private D1 API credential. Write only."
+              type: string
+              minLength: 1
+              maxLength: 4096
+          required:
+            - engine
+            - url
+          additionalProperties: false
+        tenant:
+          type: string
+          minLength: 1
+          maxLength: 256
+        roleOnly:
+          description: "Explicitly use the database role as the entire row boundary."
+          type: boolean
+          const: true
+      required:
+        - objects
+        - tools
+        - name
+        - source
+      additionalProperties: false
+    InspectDatabase:
+      type: object
+      properties:
+        source:
+          type: object
+          properties:
+            engine:
+              type: string
+              enum:
+                - postgres
+                - supabase
+                - mysql
+                - mongodb
+                - d1
+                - sqlite
+            url:
+              type: string
+              minLength: 1
+              maxLength: 8192
+              description: "Private connection URL or registered snapshot file. Write only."
+            token:
+              description: "Private D1 API credential. Write only."
+              type: string
+              minLength: 1
+              maxLength: 4096
+          required:
+            - engine
+            - url
+          additionalProperties: false
+      required:
+        - source
+      additionalProperties: false
+    RotateDatabase:
+      type: object
+      properties:
+        revision:
+          type: string
+          format: uuid
+          pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        source:
+          type: object
+          properties:
+            engine:
+              type: string
+              enum:
+                - postgres
+                - supabase
+                - mysql
+                - mongodb
+                - d1
+                - sqlite
+            url:
+              type: string
+              minLength: 1
+              maxLength: 8192
+              description: "Private connection URL or registered snapshot file. Write only."
+            token:
+              description: "Private D1 API credential. Write only."
+              type: string
+              minLength: 1
+              maxLength: 4096
+          required:
+            - engine
+            - url
+          additionalProperties: false
+      required:
+        - revision
+        - source
       additionalProperties: false
     SwarmQuoteRequest:
       type: object

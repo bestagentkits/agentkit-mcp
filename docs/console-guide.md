@@ -34,7 +34,7 @@ full scope registry is in the
 3. After sign-in, open the account menu at the foot of the sidebar (on a phone, **More**) to see who
    you are signed in as, change the theme or sign out.
 
-The sidebar lists **Home**, **Needs you**, **Sessions** (with Swarm on), **Skills**, **Servers**,
+The sidebar lists **Home**, **Needs you**, **Sessions** (with Swarm on), **Skills**, **Servers**, **Databases**,
 **API Vault**, **Activity** and **Settings**; the sections of an area are tabs above the page, and
 **Ctrl/⌘ K** searches them. A phone shows the main entries in a bottom bar, and **More** opens the rest.
 
@@ -123,6 +123,13 @@ shape. Preview first, select only the entries to create, then apply. The preview
 names but hides values. Local command/stdio entries are refused because the gateway never runs a
 client command. The pasted configuration is cleared after apply; review any partially-created
 connections before retrying an interrupted import.
+
+## Connect a database
+
+Open **Databases** → **Connect a database**. Pick a preset, enter a read-only login over HTTPS,
+test the source and choose the row scope, output fields and filters. Use **Published Tools** to
+review the definition. **Query Playground** uses an independent MCP credential for this account.
+Use [the database guide](databases.md) for an end-to-end example and runner options.
 
 ## Manage a server and its catalog
 

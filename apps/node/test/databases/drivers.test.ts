@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type DatabaseRead, type DatabaseSource, readDatabase } from '../../src/databases/driver.js';
+import { type DatabaseRead, type DatabaseSource, inspectMetadata, readDatabase } from '../../src/databases/driver.js';
+import { discoveredObjects } from '../../src/databases/managed.js';
 import { mongoPlan } from '../../src/databases/mongo.js';
 import { checkSchema, finish, sqlPlan } from '../../src/databases/plan.js';
 import { sqlConnection } from '../../src/databases/sql.js';
@@ -36,6 +37,13 @@ function sqlite() {
   return { engine: 'sqlite', url } as const;
 }
 async function exercise(source: DatabaseSource) {
+  const metadata = await inspectMetadata(source, new AbortController().signal);
+  const objects = discoveredObjects(source, metadata);
+  const order = objects.find((item) => item.name === 'orders');
+  expect(order?.fields).toMatchObject({ status: 'string', qty: 'number', paid: 'boolean', ref: 'string' });
+  const role = { ...q, tenant: '', tenantField: '', roleOnly: true };
+  expect((await readDatabase(source, role)).rows).toHaveLength(source.engine === 'mongodb' ? 3 : 2);
+  expect((await readDatabase(source, { ...role, filters: {} })).rows).toHaveLength(source.engine === 'mongodb' ? 5 : 4);
   expect(await readDatabase(source, q)).toEqual({ rows: [paid], truncated: false });
   expect(await readDatabase(source, { ...q, tenant: 'shop-a', fields: { status: 'string' } })).toEqual({
     rows: [{ status: 'hidden' }],
@@ -65,7 +73,7 @@ describe('scoped database drivers', () => {
     await expect(readDatabase(source, { ...q, filters: { ref: 'missing' } })).rejects.toMatchObject({
       code: 'schema_changed',
     });
-  }, 20000);
+  }, 60000);
 
   it('rejects oversized SQLite values and requires a registered absolute path', async () => {
     const source = sqlite();
@@ -79,6 +87,9 @@ describe('scoped database drivers', () => {
     for (const changes of [
       { tenant: '' },
       { tenantField: 'status' },
+      { roleOnly: 'yes' },
+      { roleOnly: true },
+      { roleOnly: true, tenant: '' },
       { fields: { Tenant: 'string' } },
       { filters: { tenant: 'shop-a' } },
       { filters: { status: { $eq: 'pending' } } },

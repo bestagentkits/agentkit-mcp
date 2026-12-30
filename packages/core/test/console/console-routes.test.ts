@@ -579,6 +579,10 @@ describe('console API proxy', () => {
 
   it('allows exactly the routes the console uses, each with its own method', () => {
     const allowed: [string, string][] = [
+      ['POST', '/api/v1/databases'],
+      ['POST', '/api/v1/databases/inspect'],
+      ['POST', '/api/v1/databases/c1/operations'],
+      ['POST', '/api/v1/databases/c1/rotate'],
       ['POST', '/api/v1/connections'],
       ['POST', '/api/v1/connections/import/preview'],
       ['POST', '/api/v1/connections/import/apply'],
@@ -625,6 +629,8 @@ describe('console API proxy', () => {
     for (const [method, path] of allowed) expect(consoleChange(method, path), `${method} ${path}`).toBeDefined();
     const refused: [string, string][] = [
       ['PATCH', '/api/v1/connections'],
+      ['POST', '/api/v1/databases/c1/query'],
+      ['POST', '/api/v1/databases/c1'],
       ['POST', '/api/v1/connections/c1'],
       ['POST', '/api/v1/connections/c1/tools/t1'],
       ['PATCH', '/api/v1/connections/c1/tools/t1/extra'],

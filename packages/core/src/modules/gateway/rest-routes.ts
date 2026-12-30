@@ -24,6 +24,7 @@ import { registerApprovalRoutes } from './rest-approvals.js';
 import { registerArtifactRoutes, registerArtifactTransferRoutes } from './rest-artifacts.js';
 import { registerCatalogItemRoutes } from './rest-catalog-items.js';
 import { registerConnectionRoutes } from './rest-connections.js';
+import { registerDatabaseRoutes } from './rest-databases.js';
 import { registerDecisionRoutes } from './rest-decisions.js';
 import { registerEmaRoutes } from './rest-ema.js';
 import { registerEmaTokenRoute } from './rest-ema-token.js';
@@ -129,6 +130,7 @@ export function registerGatewayRoutes(
 
   registerImportRoutes(api);
   registerConnectionRoutes(api);
+  registerDatabaseRoutes(api);
   registerOAuthRoutes(api);
   registerToolRoutes(api);
   registerCatalogItemRoutes(api);

@@ -13,6 +13,7 @@ import { ConnectionPage } from './pages/connection-detail.js';
 import { ConnectionNewPage } from './pages/connection-new.js';
 import { ConnectionsPage } from './pages/connections.js';
 import { CredentialRequestPage } from './pages/credential-request.js';
+import { DatabaseNewPage, DatabasesPage } from './pages/databases.js';
 import { DiagnosticsPage } from './pages/diagnostics.js';
 import { DiscoverPage } from './pages/discover.js';
 import { HealthPage } from './pages/health.js';
@@ -53,7 +54,7 @@ const READ = 'observability:read';
 const MANAGE_SWARM = 'swarm:manage';
 
 /** Where an entry belongs: its own sidebar link, or a tab inside one of the sidebar's areas. */
-export type NavArea = 'main' | 'skills' | 'servers' | 'vault' | 'activity' | 'settings';
+export type NavArea = 'main' | 'skills' | 'servers' | 'databases' | 'vault' | 'activity' | 'settings';
 
 /** One navigation entry and the authority it needs. */
 export interface NavItem {
@@ -111,6 +112,20 @@ export const NAV: readonly { area: NavArea; label: string; icon: IconName; items
       { label: 'SSH', path: '/ssh', pages: ['ssh'], scope: 'ssh:manage', icon: 'server', module: 'ssh' },
       { label: 'All tools', path: '/tools', pages: ['tools'], scope: MANAGE, icon: 'tools' },
       { label: 'Discover', path: '/discover', pages: ['discover'], scope: MANAGE, icon: 'discover' },
+    ],
+  },
+  {
+    area: 'databases',
+    label: 'Databases',
+    icon: 'database',
+    items: [
+      {
+        label: 'Databases',
+        path: '/databases',
+        pages: ['databases', 'database_new'],
+        scope: MANAGE,
+        icon: 'database',
+      },
     ],
   },
   {
@@ -217,6 +232,8 @@ export const TITLES: Record<Route['page'], string> = {
   health: 'Health',
   diagnostics: 'Export and share',
   connections: 'Servers',
+  databases: 'Databases',
+  database_new: 'Connect a database',
   connection: 'Server',
   connection_new: 'Add a server',
   setup: 'Finish setup',
@@ -570,6 +587,10 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <HealthPage />;
     case 'diagnostics':
       return <DiagnosticsPage query={query} />;
+    case 'databases':
+      return <DatabasesPage query={query} />;
+    case 'database_new':
+      return <DatabaseNewPage />;
     case 'connections':
       return <ConnectionsPage query={query} />;
     case 'setup':

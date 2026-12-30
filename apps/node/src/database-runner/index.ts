@@ -124,7 +124,11 @@ const digest = (value: string) => createHash('sha256').update(value).digest();
  * or caller-controlled query parameter can choose a different route.
  */
 export function createDatabaseRunner(input: unknown): (request: Request) => Promise<Response> {
-  const config = parseConfig(input);
+  return serveRunner(parseConfig(input));
+}
+
+/** Internal entrypoint for validated, owner-bound configurations. */
+export function serveRunner(config: RunnerConfig): (request: Request) => Promise<Response> {
   const grants = config.grants.map((grant) => ({ key: digest(grant.bearer), catalog: catalogFor(config, grant) }));
   const execute = executor(config);
   return async (request) => {

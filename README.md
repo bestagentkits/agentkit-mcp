@@ -28,9 +28,9 @@ OAuth sign-in. Apache-2.0.
 - **MCP over MCP gateway.** Each user connects their own upstream MCP servers. Agents work through a
   small set of meta-tools (search, inspect, call) instead of loading every upstream tool, and every
   call runs the owner's policies, approvals and exposure profile.
-- **[Databases over MCP](docs/databases.md).** Publish reviewed, tenant-scoped reads from PostgreSQL,
-  Supabase, MySQL, SQLite, MongoDB or D1 through a dedicated runner. Three built-in Skills guide
-  setup, queries and troubleshooting.
+- **[Databases over MCP](docs/databases.md).** Open **Databases** in the dashboard to connect
+  PostgreSQL, Supabase, MySQL, SQLite, MongoDB or D1, choose fields and review read tools.
+  Use direct setup where supported or an isolated runner. Three Skills guide setup, queries and debugging.
 - **Autonomous by default.** Agents run tools without stopping for approval. An owner turns on review
   for the account, one connection or one tool; an operator can set `PERMISSION_PRESET=review`.
 - **Safe by default.** Upstream credentials are sealed with AES-256-GCM and never shown again.
