@@ -1834,8 +1834,8 @@ export function createSwarmService(deps: SwarmServiceDeps) {
       }
       if (!answer.ok) return failWith(answer.error);
       const { next, more, trimmed, began } = answer;
-      // Once for each time somebody starts to read. The run says when that is, so no cursor hides a read.
-      if (began && answer.entries.length > 0) {
+      // Once for each time somebody watches. The run says when entries first leave it, so no cursor hides a read.
+      if (began) {
         await audit.record(principal, { action: 'swarm.run.transcript', outcome: 'success', target: runId });
       }
       return ok({ entries: await withServerNames(run, answer.entries), next, more, trimmed });

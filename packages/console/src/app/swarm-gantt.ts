@@ -1,6 +1,6 @@
 import type { SwarmRunView, SwarmTranscriptEntry } from '@agentkit-mcp/core/console-api';
 import { agentStatus, describeEvent, hasEnded, type SwarmEvent, titleOf } from './swarm.js';
-import { durationLabel, inputPreview, toolTitle } from './swarm-transcript.js';
+import { durationLabel, inputPreview, interruptedIn, toolTitle } from './swarm-transcript.js';
 
 /**
  * The run as a Gantt chart: one row for each agent, with when it worked or waited (from the events of
@@ -114,13 +114,15 @@ export function ganttOf(
     }
   }
   for (const id of [...open.keys()]) close(id, end);
+  const interrupted = interruptedIn(run, events, entries);
   for (const entry of entries) {
-    if (entry.kind === 'status') continue;
+    if (entry.kind !== 'message' && entry.kind !== 'tool') continue;
     const key = `${entry.attemptId}-${entry.id}`;
     if (entry.kind === 'tool') {
-      const running = entry.state === 'running' && !run.finished;
+      const running = entry.state === 'running' && !interrupted(entry);
       const length = running ? Math.max(0, now - entry.at) : (entry.durationMs ?? 0);
-      const state = entry.state === 'failed' ? 'Failed' : running ? 'Running' : 'Done';
+      const unfinished = entry.state === 'running' ? 'Not finished' : 'Done';
+      const state = entry.state === 'failed' ? 'Failed' : running ? 'Running' : unfinished;
       rowOf(entry.assignmentId).bars.push({
         key,
         lane: 'call',
@@ -141,7 +143,16 @@ export function ganttOf(
         from: entry.at,
         to: entry.at + length,
         label: 'Reply',
-        detail: `${entry.done ? durationLabel(entry.usage?.durationMs ?? null) : 'Being written'} · ${inputPreview(entry.text)}`,
+        detail: [
+          entry.done
+            ? durationLabel(entry.usage?.durationMs ?? null)
+            : interrupted(entry)
+              ? 'Not finished'
+              : 'Being written',
+          inputPreview(entry.text),
+        ]
+          .filter(Boolean)
+          .join(' · '),
       });
     }
   }

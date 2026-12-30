@@ -12,6 +12,7 @@ export const TRANSCRIPT_SCHEMA = [
      born INTEGER NOT NULL, seq INTEGER NOT NULL, chars INTEGER NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL,
      PRIMARY KEY (run_id, attempt_id, entry_id))`,
   'CREATE INDEX IF NOT EXISTS swarm_transcript_after ON swarm_transcript (run_id, seq)',
+  'CREATE INDEX IF NOT EXISTS swarm_transcript_assignment ON swarm_transcript (run_id, assignment_id, born)',
   `CREATE TABLE IF NOT EXISTS swarm_transcript_run (
      run_id TEXT PRIMARY KEY, last_seq INTEGER NOT NULL, trimmed INTEGER NOT NULL)`,
 ];
@@ -24,6 +25,7 @@ interface Row {
   born: number;
   seq: number;
   chars: number;
+  /** 1 for what says how an attempt is now: its status and its changes. */
   status: number;
   body: string;
 }
@@ -136,6 +138,8 @@ function memoryShelf({ rows, ...kept }: Kept, keep: (counter: Counter) => void):
 export class TranscriptLog {
   private readonly memory = new Map<string, Kept>();
   private readonly readAt = new Map<string, number>();
+  /** Runs whose current watcher was given entries. */
+  private readonly handedOut = new Set<string>();
 
   constructor(
     private readonly sql: SyncSql,
@@ -167,7 +171,7 @@ export class TranscriptLog {
         born: before?.born ?? counter.last_seq,
         seq: counter.last_seq,
         chars: body.length,
-        status: draft.kind === 'status' ? 1 : 0,
+        status: draft.kind === 'status' || draft.kind === 'changes' ? 1 : 0,
         body,
       });
     }
@@ -187,7 +191,7 @@ export class TranscriptLog {
 
   read(runId: string, after: number, isPrivate: boolean): TranscriptPage & { began: boolean } {
     const last = this.readAt.get(runId);
-    const began = last === undefined || this.now() - last >= TRANSCRIPT_WATCH_MS;
+    if (last === undefined || this.now() - last >= TRANSCRIPT_WATCH_MS) this.handedOut.delete(runId);
     this.readAt.set(runId, this.now());
     const shelf = this.shelf(runId, isPrivate);
     const rows = shelf.after(after, TRANSCRIPT_LIMITS.page + 1);
@@ -199,6 +203,9 @@ export class TranscriptLog {
       const draft = JSON.parse(row.body) as TranscriptDraft;
       entries.push({ ...draft, assignmentId: row.assignment_id, attemptId: row.attempt_id, seq: row.seq });
     }
+    // Not the same as beginning to watch: the first reads may find nothing yet.
+    const began = entries.length > 0 && !this.handedOut.has(runId);
+    if (began) this.handedOut.add(runId);
     return {
       entries,
       next: entries.at(-1)?.seq ?? after,
@@ -212,6 +219,7 @@ export class TranscriptLog {
   forget(runId: string): void {
     this.memory.delete(runId);
     this.readAt.delete(runId);
+    this.handedOut.delete(runId);
   }
 
   private shelf(runId: string, isPrivate: boolean): Shelf {

@@ -124,6 +124,9 @@ describe('the transcript route', () => {
 
   it('writes one audit entry when somebody starts reading, whatever cursor they send', async () => {
     const s = await create();
+    // Watching that finds nothing yet is no read of content, and must not use up the entry.
+    await s.read(0);
+    expect(await auditRows(s, 'swarm.run.transcript')).toEqual([]);
     s.write('audited words');
     await s.read(0);
     await s.read(1);

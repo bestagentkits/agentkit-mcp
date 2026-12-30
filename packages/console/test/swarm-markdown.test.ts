@@ -76,9 +76,26 @@ describe('markdown of an agent', () => {
     expect(image).toBe(`<p>${anchor('https://example.com/cat.png', 'Image: cat')}</p>`);
   });
 
+  it('shows a table with too many cells as written', () => {
+    const wide = `${'|a'.repeat(2_000)}|\n${'|-'.repeat(2_000)}|\n${'|1\n'.repeat(2_000)}`;
+    expect(render(wide)).toMatch(/^<pre>\|a\|a/);
+    expect(render(wide)).not.toContain('<table');
+    const tall = `|a|b|\n|-|-|\n${'|1|2|\n'.repeat(600)}after`;
+    expect(render(tall)).toMatch(/^<pre>\|a\|b\|/);
+    expect(render(tall).endsWith('</pre><p>after</p>')).toBe(true);
+    expect(render('|a|\n|-|\n|1|')).toContain('<table');
+  });
+
   it('stays quick on long runs of marks', () => {
     const started = Date.now();
-    for (const piece of ['*', '_a ', '[', '[a](', '`', '<', '~~a ', '> ', '- ']) render(piece.repeat(16_000));
+    for (const piece of ['*', '_a ', '[', '[a](', '`', '<', '~~a ', '> ', '- ', '|', 'http://', '(https://a ']) {
+      render(piece.repeat(Math.floor(32_000 / piece.length)));
+    }
+    const spaces = ' '.repeat(32_000);
+    for (const text of [`|\n${spaces}x`, `- ${spaces}\u2028x`, `# ${spaces}\u2028x`, `${'- '.repeat(16_000)}x`]) {
+      render(text);
+    }
+    render(`[a](${'x '.repeat(900)})`.repeat(17));
     render(`${'  '.repeat(400)}- deep`);
     expect(Date.now() - started).toBeLessThan(5_000);
   });

@@ -54,6 +54,8 @@ export interface Env {
   SWARM_VERIFY?: string;
   /** Independent pilots. Absent or off keeps ordinary turns and single reads. */
   SWARM_COMPACTION?: string;
+  /** `false` stops agents from recording the transcript the owner reads. On by default, as on the gateway. */
+  SWARM_TRANSCRIPT_ENABLED?: string;
   SWARM_READ_RANGES?: string;
   SWARM_DOCUMENTS?: string;
   /** Run ids and SHA-256 hashes of owner ids that may serve no preview, separated by commas. */

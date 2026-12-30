@@ -2,7 +2,7 @@ import type { SwarmResultView, SwarmRunView } from '@agentkit-mcp/core/console-a
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { describeEvent, proseOf, type SwarmEvent, timelineRows, titleOf } from '../swarm.js';
 import { canSteer, type Task } from '../swarm-tasks.js';
-import { conversationOf, spokenFor, type Transcript } from '../swarm-transcript.js';
+import { conversationOf, interruptedIn, spokenFor, type Transcript } from '../swarm-transcript.js';
 import { SessionChannels } from './swarm-channels.js';
 import { Ago } from './swarm-parts.js';
 import { AgentName, Prose, Reply, ToolCall } from './swarm-transcript.js';
@@ -43,6 +43,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, tran
   );
   const items = conversationOf(rows, transcript.entries);
   const spoken = spokenFor(transcript.entries);
+  const over = interruptedIn(run, events, transcript.entries);
   /** Where the transcript already holds what an agent said, its closing words are not repeated. */
   const answers = result?.assignments.filter((a) => a.summary && !spoken.has(a.id)) ?? [];
   const last = `${rows.at(-1)?.seq} ${transcript.entries.reduce((seq, entry) => Math.max(seq, entry.seq), 0)}`;
@@ -125,7 +126,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, tran
             </button>
           )}
           {items.slice(-shown).map(({ key, entry, event }) => {
-            if (entry?.kind === 'tool') return <ToolCall key={key} entry={entry} over={run.finished} />;
+            if (entry?.kind === 'tool') return <ToolCall key={key} entry={entry} over={over(entry)} />;
             if (entry) {
               return (
                 <Reply
@@ -134,7 +135,7 @@ export function SwarmChat({ run, events, tasks, result, now, busy, expired, tran
                   name={nameOfAgent(entry.assignmentId)}
                   index={indexOf(entry.assignmentId)}
                   now={now}
-                  over={run.finished}
+                  over={over(entry)}
                 />
               );
             }

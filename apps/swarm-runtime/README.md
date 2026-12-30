@@ -255,11 +255,13 @@ Deploy the sandbox first, then this runtime, then the gateway. A runtime of an e
 
 ## Transcript
 
-Agents write what the owner reads about them to their run: replies, tool calls and one status entry
+Agents write what the owner reads about them to their run: replies, tool calls, one status entry
+and the saved code changes
 ([ADR 0080](../../docs/adr/0080-swarm-transcripts.md), [`transcript.ts`](src/transcript.ts)). The events
 above still carry none of it. A write is dropped when it fails and never holds the work back. A reply is
 written while it grows only while somebody reads. A private run keeps the entries in the memory of its
-run object.
+run object. The variable `SWARM_TRANSCRIPT_ENABLED=false` on this Worker stops the recording; set it
+here as well as on the gateway, which only stops serving it.
 
 ## Previews
 

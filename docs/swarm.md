@@ -384,7 +384,8 @@ of the caller's own connected servers that only read, for example "check the ope
 The run page shows the replies of each agent, its tool calls with what went in and came out, its
 checklist, how full its context is and what it changed. A reply appears as it is written while the page
 is open. Only the owner reads it, never an app or an MCP tool. It is on by default;
-`SWARM_TRANSCRIPT_ENABLED=false` hides it. Very long entries are cut and the oldest ones are dropped
+`SWARM_TRANSCRIPT_ENABLED=false` on the gateway hides it, and on the Swarm runtime stops recording it.
+Very long entries are cut and the oldest ones are dropped
 when a task writes a lot. A private run keeps it in memory only, so it can be gone before the run ends.
 Known kinds of secrets are removed, but an unusual one may show
 ([ADR 0080](adr/0080-swarm-transcripts.md)).

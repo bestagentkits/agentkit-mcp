@@ -9403,6 +9403,7 @@ describe('what the owner reads about an attempt', () => {
         return use('todo_write', { todos: [{ text: `Use ${token}`, state: 'in_progress' }] });
       }
       if (world.requests.length === 2) return use('shell', { command: `echo ${token}`, timeoutSeconds: 1 });
+      if (world.requests.length === 3) return use('shell', { command: `true\n${token}`, timeoutSeconds: 1 });
       const mark = /\[owner [0-9a-f]{32}/.exec(transcript(context))?.[0] ?? '';
       return fauxAssistantMessage(
         [fauxText(`Saw ${token} and ${mark.slice(7)}`), fauxToolCall('finish', { summary: 'Done', completed: 'yes' })],
@@ -9421,7 +9422,7 @@ describe('what the owner reads about an attempt', () => {
     expect(text).not.toContain(token);
     expect(text).not.toContain('p'.repeat(9));
     expect(text).not.toMatch(/\[owner [0-9a-f]{32}/);
-    expect(entries.filter(({ kind }) => kind === 'message')).toHaveLength(3);
+    expect(entries.filter(({ kind }) => kind === 'message')).toHaveLength(4);
     expect(entries.find((entry) => entry.kind === 'message' && entry.text.startsWith('Saw'))).toMatchObject({
       text: 'Saw [secret removed] and removed',
       done: true,
@@ -9438,13 +9439,29 @@ describe('what the owner reads about an attempt', () => {
         model: { provider: expect.any(String), model: expect.any(String) },
         context: { usedTokens: expect.any(Number), windowTokens: expect.any(Number) },
         todos: [{ text: 'Use [secret removed]', state: 'in_progress' }],
-        changes: { files: 1, added: 2, removed: 1, truncated: false },
       },
+    ]);
+    expect(entries.filter(({ kind }) => kind === 'changes')).toMatchObject([
+      { id: 'changes', files: 1, added: 2, removed: 1, truncated: false },
     ]);
     expect(new Set(entries.map(({ id }) => id)).size).toBe(entries.length);
     // Neither the timeline nor the checklist tool mentions any of it.
     expect(JSON.stringify(await events(run.runId))).not.toContain('todo_write');
     expect(await dump(runStub(run.runId))).not.toContain(token);
+  });
+
+  it('records nothing where the operator turned the transcript off', async () => {
+    const vars = env as unknown as { SWARM_TRANSCRIPT_ENABLED?: string };
+    vars.SWARM_TRANSCRIPT_ENABLED = 'false';
+    try {
+      world.model = () => (world.requests.length === 1 ? use('todo_write', { todos: [] }) : say('Done'));
+      const run = request();
+      await submit(run);
+      await ended(run.runId);
+      expect(await transcriptOf(run.runId)).toEqual([]);
+    } finally {
+      delete vars.SWARM_TRANSCRIPT_ENABLED;
+    }
   });
 
   it('shows a reply while it is written, to somebody who reads', async () => {

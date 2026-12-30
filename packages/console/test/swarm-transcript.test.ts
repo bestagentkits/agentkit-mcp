@@ -7,6 +7,7 @@ import {
   conversationOf,
   followTranscript,
   inputPreview,
+  interruptedIn,
   mergeEntries,
   percent,
   statusByAgent,
@@ -40,7 +41,20 @@ const tool = (id: string, seq: number, at: number): SwarmTranscriptEntry => ({
   durationMs: 2_000,
   truncated: false,
 });
-const status = (seq: number, attemptId: string, changes: boolean): SwarmTranscriptEntry => ({
+const changes = (seq: number, attemptId: string): SwarmTranscriptEntry => ({
+  ...base,
+  attemptId,
+  id: 'changes',
+  seq,
+  at: seq,
+  kind: 'changes',
+  files: 1,
+  added: 2,
+  removed: 1,
+  diff: 'd',
+  truncated: false,
+});
+const status = (seq: number, attemptId: string): SwarmTranscriptEntry => ({
   ...base,
   attemptId,
   id: 'status',
@@ -51,7 +65,6 @@ const status = (seq: number, attemptId: string, changes: boolean): SwarmTranscri
   context: null,
   todos: [],
   connectors: [],
-  changes: changes ? { files: 1, added: 2, removed: 1, diff: 'd', truncated: false } : null,
 });
 const event = (seq: number, at: number, type: string, data: Record<string, unknown> = {}, text?: string) =>
   ({ seq, at, type, data, text, assignmentId: 'main' }) as unknown as SwarmEvent;
@@ -89,7 +102,7 @@ describe('transcript data', () => {
   });
 
   it('keeps the last saved changes when a newer attempt saved none', () => {
-    const agent = statusByAgent([status(5, 'a2', false), status(2, 'a1', true)]).get('main');
+    const agent = statusByAgent([status(5, 'a2'), status(2, 'a1'), changes(3, 'a1')]).get('main');
     expect(agent?.status.attemptId).toBe('a2');
     expect(agent?.changes?.added).toBe(2);
   });
@@ -97,8 +110,40 @@ describe('transcript data', () => {
   it('puts replies and steps in order without repeating the activity of an agent', () => {
     const events = [event(1, 5, 'activity', {}, 'Working'), event(2, 40, 'steer.accepted')];
     expect(conversationOf(events, []).map((item) => item.key)).toEqual(['event-1', 'event-2']);
-    const items = conversationOf(events, [message('m1', 1, 10), tool('t1', 2, 20), status(3, 'a1', false)]);
+    const items = conversationOf(events, [message('m1', 1, 10), tool('t1', 2, 20), status(3, 'a1'), changes(4, 'a1')]);
     expect(items.map((item) => item.entry?.id ?? item.event?.type)).toEqual(['m1', 't1', 'steer.accepted']);
+  });
+});
+
+describe('entries nothing more can come for', () => {
+  const working = (state: string, finished = false) =>
+    ({ finished, assignments: [{ id: 'main', title: 'Fix it', state }] }) as unknown as Parameters<
+      typeof interruptedIn
+    >[0];
+  const old = { ...tool('t1', 1, 10), state: 'running', durationMs: null } as SwarmTranscriptEntry;
+  const next = { ...message('m1', 2, 30, '', false), attemptId: 'a2' };
+  const started = { ...event(1, 20, 'attempt.started'), attemptId: 'a2' };
+
+  it('are those of an earlier attempt, or of an agent that is not working', () => {
+    expect(interruptedIn(working('running'), [], [old])(old)).toBe(false);
+    expect(interruptedIn(working('running'), [started], [old])(old)).toBe(true);
+    expect(interruptedIn(working('running'), [], [old, next])(old)).toBe(true);
+    expect(interruptedIn(working('running'), [started], [old, next])(next)).toBe(false);
+    expect(interruptedIn(working('recovering'), [], [old])(old)).toBe(true);
+    expect(interruptedIn(working('running', true), [], [old])(old)).toBe(true);
+  });
+
+  it('do not stretch a bar of the chart to now', () => {
+    const run = { ...working('running'), createdAt: 0 } as Parameters<typeof ganttOf>[0];
+    const bar = ganttOf(run, [started], [old], 9_000).rows[0]?.bars.find(({ lane }) => lane === 'call');
+    expect(bar).toMatchObject({ from: 10, to: 10, detail: expect.stringContaining('Not finished') });
+  });
+
+  it('keep a finished reply without words, for its figures', () => {
+    const silent = message('m2', 3, 40, '');
+    const usage = { inputUnits: 1, cachedInputUnits: 0, outputUnits: 2, durationMs: 3 };
+    expect(conversationOf([], [silent])).toEqual([]);
+    expect(conversationOf([], [{ ...silent, usage } as SwarmTranscriptEntry])).toHaveLength(1);
   });
 });
 
@@ -107,8 +152,8 @@ describe('gantt', () => {
     createdAt: 0,
     finished: false,
     assignments: [
-      { id: 'main', title: 'Fix it' },
-      { id: 'other', title: 'Wait' },
+      { id: 'main', title: 'Fix it', state: 'running' },
+      { id: 'other', title: 'Wait', state: 'pending' },
     ],
   } as unknown as Parameters<typeof ganttOf>[0];
 

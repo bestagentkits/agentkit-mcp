@@ -8,6 +8,9 @@ import { type ComponentChild, h } from 'preact';
 
 /** Lists and quotes deeper than this are shown as text. */
 const MAX_DEPTH = 6;
+/** A table with more than this is shown as written: a browser takes too long to lay out its cells. */
+const MAX_COLUMNS = 30;
+const MAX_CELLS = 1_000;
 
 /** The address when it may be a link, else null. */
 export function safeHref(text: string): string | null {
@@ -165,11 +168,12 @@ export function inline(text: string, depth = 0): ComponentChild[] {
 }
 
 const FENCE = /^ {0,3}(```|~~~)/;
-const HEADING = /^ {0,3}(#{1,6})\s+(.*)$/;
-const ITEM = /^( *)(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
+const HEADING = /^ {0,3}(#{1,6})\s+([\s\S]*)$/;
+const ITEM = /^( *)(?:([-*+])|(\d{1,9})[.)])\s+([\s\S]*)$/;
 const QUOTE = /^ {0,3}> ?/;
 const RULE = /^ {0,3}([-*_])(?: *\1){2,} *$/;
-const DIVIDER = /^ *\|?(?: *:?-{1,}:? *\|)+(?: *:?-{1,}:? *)?$/;
+// Each run of spaces has one place in the pattern; two that could share it take far too long.
+const DIVIDER = /^ *(?:\| *)?(?::?-+:? *\| *)+(?::?-+:? *)?$/;
 
 const cells = (line: string): string[] =>
   line
@@ -253,7 +257,12 @@ export function markdown(text: string, depth = 0): ComponentChild[] {
     if (line.includes('|') && DIVIDER.test(lines[i + 1] ?? '') && (lines[i + 1] as string).includes('-')) {
       const head = cells(line);
       const rows: string[][] = [];
+      const from = i;
       for (i += 2; i < lines.length && (lines[i] as string).includes('|'); i += 1) rows.push(cells(lines[i] as string));
+      if (head.length > MAX_COLUMNS || head.length * (rows.length + 1) > MAX_CELLS) {
+        out.push(h('pre', { key, tabIndex: 0 }, lines.slice(from, i).join('\n')));
+        continue;
+      }
       out.push(
         h(
           'div',

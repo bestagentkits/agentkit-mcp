@@ -27,6 +27,24 @@ export function withoutSecrets(text: string): string {
 }
 
 /**
+ * Where a word starts in text that still carries its escapes: after a JSON escape such as `\n`, or after a
+ * percent escape such as `%3D`, also an escaped one. A plain `\b` sees the escape's last letter as part of the word.
+ */
+export const ESCAPED_WORD_START = String.raw`(?:\b|(?<=\\[bfnrt]|\\u[0-9a-fA-F]{4}|%(?:25){0,4}[0-9a-fA-F]{2}))`;
+const ESCAPED = SECRETS.map(
+  ({ source }) =>
+    new RegExp(
+      source.replace(/^\\b/, () => ESCAPED_WORD_START),
+      'g',
+    ),
+);
+
+/** `withoutSecrets`, also for a secret that directly follows an escape. */
+export function withoutEscapedSecrets(text: string): string {
+  return ESCAPED.reduce((left, pattern) => left.replace(pattern, '[secret removed]'), text);
+}
+
+/**
  * For text in which a secret may be joined to what stands around it, because something between them was removed.
  * It finds a shape in the middle of a word too, and removes the rest of the word, where a second secret may have
  * lost its beginning to the first. That is too much for a text in which nothing is missing.

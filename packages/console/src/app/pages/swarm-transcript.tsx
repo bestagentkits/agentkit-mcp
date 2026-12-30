@@ -82,11 +82,19 @@ export function Reply({
   name: string;
   index: number;
   now: number;
-  /** The run ended, so nothing is still being written or running. */
+  /** Nothing more can come for it, so it is not being written any more. */
   over: boolean;
 }) {
+  // Only tool calls came of this answer, and each has its own row.
+  if (entry.done && !entry.text) {
+    return (
+      <p class="swarm-usage">
+        {name} · {usageLine(entry.usage)}
+      </p>
+    );
+  }
   return (
-    <article class="swarm-reply" aria-busy={!entry.done}>
+    <article class="swarm-reply" aria-busy={!entry.done && !over}>
       <header>
         <AgentName index={index} name={name} />
         <Ago value={entry.at} now={now} />

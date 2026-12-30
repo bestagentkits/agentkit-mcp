@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AttemptDispatch, AttemptRef, RunAccess, RunRequest, TranscriptDraft } from '../src/index.js';
-import { redactSecrets, TRANSCRIPT_LIMITS, TranscriptPageSchema } from '../src/index.js';
+import { redactedJson, redactedText, redactSecrets, TRANSCRIPT_LIMITS, TranscriptPageSchema } from '../src/index.js';
 import { openNodeSyncSql } from '../src/node-sqlite.js';
 import { createFakeRuntime, exampleRun } from '../src/testing.js';
 
@@ -101,8 +101,11 @@ describe('the transcript of a run', () => {
     expect(code(t.read(0, client))).toBe('not_found');
     expect(code(t.read(0, { as: 'owner', owner: 'owner-2' }))).toBe('not_found');
     expect(t.runtime.transcript(t.ref, [])).toEqual({ ok: true, watched: false });
-    expect(t.read()).toMatchObject({ ok: true, began: true });
+    // Watching began, but nothing was handed out yet.
+    expect(t.read()).toMatchObject({ ok: true, began: false });
     expect(t.runtime.transcript(t.ref, [])).toEqual({ ok: true, watched: true });
+    t.runtime.transcript(t.ref, [message('a', 'words')]);
+    expect(t.read()).toMatchObject({ began: true });
     expect(t.read()).toMatchObject({ began: false });
     t.clock.now += 15_000;
     expect(t.runtime.transcript(t.ref, [])).toEqual({ ok: true, watched: false });
@@ -126,6 +129,16 @@ describe('the transcript of a run', () => {
     expect(ids.length).toBeLessThan(fits + 1);
     expect(ids.at(-1)).toBe(`m${fits + 4}`);
     expect(ids).not.toContain('m0');
+  });
+
+  it('keeps the state and changes of the writing attempt when older entries are dropped', async () => {
+    const t = await setup();
+    const changes = { files: 1, added: 1, removed: 0, diff: 'd', truncated: false };
+    t.runtime.transcript(t.ref, [{ kind: 'changes', id: 'changes', at: START, ...changes }]);
+    const big = 'y'.repeat(TRANSCRIPT_LIMITS.messageChars);
+    for (let i = 0; i < 70; i++) t.runtime.transcript(t.ref, [message(`m${i}`, big)]);
+    expect(t.page().entries[0]).toMatchObject({ kind: 'changes', added: 1 });
+    expect(t.page().trimmed).toBe(true);
   });
 
   it('takes no write once the content was deleted, and deletes what it held', async () => {
@@ -173,6 +186,44 @@ describe('redaction of what the owner reads', () => {
   it.each(secrets.map((secret, index) => [index, secret]))('removes a secret of shape %i', (_index, secret) => {
     const clean = redactSecrets(`before ${secret} after`);
     expect(clean).toBe('before [secret removed] after');
+  });
+
+  // What stands before a secret in encoded text: the escape ends in a letter or digit.
+  const escapes = ['\\n', '\\t', '\\r', '\\u000a', '%3D', '%0A', '%253D'];
+  const tokens = [
+    ['ghp', 'a'.repeat(36)].join('_'),
+    ['akema', 'b'.repeat(24)].join('_'),
+    ['sk', 'ant', 'c'.repeat(30)].join('-'),
+    'AKIA' + 'D'.repeat(16),
+    ['eyJ' + 'a'.repeat(20), 'eyJ' + 'b'.repeat(20), 'c'.repeat(20)].join('.'),
+  ];
+
+  it.each(escapes)('finds a secret right after %s', (before) => {
+    for (const token of tokens) {
+      const clean = redactSecrets(`x=${before}${token} end`);
+      expect(clean).toBe(`x=${before}[secret removed] end`);
+    }
+  });
+
+  it('cleans strings before they are encoded, and JSON that a tool printed', () => {
+    const token = tokens[0] as string;
+    const key = ['-----BEGIN', 'PRIVATE KEY-----\nMIIabc\n-----END PRIVATE KEY-----'].join(' ');
+    const json = redactedJson({ command: `a\n${token}\t${token}`, [token]: [key] }, redactSecrets);
+    expect(JSON.parse(json)).toEqual({
+      command: 'a\n[secret removed]\t[secret removed]',
+      '[secret removed]': ['[secret removed]'],
+    });
+    const output = redactedText(JSON.stringify({ log: `\n${token}` }), redactSecrets);
+    expect(JSON.parse(output)).toEqual({ log: '\n[secret removed]' });
+    // A text without a secret keeps its own layout, and one that only looks like JSON is cleaned as text.
+    expect(redactedText('{ "a":  1.50 }', redactSecrets)).toBe('{ "a":  1.50 }');
+    expect(redactedText(`[note] ${token}`, redactSecrets)).toBe('[note] [secret removed]');
+  });
+
+  it('stays quick on long text of escapes', () => {
+    const started = Date.now();
+    for (const piece of ['%25', '\\n', '%3D', '\\u000a', 'ghp_', 'eyJ.']) redactSecrets(piece.repeat(16_000));
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it('removes the password of a URL', () => {

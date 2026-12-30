@@ -1,4 +1,4 @@
-import type { SwarmTranscriptEntry, SwarmTranscriptView } from '@agentkit-mcp/core/console-api';
+import type { SwarmRunView, SwarmTranscriptEntry, SwarmTranscriptView } from '@agentkit-mcp/core/console-api';
 import type { ApiResult, Failure } from './api.js';
 import type { SwarmEvent } from './swarm.js';
 import { backoffMs, inTime } from './swarm-feed.js';
@@ -12,7 +12,7 @@ export type MessageEntry = Extract<SwarmTranscriptEntry, { kind: 'message' }>;
 export type ToolEntry = Extract<SwarmTranscriptEntry, { kind: 'tool' }>;
 export type StatusEntry = Extract<SwarmTranscriptEntry, { kind: 'status' }>;
 export type Usage = NonNullable<MessageEntry['usage']>;
-export type Changes = NonNullable<StatusEntry['changes']>;
+export type Changes = Extract<SwarmTranscriptEntry, { kind: 'changes' }>;
 
 export interface Transcript {
   /** Oldest first. */
@@ -126,15 +126,40 @@ export interface AgentState {
 }
 
 export function statusByAgent(entries: readonly SwarmTranscriptEntry[]): Map<string, AgentState> {
+  const sorted = [...entries].sort((a, b) => a.seq - b.seq);
+  const changes = new Map<string, Changes>();
   const agents = new Map<string, AgentState>();
-  const statuses = entries
-    .filter((entry): entry is StatusEntry => entry.kind === 'status')
-    .sort((a, b) => a.seq - b.seq);
-  for (const status of statuses) {
-    const before = agents.get(status.assignmentId);
-    agents.set(status.assignmentId, { status, changes: status.changes ?? before?.changes ?? null });
+  for (const entry of sorted) {
+    if (entry.kind === 'changes') changes.set(entry.assignmentId, entry);
+    if (entry.kind === 'status') agents.set(entry.assignmentId, { status: entry, changes: null });
   }
+  for (const [id, agent] of agents) agent.changes = changes.get(id) ?? null;
   return agents;
+}
+
+/**
+ * Whether nothing more can come for an entry: its agent is not working, or a later attempt took over. An
+ * attempt that was cut off never says so itself.
+ */
+export function interruptedIn(
+  run: Pick<SwarmRunView, 'finished' | 'assignments'>,
+  events: readonly SwarmEvent[],
+  entries: readonly SwarmTranscriptEntry[],
+): (entry: SwarmTranscriptEntry) => boolean {
+  const working = new Set(run.assignments.filter(({ state }) => state === 'running').map(({ id }) => id));
+  /** The attempt of each agent that was heard of last: the one whose newest beginning or entry is latest. */
+  const latest = new Map<string, { attemptId: string; at: number }>();
+  const heard = (assignmentId: string | null | undefined, attemptId: string | null | undefined, at: number) => {
+    if (!assignmentId || !attemptId) return;
+    const held = latest.get(assignmentId);
+    if (!held || held.at <= at) latest.set(assignmentId, { attemptId, at });
+  };
+  for (const event of events) {
+    if (event.type === 'attempt.started') heard(event.assignmentId, event.attemptId, event.at);
+  }
+  for (const entry of entries) heard(entry.assignmentId, entry.attemptId, entry.at);
+  return (entry) =>
+    run.finished || !working.has(entry.assignmentId) || latest.get(entry.assignmentId)?.attemptId !== entry.attemptId;
 }
 
 export const count = (value: number): string => value.toLocaleString('en-US');
@@ -213,9 +238,12 @@ export type Item =
   | { key: string; at: number; event: SwarmEvent; entry?: undefined }
   | { key: string; at: number; entry: MessageEntry | ToolEntry; event?: undefined };
 
+const isSaid = (entry: SwarmTranscriptEntry): entry is MessageEntry | ToolEntry =>
+  entry.kind === 'message' || entry.kind === 'tool';
+
 /** The agents whose own words the transcript holds; their activity lines would only repeat them. */
 export function spokenFor(entries: readonly SwarmTranscriptEntry[]): Set<string> {
-  return new Set(entries.filter((entry) => entry.kind !== 'status').map((entry) => entry.assignmentId));
+  return new Set(entries.filter(isSaid).map((entry) => entry.assignmentId));
 }
 
 /** Replies, tool calls and the steps of the run, in the order they happened. */
@@ -225,7 +253,8 @@ export function conversationOf(events: readonly SwarmEvent[], entries: readonly 
     .filter((event) => !(event.type === 'activity' && event.assignmentId && spoken.has(event.assignmentId)))
     .map((event) => ({ key: `event-${event.seq}`, at: event.at, event }));
   for (const entry of entries) {
-    if (entry.kind === 'status' || (entry.kind === 'message' && !entry.text && entry.done)) continue;
+    // A reply that only called tools has no words, but its figures are shown.
+    if (!isSaid(entry) || (entry.kind === 'message' && !entry.text && entry.done && !entry.usage)) continue;
     items.push({ key: keyOf(entry), at: entry.at, entry });
   }
   return items.sort((a, b) => a.at - b.at);

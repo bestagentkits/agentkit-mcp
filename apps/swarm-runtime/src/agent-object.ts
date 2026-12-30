@@ -10,6 +10,8 @@ import {
   type PeerMessage,
   type PiObservation,
   type Result,
+  redactedJson,
+  redactedText,
   redactSecrets,
   refuse,
   type Sandbox,
@@ -53,11 +55,11 @@ import { installTools, messagesText, type ToolHost, type ToolRecord } from './to
 import {
   answerId,
   answerText,
-  type Changes,
   type ContextUse,
   changesOf,
   clip,
   contextUse,
+  recordsTranscript,
   TranscriptWriter,
   usageOf,
   wholeWords,
@@ -2307,7 +2309,7 @@ export class SwarmAgent extends DurableObject<Env> {
   /** Of the current dispatch; null once nothing may be written any more. */
   private transcript(): TranscriptWriter | null {
     const attempt = this.attempt();
-    if (!attempt || this.destroyed || this.terminated()) return null;
+    if (!attempt || this.destroyed || this.terminated() || !recordsTranscript(this.env)) return null;
     if (this.writer?.dispatchId !== attempt.dispatchId) {
       const transcript = new TranscriptWriter(
         async (drafts) => {
@@ -2373,8 +2375,9 @@ export class SwarmAgent extends DurableObject<Env> {
   private recordTool({ callId, name, args, startedAt, reply }: ToolRecord): void {
     const transcript = this.transcript();
     if (!transcript) return;
-    const input = redactSecrets(this.withoutSecrets(JSON.stringify(args)));
-    const output = reply ? redactSecrets(this.withoutSecrets(reply.text)) : null;
+    const clean = (text: string) => redactSecrets(this.withoutSecrets(text));
+    const input = redactedJson(args, clean);
+    const output = reply ? redactedText(reply.text, clean) : null;
     const { inputChars, outputChars } = TRANSCRIPT_LIMITS;
     transcript.put({
       kind: 'tool',
@@ -2410,16 +2413,20 @@ export class SwarmAgent extends DurableObject<Env> {
         state,
       })),
       connectors,
-      changes: kv.get<Changes>('changes') ?? null,
     } satisfies TranscriptDraft);
   }
 
+  /** The saved changes have their own entry, so that a long diff is sent only when it differs. */
   private noteChanges(patch: Uint8Array): void {
-    if (this.terminated()) return;
+    const transcript = this.transcript();
+    if (!transcript) return;
     try {
       const diff = redactSecrets(this.withoutSecrets(new TextDecoder().decode(patch)));
-      this.ctx.storage.kv.put('changes', changesOf(diff));
-      this.writeStatus();
+      const changes = changesOf(diff);
+      const written = JSON.stringify(changes);
+      if (this.ctx.storage.kv.get('changes') === written) return;
+      this.ctx.storage.kv.put('changes', written);
+      transcript.put({ kind: 'changes', id: 'changes', at: Date.now(), ...changes });
     } catch {
       console.warn('swarm agent: the changes could not be shown');
     }

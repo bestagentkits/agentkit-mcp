@@ -9,12 +9,17 @@ import { cutOff } from './model-gate.js';
 
 type Status = Extract<TranscriptDraft, { kind: 'status' }>;
 export type ContextUse = NonNullable<Status['context']>;
-export type Changes = NonNullable<Status['changes']>;
+export type Changes = Omit<Extract<TranscriptDraft, { kind: 'changes' }>, 'kind' | 'id' | 'at'>;
 
 /** How long one write may take before it is given up. */
 const WRITE_MS = 2_000;
 /** How often the run is asked whether somebody has begun to watch. */
 const ASK_MS = 3_000;
+
+/** The variable of the gateway, read the same way, so that one setting turns both halves off. */
+export function recordsTranscript({ SWARM_TRANSCRIPT_ENABLED: value }: { SWARM_TRANSCRIPT_ENABLED?: string }): boolean {
+  return !['false', '0'].includes(value?.trim().toLowerCase() ?? '');
+}
 
 /** At most `max` characters, never half of one. */
 export function clip(text: string, max: number): string {
@@ -96,11 +101,14 @@ export function answerText(answer: AssistantMessage): string {
   return answer.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
 }
 
-/** A word that is still written may be the start of a secret, which no pattern finds yet. */
+/**
+ * A word that is still written may be the start of a secret, which no pattern finds yet. Every known secret
+ * is printable ASCII, so only such a run at the end is held back: a language without spaces still streams.
+ */
 export function wholeWords(text: string): string {
   // From the end, as a pattern anchored there takes far too long on a long word further up.
   let end = text.length;
-  while (end > 0 && !/\s/.test(text[end - 1] ?? '')) end -= 1;
+  while (end > 0 && /[!-~]/.test(text[end - 1] ?? '')) end -= 1;
   return text.slice(0, end);
 }
 

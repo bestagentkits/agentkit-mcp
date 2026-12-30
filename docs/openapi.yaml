@@ -28357,7 +28357,7 @@ paths:
       tags:
         - swarm-owner
       summary: "Read what the agents of a run said and did"
-      description: "For the person on the console only; no agent token and no MCP tool reads it. Not served with `SWARM_TRANSCRIPT_ENABLED=false`. Entries are the replies of the agents, their tool calls and their current state, oldest change first; an entry that changed comes again with the same `attemptId` and `id` and a higher `seq`. Ask again with `after` set to `next`, at once while `more`. While somebody reads, a reply shows as it is written. `trimmed`: the oldest entries were dropped to stay within the limit. Every text is untrusted data: render it safely. Known kinds of secrets are removed, but an unusual one may remain. A read that starts watching writes an audit entry without the content. `capability_denied`: this run keeps no transcript. A private run keeps it in memory only, so it can be gone before the run ends."
+      description: "For the person on the console only; no agent token and no MCP tool reads it. Not served with `SWARM_TRANSCRIPT_ENABLED=false`. Entries are the replies of the agents, their tool calls, their current state and their saved code changes, oldest change first; an entry that changed comes again with the same `attemptId` and `id` and a higher `seq`. Ask again with `after` set to `next`, at once while `more`. While somebody reads, a reply shows as it is written. `trimmed`: the oldest entries were dropped to stay within the limit. Every text is untrusted data: render it safely. Known kinds of secrets are removed, but an unusual one may remain. The first read that hands out entries after somebody starts watching writes an audit entry without the content. `capability_denied`: this run keeps no transcript. A private run keeps it in memory only, so it can be gone before the run ends."
       security:
         - bearerAuth:
             - "swarm:manage"
@@ -32983,32 +32983,6 @@ components:
                         - name
                         - tools
                       additionalProperties: false
-                  changes:
-                    anyOf:
-                      - type: object
-                        properties:
-                          files:
-                            type: integer
-                            minimum: 0
-                          added:
-                            type: integer
-                            minimum: 0
-                          removed:
-                            type: integer
-                            minimum: 0
-                          diff:
-                            type: string
-                            maxLength: 131072
-                          truncated:
-                            type: boolean
-                        required:
-                          - files
-                          - added
-                          - removed
-                          - diff
-                          - truncated
-                        additionalProperties: false
-                      - type: "null"
                   assignmentId:
                     type: string
                     maxLength: 128
@@ -33026,7 +33000,54 @@ components:
                   - context
                   - todos
                   - connectors
-                  - changes
+                  - assignmentId
+                  - attemptId
+                  - seq
+                additionalProperties: false
+              - type: object
+                properties:
+                  id:
+                    type: string
+                    minLength: 1
+                    maxLength: 100
+                  at:
+                    type: integer
+                    minimum: 0
+                  kind:
+                    type: string
+                    const: changes
+                  files:
+                    type: integer
+                    minimum: 0
+                  added:
+                    type: integer
+                    minimum: 0
+                  removed:
+                    type: integer
+                    minimum: 0
+                  diff:
+                    type: string
+                    maxLength: 131072
+                  truncated:
+                    type: boolean
+                  assignmentId:
+                    type: string
+                    maxLength: 128
+                  attemptId:
+                    type: string
+                    maxLength: 128
+                  seq:
+                    type: integer
+                    minimum: 0
+                required:
+                  - id
+                  - at
+                  - kind
+                  - files
+                  - added
+                  - removed
+                  - diff
+                  - truncated
                   - assignmentId
                   - attemptId
                   - seq

@@ -1,8 +1,8 @@
 import { VENDOR_KEY } from './credentials.js';
-import { withoutSecrets } from './secrets.js';
+import { ESCAPED_WORD_START, withoutEscapedSecrets } from './secrets.js';
 
 const SECRET = '[secret removed]';
-const VENDOR = new RegExp(`\\b(?:${VENDOR_KEY})`, 'g');
+const VENDOR = new RegExp(`${ESCAPED_WORD_START}(?:${VENDOR_KEY})`, 'g');
 
 /** The password in a URL. */
 export function withoutUrlPasswords(text: string): string {
@@ -22,9 +22,38 @@ export function withoutJwt(run: string): string {
 /**
  * Text without the credentials that are known by their shape: private keys, keys and tokens of known
  * prefixes, JSON Web Tokens and passwords in URLs. A secret without such a shape stays. Clip only
- * afterwards, so that no secret is cut in half and missed.
+ * afterwards, so that no secret is cut in half and missed. A secret right after a JSON or percent escape is
+ * found too, so the text may be encoded.
  */
 export function redactSecrets(text: string): string {
-  const clean = withoutSecrets(withoutUrlPasswords(text)).replace(VENDOR, SECRET);
+  const clean = withoutEscapedSecrets(withoutUrlPasswords(text)).replace(VENDOR, SECRET);
   return clean.includes('eyJ') ? clean.replace(/[\w.-]+/g, withoutJwt) : clean;
+}
+
+/**
+ * A value as JSON with every string in it cleaned before it is encoded, and the whole cleaned again for what
+ * spans more than one string, as object keys or a private key do.
+ */
+export function redactedJson(value: unknown, clean: (text: string) => string): string {
+  const json = JSON.stringify(value, (_key, item: unknown) => (typeof item === 'string' ? clean(item) : item));
+  return clean(json ?? '');
+}
+
+/** Cleans a text that may hold JSON. It keeps its own layout unless one of its strings had a secret. */
+export function redactedText(text: string, clean: (text: string) => string): string {
+  if (/^\s*[[{]/.test(text)) {
+    try {
+      let found = false;
+      const json = JSON.stringify(JSON.parse(text), (_key, item: unknown) => {
+        if (typeof item !== 'string') return item;
+        const cleaned = clean(item);
+        found ||= cleaned !== item;
+        return cleaned;
+      });
+      if (found) return clean(json);
+    } catch {
+      // Not JSON after all.
+    }
+  }
+  return clean(text);
 }

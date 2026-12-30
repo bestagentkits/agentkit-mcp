@@ -100,17 +100,19 @@ export const TranscriptDraftSchema = z.discriminatedUnion('kind', [
       todos: z.array(TodoSchema).max(TRANSCRIPT_LIMITS.todos),
       /** MCP servers whose tools this attempt may call, with how many of them. */
       connectors: z.array(z.object({ name: z.string().max(128), tools: count }).strict()).max(50),
-      /** Of the last saved change against the base; null while nothing was saved. */
-      changes: z
-        .object({
-          files: count,
-          added: count,
-          removed: count,
-          diff: TextSchema(TRANSCRIPT_LIMITS.diffChars),
-          truncated: z.boolean(),
-        })
-        .strict()
-        .nullable(),
+    })
+    .strict(),
+  // Apart from the status, which changes far more often than the patch.
+  z
+    .object({
+      ...base,
+      kind: z.literal('changes'),
+      /** Of the last saved change against the base; written only when it differs from the one before. */
+      files: count,
+      added: count,
+      removed: count,
+      diff: TextSchema(TRANSCRIPT_LIMITS.diffChars),
+      truncated: z.boolean(),
     })
     .strict(),
 ]);
@@ -131,12 +133,19 @@ export interface TranscriptPage {
 }
 
 const stored = { assignmentId: z.string().max(128), attemptId: z.string().max(128), seq: count };
-const [message, tool, status] = TranscriptDraftSchema.options;
+const [message, tool, status, changes] = TranscriptDraftSchema.options;
 
 export const TranscriptPageSchema = z
   .object({
     entries: z
-      .array(z.discriminatedUnion('kind', [message.extend(stored), tool.extend(stored), status.extend(stored)]))
+      .array(
+        z.discriminatedUnion('kind', [
+          message.extend(stored),
+          tool.extend(stored),
+          status.extend(stored),
+          changes.extend(stored),
+        ]),
+      )
       .max(TRANSCRIPT_LIMITS.page),
     next: count,
     more: z.boolean(),
@@ -144,5 +153,5 @@ export const TranscriptPageSchema = z
   })
   .strict();
 
-/** A page as the run answers it: `began` when nobody had read the run for a while before this read. */
+/** A page as the run answers it: `began` when it is the first to hand out entries since somebody began to watch. */
 export type TranscriptRead = TranscriptPage & { began: boolean };
