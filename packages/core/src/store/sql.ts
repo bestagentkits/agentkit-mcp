@@ -2963,7 +2963,7 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   sshMigration,
   {
-    id: '0094_community_signin',
+    id: '0095_community_signin',
     statements: [
       `CREATE TABLE IF NOT EXISTS signin_clients (
         id TEXT PRIMARY KEY,

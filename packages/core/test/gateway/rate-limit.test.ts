@@ -441,6 +441,7 @@ describe('rate limiter: rule validation', () => {
       oauth_start: DEFAULT_RATE_LIMITS.oauth_start,
       oauth_callback: DEFAULT_RATE_LIMITS.oauth_callback,
       ema_token: DEFAULT_RATE_LIMITS.ema_token,
+      signin: DEFAULT_RATE_LIMITS.signin,
       listen: DEFAULT_RATE_LIMITS.listen,
       artifact_transfer: DEFAULT_RATE_LIMITS.artifact_transfer,
       observability_query: DEFAULT_RATE_LIMITS.observability_query,

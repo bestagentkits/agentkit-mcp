@@ -33,7 +33,7 @@ owns behavior.
 ## Consequences
 
 - The gateway now holds token and grant state for these instances (migration
-  `0094_community_signin`).
+  `0095_community_signin`).
 - Turning it on lists this server first. A person who used an instance with AgentKit and then signs
   in with GitHub is a different, empty tenant.
 - Follow-ups: Client ID Metadata Documents, and a page listing and revoking connected apps.
