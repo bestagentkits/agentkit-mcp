@@ -4,7 +4,9 @@
 
 - Open **Databases** in the dashboard to connect a reporting source with provider presets or a
   runner. Inspect fields, review read tools, test them with a separate query credential, set
-  permissions and follow traces. See [#544](https://github.com/bestagentkits/agentkit-mcp/issues/544).
+  permissions and follow traces. Workers load the MongoDB driver on the first MongoDB request.
+  See [#544](https://github.com/bestagentkits/agentkit-mcp/issues/544)
+  and [#547](https://github.com/bestagentkits/agentkit-mcp/issues/547).
 
 - The site no longer calls AgentKit Swarm a staging preview for operators: it runs on the hosted
   gateway as a preview and needs your own model provider. The intro film drops the same label.

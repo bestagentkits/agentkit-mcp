@@ -1,4 +1,4 @@
-import { MongoClient } from 'mongodb';
+import type { MongoClient } from 'mongodb';
 import { DatabaseError, type DatabaseRead, type DatabaseSource, MAX_BYTES, TIMEOUT } from './plan.js';
 
 export function mongoPlan(q: DatabaseRead) {
@@ -25,6 +25,9 @@ export async function mongo(source: DatabaseSource, q: DatabaseRead | null, sign
     [...url.searchParams.keys()].some((key) => !['authSource', 'replicaSet', 'directConnection'].includes(key))
   )
     throw new DatabaseError('invalid_source');
+  // The driver initializes random state on import. Workers must do that inside a request.
+  const { MongoClient } = await import('mongodb');
+  signal.throwIfAborted();
   const client = new MongoClient(source.url, {
     maxPoolSize: 1,
     retryReads: false,
