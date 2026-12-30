@@ -339,13 +339,13 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(36);
+    expect(swarm.length).toBe(37);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 
   it('mounts no GitHub route with SWARM_GITHUB_ENABLED off', async () => {
     const mounted = await mountedRoutes(SWARM_ON);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(26);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(27);
     expect([...mounted].filter((op) => op.includes('github'))).toEqual([]);
   });
 
@@ -365,7 +365,14 @@ describe('OpenAPI contract', () => {
   it('mounts no live output route with SWARM_LIVE_OUTPUT_ENABLED off', async () => {
     const mounted = await mountedRoutes({ ...SWARM_ON, SWARM_LIVE_OUTPUT_ENABLED: 'false' });
     expect([...mounted].filter((op) => op.endsWith('/output'))).toEqual([]);
-    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(25);
+    expect([...mounted].filter((op) => op.includes(' /swarm/')).length).toBe(26);
+  });
+
+  it('mounts no transcript route with SWARM_TRANSCRIPT_ENABLED off', async () => {
+    const transcript = (mounted: Set<string>) =>
+      [...mounted].filter((op) => op.endsWith('/transcript') && op.includes(' /swarm/'));
+    expect(transcript(await mountedRoutes(SWARM_ON))).toHaveLength(1);
+    expect(transcript(await mountedRoutes({ ...SWARM_ON, SWARM_TRANSCRIPT_ENABLED: 'false' }))).toEqual([]);
   });
 
   it('mounts the preview route only with SWARM_PREVIEW_DOMAIN', async () => {

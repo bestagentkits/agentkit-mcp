@@ -333,6 +333,11 @@ export interface GatewayConfig {
    */
   swarmLiveOutputEnabled: boolean;
   /**
+   * `SWARM_TRANSCRIPT_ENABLED`: the owner may read in the console what the agents of a run said and did.
+   * On unless set to false; always false without `SWARM_ENABLED`.
+   */
+  swarmTranscriptEnabled: boolean;
+  /**
    * `SWARM_PREVIEW_DOMAIN`: the registrable domain of the preview Worker. With it, coding runs may show
    * the person a server of their workspace. Unset, there are no previews.
    */
@@ -692,6 +697,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     swarmToolsEnabled: parseBoolean(env, 'SWARM_TOOLS_ENABLED'),
     swarmToolsExtended: parseBoolean(env, 'SWARM_TOOLS_EXTENDED_ENABLED'),
     swarmLiveOutputEnabled: parseBoolean(env, 'SWARM_LIVE_OUTPUT_ENABLED', true) && parseBoolean(env, 'SWARM_ENABLED'),
+    swarmTranscriptEnabled: parseBoolean(env, 'SWARM_TRANSCRIPT_ENABLED', true) && parseBoolean(env, 'SWARM_ENABLED'),
     productAnalyticsOptIn: parseBoolean(env, 'PRODUCT_ANALYTICS_OPT_IN'),
     buildWithAkApiUrl: '',
     accountApiUrl: '',

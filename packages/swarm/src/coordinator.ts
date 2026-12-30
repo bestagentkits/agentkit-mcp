@@ -58,6 +58,8 @@ import type {
 } from './ports.js';
 import { workspaceProfile, workspaceSliceMicros } from './prices.js';
 import { withoutJoinedSecrets } from './secrets.js';
+import { TRANSCRIPT_LIMITS, type TranscriptDraft, TranscriptDraftSchema, type TranscriptRead } from './transcript.js';
+import { TRANSCRIPT_SCHEMA, TranscriptLog } from './transcript-log.js';
 import { type TrialAuthority, TrialPool } from './trial.js';
 import { WORKSPACE_SLICE_MS, type WorkspaceMeter, WorkspaceMeterSchema, workspaceSliceId } from './workspace-meter.js';
 
@@ -185,6 +187,7 @@ const SCHEMA = [
      run_id TEXT NOT NULL, artifact_id TEXT NOT NULL, path TEXT NOT NULL, edits TEXT NOT NULL,
      PRIMARY KEY (run_id, artifact_id, path))`,
   ...MESSAGE_SCHEMA,
+  ...TRANSCRIPT_SCHEMA,
 ];
 
 interface RunRow {
@@ -352,6 +355,7 @@ export class SwarmCoordinator implements SwarmRuntime {
   private readonly newId: () => string;
   private readonly onWork: () => void;
   private readonly mailbox: Mailbox;
+  private readonly transcriptLog: TranscriptLog;
   private readonly trial?: TrialPool;
   /** Attempts with a delivery under way in this process. */
   private readonly delivering = new Set<string>();
@@ -373,6 +377,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     this.onWork = options.onWork ?? (() => {});
     for (const statement of SCHEMA) this.sql.all(statement);
     this.mailbox = new Mailbox(this.sql);
+    this.transcriptLog = new TranscriptLog(this.sql, this.now);
     if (options.trial) this.trial = new TrialPool(this.sql, options.trial);
     else if (this.sql.all("SELECT 1 FROM sqlite_master WHERE name='trial_profile'").length)
       throw new Error('Reopen a trial database with its pinned profile');
@@ -852,6 +857,37 @@ export class SwarmCoordinator implements SwarmRuntime {
       const attempt = this.attempt(ref.attemptId);
       if (!attempt || attempt.fence !== ref.fence || GONE.includes(attempt.state)) return;
       timing(this.sql, attempt.run_id, attempt.attempt_id, sample);
+    });
+  }
+
+  /**
+   * Keep what the agent said and did, for the owner to read. It is no progress of the run: no lease is
+   * renewed, nothing is scheduled, and the run does not change. `watched` while the owner reads it. `kept` is
+   * there for a private run, and another value of it means that what was written before is gone.
+   */
+  transcript(ref: AttemptRef, drafts: readonly TranscriptDraft[]): Result<{ watched: boolean; kept?: number }> {
+    const parsed = TranscriptDraftSchema.array().max(TRANSCRIPT_LIMITS.batch).safeParse(drafts);
+    if (!parsed.success) return refuse('invalid_request', describeIssues(parsed.error));
+    return this.sql.transaction((): Result<{ watched: boolean; kept?: number }> => {
+      const attempt = this.attempt(ref.attemptId);
+      const run = attempt && this.run(attempt.run_id);
+      if (!attempt || !run || this.isExpired(run)) return refuse('stale_writer', STALE);
+      const lapsed = attempt.due_at !== null && attempt.due_at <= this.now();
+      if (attempt.fence !== ref.fence || GONE.includes(attempt.state) || lapsed) return refuse('stale_writer', STALE);
+      const writer = { assignmentId: attempt.assignment_id, attemptId: attempt.attempt_id };
+      const isPrivate = this.request(run).privacy === 'private';
+      return { ok: true, ...this.transcriptLog.write(run.run_id, writer, parsed.data, isPrivate) };
+    });
+  }
+
+  /** The transcript after a `seq`, for the owner alone. */
+  readTranscript(access: RunAccess, runId: string, after: number): Result<TranscriptRead> {
+    return this.sql.transaction((): Result<TranscriptRead> => {
+      const found = this.readable(access, runId);
+      if (!found.ok) return found;
+      if (access.as !== 'owner') return refuse('not_found', 'No such run');
+      const isPrivate = this.request(found.row).privacy === 'private';
+      return { ok: true, ...this.transcriptLog.read(runId, after, isPrivate) };
     });
   }
 
@@ -2578,6 +2614,8 @@ export class SwarmCoordinator implements SwarmRuntime {
       'preview',
       'following',
       'starved',
+      'transcript',
+      'transcript_run',
     ];
     for (const table of [
       ...tables,
@@ -2590,6 +2628,7 @@ export class SwarmCoordinator implements SwarmRuntime {
     ]) {
       this.sql.all(`DELETE FROM swarm_${table} WHERE run_id = ?`, run.run_id);
     }
+    this.transcriptLog.forget(run.run_id);
     this.sql.all(`UPDATE swarm_run SET purged = 1, request = '', reason = NULL WHERE run_id = ?`, run.run_id);
   }
 

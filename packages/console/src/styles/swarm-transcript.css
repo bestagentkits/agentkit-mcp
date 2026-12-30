@@ -1,0 +1,432 @@
+/* The conversation of a session: replies of agents, their tool calls, the chart and the side facts. */
+.swarm-avatar {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  align-self: center;
+}
+
+.swarm-messages article header .swarm-avatar + strong {
+  margin-left: calc(-1 * var(--ak-space-1));
+}
+
+/* Markdown written by an agent. */
+.md {
+  overflow-wrap: anywhere;
+}
+
+.swarm-messages .md p,
+.md p {
+  margin: var(--ak-space-2) 0;
+  white-space: normal;
+}
+
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  margin: var(--ak-space-3) 0 var(--ak-space-2);
+  font-size: var(--ak-text-md);
+}
+
+.md ul,
+.md ol {
+  margin: var(--ak-space-2) 0;
+  padding-left: var(--ak-space-6);
+}
+
+.md blockquote {
+  margin: var(--ak-space-2) 0;
+  padding-left: var(--ak-space-3);
+  border-left: 3px solid var(--ak-color-border-strong);
+  color: var(--ak-color-text-muted);
+}
+
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--ak-color-border);
+}
+
+.swarm-messages .md strong {
+  font-size: inherit;
+}
+
+.md-table {
+  overflow-x: auto;
+}
+
+.md table {
+  border-collapse: collapse;
+}
+
+.md th,
+.md td {
+  padding: var(--ak-space-1) var(--ak-space-2);
+  border: 1px solid var(--ak-color-border);
+  text-align: left;
+}
+
+.swarm-messages .swarm-usage {
+  margin: var(--ak-space-1) 0 0;
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-xs);
+  white-space: normal;
+}
+
+.swarm-messages .swarm-writing {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-2);
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-sm);
+}
+
+.swarm-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.swarm-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--ak-radius-full);
+  background: var(--ak-color-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .swarm-dots i {
+    animation: swarm-dot 1.2s ease-in-out infinite;
+  }
+
+  .swarm-dots i:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+
+  .swarm-dots i:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+}
+
+@keyframes swarm-dot {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.swarm-tool {
+  max-width: 44rem;
+  margin: var(--ak-space-2) 0;
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+  background: var(--ak-color-surface);
+  font-size: var(--ak-text-sm);
+}
+
+.swarm-tool > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-2);
+  min-width: 0;
+  padding: var(--ak-space-2) var(--ak-space-3);
+  cursor: pointer;
+}
+
+.swarm-tool > summary strong {
+  flex: none;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-tool-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ak-color-text-muted);
+  font-family: var(--ak-font-mono);
+  font-size: var(--ak-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-tool > summary .meta {
+  flex: none;
+}
+
+.swarm-tool-body {
+  padding: 0 var(--ak-space-3) var(--ak-space-2);
+}
+
+.swarm-tool-body h4 {
+  margin: var(--ak-space-2) 0 0;
+  font-size: var(--ak-text-xs);
+  color: var(--ak-color-text-muted);
+}
+
+.swarm-tool-body pre {
+  max-height: 16rem;
+}
+
+/* On a phone what went in has a line of its own, under the name. */
+@media (max-width: 30rem) {
+  .swarm-tool > summary {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .swarm-tool > summary .meta {
+    margin-left: auto;
+  }
+
+  .swarm-tool-preview {
+    order: 1;
+    flex-basis: 100%;
+  }
+}
+
+/* The facts beside the conversation. */
+.swarm-todos {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.swarm-todos li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ak-space-2);
+  padding: var(--ak-space-1) 0;
+}
+
+.swarm-todo-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.todo-completed .swarm-todo-text {
+  color: var(--ak-color-text-muted);
+  text-decoration: line-through;
+}
+
+.todo-in_progress .swarm-todo-text {
+  font-weight: var(--ak-weight-semibold);
+}
+
+.swarm-added {
+  color: var(--ak-color-ok);
+}
+
+.swarm-removed {
+  color: var(--ak-color-error);
+}
+
+.swarm-aside .swarm-facts dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.swarm-aside .swarm-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+.swarm-dialog {
+  width: min(64rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  padding: var(--ak-space-4);
+  border: 1px solid var(--ak-color-border-strong);
+  border-radius: var(--ak-radius-lg);
+  background: var(--ak-color-surface);
+  color: var(--ak-color-text);
+}
+
+.swarm-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.swarm-dialog .swarm-output {
+  max-height: calc(100vh - 12rem);
+}
+
+/* The chart of the run. */
+.gantt-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ak-space-2);
+  margin-bottom: var(--ak-space-2);
+  font-size: var(--ak-text-xs);
+}
+
+.gantt-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ak-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gantt-legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-1);
+}
+
+.gantt-key {
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 2px;
+  background: var(--gantt-color);
+}
+
+.gantt-work {
+  --gantt-color: var(--ak-color-accent);
+}
+
+.gantt-wait {
+  --gantt-color: var(--ak-color-signal-warn);
+}
+
+.gantt-tool {
+  --gantt-color: #7a5bb5;
+}
+
+.gantt-reply {
+  --gantt-color: #1f8a70;
+}
+
+.gantt-ok {
+  --gantt-color: var(--ak-color-text-muted);
+}
+
+.gantt-warn {
+  --gantt-color: var(--ak-color-warn);
+}
+
+.gantt-error {
+  --gantt-color: var(--ak-color-error);
+}
+
+.gantt-scroll {
+  overflow-x: auto;
+  padding-bottom: var(--ak-space-1);
+}
+
+.gantt-canvas {
+  min-width: 100%;
+}
+
+.gantt-axis,
+.gantt-row {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr);
+  gap: var(--ak-space-3);
+  padding: var(--ak-space-2) 0;
+  border-top: 1px solid var(--ak-color-border);
+}
+
+.gantt-axis {
+  border-top: 0;
+  color: var(--ak-color-text-muted);
+  font-size: var(--ak-text-xs);
+}
+
+.gantt-axis .gantt-track {
+  height: 1.25rem;
+}
+
+.gantt-axis .gantt-track span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.gantt-axis .gantt-track span:first-child {
+  transform: none;
+}
+
+.gantt-axis .gantt-track span:last-child {
+  transform: translateX(-100%);
+}
+
+.gantt-name {
+  overflow: hidden;
+  font-size: var(--ak-text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Room at both ends for a moment drawn at the very start or end. */
+.gantt-track {
+  position: relative;
+  min-width: 0;
+  margin: 0 6px;
+}
+
+.gantt-lane {
+  position: relative;
+}
+
+.gantt button.gantt-bar {
+  position: absolute;
+  top: 0.25rem;
+  height: 1rem;
+  min-width: 6px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--ak-color-surface);
+  border-radius: 3px;
+  background: var(--gantt-color);
+  cursor: pointer;
+}
+
+.gantt-lane-state button.gantt-bar {
+  top: 0.5rem;
+  height: 0.5rem;
+}
+
+/* A dot in a target of the full line. */
+.gantt-lane-mark button.gantt-bar {
+  top: 0;
+  height: 1.5rem;
+  border: 0.375rem solid transparent;
+  border-radius: var(--ak-radius-full);
+  background-clip: padding-box;
+}
+
+.gantt button.gantt-bar.is-picked,
+.gantt button.gantt-bar:focus-visible {
+  z-index: 1;
+  outline: var(--ak-focus-width) solid var(--ak-color-focus);
+  outline-offset: 1px;
+}
+
+.gantt-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--ak-space-1) var(--ak-space-3);
+  min-height: 3.25rem;
+  padding-top: var(--ak-space-2);
+  border-top: 1px solid var(--ak-color-border);
+  overflow-wrap: anywhere;
+  font-size: var(--ak-text-sm);
+}
+
+@media (max-width: 40rem) {
+  .gantt-axis,
+  .gantt-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--ak-space-1);
+  }
+
+  .gantt-axis span:empty {
+    display: none;
+  }
+}

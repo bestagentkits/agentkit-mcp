@@ -1091,6 +1091,10 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     `SWARM_LIVE_OUTPUT_ENABLED=false` turns it off. Known kinds of secrets are removed; an unusual one may
     still show. All open sections, tabs and devices share the limit on how often a run is read, so each
     one is updated less often the more of them are open.
+  - The owner can read on the run page what the agents said and did: replies with their token counts,
+    tool calls with input and output, the agent's checklist and its changes. No app or MCP tool reads it,
+    it is deleted with the run's content, and `SWARM_TRANSCRIPT_ENABLED=false` turns it off. Known kinds
+    of secrets are removed; an unusual one may still show ([ADR 0080](adr/0080-swarm-transcripts.md)).
   - Research runs search and read the public web only where the operator set up a search provider on the
     runtime ([runtime README](../apps/swarm-runtime/README.md#web-search-and-reading-pages),
     [ADR 0071](adr/0071-research-runs-search-and-read-the-web.md)). Each search is paid and counts toward

@@ -54,6 +54,7 @@ export const OutputQuery = z
     context.addIssue({ code: 'custom', path: [epoch === undefined ? 'epoch' : 'after'], message: 'Send both' });
   });
 export const MessagesQuery = z.object({ after: eventsPage.after }).strict();
+export const TranscriptQuery = z.object({ after: eventsPage.after }).strict();
 export const EventsInput = z
   .object({
     runId: RunId,

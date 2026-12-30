@@ -20,6 +20,7 @@ import {
 } from './contracts.js';
 import { describeIssues, type Result, refuse, SwarmErrorSchema } from './errors.js';
 import type { SwarmRuntime, WebAccess } from './ports.js';
+import { TranscriptPageSchema } from './transcript.js';
 
 /**
  * The HTTP binding between a gateway and a runtime. Each call is `POST /v1/{operation}` with a JSON
@@ -79,6 +80,7 @@ const OPERATIONS = {
       after: z.number().int().nonnegative(),
     })
     .strict(),
+  transcript: z.object({ access: RunAccessSchema, runId: RunIdSchema, after: z.number().int().nonnegative() }).strict(),
   preview: z
     .object({ access: RunAccessSchema, runId: RunIdSchema, assignmentId: IdSchema, command: PreviewCommandSchema })
     .strict(),
@@ -100,6 +102,7 @@ const RESPONSES = {
   purge: z.union([z.object({ ok: z.literal(true), evidence: PurgeEvidenceSchema }), failure]),
   output: z.union([RunOutputSchema.extend({ ok: z.literal(true) }), failure]),
   messages: z.union([RunMessagesSchema.extend({ ok: z.literal(true) }), failure]),
+  transcript: z.union([TranscriptPageSchema.extend({ ok: z.literal(true), began: z.boolean() }), failure]),
   web: z.union([
     z.object({
       ok: z.literal(true),
@@ -121,6 +124,8 @@ const RESPONSES = {
 };
 
 const UNKNOWN_OPERATION = 'Unknown operation';
+/** Also the answer of a runtime whose run still works with the code of a release that keeps no transcript. */
+export const NO_TRANSCRIPT = refuse('capability_denied', 'This runtime does not keep transcripts');
 /** Also the answer of a runtime whose run still works with the code of a release that shows no messages. */
 export const NO_MESSAGES = refuse('capability_denied', 'This runtime does not show messages');
 const NO_FILES = refuse('capability_denied', 'This runtime does not move or purge files');
@@ -270,6 +275,10 @@ async function call(
       const { access, runId, assignmentId, after } = OPERATIONS.messages.parse(json);
       return (await runtime(runId).mail?.messages(access, runId, assignmentId, after)) ?? NO_MESSAGES;
     }
+    case 'transcript': {
+      const { access, runId, after } = OPERATIONS.transcript.parse(json);
+      return (await runtime(runId).transcripts?.read(access, runId, after)) ?? NO_TRANSCRIPT;
+    }
     case 'preview': {
       const { access, runId, assignmentId, command } = OPERATIONS.preview.parse(json);
       return (await runtime(runId).previews?.act(access, runId, assignmentId, command)) ?? NO_PREVIEWS;
@@ -340,6 +349,10 @@ export function createRuntimeClient(options: {
     mail: {
       messages: (access, runId, assignmentId, after) =>
         send('messages', { access, runId, assignmentId, after }, RESPONSES.messages).then(knownOr(NO_MESSAGES)),
+    },
+    transcripts: {
+      read: (access, runId, after) =>
+        send('transcript', { access, runId, after }, RESPONSES.transcript).then(knownOr(NO_TRANSCRIPT)),
     },
     previews: {
       act: (access, runId, assignmentId, command) =>

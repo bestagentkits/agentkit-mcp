@@ -221,6 +221,11 @@ không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn v�
    nhiều việc, **Tasks** đếm số việc theo trạng thái và cho biết mỗi việc đang làm hay đang chờ gì, draft
    pull request và chi phí của nó. Việc đang chờ hoặc bị chặn có link tới việc liên quan, và timeline có thể
    chỉ hiện một việc.
+   Khi runtime có ghi lại, **Chat** hiện câu trả lời của từng agent ngay trong lúc agent đang viết, cùng các
+   lần gọi tool (đóng sẵn, bấm để mở); dưới mỗi câu trả lời là số token đã đọc và đã viết, tốc độ và tỉ lệ
+   đọc từ cache. Bên cạnh là model và effort, mức đầy của context window (phần chia nhỏ là ước tính),
+   checklist, thay đổi code và các connector. **Timeline** vẽ theo thời gian ai làm, ai chờ, ai gọi tool; trỏ
+   vào một thanh, hoặc focus rồi dùng phím mũi tên. Số liệu không được ghi lại sẽ hiện là không có.
    Khi các việc phụ thuộc nhau, **Messages** ở mỗi việc cho thấy việc đó và các việc khác đã nhắn gì cho nhau;
    với run nghiên cứu, **Sources** liệt kê những nơi run đã xong từng tra cứu. Cả hai do agent viết, nên hãy tự
    kiểm tra điều quan trọng.

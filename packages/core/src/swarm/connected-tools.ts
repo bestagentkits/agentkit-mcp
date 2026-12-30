@@ -41,6 +41,8 @@ export interface ConnectedTools {
     preview?: boolean,
     codingScope?: string,
   ): Promise<SwarmResult<PinnedTool[]>>;
+  /** The servers behind what a run keeps for its calls, by the names the owner reads, with how many tools. */
+  servers(owner: string, runId: string, kept: string): Promise<{ name: string; tools: number }[]>;
   /** What the run keeps for its calls: the pins, and who asked, sealed. */
   seal(principal: Principal, pins: readonly PinnedTool[], runId: string): Promise<string>;
 }
@@ -202,6 +204,17 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
       }
       return { ok: true, value: pins };
     },
+    async servers(owner, runId, kept) {
+      const { tools } = await openKept(ctx, owner, runId, kept);
+      const counts = new Map<string, number>();
+      for (const { connectionId } of tools) counts.set(connectionId, (counts.get(connectionId) ?? 0) + 1);
+      return Promise.all(
+        [...counts].map(async ([id, count]) => ({
+          name: (await ctx.connections.get(owner, id))?.name ?? 'A removed server',
+          tools: count,
+        })),
+      );
+    },
     async seal(principal, pins, runId) {
       const requester: Requester = {
         clientId: principal.clientId,
@@ -235,6 +248,31 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
       };
       return JSON.stringify(kept);
     },
+  };
+}
+
+/** The pins of a run and who asked for them, opened from what the run keeps. */
+async function openKept(
+  ctx: GatewayContext,
+  owner: string,
+  runId: string,
+  text: string,
+): Promise<{ requester: Requester; tools: CallPin[] }> {
+  const kept = JSON.parse(text) as Kept;
+  if (kept.v === 2) {
+    const binding = { owner, connectionId: runId };
+    return (await ctx.vault.openData(kept.sealed, binding, GRANTED_TOOLS)) as {
+      requester: Requester;
+      tools: CallPin[];
+    };
+  }
+  return {
+    tools: kept.tools,
+    requester: (await ctx.vault.openData(
+      JSON.parse(kept.requester) as EncryptedCredential,
+      { owner, connectionId: BINDING },
+      PURPOSE,
+    )) as Requester,
   };
 }
 
@@ -279,21 +317,7 @@ export async function callConnectedTool(
     if (run.request.toolPolicy && !extended) return refusal('Expanded connected reads are unavailable');
     const limit = run.request.toolPolicy ? EXTENDED_READS.toolCalls : CONTRACT_LIMITS.toolCalls;
     const { owner } = run;
-    const kept = JSON.parse(run.connectedTools) as Kept;
-    const { requester, tools } =
-      kept.v === 2
-        ? ((await ctx.vault.openData(kept.sealed, { owner, connectionId: runId }, GRANTED_TOOLS)) as {
-            requester: Requester;
-            tools: CallPin[];
-          })
-        : {
-            tools: kept.tools,
-            requester: (await ctx.vault.openData(
-              JSON.parse(kept.requester) as EncryptedCredential,
-              { owner, connectionId: BINDING },
-              PURPOSE,
-            )) as Requester,
-          };
+    const { requester, tools } = await openKept(ctx, owner, runId, run.connectedTools);
     const principal: Principal = {
       ...requester,
       subject: owner,

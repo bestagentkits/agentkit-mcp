@@ -14,6 +14,7 @@ import {
   type SendResult,
   type SwarmError,
   type ToolAnswer,
+  type TranscriptTodo,
   textRange,
   validRanges,
   type WorkspaceJobs,
@@ -25,6 +26,7 @@ import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { AGENTKIT_SKILLS, type AgentKitSkillTool } from './agentkit-mcp.js';
 import { CHANNEL_TOOLS, type ChannelAccess, callChannel } from './channels.js';
 import { cutOff } from './model-gate.js';
+import { todosIn } from './transcript.js';
 import { PRICED_VERIFY_MS } from './verification.js';
 import type { WebTools } from './web/agent-tools.js';
 
@@ -45,6 +47,10 @@ export interface ToolHost {
   count(callId: string): Promise<Result<object> | 'stopped'>;
   /** Only the installed tool name, Pi task number and outcome may enter the timeline. */
   observe(observation: PiObservation, signal?: AbortSignal): Promise<void>;
+  /** Show the owner a tool call: without `reply` while it runs. Neither waits nor fails. */
+  record?(call: ToolRecord): void;
+  /** Keep the checklist of the agent, which the owner reads. */
+  todos?(todos: TranscriptTodo[]): void;
   /** Ask the run for permission. False when the attempt has to end. */
   allow(capability: Capability): Promise<Result<{ authorityUntil?: number }> | 'stopped'>;
   /** The bytes of a file the owner attached, under the same conditions as `allow`. */
@@ -136,6 +142,14 @@ export interface ToolHost {
   finish(signal: AbortSignal): Promise<string | null>;
 }
 
+export interface ToolRecord {
+  callId: string;
+  name: string;
+  args: Record<string, unknown>;
+  startedAt: number;
+  reply?: { text: string; isError: boolean };
+}
+
 type Registry = ReturnType<typeof createRegistry>;
 type Tool = NonNullable<Parameters<Registry['install']>[0]['tools']>[number];
 type Schema = Tool['parameters'];
@@ -168,7 +182,16 @@ const PREVIEW_START_MS = 3 * 60_000;
 const IO_TIMEOUT_MS = 120_000;
 const NOTHING_RAN = 'The tool was stopped before it began. Nothing ran.';
 /** Calls whose same answer says nothing about getting nowhere. */
-const MAY_REPEAT = new Set(['build_job', 'send_message', 'read_messages', 'preview_start', 'preview_stop']);
+const MAY_REPEAT = new Set([
+  'build_job',
+  'send_message',
+  'read_messages',
+  'preview_start',
+  'preview_stop',
+  'todo_write',
+]);
+/** Tools that only end or describe the work, so they use none of the run's tool calls. */
+const UNCOUNTED = new Set(['finish', 'todo_write']);
 /** A command that only waits, for something that is expected to change meanwhile. */
 const ONLY_WAITS = /^\s*sleep\s+[\d.]+[smhd]?\s*$/;
 /** What a sandbox gets on top of a command's own limit to report that it timed out. */
@@ -195,7 +218,8 @@ export function installTools(
 ): void {
   const tool = <Opened>(
     spec: {
-      name: Extract<PiObservation, { tool: string }>['tool'];
+      /** `todo_write` is not part of the timeline of the run. */
+      name: Extract<PiObservation, { tool: string }>['tool'] | 'todo_write';
       description: string;
       parameters: Schema;
       capability?: Capability;
@@ -223,7 +247,7 @@ export function installTools(
           const readyMs = open ? host.openMs : IO_TIMEOUT_MS;
           const ready = await cutOff(readyMs, context.abortSignal, async (signal): Promise<Ready> => {
             // `finish` only ends the work, so it stays possible when no other call is left.
-            if (spec.name !== 'finish') {
+            if (!UNCOUNTED.has(spec.name)) {
               const counted = await host.count(api.callId);
               if (counted === 'stopped') return { refusal: STOPPED };
               if (!counted.ok) return { refusal: refused(counted.error) };
@@ -237,7 +261,9 @@ export function installTools(
               if (allowed === 'stopped') return { refusal: STOPPED };
               if (!allowed.ok) return { refusal: refused(allowed.error) };
             }
-            await host.observe({ taskId: api.taskId, tool: spec.name, status: 'started' }, signal);
+            if (spec.name !== 'todo_write') {
+              await host.observe({ taskId: api.taskId, tool: spec.name, status: 'started' }, signal);
+            }
             // An abandoned call goes on in the background, but must not start anything.
             if (signal.aborted) return { refusal: STOPPED };
             const opened = (await open?.(args, signal)) as Opened;
@@ -264,8 +290,14 @@ export function installTools(
           const unknown = spec.repeatable ? '' : ` ${MAY_HAVE_RUN}`;
           return reply ?? { text: `The tool was stopped before it answered.${unknown}`, isError: true };
         };
-        const reply = await call();
+        const record = { callId: api.callId, name: spec.name, args, startedAt: Date.now() };
+        host.record?.(record);
+        const reply = await call().catch((error: unknown) => {
+          host.record?.({ ...record, reply: { text: 'The tool failed', isError: true } });
+          throw error;
+        });
         const { text, isError, end, messages } = reply;
+        host.record?.({ ...record, reply: { text, isError: Boolean(isError) } });
         // What failed is for the model to read before it ends the work.
         if (!isError && !end) host.completed(api.callId);
         if (open && !end) host.used();
@@ -283,7 +315,7 @@ export function installTools(
         const told = [shown, stuck?.text, same?.text].filter(Boolean).join('\n');
         // An agent that ends here has no use for it, and it must not keep one at work.
         const news = isStopped || ends ? null : host.news(told);
-        if (reply !== STOPPED && !context.abortSignal?.aborted) {
+        if (spec.name !== 'todo_write' && reply !== STOPPED && !context.abortSignal?.aborted) {
           await host.observe(
             { taskId: api.taskId, tool: spec.name, status: isError ? 'failed' : 'completed' },
             context.abortSignal,
@@ -851,6 +883,21 @@ export function installTools(
             }),
           )
         : []),
+      tool(
+        {
+          name: 'todo_write',
+          description:
+            'Replace your checklist, which the owner sees. state: "pending", "in_progress" or "completed". Send the whole list every time.',
+          parameters: obj({ todos: arr(obj({ text: str(), state: str() })) }),
+          repeatable: true,
+        },
+        async ({ todos }) => {
+          const list = todosIn(todos);
+          if (typeof list === 'string') return { text: list, isError: true };
+          host.todos?.(list);
+          return { text: 'Checklist saved' };
+        },
+      ),
       tool(
         {
           name: 'request_approval',
