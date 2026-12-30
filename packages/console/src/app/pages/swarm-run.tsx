@@ -411,7 +411,11 @@ function RunDetail({ id, files }: RunPageProps) {
   }, [session, id, run, result.result, feed.connection]);
   const transcript = useTranscript(
     id,
-    run?.runId === id && !gone && feed.connection !== 'lost' && run.content.runtimeDeletion === null,
+    session.swarmTranscript === true &&
+      run?.runId === id &&
+      !gone &&
+      feed.connection !== 'lost' &&
+      run.content.runtimeDeletion === null,
     run !== null && WORKING.includes(run.state),
     run?.finished === true,
   );
