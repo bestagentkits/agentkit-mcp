@@ -4,7 +4,7 @@ import { durableCommit, sqlAuditSink } from '../../src/audit/audit.js';
 import { TokenExchangeError, type TokenExchanger } from '../../src/auth/token-exchange.js';
 import { bearerTokenOf, type Principal, principalOf } from '../../src/auth/verifier.js';
 import { KIT_LEASE_SWEEP_COST } from '../../src/modules/gateway/index.js';
-import { listKitSyncs, saveKitSync, writeKitSelection } from '../../src/skills/kit-skill-store.js';
+import { listKitEntries, listKitSyncs, saveKitSync, writeKitSelection } from '../../src/skills/kit-skill-store.js';
 import {
   createKitSkills,
   KIT_FETCHES_PER_SYNC,
@@ -108,6 +108,7 @@ function person(subject = 'user-1', kind?: string): Principal {
 
 interface Options {
   channels?: ('stable' | 'beta')[];
+  releaseFailure?: (path: string) => Response | undefined;
   /** Status the kit listing answers instead of kits. */
   listStatus?: () => number | undefined;
   bindingsStatus?: () => number | undefined;
@@ -138,14 +139,18 @@ interface SyntheticSkill {
 }
 
 /** `count` distinct, validly signed one-file kit skills bound to NEW_DIGEST. */
-async function syntheticSkills(count: number, kit = KIT): Promise<SyntheticSkill[]> {
+async function syntheticSkills(
+  count: number,
+  kit = KIT,
+  documentFor?: (slug: string) => string,
+): Promise<SyntheticSkill[]> {
   const base = JSON.parse(manifestDoc) as JsonObject;
   const { signature: _s, keyId: _k, ...unsigned } = base;
   const out: SyntheticSkill[] = [];
   for (let i = 0; i < count; i++) {
     const slug = `synthetic-skill-${String(i).padStart(2, '0')}`;
     const skillMd = new TextEncoder().encode(
-      `---\nname: ${slug}\ndescription: Synthetic skill ${i} from ${kit}.\n---\n# ${slug}\n`,
+      documentFor?.(slug) ?? `---\nname: ${slug}\ndescription: Synthetic skill ${i} from ${kit}.\n---\n# ${slug}\n`,
     );
     const fileList = [{ mode: '100644', path: 'SKILL.md', sha256: await sha256Hex(skillMd), size: skillMd.length }];
     const releaseDigest = await treeDigest(fileList);
@@ -290,6 +295,8 @@ async function setup(options: Options = {}) {
         { headers: priv },
       );
     }
+    const failure = options.releaseFailure?.(url.pathname);
+    if (failure) return failure;
     const all = options.manySkills ?? Object.values(options.skillsByKit ?? {}).flat();
     const synthetic = all.find((s) => url.pathname.startsWith(`/api/v1/releases/${s.releaseDigest}/`));
     if (synthetic && url.pathname.endsWith('/manifest')) return new Response(synthetic.document, { headers: priv });
@@ -618,6 +625,30 @@ describe('kit skills', () => {
     expect(calls.filter((c) => c.url.includes('/manifest?') || c.url.includes('/files/'))).toHaveLength(12);
   });
 
+  it('serves workflow metadata as a string with matching resource size and digest after verification', async () => {
+    const workflow = '  workflow:\n    follows: [one]\n    precedes: [two, three]';
+    const body = `# Example\nmetadata:\n${workflow}\n`;
+    const source = (slug: string) =>
+      `---\nname: ak-${slug}\ndescription: Example\nmetadata:\n  author: Test\n${workflow}\n---\n${body}`;
+    const manySkills = await syntheticSkills(1, KIT, source);
+    const { kits } = await setup({ manySkills });
+    const [entry] = await kits.provider.list(person());
+    const uri = 'skill://agentkit/synthetic-skill-00/SKILL.md';
+    expect(entry?.uri).toBe(uri);
+    const document = await kits.provider.read(uri, person());
+    if (!entry || entry.resources === 'dynamic' || !document) throw new Error('Missing projected skill');
+    const original = source('synthetic-skill-00');
+    expect(new TextDecoder().decode(document.bytes)).toBe(
+      original.replace('name: ak-', 'name: ').replace('  workflow:', '  workflow: |-'),
+    );
+    expect(entry.resources[0]).toMatchObject({
+      uri,
+      digest: `sha256:${await sha256Hex(document.bytes)}`,
+      size: document.bytes.length,
+    });
+    expect(new TextDecoder().decode(manySkills[0]?.skillMd)).toBe(original);
+  });
+
   it('reads files under a lease, checked against the signed manifest, and never stores bytes', async () => {
     const { kits, db } = await setup();
     await kits.provider.list(person());
@@ -652,6 +683,89 @@ describe('kit skills', () => {
     expect(await kits.provider.get(URI, person())).toBeUndefined();
     expect(await kits.status('user-1')).toEqual([]);
   });
+
+  it.each(['/manifest', '/files/SKILL.md'])(
+    'isolates a quarantined %s without dropping the other skills',
+    async (suffix) => {
+      const skills = await syntheticSkills(3);
+      const blocked = `/api/v1/releases/${skills[1]?.releaseDigest}${suffix}`;
+      let quarantine = true;
+      const { kits, clock } = await setup({
+        manySkills: skills,
+        releaseFailure: (path) =>
+          quarantine && path === blocked
+            ? Response.json({ error: { code: 'release_quarantined' } }, { status: 403 })
+            : undefined,
+      });
+      const owner = person();
+      const allowed = [skills[0]?.identity, skills[2]?.identity];
+      expect((await kits.sync(owner))[0]?.skills.map((s) => s.identity)).toEqual(allowed);
+      expect((await kits.catalog(owner)).kits[0]?.skills.map((s) => s.identity)).toEqual(allowed);
+      expect(await kits.provider.read('skill://agentkit/synthetic-skill-01/SKILL.md', owner)).toBeUndefined();
+      quarantine = false;
+      clock.at += KIT_SYNC_TTL_MS;
+      expect(await kits.provider.list(owner)).toHaveLength(3);
+    },
+  );
+
+  it('omits releases quarantined during selection without an extra catalog request', async () => {
+    const skills = await syntheticSkills(2);
+    const { kits, count } = await setup({
+      manySkills: skills,
+      releaseFailure: (path) =>
+        path === `/api/v1/releases/${skills[0]?.releaseDigest}/manifest`
+          ? Response.json({ error: { code: 'release_quarantined' } }, { status: 403 })
+          : undefined,
+    });
+    const result = await kits.select(person(), { revision: 0, enabled: true });
+    expect(result.kits[0]?.skills).toEqual([{ identity: skills[1]?.identity, selected: true, ready: true }]);
+    expect(count('/leases/kits')).toBe(2);
+  });
+
+  it('removes only the denied entry when SkillX quarantines an already synced release', async () => {
+    const skills = await syntheticSkills(2);
+    let blocked = false;
+    const { kits, db } = await setup({
+      manySkills: skills,
+      releaseFailure: (path) =>
+        blocked && path.endsWith('/files/SKILL.md')
+          ? Response.json({ error: { code: 'release_quarantined' } }, { status: 403 })
+          : undefined,
+    });
+    const owner = person();
+    expect(await kits.provider.list(owner)).toHaveLength(2);
+    const old = await listKitEntries(db, owner.subject);
+    const [sync] = await listKitSyncs(db, owner.subject);
+    if (!sync) throw new Error('Expected an existing kit sync');
+    blocked = true;
+    expect(await kits.provider.read('skill://agentkit/synthetic-skill-00/SKILL.md', owner)).toBeUndefined();
+    expect(await listKitEntries(db, owner.subject)).toHaveLength(1);
+    // A concurrent sync in another Worker can finish with the old manifest after the refusal.
+    await saveKitSync(db, owner.subject, sync, { keep: [], add: old }, 0);
+    expect((await kits.provider.list(owner)).map((e) => e.uri)).toEqual([
+      'skill://agentkit/synthetic-skill-01/SKILL.md',
+    ]);
+    expect(await kits.provider.get('skill://agentkit/synthetic-skill-00/SKILL.md', owner)).toBeUndefined();
+    expect((await kits.status(owner.subject))[0]?.skills).toHaveLength(1);
+  });
+
+  it.each(['entitlement_required', 'unknown', 'invalid-json'])(
+    'still drops the kit on a %s file refusal',
+    async (code) => {
+      let refuse = false;
+      const { kits } = await setup({
+        releaseFailure: (path) =>
+          refuse && path.endsWith('/files/SKILL.md')
+            ? new Response(code === 'invalid-json' ? '{' : JSON.stringify({ error: { code } }), { status: 403 })
+            : undefined,
+      });
+      const owner = person();
+      expect(await kits.provider.list(owner)).toHaveLength(1);
+      refuse = true;
+      expect(await kits.provider.read(URI, owner)).toBeUndefined();
+      expect(await kits.status('user-1')).toEqual([]);
+    },
+  );
 
   it('drops the kit when a read is refused for lack of entitlement', async () => {
     let refuse = false;
@@ -905,6 +1019,19 @@ describe('kit skills, why a kit is empty', () => {
 });
 
 describe('libraryDocument', () => {
+  it('leaves other metadata, public packages and workflow examples in Markdown alone', () => {
+    const workflow = '  workflow:\n    follows: []\n    precedes: []';
+    for (const [provider, publisher, prefix, key] of [
+      ['kit', 'agentkit', 'ak-', 'other'],
+      ['skillx', 'bestagentkits', 'ak:', 'metadata'],
+    ] as const) {
+      const release = { identity: `@${publisher}/review`, provider } as VerifiedRelease;
+      const source = `---\nname: ${prefix}review\n${key}:\n${workflow}\n---\nmetadata:\n${workflow}\n`;
+      const out = libraryDocument(release, new TextEncoder().encode(source));
+      expect(new TextDecoder().decode(out)).toBe(source.replace(prefix, ''));
+    }
+  });
+
   it('projects an @agentkit kit skill named ak-<slug> to the served <slug>', () => {
     const release = { identity: '@agentkit/review', provider: 'kit' } as VerifiedRelease;
     const out = libraryDocument(release, new TextEncoder().encode('---\nname: ak-review\ndescription: d\n---\n'));
