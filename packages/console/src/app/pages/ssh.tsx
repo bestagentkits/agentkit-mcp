@@ -89,7 +89,13 @@ function GrantForm({ target, busy, submit }: { target: SshTarget; busy: boolean;
             )}
             {root.write && (
               <label>
-                <input type="checkbox" name="write" value={root.rootId} disabled={busy} /> Write files
+                <input type="checkbox" name="write" value={root.rootId} disabled={busy} /> Create files
+              </label>
+            )}
+            {root.backend === 'managed' && root.read && root.write && root.replace && (
+              <label>
+                <input type="checkbox" name="replace" value={root.rootId} disabled={busy} /> Replace a matching version
+                (includes read and create)
               </label>
             )}
           </fieldset>
@@ -156,6 +162,17 @@ function Runner({
           <div class="meta">
             Host key <code>{target.hostKey}</code>
           </div>
+          {target.taskDigests && (
+            <details>
+              <summary>Verify maintenance tasks</summary>
+              <p class="meta">Compare each version with the SHA-256 printed on the target before granting access.</p>
+              {Object.entries(target.taskDigests).map(([name, digest]) => (
+                <div key={name}>
+                  <strong>{name}</strong> <code>{digest}</code>
+                </div>
+              ))}
+            </details>
+          )}
           {status === 'active' && <GrantForm target={target} busy={busy} submit={submit} />}
         </div>
       ))}
@@ -294,7 +311,8 @@ export function SshPage() {
                           ...(g.services ?? []).map((id) => `service ${id}`),
                           ...g.read.map((r) => `read ${r}`),
                           ...g.export.map((r) => `export ${r}`),
-                          ...g.write.map((r) => `write ${r}`),
+                          ...g.write.map((r) => `create in ${r}`),
+                          ...(g.replace ?? []).map((r) => `replace in ${r}`),
                         ].join(' · ')}
                       </p>
                       <div class="actions">
@@ -332,6 +350,11 @@ export function SshPage() {
                       <Time value={job.createdAt} now={now} /> · App <code>{job.clientId}</code> · Job{' '}
                       <code>{job.jobId}</code>
                     </p>
+                    {job.code === 'version_conflict' && (
+                      <p class="notice notice-warn">
+                        The file no longer matches the requested version. Read it again before proposing a new change.
+                      </p>
+                    )}
                     {job.plan && <pre>{JSON.stringify(job.plan, null, 2)}</pre>}
                     {job.verification && (
                       <div>

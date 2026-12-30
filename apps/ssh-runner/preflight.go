@@ -19,6 +19,9 @@ func (c *config) preflight(ctx context.Context) error {
 		t := &c.Targets[i]
 		for _, r := range t.Roots {
 			result := t.withSession(ctx, t.SFTP[r.RootID], func(session *ssh.Session) outcome {
+				if r.Backend == "managed" {
+					return t.managedSession(session, r, job{Tool: "probe"})
+				}
 				return withFiles(session, func(fs *sftp.Client) outcome {
 					info, err := fs.Lstat("/")
 					if err != nil || !info.IsDir() {
@@ -48,6 +51,9 @@ func (c *config) preflight(ctx context.Context) error {
 			}
 			for _, serviceID := range services {
 				op := a.ActionID
+				if taskID.MatchString(op) {
+					op = "probe." + op
+				}
 				if op == "service.restart" {
 					op = "service.can_restart"
 				}

@@ -30,6 +30,7 @@ type transfer struct {
 }
 
 type arguments struct {
+	TaskDigest      string `json:"taskDigest,omitempty"`
 	RootID          string `json:"rootId"`
 	Path            string `json:"path"`
 	ExpectedVersion string `json:"expectedVersion"`

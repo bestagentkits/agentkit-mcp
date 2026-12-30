@@ -31395,25 +31395,41 @@ components:
                             type: boolean
                           export:
                             type: boolean
+                          backend:
+                            type: string
+                            const: managed
+                          replace:
+                            type: boolean
                         required:
                           - rootId
                           - read
                           - write
                           - export
                         additionalProperties: false
+                    taskDigests:
+                      type: object
+                      propertyNames:
+                        type: string
+                        pattern: "^task\\.[a-zA-Z0-9_-]{1,48}$"
+                      additionalProperties:
+                        type: string
+                        pattern: "^[0-9a-f]{64}$"
                     actions:
-                      maxItems: 8
+                      maxItems: 32
                       type: array
                       items:
                         type: object
                         properties:
                           actionId:
-                            type: string
-                            enum:
-                              - system.summary
-                              - disk.usage
-                              - service.status
-                              - service.restart
+                            anyOf:
+                              - type: string
+                                enum:
+                                  - system.summary
+                                  - disk.usage
+                                  - service.status
+                                  - service.restart
+                              - type: string
+                                pattern: "^task\\.[a-zA-Z0-9_-]{1,48}$"
                           services:
                             maxItems: 64
                             type: array
@@ -53308,15 +53324,18 @@ components:
       type: object
       properties:
         actions:
-          maxItems: 8
+          maxItems: 32
           type: array
           items:
-            type: string
-            enum:
-              - system.summary
-              - disk.usage
-              - service.status
-              - service.restart
+            anyOf:
+              - type: string
+                enum:
+                  - system.summary
+                  - disk.usage
+                  - service.status
+                  - service.restart
+              - type: string
+                pattern: "^task\\.[a-zA-Z0-9_-]{1,48}$"
         services:
           maxItems: 128
           type: array
@@ -53330,6 +53349,12 @@ components:
             type: string
             pattern: "^[a-zA-Z0-9_-]{1,64}$"
         write:
+          maxItems: 32
+          type: array
+          items:
+            type: string
+            pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        replace:
           maxItems: 32
           type: array
           items:
@@ -53432,25 +53457,41 @@ components:
                       type: boolean
                     export:
                       type: boolean
+                    backend:
+                      type: string
+                      const: managed
+                    replace:
+                      type: boolean
                   required:
                     - rootId
                     - read
                     - write
                     - export
                   additionalProperties: false
+              taskDigests:
+                type: object
+                propertyNames:
+                  type: string
+                  pattern: "^task\\.[a-zA-Z0-9_-]{1,48}$"
+                additionalProperties:
+                  type: string
+                  pattern: "^[0-9a-f]{64}$"
               actions:
-                maxItems: 8
+                maxItems: 32
                 type: array
                 items:
                   type: object
                   properties:
                     actionId:
-                      type: string
-                      enum:
-                        - system.summary
-                        - disk.usage
-                        - service.status
-                        - service.restart
+                      anyOf:
+                        - type: string
+                          enum:
+                            - system.summary
+                            - disk.usage
+                            - service.status
+                            - service.restart
+                        - type: string
+                          pattern: "^task\\.[a-zA-Z0-9_-]{1,48}$"
                     services:
                       maxItems: 64
                       type: array

@@ -4,7 +4,8 @@ export interface SshTarget {
   environment: string;
   os: string;
   hostKey: string;
-  roots: { rootId: string; read: boolean; write: boolean; export: boolean }[];
+  taskDigests?: Record<string, string>;
+  roots: { rootId: string; read: boolean; write: boolean; export: boolean; backend?: 'managed'; replace?: boolean }[];
   actions: { actionId: string; services?: string[] }[];
 }
 
@@ -13,6 +14,7 @@ export interface SshRights {
   services?: string[];
   read: string[];
   write: string[];
+  replace?: string[];
   export: string[];
 }
 export interface SshView {
@@ -55,12 +57,18 @@ export function selectedRights(target: SshTarget, data: FormData): SshRights {
       .filter((r) => r[mode] && (mode !== 'export' || r.read) && data.getAll(mode).includes(r.rootId))
       .map((r) => r.rootId);
   const exportRoots = roots('export');
+  const replace = target.roots
+    .filter(
+      (r) => r.backend === 'managed' && r.read && r.write && r.replace && data.getAll('replace').includes(r.rootId),
+    )
+    .map((r) => r.rootId);
   const services = serviceOptions(target, data)?.filter((id) => data.getAll('services').includes(id));
   return {
     ...(services ? { services } : {}),
     actions: target.actions.filter((a) => data.getAll('actions').includes(a.actionId)).map((a) => a.actionId),
-    read: [...new Set([...roots('read'), ...exportRoots])],
-    write: roots('write'),
+    read: [...new Set([...roots('read'), ...exportRoots, ...replace])],
+    write: [...new Set([...roots('write'), ...replace])],
+    ...(replace.length ? { replace } : {}),
     export: exportRoots,
   };
 }

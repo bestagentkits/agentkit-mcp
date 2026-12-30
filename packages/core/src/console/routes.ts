@@ -364,7 +364,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   {
     method: 'POST',
     path: /^\/api\/v1\/ssh\/grants$/,
-    fields: ['targetId', 'clientId', 'actions', 'services', 'read', 'write', 'export', 'expiresAt'],
+    fields: ['targetId', 'clientId', 'actions', 'services', 'read', 'write', 'replace', 'export', 'expiresAt'],
   },
   { method: 'POST', path: /^\/api\/v1\/ssh\/revoke$/, fields: ['grantId'] },
   { method: 'POST', path: /^\/api\/v1\/ssh\/decide$/, fields: ['jobId', 'decision'] },

@@ -22,14 +22,11 @@ func (t *target) dispatch(ctx context.Context, j job) outcome {
 	a := j.Args
 	act := actionRequest{a.ActionID, a.Params.ServiceID}
 	if j.Tool == "ssh_run_action" {
-		if t.Helper == nil || !t.allows(act) {
+		if t.Helper == nil || !t.allows(act) || t.TaskDigests[a.ActionID] != a.TaskDigest {
 			return failure("policy_denied")
 		}
 		cred = *t.Helper
 	} else {
-		if a.Mode == "replace" {
-			return failure("unsupported_capability")
-		}
 		if !t.fileAllowed(j) {
 			return failure("policy_denied")
 		}
@@ -44,6 +41,11 @@ func (t *target) dispatch(ctx context.Context, j job) outcome {
 				return failure("unsupported_capability")
 			}
 			return v
+		}
+		for _, r := range t.Roots {
+			if r.RootID == a.RootID && r.Backend == "managed" {
+				return t.managedSession(session, r, j)
+			}
 		}
 		return withFiles(session, func(fs *sftp.Client) outcome { return files(ctx, fs, j) })
 	})
@@ -112,7 +114,7 @@ func withFiles(session *ssh.Session, operation func(*sftp.Client) outcome) outco
 
 func (t *target) runAction(session *ssh.Session, request actionRequest) outcome {
 	osType := strings.ToLower(t.OS)
-	b, err := json.Marshal(helperRequest{request, osType})
+	b, err := json.Marshal(helperRequest{actionRequest: request, RequiredOS: osType, TaskDigest: t.TaskDigests[strings.TrimPrefix(request.ActionID, "probe.")]})
 	if err != nil {
 		return failure("invalid_request")
 	}
@@ -122,7 +124,7 @@ func (t *target) runAction(session *ssh.Session, request actionRequest) outcome 
 		return failure("session_failed")
 	}
 	failed := failure("helper_failed")
-	if request.ActionID == "service.restart" {
+	if request.ActionID == "service.restart" || taskID.MatchString(request.ActionID) {
 		failed = uncertain()
 	}
 	// Constant command. The server must enforce the helper with ForceCommand.
@@ -146,6 +148,15 @@ func (t *target) runAction(session *ssh.Session, request actionRequest) outcome 
 	}
 	if !obs.Verified || obs.OS != osType || (obs.OS != "linux" && obs.OS != "windows") {
 		return failed
+	}
+	if taskID.MatchString(request.ActionID) {
+		if obs.Before != "ready" || obs.After != "verified" {
+			return failed
+		}
+		return success(fields{"before": obs.Before, "after": obs.After, "verified": true})
+	}
+	if strings.HasPrefix(request.ActionID, "probe.task.") && obs.After == "ready" {
+		return success(nil)
 	}
 	switch request.ActionID {
 	case "service.status", "service.restart", "service.can_restart":

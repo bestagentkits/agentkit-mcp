@@ -134,11 +134,12 @@ export async function manage(ctx: Ctx, p: Principal, op: string, body: unknown) 
     );
     const target = runner && targets(runner).find((t) => t.targetId === targetId);
     check(runner && target, 'target_not_found', 404);
-    for (const access of ['read', 'write', 'export'] as const) {
-      check(acl[access].every((root) => target.roots.some((r) => r.rootId === root && r[access])));
+    for (const access of ['read', 'write', 'replace', 'export'] as const) {
+      check((acl[access] ?? []).every((root) => target.roots.some((r) => r.rootId === root && r[access])));
     }
     check(
       acl.export.every((x) => acl.read.includes(x)) &&
+        (acl.replace ?? []).every((x) => acl.read.includes(x) && acl.write.includes(x)) &&
         acl.actions.every((x) => target.actions.some((a) => a.actionId === x)),
     );
     const serviceActions = target.actions.filter(

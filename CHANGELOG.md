@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- SSH owners can grant approved file replacement on managed Linux and Windows directories,
+  register version-pinned maintenance tasks with independent checks, and verify recovery
+  after an interrupted change. Existing grants retain create-only access.
+  See [#555](https://github.com/bestagentkits/agentkit-mcp/issues/555).
+
 - Open **Databases** in the dashboard to connect a reporting source with provider presets or a
   runner. Inspect fields, review read tools, test them with a separate query credential, set
   permissions and follow traces. Workers load the MongoDB driver on the first MongoDB request.

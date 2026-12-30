@@ -39,6 +39,7 @@ describe('SSH console', () => {
       'services',
       'read',
       'write',
+      'replace',
       'export',
       'expiresAt',
     ]);
@@ -75,6 +76,36 @@ describe('SSH console', () => {
       read: ['logs'],
       write: ['inbox'],
       export: ['logs'],
+    });
+  });
+
+  it('requires explicit replacement on a managed root and includes the corresponding read and create rights', () => {
+    const root = { rootId: 'project', read: true, write: true, export: false, replace: true };
+    const target: SshTarget = {
+      targetId: 'a',
+      alias: 'Checkout',
+      environment: 'staging',
+      os: 'windows',
+      hostKey: 'pinned',
+      actions: [],
+      roots: [
+        { ...root, backend: 'managed' },
+        { ...root, rootId: 'old' },
+        { ...root, rootId: 'readonly', backend: 'managed', write: false },
+        { ...root, rootId: 'create', backend: 'managed', replace: false },
+      ],
+    };
+    const create = new FormData();
+    create.append('write', 'project');
+    expect(selectedRights(target, create)).toEqual({ actions: [], read: [], write: ['project'], export: [] });
+    const form = new FormData();
+    for (const value of ['project', 'old', 'readonly', 'create', 'unknown']) form.append('replace', value);
+    expect(selectedRights(target, form)).toEqual({
+      actions: [],
+      read: ['project'],
+      write: ['project'],
+      replace: ['project'],
+      export: [],
     });
   });
 
