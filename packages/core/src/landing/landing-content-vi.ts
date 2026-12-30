@@ -167,7 +167,12 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     id: 'agents',
     icon: 'robot',
     title: 'Agents over MCP',
-    note: { preview: true, text: 'Chỉ dành cho người vận hành.', link: 'Theo dõi tiến độ', path: 'issues/246' },
+    note: {
+      preview: true,
+      text: 'Bạn cần kết nối nhà cung cấp model của mình để chạy. Nhà cung cấp có thể tính phí.',
+      link: 'Kết nối nhà cung cấp',
+      path: 'blob/main/docs/swarm.md#choose-a-model-provider',
+    },
     items: [
       {
         name: 'Làm việc ở chế độ nền',
@@ -177,7 +182,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
       {
         name: 'Đặt phạm vi công việc',
         description:
-          'Xem kế hoạch bằng swarm_preview và đặt giới hạn chi tiêu trước khi gọi swarm_start. Chi phí trong giai đoạn thử nghiệm chỉ là mô phỏng.',
+          'Xem kế hoạch bằng swarm_preview và đặt giới hạn chi tiêu trước khi gọi swarm_start. AgentKit không thu phí trong giai đoạn thử nghiệm.',
       },
       {
         name: 'Theo dõi từ thiết bị khác',
@@ -423,7 +428,7 @@ export const USE_CASES: readonly UseCase[] = [
   },
   {
     icon: 'robot',
-    audience: 'Swarm · Bản thử nghiệm trên staging',
+    audience: 'Swarm · Bản thử nghiệm',
     title: 'Từ issue đến pull request nháp',
     description:
       'Giao cho agent trên đám mây một issue GitHub và các bước kiểm thử cần chạy. Bạn có thể gập máy rồi quay lại xem pull request nháp và kết quả kiểm thử.',

@@ -106,7 +106,7 @@ Sign in with AgentKit when your host asks, then call `server_info` to see the pr
 enabled modules, capability registry and your granted scopes. Opening the gateway root (`/`) in a
 browser shows shortcuts to Skills, MCPs, APIs, Databases, SSH and Agents over MCP. Agents
 describes the
-[AgentKit Swarm staging preview](docs/swarm.md). Other clients get a JSON service description.
+[AgentKit Swarm preview](docs/swarm.md). Other clients get a JSON service description.
 
 ### Run it locally
 

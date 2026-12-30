@@ -31,8 +31,8 @@ const SHOTS = {
       vi: 'Một phiên agent: agent hỏi trước khi mở pull request, bên cạnh là chi phí và hạn mức.',
     },
     caption: {
-      en: 'Watch a session and approve its next step. AgentKit Swarm is a staging preview.',
-      vi: 'Theo dõi một phiên và duyệt bước tiếp theo. AgentKit Swarm đang thử nghiệm trên staging.',
+      en: 'Watch a session and approve its next step. AgentKit Swarm is in preview.',
+      vi: 'Theo dõi một phiên và duyệt bước tiếp theo. AgentKit Swarm đang trong giai đoạn thử nghiệm.',
     },
   },
   servers: {

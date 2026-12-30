@@ -1,6 +1,6 @@
 /** Versioned assets on the existing CDN. Neither video nor poster is bundled in the gateway. */
 const origin = 'https://cdn.agentkit.best';
-const base = `${origin}/videos/site-assets-v1/staging/agentkit-mcp-intro-v2`;
+const base = `${origin}/videos/site-assets-v1/agentkit-mcp/agentkit-mcp-intro-v3`;
 
 export const LANDING_FILM = {
   origin,
@@ -9,7 +9,7 @@ export const LANDING_FILM = {
   label: 'AgentKit MCP in 80 seconds, with English narration and captions',
   kicker: 'The film',
   title: 'Three bugs. One connection.',
-  lead: 'Watch a team use skills, MCP servers and APIs to investigate three bugs. Then see cloud agents prepare draft pull requests in the Swarm staging preview.',
+  lead: 'Watch a team use skills, MCP servers and APIs to investigate three bugs. Then see cloud agents prepare draft pull requests in the Swarm preview.',
   download: 'Download the AgentKit MCP film (MP4)',
 } as const;
 
@@ -19,7 +19,7 @@ const vietnameseFilm = {
   label: 'Giới thiệu AgentKit MCP trong 80 giây, có phụ đề tiếng Việt',
   kicker: 'Video giới thiệu',
   title: 'Ba lỗi. Một kết nối.',
-  lead: 'Xem cách nhóm phát triển dùng kỹ năng, máy chủ MCP và API để tìm nguyên nhân ba lỗi. Trong bản thử nghiệm Swarm trên staging, các agent trên đám mây còn tạo PR nháp để bạn duyệt.',
+  lead: 'Xem cách nhóm phát triển dùng kỹ năng, máy chủ MCP và API để tìm nguyên nhân ba lỗi. Trong bản thử nghiệm Swarm, các agent trên đám mây còn tạo PR nháp để bạn duyệt.',
   download: 'Tải video giới thiệu AgentKit MCP (MP4)',
 } as const;
 
