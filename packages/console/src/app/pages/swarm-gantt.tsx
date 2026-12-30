@@ -1,11 +1,15 @@
 import type { SwarmRunView, SwarmTranscriptEntry } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { formatTime } from '../format.js';
 import type { SwarmEvent } from '../swarm.js';
-import { type Bar, ganttOf, place } from '../swarm-gantt.js';
+import { type Bar, ganttOf, place, stack } from '../swarm-gantt.js';
 import { durationLabel } from '../swarm-transcript.js';
 
-const LANES = ['state', 'call', 'mark'] as const;
+const LANES = ['state', 'reply', 'tool', 'mark'] as const;
+/** The narrowest a bar is drawn, so that a short call can still be seen and clicked; also the height of a line. */
+const TARGET = 24;
+/** Before the chart is measured. */
+const TRACK = 300;
 const TICKS = [0, 0.25, 0.5, 0.75, 1];
 
 /** The arrow keys move along one chart, so that Tab passes it in one step. */
@@ -42,17 +46,38 @@ export function SwarmGantt({
   const keys = bars.map(({ key }) => key);
   const current = bars.find(({ key }) => key === picked);
   const tabbable = current?.key ?? keys[0];
+  const track = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(TRACK);
+  const drawn = bars.length > 0;
+  useLayoutEffect(() => {
+    const axis = track.current;
+    if (!axis) return;
+    // A hidden chart has no width; it keeps the last one until it is shown.
+    const measure = () => axis.clientWidth > 0 && setWidth(axis.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(axis);
+    return () => observer.disconnect();
+  }, [drawn]);
   if (bars.length === 0) return <p class="empty-state">Nothing to draw yet.</p>;
 
-  const barOf = (bar: Bar, key: string, who: string) => {
-    const { left, width } = place(chart, bar.from, bar.to);
+  /** Where a bar is drawn, in pixels. The lane of working and waiting keeps to its times. */
+  const boxOf = (bar: Bar) => {
+    const at = place(chart, bar.from, bar.to);
+    const left = (at.left / 100) * width;
+    // A moment is centered on its time and may reach into the room beside the track.
+    if (bar.lane === 'mark') return { left: Math.min(width - 6, Math.max(6, left)) - TARGET / 2, width: TARGET };
+    const wide = Math.max(TARGET, (at.width / 100) * width);
+    return { left: Math.max(0, Math.min(left, width - wide)), width: wide };
+  };
+  const barOf = (bar: Bar, key: string, who: string, style: Record<string, string>) => {
     return (
       <button
         key={key}
         type="button"
         data-bar={key}
         class={`gantt-bar gantt-${bar.tone}${current?.key === key ? ' is-picked' : ''}`}
-        style={bar.lane === 'mark' ? { left: `${left}%` } : { left: `${left}%`, width: `${width}%` }}
+        style={style}
         tabIndex={key === tabbable ? 0 : -1}
         aria-label={`${who}: ${bar.label}. ${bar.detail}. Starts at ${durationLabel(bar.from - chart.start)}.`}
         onFocus={() => setPicked(key)}
@@ -100,7 +125,7 @@ export function SwarmGantt({
         <div class="gantt-canvas" style={{ width: `${zoom * 100}%` }}>
           <div class="gantt-axis" aria-hidden="true">
             <span />
-            <div class="gantt-track">
+            <div class="gantt-track" ref={track}>
               {TICKS.map((at) => (
                 <span key={at} style={{ left: `${at * 100}%` }}>
                   {at === 0 ? 'Start' : durationLabel(Math.round((chart.end - chart.start) * at))}
@@ -117,9 +142,29 @@ export function SwarmGantt({
                 {row.bars.length === 0 ? <span class="meta">Not started yet</span> : null}
                 {LANES.map((lane) => {
                   const inLane = row.bars.filter((bar) => bar.lane === lane);
-                  return inLane.length === 0 ? null : (
-                    <div key={lane} class={`gantt-lane gantt-lane-${lane}`}>
-                      {inLane.map((bar) => barOf(bar, `${row.id} ${bar.key}`, row.title))}
+                  if (inLane.length === 0) return null;
+                  const boxes = lane === 'state' ? [] : inLane.map(boxOf);
+                  const lines = stack(boxes);
+                  const height = (Math.max(0, ...lines) + 1) * TARGET;
+                  return (
+                    <div key={lane} class={`gantt-lane gantt-lane-${lane}`} style={{ height: `${height}px` }}>
+                      {inLane.map((bar, index) => {
+                        const box = boxes[index];
+                        const at = place(chart, bar.from, bar.to);
+                        return barOf(
+                          bar,
+                          `${row.id} ${bar.key}`,
+                          row.title,
+                          box
+                            ? {
+                                left: `${box.left}px`,
+                                width: `${box.width}px`,
+                                // A moment fills its line; the other bars are lower than theirs.
+                                top: `${(lines[index] ?? 0) * TARGET + (lane === 'mark' ? 0 : 4)}px`,
+                              }
+                            : { left: `${at.left}%`, width: `${at.width}%` },
+                        );
+                      })}
                     </div>
                   );
                 })}

@@ -8,7 +8,10 @@ import { type ComponentChild, h } from 'preact';
 
 /** Lists and quotes deeper than this are shown as text. */
 const MAX_DEPTH = 6;
-/** A table with more than this is shown as written: a browser takes too long to lay out its cells. */
+/**
+ * A table wider than this is shown as written, as are the tables of a text from the one that takes its
+ * cells over the limit: a browser takes too long to lay them out.
+ */
 const MAX_COLUMNS = 30;
 const MAX_CELLS = 1_000;
 
@@ -186,7 +189,7 @@ const startsBlock = (line: string) =>
   FENCE.test(line) || HEADING.test(line) || ITEM.test(line) || QUOTE.test(line) || RULE.test(line);
 
 /** The blocks of a text as Preact nodes. An unclosed code fence, as while it streams, runs to the end. */
-export function markdown(text: string, depth = 0): ComponentChild[] {
+export function markdown(text: string, depth = 0, budget = { cells: MAX_CELLS }): ComponentChild[] {
   if (depth > MAX_DEPTH) return [h('p', { key: 0 }, text)];
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const out: ComponentChild[] = [];
@@ -224,7 +227,7 @@ export function markdown(text: string, depth = 0): ComponentChild[] {
       const body: string[] = [];
       for (; i < lines.length && QUOTE.test(lines[i] as string); i += 1)
         body.push((lines[i] as string).replace(QUOTE, ''));
-      out.push(h('blockquote', { key }, markdown(body.join('\n'), depth + 1)));
+      out.push(h('blockquote', { key }, markdown(body.join('\n'), depth + 1, budget)));
       continue;
     }
     const item = ITEM.exec(line);
@@ -248,7 +251,10 @@ export function markdown(text: string, depth = 0): ComponentChild[] {
           ordered ? 'ol' : 'ul',
           { key, ...(ordered && Number(item[3]) !== 1 && { start: Number(item[3]) }) },
           items.map(([first = '', ...rest], index) =>
-            h('li', { key: index }, [...inline(first), ...(rest.length ? markdown(rest.join('\n'), depth + 1) : [])]),
+            h('li', { key: index }, [
+              ...inline(first),
+              ...(rest.length ? markdown(rest.join('\n'), depth + 1, budget) : []),
+            ]),
           ),
         ),
       );
@@ -259,10 +265,12 @@ export function markdown(text: string, depth = 0): ComponentChild[] {
       const rows: string[][] = [];
       const from = i;
       for (i += 2; i < lines.length && (lines[i] as string).includes('|'); i += 1) rows.push(cells(lines[i] as string));
-      if (head.length > MAX_COLUMNS || head.length * (rows.length + 1) > MAX_CELLS) {
+      const size = head.length * (rows.length + 1);
+      if (head.length > MAX_COLUMNS || size > budget.cells) {
         out.push(h('pre', { key, tabIndex: 0 }, lines.slice(from, i).join('\n')));
         continue;
       }
+      budget.cells -= size;
       out.push(
         h(
           'div',

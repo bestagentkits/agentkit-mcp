@@ -9,8 +9,8 @@ import { durationLabel, inputPreview, interruptedIn, toolTitle } from './swarm-t
 
 export interface Bar {
   key: string;
-  /** `state` is the lane of working and waiting, `call` that of tools and replies, `mark` a single moment. */
-  lane: 'state' | 'call' | 'mark';
+  /** `state` is the lane of working and waiting; tools and replies have their own; `mark` is a single moment. */
+  lane: 'state' | 'reply' | 'tool' | 'mark';
   tone: 'work' | 'wait' | 'tool' | 'reply' | 'ok' | 'warn' | 'error';
   from: number;
   to: number;
@@ -31,6 +31,20 @@ export interface Gantt {
 }
 
 const WHOLE_RUN = 'run';
+
+/**
+ * The line of each box within its lane, so that no box covers another and each can be clicked. Boxes are
+ * in pixels and in the order of their starts.
+ */
+export function stack(boxes: readonly { left: number; width: number }[]): number[] {
+  const ends: number[] = [];
+  return boxes.map(({ left, width }) => {
+    const free = ends.findIndex((end) => end <= left);
+    const line = free < 0 ? ends.length : free;
+    ends[line] = left + width;
+    return line;
+  });
+}
 
 /** Where a part of time lies on the chart, in percent of its width. */
 export function place({ start, end }: Pick<Gantt, 'start' | 'end'>, from: number, to: number) {
@@ -125,7 +139,7 @@ export function ganttOf(
       const state = entry.state === 'failed' ? 'Failed' : running ? 'Running' : unfinished;
       rowOf(entry.assignmentId).bars.push({
         key,
-        lane: 'call',
+        lane: 'tool',
         tone: entry.state === 'failed' ? 'error' : 'tool',
         from: entry.at,
         to: entry.at + length,
@@ -138,7 +152,7 @@ export function ganttOf(
       const length = entry.usage?.durationMs ?? 0;
       rowOf(entry.assignmentId).bars.push({
         key,
-        lane: 'call',
+        lane: 'reply',
         tone: 'reply',
         from: entry.at,
         to: entry.at + length,

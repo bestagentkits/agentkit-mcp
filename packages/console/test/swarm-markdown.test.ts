@@ -86,6 +86,15 @@ describe('markdown of an agent', () => {
     expect(render('|a|\n|-|\n|1|')).toContain('<table');
   });
 
+  it('counts the cells of all tables of one text together, also of those in lists and quotes', () => {
+    const table = `|a|b|\n|-|-|\n${'|1|2|\n'.repeat(299)}`;
+    const both = render(`${table}\n> ${table.trim().replaceAll('\n', '\n> ')}`);
+    expect(both.match(/<table/g)).toHaveLength(1);
+    expect(both).toContain('<blockquote><pre>|a|b|');
+    // Each message has its own cells.
+    expect(render(table)).toContain('<table');
+  });
+
   it('stays quick on long runs of marks', () => {
     const started = Date.now();
     for (const piece of ['*', '_a ', '[', '[a](', '`', '<', '~~a ', '> ', '- ', '|', 'http://', '(https://a ']) {

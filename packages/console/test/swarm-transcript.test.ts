@@ -2,7 +2,7 @@ import type { SwarmTranscriptEntry, SwarmTranscriptView } from '@agentkit-mcp/co
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiResult } from '../src/app/api.js';
 import type { SwarmEvent } from '../src/app/swarm.js';
-import { ganttOf, place } from '../src/app/swarm-gantt.js';
+import { ganttOf, place, stack } from '../src/app/swarm-gantt.js';
 import {
   conversationOf,
   followTranscript,
@@ -135,7 +135,7 @@ describe('entries nothing more can come for', () => {
 
   it('do not stretch a bar of the chart to now', () => {
     const run = { ...working('running'), createdAt: 0 } as Parameters<typeof ganttOf>[0];
-    const bar = ganttOf(run, [started], [old], 9_000).rows[0]?.bars.find(({ lane }) => lane === 'call');
+    const bar = ganttOf(run, [started], [old], 9_000).rows[0]?.bars.find(({ lane }) => lane === 'tool');
     expect(bar).toMatchObject({ from: 10, to: 10, detail: expect.stringContaining('Not finished') });
   });
 
@@ -172,9 +172,14 @@ describe('gantt', () => {
       ['Needs your answer', 4_000, 6_000],
       ['Working', 6_000, 9_000],
     ]);
-    expect(bars.find((bar) => bar.lane === 'call')).toMatchObject({ from: 2_000, to: 4_000, label: 'Web search' });
+    expect(bars.find((bar) => bar.lane === 'tool')).toMatchObject({ from: 2_000, to: 4_000, label: 'Web search' });
     expect(chart.rows[1]?.bars).toEqual([]);
     expect(place(chart, 2_000, 4_000)).toEqual({ left: 20, width: 20 });
+  });
+
+  it('puts boxes that would cover each other on lines of their own', () => {
+    const at = (left: number) => ({ left, width: 24 });
+    expect(stack([at(0), at(0), at(10), at(24), at(30)])).toEqual([0, 1, 2, 0, 1]);
   });
 
   it('ends an open part now, and at the last event once the run is over', () => {
