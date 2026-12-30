@@ -109,7 +109,9 @@ describe('root landing page', () => {
     expect(groups.slice(0, ordered.length)).toEqual(ordered);
     expect(groups[ordered.length]?.[1]).toBe('One MCP for all');
     const databases = features.split('id="databases"')[1]?.split('</dd>')[0] ?? '';
-    for (const text of ['PostgreSQL', 'order_status', 'approve its fingerprint']) expect(databases).toContain(text);
+    for (const text of ['PostgreSQL', 'order_status', 'approve its fingerprint', '/blob/dev/docs/databases.md']) {
+      expect(databases).toContain(text);
+    }
     expect(databases).not.toContain('Staging preview');
     const ssh = features.split('id="ssh"')[1]?.split('</dd>')[0] ?? '';
     for (const text of [

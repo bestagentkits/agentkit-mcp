@@ -94,6 +94,11 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     id: 'databases',
     icon: 'database',
     title: 'Databases over MCP',
+    note: {
+      text: 'Bạn tự chạy một trình chạy cơ sở dữ liệu nhỏ cạnh dữ liệu.',
+      link: 'Xem hướng dẫn cơ sở dữ liệu',
+      path: 'blob/dev/docs/databases.md',
+    },
     items: [
       {
         name: 'Công bố thao tác đọc, không cấp tài khoản cơ sở dữ liệu',
@@ -101,9 +106,9 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
           'Công bố các thao tác đọc có tên và phiên bản, chẳng hạn order_status. Agent chỉ gửi tham số có kiểu, không thấy thông tin kết nối và không tự viết SQL.',
       },
       {
-        name: 'Dữ liệu vẫn ở chỗ cũ',
+        name: 'Thông tin kết nối ở lại trình chạy',
         description:
-          'Một trình chạy nhỏ đặt cạnh cơ sở dữ liệu đọc PostgreSQL, Supabase, MySQL, SQLite, MongoDB hoặc Cloudflare D1 và tự giữ thông tin kết nối.',
+          'Trình chạy đọc PostgreSQL, Supabase, MySQL, SQLite, MongoDB hoặc Cloudflare D1 và tự giữ thông tin kết nối. Các dòng đọc được đi qua cổng MCP đến agent, nên chỉ công bố những trường agent được phép xem.',
       },
       {
         name: 'Chỉ đọc, giới hạn theo từng tenant',
@@ -126,8 +131,9 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     id: 'ssh',
     icon: 'terminal',
     title: 'SSH over MCP',
-    preview: {
-      note: 'Chưa có trên cổng MCP production do AgentKit vận hành. Nếu tự triển khai, hãy thêm ssh vào MODULES.',
+    note: {
+      preview: true,
+      text: 'Chưa có trên cổng MCP production do AgentKit vận hành. Nếu tự triển khai, hãy thêm ssh vào MODULES.',
       link: 'Xem hướng dẫn thiết lập',
       path: 'blob/dev/docs/ssh-self-hosting.md',
     },
@@ -162,7 +168,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     id: 'agents',
     icon: 'robot',
     title: 'Agents over MCP',
-    preview: { note: 'Chỉ dành cho người vận hành.', link: 'Theo dõi tiến độ', path: 'issues/246' },
+    note: { preview: true, text: 'Chỉ dành cho người vận hành.', link: 'Theo dõi tiến độ', path: 'issues/246' },
     items: [
       {
         name: 'Làm việc ở chế độ nền',
@@ -411,9 +417,9 @@ export const USE_CASES: readonly UseCase[] = [
   {
     icon: 'terminal',
     audience: 'SSH · Bản thử nghiệm trên staging',
-    title: 'Tìm nguyên nhân dịch vụ lỗi',
+    title: 'Kiểm tra dịch vụ đang lỗi',
     description:
-      'Để agent kiểm tra dịch vụ và đọc log trên máy chủ của bạn, rồi đề xuất khởi động lại và chờ bạn duyệt.',
+      'Để agent kiểm tra dịch vụ có đang chạy không và đọc tệp cấu hình hoặc báo cáo nhỏ trong thư mục bạn đã cấp, rồi đề xuất khởi động lại và chờ bạn duyệt.',
     snippet: 'ssh_list_targets → ssh_run_action → ssh_get_job',
   },
   {
@@ -512,12 +518,12 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'Databases over MCP hoạt động thế nào?',
     answer:
-      'Bạn chạy một trình chạy cơ sở dữ liệu nhỏ cạnh dữ liệu rồi thêm vào cổng MCP như một kết nối. Bạn duyệt từng thao tác đọc, sau đó agent gọi chúng như mọi công cụ MCP khác. Agent không nhận thông tin kết nối, không viết SQL và mỗi lượt đọc chỉ nằm trong tenant mà quyền truy cập chỉ định.',
+      'Bạn chạy một trình chạy cơ sở dữ liệu nhỏ cạnh dữ liệu, cấp cho nó một địa chỉ HTTPS mà cổng MCP truy cập được, rồi thêm vào cổng MCP như một kết nối. Bạn duyệt từng thao tác đọc, sau đó agent gọi chúng như mọi công cụ MCP khác. Agent không nhận thông tin kết nối, không viết SQL và mỗi lượt đọc chỉ nằm trong tenant mà quyền truy cập chỉ định.',
   },
   {
     question: 'Agent có chạy được lệnh bất kỳ qua SSH không?',
     answer:
-      'Không. Bạn ghép một trình chạy riêng và chỉ cấp những thao tác, dịch vụ và thư mục cụ thể trong thời gian giới hạn; không có shell tùy ý. Khởi động lại, tải lên và tải xuống đều chờ bạn duyệt. SSH over MCP là bản thử nghiệm phải tự bật: cổng MCP staging do AgentKit vận hành đã có, cổng production chưa có, còn cổng tự triển khai bật bằng MODULES=gateway,ssh.',
+      'Không. Bạn ghép một trình chạy riêng và chỉ cấp những thao tác, dịch vụ và thư mục cụ thể trong thời gian giới hạn; không có shell tùy ý. Khởi động lại, tải lên và tải xuống đều chờ bạn duyệt. SSH over MCP là bản thử nghiệm phải tự bật: cổng MCP staging do AgentKit vận hành đã có, cổng production chưa có, còn cổng tự triển khai bật bằng cách thêm ssh vào MODULES.',
   },
   {
     question: '“Trong kế hoạch” nghĩa là gì?',

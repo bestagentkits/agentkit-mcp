@@ -91,10 +91,10 @@ describe('landing page language', () => {
   it('covers the same features, examples, roadmap issues and questions in each language', () => {
     const structure = (content: typeof englishContent) => ({
       shortcuts: content.PRIMARY_FEATURES.map(({ id, icon, title }) => ({ id, icon, title })),
-      groups: [...content.PRIMARY_FEATURES, ...content.OTHER_FEATURES].map(({ id, items, preview }) => ({
+      groups: [...content.PRIMARY_FEATURES, ...content.OTHER_FEATURES].map(({ id, items, note }) => ({
         id,
         entries: items.length,
-        preview: preview?.path,
+        note: note && [note.preview, note.path],
       })),
       issues: content.INCOMING_FEATURES.map(({ issues }) => issues),
       examples: content.USE_CASES.map(({ icon, snippet }) => ({

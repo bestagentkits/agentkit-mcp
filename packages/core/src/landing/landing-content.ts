@@ -11,8 +11,8 @@ export interface FeatureItem {
 
 export interface FeatureGroup {
   id?: string;
-  /** Set while the feature is not on the hosted production gateway; `path` is under the repository. */
-  preview?: { note: string; link: string; path: string };
+  /** A line above the list, linking under the repository; `preview` marks a staging preview. */
+  note?: { preview?: boolean; text: string; link: string; path: string };
   title: string;
   items: readonly FeatureItem[];
 }
@@ -121,6 +121,11 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     id: 'databases',
     icon: 'database',
     title: 'Databases over MCP',
+    note: {
+      text: 'You host a small database runner next to your data.',
+      link: 'Read the database guide',
+      path: 'blob/dev/docs/databases.md',
+    },
     items: [
       {
         name: 'Published reads, not a database login',
@@ -128,9 +133,9 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
           'Publish named, versioned read operations such as order_status. Agents send typed parameters; they never see the connection details or write SQL.',
       },
       {
-        name: 'Your data stays where it is',
+        name: 'Credentials stay with the runner',
         description:
-          'A small runner next to your database reads PostgreSQL, Supabase, MySQL, SQLite, MongoDB or Cloudflare D1, and keeps the connection details to itself.',
+          'It reads PostgreSQL, Supabase, MySQL, SQLite, MongoDB or Cloudflare D1 and keeps the connection details. Returned rows pass through the gateway to your agent, so publish only fields it may see.',
       },
       {
         name: 'Read-only and scoped to a tenant',
@@ -153,8 +158,9 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     id: 'ssh',
     icon: 'terminal',
     title: 'SSH over MCP',
-    preview: {
-      note: 'Not on the hosted production gateway yet. On your own gateway, add ssh to MODULES.',
+    note: {
+      preview: true,
+      text: 'Not on the hosted production gateway yet. On your own gateway, add ssh to MODULES.',
       link: 'Read the setup guide',
       path: 'blob/dev/docs/ssh-self-hosting.md',
     },
@@ -189,7 +195,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     id: 'agents',
     icon: 'robot',
     title: 'Agents over MCP',
-    preview: { note: 'Available to operators only.', link: 'Follow the rollout', path: 'issues/246' },
+    note: { preview: true, text: 'Available to operators only.', link: 'Follow the rollout', path: 'issues/246' },
     items: [
       {
         name: 'Work in the background',
@@ -449,7 +455,7 @@ export const USE_CASES: readonly UseCase[] = [
     audience: 'SSH · Staging preview',
     title: 'Investigate a failing service',
     description:
-      'Let an agent check a service and read its log on your server, then propose a restart that waits for your approval.',
+      'Let an agent check whether a service is running and read a small config or report file from a folder you granted, then propose a restart that waits for your approval.',
     snippet: 'ssh_list_targets → ssh_run_action → ssh_get_job',
   },
   {
@@ -553,12 +559,12 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'How do Databases over MCP work?',
     answer:
-      'You run a small database runner next to your data and add it to the gateway as a connection. You review each read it offers, then agents call it like any MCP tool. Agents never get the connection details or write SQL, and every read is limited to the tenant its grant names.',
+      'You run a small database runner next to your data, give it an HTTPS address the gateway can reach and add it to the gateway as a connection. You review each read it offers, then agents call it like any MCP tool. Agents never get the connection details or write SQL, and every read is limited to the tenant its grant names.',
   },
   {
     question: 'Can an agent run any command over SSH?',
     answer:
-      'No. You pair a private runner and grant named actions, services and folders for a limited time; there is no generic shell. Restarts, uploads and downloads wait for your approval. SSH over MCP is an opt-in preview: the hosted staging gateway has it, the hosted production gateway does not yet, and a self-hosted gateway turns it on with MODULES=gateway,ssh.',
+      'No. You pair a private runner and grant named actions, services and folders for a limited time; there is no generic shell. Restarts, uploads and downloads wait for your approval. SSH over MCP is an opt-in preview: the hosted staging gateway has it, the hosted production gateway does not yet, and a self-hosted gateway turns it on by adding ssh to MODULES.',
   },
   {
     question: 'What does “incoming” mean on this page?',

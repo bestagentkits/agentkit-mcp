@@ -171,7 +171,8 @@ html:lang(vi) .eyebrow{letter-spacing:.1em;line-height:1.5}
   .endpoint-strip{position:relative;order:3;bottom:auto;margin-top:8px;padding:14px 16px;border-radius:14px;background:var(--panel);border:1px solid var(--line);width:auto;margin-left:var(--pad);margin-right:var(--pad)}
 }
 @media (max-width:560px){
-  .feature-links a{gap:6px;font-size:13px}
+  .feature-links{margin-bottom:16px}
+  .feature-links a{gap:6px;min-height:44px;font-size:13px}
   .feature-links svg:last-child{display:none}
   .links{gap:8px}
   .links .btn:not(.nav-console),.menu-toggle span{display:none}

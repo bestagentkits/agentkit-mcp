@@ -195,7 +195,7 @@ export function featuresSection(lang: Language = 'en'): string {
     .map(
       (group: FeatureGroup, i) => `<div class="value"${group.id ? ` id="${escapeHtml(group.id)}" tabindex="-1"` : ''}>
 <dt><span class="value-no">${pad(i + 1)}</span>${escapeHtml(group.title)}</dt>
-<dd>${group.preview ? `<p class="preview-note"><strong>${vietnamese ? 'Bản thử nghiệm trên staging' : 'Staging preview'}</strong> ${escapeHtml(group.preview.note)} <a href="${REPOSITORY}/${escapeHtml(group.preview.path)}">${escapeHtml(group.preview.link)}</a></p>` : ''}<ul>${group.items
+<dd>${group.note ? `<p class="preview-note">${group.note.preview ? `<strong>${vietnamese ? 'Bản thử nghiệm trên staging' : 'Staging preview'}</strong> ` : ''}${escapeHtml(group.note.text)} <a href="${REPOSITORY}/${escapeHtml(group.note.path)}">${escapeHtml(group.note.link)}</a></p>` : ''}<ul>${group.items
         .map((item) => `<li><strong>${escapeHtml(item.name)}.</strong> ${escapeHtml(item.description)}</li>`)
         .join('')}</ul></dd>
 </div>`,
