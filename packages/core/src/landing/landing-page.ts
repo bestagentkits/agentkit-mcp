@@ -104,7 +104,7 @@ export function renderLandingPage(urls: LandingPageUrls, lang: 'en' | 'vi' = 'en
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${vi ? 'AgentKit MCP – Một MCP cho tất cả' : 'AgentKit MCP: one MCP for all, and this one is yours'}</title>
-<meta name="description" content="${vi ? 'Kết nối kỹ năng, máy chủ MCP, API, cơ sở dữ liệu và SSH qua một cổng MCP mã nguồn mở. Dùng thử agent chạy nền trên đám mây.' : 'Connect your skills, MCP servers, APIs, databases and SSH servers through one open-source gateway. Try background agents in preview.'}">
+<meta name="description" content="${vi ? 'Kết nối kỹ năng, máy chủ MCP, API, cơ sở dữ liệu và SSH qua một cổng MCP mã nguồn mở. Dùng thử bản thử nghiệm agent chạy nền.' : 'Connect your skills, MCP servers, APIs, databases and SSH servers through one open-source gateway. Try background agents in preview.'}">
 <link rel="alternate" hreflang="en" href="/">
 <link rel="alternate" hreflang="vi" href="/?lang=vi">
 <meta property="og:type" content="website">

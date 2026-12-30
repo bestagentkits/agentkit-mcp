@@ -169,7 +169,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     title: 'Agents over MCP',
     note: {
       preview: true,
-      text: 'Bạn cần kết nối nhà cung cấp model của mình để chạy. Nhà cung cấp có thể tính phí.',
+      text: 'Bạn cần kết nối nhà cung cấp mô hình của riêng mình để chạy. Nhà cung cấp có thể tính phí.',
       link: 'Kết nối nhà cung cấp',
       path: 'blob/main/docs/swarm.md#choose-a-model-provider',
     },

@@ -78,6 +78,19 @@ describe('direct model readiness on the hosted gateway', () => {
       expect(code(await h.service.start(agent(), input, 'mcp'))).toBe('runtime_unavailable');
       expect(h.link.state.submitted).toHaveLength(0);
     }
+    // Where the runtime takes personal models, the way forward is to connect one, not to retry.
+    h.link.runtime.web = async () => ({ ...(await off()), directModelConfigured: false, personalModels: true });
+    expect(value(await h.service.preview(agent(), input)).plan?.join(' ')).toContain('Swarm, Model providers');
+    const refused = await h.service.start(agent(), input, 'mcp');
+    expect(refused).toMatchObject({
+      ok: false,
+      error: {
+        code: 'runtime_unavailable',
+        retryable: false,
+        remediation: expect.stringContaining('Connect a provider'),
+      },
+    });
+    expect(h.link.state.submitted).toHaveLength(0);
     h.link.runtime.web = async () => ({ ...(await off()), directModelConfigured: true });
     expect(value(await h.service.start(agent(), input, 'mcp')).status).toBe('started');
     h.link.runtime.web = off;

@@ -133,7 +133,7 @@ describe('landing page language', () => {
       expect(vi.includes('href="/console"')).toBe(consoleEnabled);
       expect(vi.includes('href="/console">Bảng điều khiển</a>')).toBe(consoleEnabled);
       const preview = vi.split('id="agents"')[1]?.split('</dd>')[0] ?? '';
-      expect(preview).toContain('nhà cung cấp model của mình');
+      expect(preview).toContain('nhà cung cấp mô hình của riêng mình');
       for (const text of ['#choose-a-model-provider', 'swarm_preview', 'swarm_start', 'swarm_status', 'swarm_result'])
         expect(preview).toContain(text);
       expect(vi.split('<section id="incoming"')[1]?.split('</section>')[0]).not.toContain('AgentKit Swarm');
