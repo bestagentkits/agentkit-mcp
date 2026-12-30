@@ -9,7 +9,7 @@ describe('AgentKit MCP homepage film', () => {
       lang,
     );
     const film = filmSection(lang);
-    const asset = `${LANDING_FILM.origin}/videos/site-assets-v1/staging/agentkit-mcp-intro-v2-${lang}`;
+    const asset = `${LANDING_FILM.origin}/videos/site-assets-v1/agentkit-mcp/agentkit-mcp-intro-v3-${lang}`;
     expect(html).toContain(film);
     expect(html.match(/<video\b/g)).toHaveLength(1);
     expect(html.match(/<source\b/g)).toHaveLength(1);
@@ -18,7 +18,7 @@ describe('AgentKit MCP homepage film', () => {
     expect(film).toContain(`<a href="${asset}.mp4">`);
     expect(film).toContain('controls preload="none" playsinline');
     expect(film).not.toMatch(/autoplay|<script|<iframe/i);
-    expect(film).toContain('staging');
+    expect(film).not.toContain('staging');
     expect(film).toContain(lang === 'vi' ? 'phụ đề tiếng Việt' : 'English narration and captions');
   });
 });
