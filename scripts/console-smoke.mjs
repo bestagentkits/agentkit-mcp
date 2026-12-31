@@ -300,7 +300,7 @@ try {
   await review.waitFor();
   check(!(await review.textContent())?.includes('smoke-secret-value'), 'the review never shows the credential value');
   await review.getByRole('button', { name: 'Add server' }).click();
-  await page.getByText('blocked_destination', { exact: false }).first().waitFor();
+  await page.getByText('That address is not allowed', { exact: false }).first().waitFor();
   check(
     (await page.getByLabel('Header value', { exact: true }).inputValue()) === '',
     'the credential field is cleared once sent',

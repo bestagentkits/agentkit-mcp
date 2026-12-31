@@ -484,7 +484,8 @@ function Frame({
 
   /** The same offer the navigation makes for a locked page, for a page opened by its address. */
   const renewSignIn = (scope: string) =>
-    (scope === MANAGE_SWARM || scope === MANAGE_SUBSCRIPTIONS) && renewable.includes(scope) ? loginHref() : null;
+    // A view may name alternatives ("a or b"); one the sign-in can grant is enough.
+    scope.split(/ or | and /).some((name) => renewable.includes(name)) ? loginHref() : null;
 
   return (
     <ShellDataContext.Provider value={{ ...data, agents }}>

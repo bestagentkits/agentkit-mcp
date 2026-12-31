@@ -47,13 +47,13 @@ export function Time({
 }
 
 const FAILURE_TITLES: Record<Failure['kind'], string> = {
-  signed_out: 'Signed out',
-  denied: 'Access denied',
-  unavailable: 'Unavailable on this gateway',
+  signed_out: 'You are signed out',
+  denied: 'You can’t do this with this sign-in',
+  unavailable: 'Not available here',
   missing: 'Not found',
-  rate_limited: 'Rate limited',
-  offline: 'Offline',
-  error: 'Request failed',
+  rate_limited: 'Too many requests',
+  offline: 'No connection',
+  error: 'That did not work',
 };
 
 const FAILURE_TONES: Record<Failure['kind'], 'notice-error' | 'notice-warn' | ''> = {
@@ -66,40 +66,66 @@ const FAILURE_TONES: Record<Failure['kind'], 'notice-error' | 'notice-warn' | ''
   error: 'notice-error',
 };
 
-/** What a person can do about a failure, or null when the gateway's own message says it all. */
-export function failureRemedy(failure: Failure): string | null {
-  if (failure.code === 'audit_unavailable') {
-    return 'Nothing was changed: the gateway could not record the change in its audit log. Try again later.';
+/** Plain words for the refusals whose own message is written for developers. */
+const PLAIN_FAILURES: Readonly<Record<string, string>> = {
+  blocked_destination: 'That address is not allowed. Use a public https address.',
+  name_taken: 'Something already has this name. Choose another name.',
+  audit_unavailable: 'The gateway could not record the change, so it did not make it.',
+};
+
+/** The sentence a person reads: the gateway's own only when nothing plainer fits. */
+export function failureMessage(failure: Failure): string {
+  if (Object.hasOwn(PLAIN_FAILURES, failure.code)) return PLAIN_FAILURES[failure.code] as string;
+  if (failure.kind === 'denied') return 'This needs more permission than this sign-in has.';
+  if (failure.kind === 'unavailable') {
+    return failure.status === 503
+      ? 'This is temporarily unavailable, or not turned on for this gateway.'
+      : 'This is not turned on for this gateway.';
   }
+  return failure.message;
+}
+
+/** What a person can do about a failure, or null when the message says it all. */
+export function failureRemedy(failure: Failure): string | null {
+  if (failure.code === 'audit_unavailable') return 'Try again in a few minutes.';
   if (failure.code === 'conflict') {
     return 'Nothing was changed: someone else changed this since the page read it. Check the current values and make the change again.';
   }
   if (failure.code === 'authorization_required') {
-    return 'The grant cannot be renewed. Reconnect with OAuth to authorize the connection again.';
+    return 'Open the server and press Sign in again.';
   }
   if (failure.code === 'field_not_allowed' || failure.code === 'method_not_allowed') {
-    return 'The console does not make this change; use the management API or the ak CLI.';
+    return 'Nothing was changed: the console does not make this change.';
   }
-  if (failure.kind === 'denied') return 'Sign in with a token that holds the scope this view needs.';
-  if (failure.kind === 'rate_limited') return `Wait ${failure.retryAfter ?? 60} seconds before retrying.`;
-  if (failure.kind === 'unavailable') {
-    return failure.status === 503
-      ? 'The gateway or the feature is temporarily unavailable, or the operator has not enabled it.'
-      : 'The operator has not enabled this feature, or this gateway version does not serve it.';
-  }
+  if (failure.kind === 'rate_limited') return `Wait ${failure.retryAfter ?? 60} seconds, then try again.`;
+  if (failure.kind === 'unavailable' && failure.status === 503) return 'Try again in a few minutes.';
   return null;
 }
 
-/** The codes, for whoever is asked for help: under the words, never in front of them. */
-export function FailureCode({ status, code }: { status: number; code: string }) {
+/** The codes and the gateway's own words, for whoever is asked for help: folded away. */
+export function FailureCode({ status, code, message }: { status: number; code: string; message?: string }) {
   return (
-    <div class="meta failure-code">
+    <details class="meta failure-code">
+      <summary>Details</summary>
       HTTP {status}, {code}
-    </div>
+      {message ? <div>{message}</div> : null}
+    </details>
   );
 }
 
-/** Explains a failed request: what happened, the gateway's own message, and what to do next. */
+/** The way back in: a fresh sign-in where there is one, else what to do by hand. */
+function SignInToManage() {
+  const renew = useContext(RenewSignIn)('mcp:manage');
+  return renew ? (
+    <a class="button" href={renew} data-native="true">
+      Sign in with AgentKit to manage this
+    </a>
+  ) : (
+    <div>Sign out, then sign in with an account or token that is allowed to.</div>
+  );
+}
+
+/** Explains a failed request: what happened in plain words and what to do next. */
 export function FailureNotice({
   failure,
   onRetry,
@@ -109,6 +135,7 @@ export function FailureNotice({
   onRetry?: () => void;
   elementRef?: Ref<HTMLDivElement>;
 }) {
+  const message = failureMessage(failure);
   const remedy = failureRemedy(failure);
   return (
     <div
@@ -117,13 +144,20 @@ export function FailureNotice({
       role={failure.kind === 'error' ? 'alert' : 'status'}
     >
       <strong>{FAILURE_TITLES[failure.kind]}</strong>
-      <div>{failure.message}</div>
+      <div>{message}</div>
       {remedy ? <div class="meta">{remedy}</div> : null}
-      {failure.status !== null ? <FailureCode status={failure.status} code={failure.code} /> : null}
+      {failure.kind === 'denied' ? <SignInToManage /> : null}
       {onRetry && failure.kind !== 'denied' && failure.kind !== 'unavailable' ? (
         <button type="button" onClick={onRetry}>
-          Retry
+          Try again
         </button>
+      ) : null}
+      {failure.status !== null ? (
+        <FailureCode
+          status={failure.status}
+          code={failure.code}
+          message={message === failure.message ? undefined : failure.message}
+        />
       ) : null}
     </div>
   );
@@ -340,18 +374,19 @@ export function Locked({ scope, what }: { scope: string; what: string }) {
   const renew = useContext(RenewSignIn)(scope);
   return (
     <div class="notice notice-warn" role="status">
-      <strong>Access denied.</strong>
-      {/* One block, so the sentence reads as one line: a notice stacks its children. */}
-      <div>
-        {what} needs a session with <code>{scope}</code>.{' '}
-        {renew ? (
-          <a href={renew} data-native="true">
-            Sign in again to enable
-          </a>
-        ) : (
-          'Sign out and sign in with a token that holds it.'
-        )}
-      </div>
+      <strong>You can’t open this with this sign-in.</strong>
+      <div>{what} needs more permission.</div>
+      {renew ? (
+        <a class="button" href={renew} data-native="true">
+          Sign in with AgentKit to manage this
+        </a>
+      ) : (
+        <div>Sign out, then sign in with an account or token that is allowed to.</div>
+      )}
+      <details class="meta">
+        <summary>Details</summary>
+        Needs <code>{scope}</code>
+      </details>
     </div>
   );
 }

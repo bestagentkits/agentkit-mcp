@@ -1,5 +1,7 @@
 import type { ToolDetail } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
+import type { Failure } from '../src/app/api.js';
+import { failureMessage, failureRemedy } from '../src/app/components.js';
 import { headerValueFor, hostOf, nameFromUrl, uniqueName, withScheme } from '../src/app/connection-name.js';
 import { rulesSentence } from '../src/app/pages/connection-tools.js';
 import { ruleTarget } from '../src/app/pages/exposure.js';
@@ -74,5 +76,24 @@ describe('what a server page states agents may do', () => {
     expect(ruleTarget({ level: 'user', target: '' })).toBe('All servers');
     expect(ruleTarget({ level: 'connection', target: 'c1' })).toBe('Every tool here');
     expect(ruleTarget({ level: 'tool', target: 'c1/remove_all' })).toBe('remove_all');
+  });
+});
+
+describe('a refused request', () => {
+  const failure = (kind: Failure['kind'], status: number, code: string, message: string): Failure => ({
+    ok: false,
+    kind,
+    status,
+    code,
+    message,
+    receivedAt: 1,
+  });
+
+  it('reads in plain words, without scope names or API advice', () => {
+    expect(failureMessage(failure('denied', 403, 'insufficient_scope', 'Requires mcp:manage'))).not.toContain('mcp:');
+    expect(failureMessage(failure('error', 400, 'blocked_destination', 'destination refused'))).toBe(
+      'That address is not allowed. Use a public https address.',
+    );
+    expect(failureRemedy(failure('denied', 403, 'field_not_allowed', 'x'))).not.toMatch(/API|CLI/);
   });
 });

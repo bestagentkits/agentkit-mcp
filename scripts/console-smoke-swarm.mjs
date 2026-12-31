@@ -89,7 +89,7 @@ async function smokeCloudflare({ page, check, shoot, focused }) {
   const cleared = async () => !(await token.inputValue()) && !(await key.inputValue()) && !(await picker.count());
   const signingKey = randomBytes(32).toString('hex');
   await save('c', signingKey);
-  await page.getByText(/HTTP 502, provider_unavailable/).waitFor();
+  await page.getByText(/HTTP 502, provider_unavailable/).waitFor({ state: 'attached' });
   check(
     (await cleared()) && !(await page.getByText('Outcome unknown.').count()),
     'a refused verification clears secrets without warning that a change may have happened',
@@ -99,7 +99,7 @@ async function smokeCloudflare({ page, check, shoot, focused }) {
   check(
     (await focused('Choose a Worker')) &&
       (await picker.evaluate((select) => select.required && select.validity.valueMissing)) &&
-      !(await page.getByText('Request failed').count()) &&
+      !(await page.getByText('That did not work').count()) &&
       (await token.inputValue()) === 'smoke-fixture' &&
       (await key.inputValue()) === signingKey,
     'the runtime prompt takes focus with no default, retaining the masked inputs',

@@ -40,6 +40,9 @@ export function useListed() {
       .map((item) => ({ item, lock: navLock(item, session.scopes, supported) }));
 }
 
+/** A lock as a person reads it; the scope it names stays in the tooltip. */
+const lockWords = (lock: string | null) => (lock?.startsWith('needs ') ? 'Needs more permission' : lock);
+
 /** One sidebar or menu link: current, locked with its reason, or a fresh sign-in that would unlock it. */
 function NavLink({
   item,
@@ -63,7 +66,7 @@ function NavLink({
         <Icon name={item.icon} />
         <span class="nav-label">
           {label}
-          <small>{renew ? 'Sign in again to enable' : lock}</small>
+          <small title={lock ?? undefined}>{renew ? 'Sign in again to enable' : lockWords(lock)}</small>
         </span>
       </>
     );
