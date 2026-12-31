@@ -201,6 +201,24 @@ không khả dụng, skill đã cài và verify vẫn dùng được; search/upd
 library, refresh skill list hoặc reconnect MCP client. MCP host vẫn cần grant `skills:read` riêng
 để đọc skill.
 
+## Memory (Trí nhớ)
+
+**Skills → Memory** hiển thị những gì agent đã lưu từ các cuộc trò chuyện. Bạn có thể nói với bất kỳ
+agent nào đã kết nối “hãy nhớ rằng chúng tôi gửi hóa đơn vào ngày 5” hoặc “lưu cách tôi muốn viết
+báo cáo tuần thành một skill”; các agent khác của bạn sẽ dùng được.
+
+- **Skills saved from chat** hiện từng skill, agent nào đã lưu và nội dung skill dặn agent làm gì.
+  Skill đang chờ sẽ chưa được dùng cho đến khi bạn chọn **Approve**; **Home** và **Needs you** cũng
+  liệt kê nó. Việc này xảy ra ở chế độ xét duyệt, hoặc khi nội dung yêu cầu agent bỏ qua quy tắc hay
+  bước phê duyệt. **Discard new version**
+  giữ lại phiên bản đang dùng.
+- **Remembered facts** liệt kê mọi ghi nhớ, kèm ai lưu và lưu lúc nào. Tìm bằng bất kỳ từ nào, không
+  cần gõ dấu.
+- **Delete** xóa hẳn một mục.
+
+Muốn thay đổi cần phiên có `mcp:manage` và không có `mcp:invoke`. Mật khẩu và khóa không bao giờ
+được lưu. Trang sẽ báo nếu người vận hành đã tắt tính năng này.
+
 ## Theo dõi Swarm
 
 Mục **Swarm** chỉ có trong menu khi operator bật AgentKit Swarm. Chi phí hiện là mô phỏng, AgentKit

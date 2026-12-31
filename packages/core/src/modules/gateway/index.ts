@@ -16,6 +16,7 @@ import {
   type EventPurgeMode,
   eventRetentionCost,
 } from '../../events/index.js';
+import { hasMemory } from '../../memory/model.js';
 import { logFailure } from '../../observability/log-line.js';
 import { KIT_REVOCATION_PAGES, sweepKitLeaseRevocations } from '../../skills/kit-skills.js';
 import { kitLeaseConfigOf } from '../../skillx/kit-lease.js';
@@ -69,6 +70,7 @@ import {
   PURGE_COUNTER_ROUNDS,
 } from './limits.js';
 import { listingFollowsSetup, registerToolListingTool, unlistedGroups } from './listed-tools.js';
+import { registerMemoryTools } from './memory-tools.js';
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
@@ -1108,6 +1110,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
           registerApiSyncTools(server, principal, context, consoleLink(services.config, '/api-vault'));
         }
       }
+      // Memory and skills saved from chat (ADR 0089): for a person or their delegated actor only.
+      if (services.config.memoryEnabled && hasMemory(principal)) registerMemoryTools(server, principal, context);
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
       // Code Mode (ADR 0042): declarations for discoverers, runs for invokers; every SDK call is governed.

@@ -19,6 +19,7 @@ import {
   homeLead,
   runItems,
   signInItems,
+  skillItems,
   startItems,
   type WaitingItem,
 } from './waiting-items.js';
@@ -72,7 +73,7 @@ export function OverviewPage() {
     REFRESH_MS,
   );
   const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read], REFRESH_MS);
-  const { approvals, swarmApprovals, runs, connections } = shell;
+  const { approvals, swarmApprovals, runs, connections, savedSkills } = shell;
 
   // Coming back to the tab reads the summaries of this page again; the shell re-reads what waits.
   const [generation, setGeneration] = useState(0);
@@ -85,7 +86,10 @@ export function OverviewPage() {
   }, []);
   const onboarding = useOnboarding(generation);
 
-  const sources = [...(shell.manage ? [approvals, connections] : []), ...(shell.swarm ? [swarmApprovals, runs] : [])];
+  const sources = [
+    ...(shell.manage ? [approvals, connections, savedSkills] : []),
+    ...(shell.swarm ? [swarmApprovals, runs] : []),
+  ];
   // What waits has no section of its own here, so a source that fails alone still gets a notice.
   const outage = outageOf([...sources, healthz, overview, health, audit, incidents], () => setGeneration((n) => n + 1));
   const failures = sources.flatMap((state, source) =>
@@ -99,6 +103,7 @@ export function OverviewPage() {
     ...signInItems(connections.last?.data.items ?? []),
     ...startItems(swarmApprovals.last?.data.approvals ?? [], now),
     ...callItems(approvals.last?.data.items ?? [], connections.last?.data.items ?? [], now),
+    ...skillItems(savedSkills.last?.data.items ?? []),
   ];
   const headline = homeHeadline(shell.waiting, { loading: shell.checking, failed: shell.unchecked });
   const pending = overview.result?.ok
@@ -119,6 +124,7 @@ export function OverviewPage() {
         <p>
           {homeLead({
             items: items.length,
+            savedOnly: items.every((item) => item.kind === 'skill'),
             reads: shell.manage || shell.swarm,
             settled: !shell.checking && !shell.unchecked && shell.waiting?.count === 0 && !shell.waiting.more,
             agents: shell.agents,

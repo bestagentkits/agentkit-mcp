@@ -13,6 +13,7 @@ point to the owning source. Start with the root [README](../README.md) for the o
 | How do self-hosted users sign in with GitHub or Google?   | [Sign-in guide](community-sign-in.md) and [ADR 0080](adr/0080-community-sign-in.md) |
 | How can I connect a private SSH runner?                   | [SSH setup](ssh-self-hosting.md) and [protocol](adr/0079-ssh-over-mcp.md)           |
 | Which SSH actions can run without asking?                 | [ADR 0087](adr/0087-ssh-preapproved-actions.md)                                     |
+| What do agents remember between chats?                    | [Memory and saved skills](features.md#memory-and-saved-skills) and [ADR 0089](adr/0089-memory-and-saved-skills-from-chat.md) |
 | How do I self-host on Node or Docker?                     | [Self-hosting guide](self-hosting.md)                                               |
 | How do I build, test and run it locally?                  | [Development](development.md)                                                       |
 | How are releases cut and staging/production deployed?     | [Release and deploy](release-and-deploy.md)                                         |

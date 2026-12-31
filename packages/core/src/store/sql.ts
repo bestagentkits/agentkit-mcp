@@ -2995,6 +2995,36 @@ export const MIGRATIONS: readonly Migration[] = [
   },
   sshPreapprovalMigration,
   {
+    id: '0097_memory',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS memory_facts (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id),
+        UNIQUE (owner, text)
+      )`,
+      // The served version is in the first columns; a version waiting for the owner in the pending ones.
+      `CREATE TABLE IF NOT EXISTS memory_skills (
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        instructions TEXT,
+        client_id TEXT,
+        saved_at INTEGER,
+        pending_description TEXT,
+        pending_instructions TEXT,
+        pending_client_id TEXT,
+        pending_at INTEGER,
+        revision INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, name)
+      )`,
+    ],
+  },
+  {
     id: '0098_tool_listing',
     // What a person's `tools/list` holds (ADR 0086): their "show all tools" choice, and what tells
     // the listing that they set a feature up. The triggers bump the change counter of `tools`, so a

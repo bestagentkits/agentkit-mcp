@@ -1,4 +1,10 @@
-import type { ApprovalView, ConnectionView, SwarmApprovalView, SwarmRunView } from '@agentkit-mcp/core/console-api';
+import type {
+  ApprovalView,
+  ConnectionView,
+  SavedSkillView,
+  SwarmApprovalView,
+  SwarmRunView,
+} from '@agentkit-mcp/core/console-api';
 import type { IconName } from '../icons.js';
 import { href, segment } from '../router.js';
 import { type AgentsState, needsSignIn } from '../shell/data.js';
@@ -12,11 +18,12 @@ import {
   splitRequests,
   titleOf,
 } from '../swarm.js';
+import { savedBy } from './memory.js';
 
 /** One thing that waits for the person, as Home and Needs you both list it. */
 export interface WaitingItem {
   key: string;
-  kind: 'budget' | 'answer' | 'sign_in' | 'start' | 'call';
+  kind: 'budget' | 'answer' | 'sign_in' | 'start' | 'call' | 'skill';
   /** The id the Needs you page selects it by; runs open their own page instead. */
   id: string;
   icon: IconName;
@@ -49,11 +56,14 @@ export function homeHeadline(
 /** The line under the Home heading. It says agents go on only when nothing is unread or stopping them. */
 export function homeLead({
   items,
+  savedOnly = false,
   reads,
   settled,
   agents,
 }: {
   items: number;
+  /** Every one of them is a saved skill: agents go on meanwhile. */
+  savedOnly?: boolean;
   /** Whether this session can read anything that waits. */
   reads: boolean;
   /** Every source answered, and none holds anything. */
@@ -65,6 +75,7 @@ export function homeLead({
     if (items > 0) return 'Stop all is in effect: they go on only after you let your agents work again.';
     return settled ? 'No decision is waiting.' : '';
   }
+  if (items > 0 && savedOnly) return 'Your agents use what they saved once you approve it.';
   if (items > 0) return 'Your agents wait for your answer before they go on.';
   if (!reads) return 'This session cannot see what waits for a person.';
   if (!settled) return '';
@@ -115,6 +126,28 @@ export function signInItems(connections: readonly ConnectionView[]): WaitingItem
     at: new Date(connection.lastRefreshedAt ?? connection.createdAt).getTime(),
     decide: false,
   }));
+}
+
+/** Skills an agent saved that wait for the owner, who reads and approves them on the Memory page. */
+export function skillItems(skills: readonly SavedSkillView[]): WaitingItem[] {
+  return skills.flatMap(({ name, waiting }) =>
+    waiting
+      ? [
+          {
+            key: `skill ${name}`,
+            kind: 'skill' as const,
+            id: name,
+            icon: 'library' as const,
+            title: `The skill ${name} waits for your approval`,
+            sub: `Saved by ${savedBy(waiting.savedBy)}. Your agents do not use this version until you approve it.`,
+            href: href('/memory'),
+            action: 'Review',
+            at: waiting.savedAt,
+            decide: false,
+          },
+        ]
+      : [],
+  );
 }
 
 export function startItems(requests: readonly SwarmApprovalView[], now: number): WaitingItem[] {

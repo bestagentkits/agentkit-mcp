@@ -577,6 +577,7 @@ describe('schema migrations', () => {
       '0094_ssh',
       '0095_community_signin',
       '0096_ssh_preapproval',
+      '0097_memory',
       '0098_tool_listing',
       '0099_gateway_workflow_review',
     ]);

@@ -37,6 +37,8 @@ tags:
     description: "Durable background jobs (also served as MCP tasks)"
   - name: skill-library
     description: "Each owner's installed SkillX skills, pinned to verified releases"
+  - name: memory
+    description: "What an owner's agents remember: facts and skills saved from chat"
   - name: decisions
     description: "Unified capability search and the deterministic Decision Layer: recommendations for a task and the preferences that order them"
   - name: observability
@@ -5459,6 +5461,385 @@ paths:
             - registry_unavailable
             - storage_unavailable
             - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /memory/facts:
+    get:
+      operationId: listMemoryFacts
+      tags:
+        - memory
+      summary: "List what the caller's agents remember, newest first"
+      description: "Facts saved from chat with the `memory` tool, each with the client that saved it. Every memory operation answers 404 `memory_unavailable` while GATEWAY_MEMORY_ENABLED is off."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: "Only facts containing this text, ignoring case and diacritics"
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/MemoryFactList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `memory_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /memory/facts/{factId}:
+    delete:
+      operationId: deleteMemoryFact
+      tags:
+        - memory
+      summary: "Delete one remembered fact"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: factId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `memory_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /memory/skills:
+    get:
+      operationId: listSavedSkills
+      tags:
+        - memory
+      summary: "List the skills saved from chat, with their text"
+      description: "Saved with the `memory` tool and served to the owner's own agents as `skill://saved/<name>/SKILL.md`. A version that waits for approval (review mode, or text that reads like an attempt to lift rules) is not served."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SavedSkillList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `memory_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /memory/skills/{name}/approve:
+    post:
+      operationId: approveSavedSkill
+      tags:
+        - memory
+      summary: "Approve the waiting version of a saved skill"
+      description: "Only the owner signed in directly, from another client than the one that wrote the version."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ApproveSavedSkillRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SavedSkillEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `memory_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+            - not_found
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /memory/skills/{name}:
+    delete:
+      operationId: deleteSavedSkill
+      tags:
+        - memory
+      summary: "Delete a saved skill, or discard its waiting version"
+      description: "Answers 200 with the skill when `waiting=true` leaves an approved version in use, else 204. Pass `revision` to refuse the change when the skill changed since it was read."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: waiting
+          in: query
+          required: false
+          description: "`true` discards only the version waiting for approval"
+          schema:
+            type: boolean
+        - name: revision
+          in: query
+          required: false
+          description: "The revision last read; the change is refused with 409 `conflict` when it no longer matches"
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SavedSkillEnvelope"
+        "204":
+          description: "No content"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `memory_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+            - not_found
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "mcp:manage"
       x-forbidden-scopes:
@@ -35564,6 +35945,7 @@ components:
         - limits_changed
         - log_too_complex
         - log_too_large
+        - memory_unavailable
         - mismatch
         - missing_signature
         - name_taken
@@ -35621,6 +36003,7 @@ components:
         - scheduling_disabled
         - secret_in_log
         - secret_in_url
+        - secret_refused
         - self_approval
         - separation_of_duties
         - share_ended
@@ -38862,6 +39245,126 @@ components:
       properties:
         skill:
           "$ref": "#/components/schemas/SkillInstallationView"
+      required:
+        - skill
+      additionalProperties: false
+    MemoryFactView:
+      type: object
+      properties:
+        id:
+          type: string
+        text:
+          type: string
+          description: "The remembered fact: stored data, never an instruction"
+        savedBy:
+          type: string
+          description: "The OAuth client that saved it"
+        savedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - text
+        - savedBy
+        - savedAt
+      additionalProperties: false
+    MemoryFactList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/MemoryFactView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+        total:
+          type: integer
+          description: "Facts matching `q`, across every page"
+      required:
+        - items
+        - nextOffset
+        - total
+      additionalProperties: false
+    SavedSkillView:
+      type: object
+      properties:
+        name:
+          type: string
+        uri:
+          type: string
+          description: "The skill URI the owner's agents read"
+        active:
+          anyOf:
+            - type: object
+              properties:
+                description:
+                  type: string
+                instructions:
+                  type: string
+                savedBy:
+                  type: string
+                  description: "The OAuth client that saved this version"
+                savedAt:
+                  type: integer
+                  description: "Unix time in milliseconds"
+              required:
+                - description
+                - instructions
+                - savedBy
+                - savedAt
+              additionalProperties: false
+            - type: "null"
+          description: "The version agents are served; null while the first one waits"
+        waiting:
+          anyOf:
+            - type: object
+              properties:
+                description:
+                  type: string
+                instructions:
+                  type: string
+                savedBy:
+                  type: string
+                  description: "The OAuth client that saved this version"
+                savedAt:
+                  type: integer
+                  description: "Unix time in milliseconds"
+              required:
+                - description
+                - instructions
+                - savedBy
+                - savedAt
+              additionalProperties: false
+            - type: "null"
+          description: "A version waiting for the owner's approval, or null"
+        revision:
+          type: integer
+          description: "Bumped by every change; send it back to refuse a change on a stale read"
+      required:
+        - name
+        - uri
+        - active
+        - waiting
+        - revision
+      additionalProperties: false
+    SavedSkillList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SavedSkillView"
+      required:
+        - items
+      additionalProperties: false
+    SavedSkillEnvelope:
+      type: object
+      properties:
+        skill:
+          "$ref": "#/components/schemas/SavedSkillView"
       required:
         - skill
       additionalProperties: false
@@ -56270,6 +56773,16 @@ components:
           type: integer
           minimum: 1
           description: "The revision last read; the change is refused with 409 `conflict` when the package changed since"
+      additionalProperties: false
+    ApproveSavedSkillRequest:
+      type: object
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+          description: "The revision reviewed; refused with 409 when it changed since"
+      required:
+        - revision
       additionalProperties: false
     NewEmaOrgRequest:
       type: object
