@@ -35,6 +35,7 @@ import { SourceError, SYNC_LIMITS, sourceUrl } from '../../apivault/sync/source-
 import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { mayCallHost } from '../../auth/principal.js';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { SafeFetchError } from '../../net/errors.js';
 import type { SqlStatement } from '../../store/sql.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
@@ -368,6 +369,14 @@ async function previewRoute(c: ApiContext, connection: UpstreamConnection | null
   try {
     const prepared = await prepare(c, body.data);
     const preview = await previewOf(prepared, await currentOf(c, connection));
+    // An invoking token chooses what the gateway fetches here, so the owner can see that it did.
+    if (hasScope(c.var.principal, SCOPES.mcpInvoke)) {
+      await c.var.gateway.audit.record(c.var.principal, {
+        action,
+        outcome: 'success',
+        detail: { import: prepared.format, operations: prepared.operations.length },
+      });
+    }
     return c.json(previewView(prepared, preview));
   } catch (error) {
     const refusal = importRefusal(error);
@@ -662,6 +671,13 @@ export async function createFromImport(
   const action = 'gateway.connection.add';
   const body = { data: selection };
   const { gateway, principal } = c.var;
+  if (body.data.credentials !== undefined && hasScope(principal, SCOPES.mcpInvoke)) {
+    return refuse(c, action, {
+      status: 403,
+      error: 'separation_of_duties',
+      message: `A token that holds ${SCOPES.mcpInvoke} cannot set credentials; the owner sets them in the console`,
+    });
+  }
   if (!CONNECTION_NAME.test(body.data.name)) {
     return refuse(c, action, {
       status: 400,
@@ -695,6 +711,15 @@ export async function createFromImport(
     const refusal = importRefusal(error);
     if (refusal) return refuse(c, action, refusal);
     throw error;
+  }
+  // Approval of an operation covers it in every environment a call may pick, and the owner reviews
+  // the active one: an invoking token may not slip a second host in beside it.
+  if (plan.newEnvironments.length > 1 && hasScope(principal, SCOPES.mcpInvoke)) {
+    return refuse(c, action, {
+      status: 403,
+      error: 'separation_of_duties',
+      message: `A token that holds ${SCOPES.mcpInvoke} may create one environment only; name it in include.environments`,
+    });
   }
   if (plan.newEnvironments.length === 0) {
     return refuse(c, action, {

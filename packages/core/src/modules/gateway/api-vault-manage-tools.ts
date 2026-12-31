@@ -7,6 +7,7 @@ import { IMPORT_FORMATS, IMPORT_LIMITS } from '../../apivault/import/types.js';
 import { API_VAULT_LIMITS, ENVIRONMENT_INVOKE, EnvironmentInput, OperationInput } from '../../apivault/model.js';
 import { POLICY_MODES } from '../../apivault/policy.js';
 import { createApiVaultStore } from '../../apivault/store.js';
+import { SYNC_LIMITS } from '../../apivault/sync/source-model.js';
 import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
 import { envelopeOf } from '../../tools/error-envelope.js';
@@ -233,7 +234,13 @@ const ImportInput = z
     format: z.enum([...IMPORT_FORMATS, 'auto']).optional(),
     document: z
       .union([z.string().max(IMPORT_LIMITS.maxRequestBytes), z.record(z.string(), z.unknown())])
-      .describe('OpenAPI, Postman, cURL, dotenv or an agentkit.api-collection/v1 export, inline; never fetched'),
+      .optional()
+      .describe('OpenAPI, Postman, cURL, dotenv or an agentkit.api-collection/v1 export, inline; or give openapiUrl'),
+    openapiUrl: z
+      .string()
+      .max(SYNC_LIMITS.maxUrlChars)
+      .optional()
+      .describe('Instead of document: a public HTTPS OpenAPI 3.x URL, fetched without credentials or redirects'),
     environment: z
       .object({
         name: z.string().max(32).optional(),
@@ -444,9 +451,10 @@ export function registerApiVaultManageTools(
     {
       title: 'Import an API document into a REST collection',
       description:
-        'Preview, then apply, an OpenAPI, Postman, cURL or dotenv document (passed inline; never fetched) as a new collection or into an existing one. ' +
+        'Preview, then apply, an OpenAPI, Postman, cURL or dotenv document (inline, or a public OpenAPI URL in openapiUrl) as a new collection or into an existing one. ' +
         'preview writes nothing and returns the diff, conflicts, omissions and a digest; apply needs that digest (and name for a new collection). ' +
-        'Imported operations start quarantined. dryRun on apply checks everything without writing. Credentials are never accepted here.',
+        'Imported operations start quarantined. dryRun on apply checks everything without writing. Credentials are never accepted here. ' +
+        'A token that also holds mcp:invoke may only preview and create a new collection; the user then approves it in the console.',
       inputSchema: ImportInput,
       annotations: MANAGE,
     },

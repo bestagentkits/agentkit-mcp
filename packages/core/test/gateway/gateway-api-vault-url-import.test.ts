@@ -113,7 +113,7 @@ describe('API Vault OpenAPI URL imports', () => {
 
   it('rejects ambiguous sources, credentials, private answers and scope failures before a document is requested', async () => {
     const h = await setup();
-    const invoker = await h.token('mcp:manage mcp:invoke', 'user-1', 'agent', { aud: h.aud });
+    const invoker = await h.token('mcp:invoke', 'user-1', 'agent', { aud: h.aud });
     expect((await h.api('POST', preview, invoker, source)).status).toBe(403);
     for (const body of [
       { ...source, document: spec() },
