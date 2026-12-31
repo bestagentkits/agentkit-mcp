@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { ConsoleClient, Failure, SessionView } from './api.js';
 import { AuthFrame, FailureNotice, type InputEvent } from './components.js';
+import { keepPrefill } from './prefill.js';
 import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from './router.js';
 
 /** Why the gateway refused a sign-in, in words a person can act on. */
@@ -109,6 +110,9 @@ export function SignIn({
   const [scopes, setScopes] = useState<readonly string[]>(['mcp:manage', 'observability:read']);
   /** Community sign-in (GitHub, Google); empty where people sign in with AgentKit. */
   const [providers, setProviders] = useState<readonly string[]>([]);
+
+  // Sign-in returns to the page without its query; keep what a link filled in.
+  useEffect(() => keepPrefill(location.pathname, location.search), []);
 
   useEffect(() => {
     let live = true;

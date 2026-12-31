@@ -259,11 +259,11 @@ describe('add and import forms', () => {
     headerValue: '',
   };
 
-  it('checks shapes before the review and leaves the rest to the gateway', () => {
+  it('checks shapes before adding and leaves the rest to the gateway', () => {
     expect(addFormProblem(form)).toBeNull();
     expect(addFormProblem({ ...form, name: 'Docs' })).toMatch(/lowercase/);
-    expect(addFormProblem({ ...form, url: 'mcp.test' })).toMatch(/absolute/);
-    expect(addFormProblem({ ...form, url: 'ftp://mcp.test' })).toMatch(/https/);
+    expect(addFormProblem({ ...form, url: 'mcp.test' })).toMatch(/server’s address/);
+    expect(addFormProblem({ ...form, url: 'ftp://mcp.test' })).toMatch(/https:/);
     expect(addFormProblem({ ...form, auth: 'api_key' })).toMatch(/key or token/);
     expect(addFormProblem({ ...form, auth: 'api_key', headerName: 'bad header', headerValue: 'x' })).toMatch(/header/);
   });

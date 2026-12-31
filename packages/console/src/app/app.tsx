@@ -596,7 +596,7 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
     case 'setup':
       return <SetupPage servers={route.servers} />;
     case 'connection_new':
-      return <ConnectionNewPage />;
+      return <ConnectionNewPage query={query} />;
     case 'connection':
       return <ConnectionPage id={route.id} query={query} />;
     case 'swarm_cloudflare':

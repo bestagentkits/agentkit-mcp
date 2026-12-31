@@ -4,6 +4,8 @@ import type { ApiResult } from '../api.js';
 import { ChangeOutcome, Locked, Panel, Resource, Status, useNow } from '../components.js';
 import { toolRef } from '../exposure.js';
 import { holds } from '../format.js';
+import { takeAdded } from '../just-added.js';
+import { safeExternalUrl } from '../links.js';
 import { linkTo, useReveal } from '../reveal.js';
 import { href, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
@@ -14,7 +16,9 @@ import { connectionMessage } from './connection-messages.js';
 import { rulesSentence, TightenedNote, ToolList } from './connection-tools.js';
 import { PAGE_SIZE, pageOffset } from './connections.js';
 import { ConnectionExposure, pinTool, usePolicies, useProfiles } from './exposure.js';
+import { JustAdded } from './just-added.js';
 import { OAuthPanel } from './oauth.js';
+import { ServerAdvanced } from './server-advanced.js';
 import { viewLinkHolds } from './tool-state.js';
 import { ToolView } from './tool-view.js';
 
@@ -45,6 +49,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
   const toolChange = useChange<unknown>();
   // Where the sign-in panel sits is decided when the server is first read, so it never jumps mid-flow.
   const [signInFirst, setSignInFirst] = useState<boolean | null>(null);
+  const [added] = useState(() => takeAdded(id));
   const toolLink = (name?: string) =>
     href(`/connections/${segment(id)}`, { tool: name, toolsOffset: toolsOffset ? String(toolsOffset) : undefined });
   // The tool's detail opens above the list it was picked from, once its page of tools is loaded.
@@ -124,7 +129,14 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
   const count = tools.result?.ok
     ? `${toolsOffset + toolRows.length}${tools.result.data.nextOffset !== null ? '+' : ''}`
     : null;
-  const sentence = rulesSentence(toolRows, ownerPolicies);
+  const paged = toolsOffset > 0 || (tools.result?.ok === true && tools.result.data.nextOffset !== null);
+  const sentence =
+    item && !item.enabled
+      ? 'This server is off, so agents cannot use it.'
+      : rulesSentence(toolRows, ownerPolicies, paged);
+  const settings = safeExternalUrl(permissions.result?.ok ? permissions.result.data.settingsUrl : null);
+  // Signing in is offered where the server asked for it or already uses it; elsewhere it is advanced.
+  const signInRelevant = item !== undefined && (item.status === 'auth_required' || item.authType === 'oauth');
   const access =
     item && item.kind !== 'database' ? (
       <OAuthPanel key={`oauth-${id}`} connection={item} onChanged={reloadAccess} />
@@ -174,12 +186,22 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
               </span>
               <div>
                 <p class="server-name">{item.name}</p>
-                <p class="meta">
-                  {count ? `${count} tools. ` : ''}
-                  {sentence ? `${sentence}.` : ''}
-                </p>
+                <p class="meta">{count ? `${count} tools` : ''}</p>
               </div>
             </div>
+            {added ? <JustAdded result={added} /> : null}
+            {sentence ? (
+              <p class="permission-sentence">
+                {sentence}{' '}
+                {settings ? (
+                  <a href={settings} target="_blank" rel="noopener noreferrer">
+                    Change on your account page
+                  </a>
+                ) : (
+                  <a href={href('/settings/permission')}>Permission mode</a>
+                )}
+              </p>
+            ) : null}
             {actions.last ? (
               <ChangeOutcome
                 label={actions.last.label}
@@ -202,7 +224,7 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
                 }
               />
             ) : null}
-            {signInFirst ? access : null}
+            {signInRelevant && signInFirst ? access : null}
             {tool ? (
               <Panel title={`Tool ${tool.name}`} id="tool" actions={<a href={toolLink()}>Close</a>}>
                 <ToolView
@@ -268,25 +290,44 @@ export function ConnectionPage({ id, query }: { id: string; query: URLSearchPara
                 </>
               )}
             </Resource>
-            {signInFirst ? null : access}
-            <ConnectionExposure connectionId={id} profiles={profiles} policies={policies} />
+            {signInRelevant && !signInFirst ? access : null}
             <ConnectionAccess key={id} connection={item} onChanged={reloadAccess} />
             <CatalogItemsPanel connectionId={id} />
+            <ServerAdvanced
+              connection={item}
+              now={now}
+              busy={busy}
+              onViews={(on) =>
+                runAction(
+                  on ? 'Turn MCP Apps views on' : 'Turn MCP Apps views off',
+                  () => client.patch('PATCH /connections/{id}', { id }, { appsFederation: on }),
+                  true,
+                )
+              }
+            >
+              <ConnectionExposure
+                connectionId={id}
+                profiles={profiles}
+                policies={policies}
+                settingsUrl={settings}
+                busy={actions.busy !== null}
+                onTighten={async (mode) => {
+                  await runAction(`${mode === 'ask' ? 'Always ask' : 'Block'}: every tool`, () =>
+                    client.post('POST /permissions/tighten', {}, { connectionId: id, mode }),
+                  );
+                  policies.reload();
+                  permissions.reload();
+                }}
+              />
+              {signInRelevant ? null : access}
+            </ServerAdvanced>
           </div>
           <ConnectionAside
             connection={item}
             health={health}
-            permissions={permissions}
             now={now}
             busy={busy}
             quarantining={actions.busy === 'Quarantine connection'}
-            onViews={(on) =>
-              runAction(
-                on ? 'Turn MCP Apps views on' : 'Turn MCP Apps views off',
-                () => client.patch('PATCH /connections/{id}', { id }, { appsFederation: on }),
-                true,
-              )
-            }
             onEnable={(enabled) =>
               runAction(enabled ? 'Enable connection' : 'Disable connection', () =>
                 client.patch('PATCH /connections/{id}', { id }, { enabled }),

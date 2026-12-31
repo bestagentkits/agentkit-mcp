@@ -403,3 +403,45 @@ main > .panel-head > .crumbs + h1 {
   border: 1px solid var(--ak-color-border);
   border-radius: var(--ak-radius-md);
 }
+
+.permission-sentence {
+  margin: 0;
+}
+
+.server-advanced > summary {
+  cursor: pointer;
+  color: var(--ak-color-text-muted);
+  font-weight: var(--ak-weight-medium);
+  padding: var(--ak-space-2) 0;
+}
+
+.server-advanced > .panel {
+  margin-top: var(--ak-space-4);
+}
+
+#add-one form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--ak-space-3);
+}
+
+#add-one form > .field,
+#add-one form > .add-key,
+#add-one form > .notice {
+  width: 100%;
+}
+
+#add-one form > .meta {
+  margin: 0;
+}
+
+.add-key > summary,
+.import-panel > summary {
+  cursor: pointer;
+  font-weight: var(--ak-weight-medium);
+}
+
+.add-key > .field {
+  margin-top: var(--ak-space-3);
+}

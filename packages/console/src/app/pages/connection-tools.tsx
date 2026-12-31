@@ -49,24 +49,45 @@ export function TightenedNote({ label, data }: { label: string; data: Permission
           Undo it on your account page
         </a>
       ) : (
-        <a href={href('/settings/permission')}>How to undo it</a>
+        <a href={href('/settings/permission')}>See Permission mode to undo it</a>
       )}
     </>
   );
 }
 
-/** What the owner's own rules do with the listed tools, in one sentence. */
-export function rulesSentence(tools: readonly ToolDetail[], policies: OwnerPolicies | undefined): string {
+/**
+ * What agents may do with the listed tools, as one sentence: the account's mode and the owner's own
+ * rules already folded into one answer per tool, so the page never states the two apart.
+ */
+export function rulesSentence(
+  tools: readonly ToolDetail[],
+  policies: OwnerPolicies | undefined,
+  paged = false,
+): string {
   if (!policies?.complete || tools.length === 0) return '';
-  const count = (rule: Rule) => tools.filter((tool) => ruleOf(policies, tool) === rule).length;
+  const usable = tools.filter((tool) => tool.enabled && tool.state === 'active');
+  const held = tools.filter((tool) => tool.enabled && toolNeedsReview(tool)).length;
+  const where = paged ? 'On this page, ' : '';
+  const sentence = (text: string) => (where ? where + text.charAt(0).toLowerCase() + text.slice(1) : text);
+  const waiting = held ? `; ${held} more ${held === 1 ? 'waits' : 'wait'} for your review` : '';
+  if (usable.length === 0) {
+    if (held)
+      return sentence(`Agents cannot use any tool yet: ${held} ${held === 1 ? 'waits' : 'wait'} for your review.`);
+    return sentence('Agents cannot use any of these tools.');
+  }
+  const count = (rule: Rule) => usable.filter((tool) => ruleOf(policies, tool) === rule).length;
   const [runs, asks, blocked] = [count('allow'), count('approval_required'), count('deny')];
-  return [
-    runs ? `${runs} run without asking` : null,
-    asks ? `${asks} ask you first` : null,
-    blocked ? `${blocked} blocked` : null,
-  ]
-    .filter(Boolean)
-    .join(', ');
+  const these = usable.length === 1 ? 'the tool' : `all ${usable.length} tools`;
+  if (runs === usable.length) return sentence(`Agents can use ${these} without asking you${waiting}.`);
+  if (asks === usable.length) return sentence(`Agents ask you before using ${these}${waiting}.`);
+  if (blocked === usable.length) return sentence(`Agents are blocked from ${these}${waiting}.`);
+  const parts = [
+    runs ? `use ${runs} without asking you` : null,
+    asks ? `ask you first for ${asks}` : null,
+    blocked ? `cannot use ${blocked}` : null,
+  ].filter((part): part is string => part !== null);
+  const list = parts.length === 2 ? parts.join(' and ') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`;
+  return sentence(`Agents ${list}${waiting}.`);
 }
 
 export interface ToolListProps {
