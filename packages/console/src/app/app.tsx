@@ -608,7 +608,7 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
     case 'databases':
       return <DatabasesPage query={query} />;
     case 'database_new':
-      return <DatabaseNewPage />;
+      return <DatabaseNewPage query={query} />;
     case 'connections':
       return <ConnectionsPage query={query} />;
     case 'setup':

@@ -1,7 +1,7 @@
 import type { ToolDetail } from '@agentkit-mcp/core/console-api';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { DataTable, Panel, RefreshButton, Status } from '../components.js';
+import { CopyPrompt, DataTable, Panel, RefreshButton } from '../components.js';
 import { type DatabaseResult, equalityFilters, runDatabaseRead } from '../database-query.js';
 import {
   canRun,
@@ -247,7 +247,7 @@ function RunRead({
             Clear result
           </button>
         )}
-        <a href={databaseLink(connection.id, 'activity')}>Activity &amp; Traces</a>
+        <a href={databaseLink(connection.id, 'activity')}>Activity and traces</a>
       </div>
       {result && <Result result={result} />}
     </form>
@@ -286,7 +286,7 @@ export function SchemaExplorer(props: DatabaseContext) {
   const describe = tool?.name === 'db_describe';
   return (
     <>
-      <Panel title="Schema Explorer" id="db-schema" actions={<RefreshButton busy={false} onClick={reload} />}>
+      <Panel title="Schema" id="db-schema" actions={<RefreshButton busy={false} onClick={reload} />}>
         {names.length > 0 && <ObjectPicker names={names} value={name} select={setChosen} />}
         {details.tenantField && (
           <p class="meta">
@@ -355,7 +355,7 @@ export function SchemaExplorer(props: DatabaseContext) {
         ) : (
           <p>
             Enable this connection and approve <code>db_describe</code> or <code>db_list_objects</code> in{' '}
-            <a href={databaseLink(connection.id, 'tools')}>Published Tools</a> to inspect live metadata.
+            <a href={databaseLink(connection.id, 'tools')}>the tool list</a> to inspect live metadata.
           </p>
         )}
       </Panel>
@@ -530,44 +530,69 @@ function StandardQuery(props: ReadContext) {
   );
 }
 
-export function QueryPlayground(props: DatabaseContext & { toolName: string | null }) {
+/** What "Try" opens: a request to give the agent, or running the tool here with an access token. */
+export function TryTool(props: DatabaseContext & { toolName: string | null }) {
   const { connection, tools, toolName } = props;
   const tool =
     toolName !== null
       ? tools.find((item) => item.name === toolName)
       : (tools.find((item) => canRun(item) && !item.name.startsWith('db_')) ?? tools.find(canRun) ?? tools[0]);
+  useEffect(() => {
+    document.getElementById('db-try')?.scrollIntoView({ block: 'nearest' });
+  }, [toolName]);
+  const ready = tool && connection.enabled && canRun(tool) ? tool : null;
   return (
-    <Panel title="Query Playground" id="db-playground" actions={<Status tone="unknown">Read only</Status>}>
-      <p>Run an approved tool using the same permissions, limits and approvals as your agent.</p>
-      {tools.length > 0 && (
-        <label class="field">
-          Database tool
-          <select
-            value={tool?.name ?? ''}
-            onChange={(event) => navigate(databaseLink(connection.id, 'playground', event.currentTarget.value))}
-          >
-            {!tool && <option value="">Select a tool</option>}
-            {tools.map((item) => (
-              <option key={item.name} value={item.name}>
-                {item.name}
-                {canRun(item) ? '' : ' · unavailable'}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {tool && connection.enabled && canRun(tool) ? (
-        tool.name.startsWith('db_') ? (
-          <StandardQuery key={tool.fingerprint} {...props} tool={tool} />
-        ) : (
-          <SavedQuery key={tool.fingerprint} {...props} tool={tool} />
-        )
+    <Panel
+      title={tool ? `Try ${tool.name}` : 'Try a tool'}
+      id="db-try"
+      actions={<a href={databaseLink(connection.id, 'tools')}>Close</a>}
+    >
+      {ready ? (
+        <>
+          <p>Ask the AI app you connected to AgentKit:</p>
+          <CopyPrompt
+            key={ready.name}
+            text={`Use AgentKit to run ${ready.name} on my ${connection.name} database and show me the result.`}
+          />
+          <details class="db-run-here">
+            <summary>Or run it here with an access token</summary>
+            <RunHere {...props} tool={ready} />
+          </details>
+        </>
       ) : (
         <p class="notice notice-warn">
-          Choose an enabled connection and a reviewed read tool.{' '}
-          <a href={databaseLink(connection.id, 'tools', tool?.name)}>Review tools</a>
+          {connection.enabled ? 'Review this tool and turn it on first.' : 'Enable this connection first.'}{' '}
+          <a href={databaseLink(connection.id, 'tools', tool?.name)}>Show the tool</a>
         </p>
       )}
     </Panel>
+  );
+}
+
+function RunHere(props: ReadContext) {
+  const { connection, tools, tool } = props;
+  return (
+    <>
+      <p>This runs with the same permissions, limits and approvals as your agent.</p>
+      <label class="field">
+        Database tool
+        <select
+          value={tool.name}
+          onChange={(event) => navigate(databaseLink(connection.id, 'playground', event.currentTarget.value))}
+        >
+          {tools.map((item) => (
+            <option key={item.name} value={item.name}>
+              {item.name}
+              {canRun(item) ? '' : ' · unavailable'}
+            </option>
+          ))}
+        </select>
+      </label>
+      {tool.name.startsWith('db_') ? (
+        <StandardQuery key={tool.fingerprint} {...props} />
+      ) : (
+        <SavedQuery key={tool.fingerprint} {...props} />
+      )}
+    </>
   );
 }

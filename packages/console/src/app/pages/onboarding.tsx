@@ -1,7 +1,7 @@
 import type { RunSummaryView } from '@agentkit-mcp/core/console-api';
 import { useEffect, useState } from 'preact/hooks';
 import type { ApiResult } from '../api.js';
-import { Panel, Status } from '../components.js';
+import { CopyPrompt, Panel, Status } from '../components.js';
 import { holds, type Tone } from '../format.js';
 import {
   FIRST_CALL_WINDOW_MS,
@@ -151,31 +151,6 @@ const STATE_LABELS: Record<StepState, string> = {
   locked: 'not allowed',
   unavailable: 'off',
 };
-
-function CopyPrompt({ text }: { text: string }) {
-  const [feedback, setFeedback] = useState('');
-  return (
-    <div class="try-prompt">
-      <pre>{text}</pre>
-      <button
-        type="button"
-        onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(text);
-            setFeedback('Copied');
-          } catch {
-            setFeedback('Select the text above and copy it.');
-          }
-        }}
-      >
-        Copy prompt
-      </button>{' '}
-      <span role="status" class="meta">
-        {feedback}
-      </span>
-    </div>
-  );
-}
 
 function StepExtra({ step, source }: { step: OnboardingStep; source: string | undefined }) {
   if (step.id === 'connect' && step.state !== 'done') return <ClientSetup />;

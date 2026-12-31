@@ -349,6 +349,32 @@ export function Panel({
   );
 }
 
+/** A request to give an AI app, with a button that copies it. */
+export function CopyPrompt({ text }: { text: string }) {
+  const [feedback, setFeedback] = useState('');
+  return (
+    <div class="try-prompt">
+      <pre>{text}</pre>
+      <button
+        type="button"
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+            setFeedback('Copied');
+          } catch {
+            setFeedback('Select the text above and copy it.');
+          }
+        }}
+      >
+        Copy prompt
+      </button>{' '}
+      <span role="status" class="meta">
+        {feedback}
+      </span>
+    </div>
+  );
+}
+
 /** A key/value list; missing values read as `unknown`, never blank. */
 export function KeyValues({ items }: { items: readonly [string, ComponentChildren][] }) {
   return (

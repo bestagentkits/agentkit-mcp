@@ -1,22 +1,32 @@
 /**
- * A link such as `/console/connections/new?url=…` fills the add-server form. Sign-in returns to the
- * page without its query, so the query waits in this tab's storage for a few minutes and is read once.
+ * A link such as `/console/connections/new?url=…` or `/console/databases/new?engine=…&name=…` fills
+ * an add form and never submits it. Sign-in returns to the page without its query, so the query
+ * waits in this tab's storage for a few minutes and is read once.
  */
-const KEY = 'akmcp-console-add-server';
+const KEY = 'akmcp-console-prefill';
 const KEEP_MS = 15 * 60_000;
 export const ADD_PATH = '/console/connections/new';
+export const DATABASE_ADD_PATH = '/console/databases/new';
+
+/** The pages a link may fill, each with the query parameters that fill it. */
+const FILLS: Record<string, readonly string[]> = {
+  [ADD_PATH]: ['url'],
+  [DATABASE_ADD_PATH]: ['engine', 'name'],
+};
+
+const fills = (path: string, query: URLSearchParams) => (FILLS[path] ?? []).some((key) => query.has(key));
 
 export function keepPrefill(pathname: string, search: string, now = Date.now()): void {
-  if (pathname !== ADD_PATH || !new URLSearchParams(search).has('url')) return;
+  if (!fills(pathname, new URLSearchParams(search))) return;
   try {
-    window.sessionStorage.setItem(KEY, JSON.stringify({ search, at: now }));
+    window.sessionStorage.setItem(KEY, JSON.stringify({ path: pathname, search, at: now }));
   } catch {
-    // Storage may be unavailable; the person types the address instead.
+    // Storage may be unavailable; the person types the values instead.
   }
 }
 
-/** The query to fill the form with: the page's own, else the one kept through sign-in. */
-export function takePrefill(query: URLSearchParams, now = Date.now()): URLSearchParams {
+/** The query to fill the form at `path` with: the page's own, else the one kept through sign-in. */
+export function takePrefill(query: URLSearchParams, path = ADD_PATH, now = Date.now()): URLSearchParams {
   let kept: string | null = null;
   try {
     kept = window.sessionStorage.getItem(KEY);
@@ -24,10 +34,10 @@ export function takePrefill(query: URLSearchParams, now = Date.now()): URLSearch
   } catch {
     return query;
   }
-  if (query.has('url') || !kept) return query;
+  if (fills(path, query) || !kept) return query;
   try {
-    const { search, at } = JSON.parse(kept) as { search: string; at: number };
-    return now - at < KEEP_MS ? new URLSearchParams(search) : query;
+    const saved = JSON.parse(kept) as { path: string; search: string; at: number };
+    return saved.path === path && now - saved.at < KEEP_MS ? new URLSearchParams(saved.search) : query;
   } catch {
     return query;
   }

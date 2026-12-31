@@ -278,10 +278,10 @@ try {
     'an import preview refuses a local command and stores no connection',
   );
 
-  // The database runner form is reached only by its query.
+  // The database runner is a connector of the database form; the older link lands there.
   await page.goto(`${origin}/console/connections/new?kind=database-runner`);
-  await page.getByRole('heading', { name: 'Add a database runner', level: 1 }).waitFor();
-  await page.getByLabel('Database runner HTTPS URL').fill('https://runner.test/mcp');
+  await page.getByRole('heading', { name: 'Connect a database', level: 1 }).waitFor();
+  await page.getByLabel('Runner HTTPS URL').fill('https://runner.test/mcp');
   const runnerGrant = randomUUID();
   await page.getByLabel('Runner grant', { exact: true }).fill(runnerGrant);
   check(!(await page.locator('main').textContent())?.includes(runnerGrant), 'the runner form never shows the grant');
@@ -296,6 +296,14 @@ try {
     }
   }
   await chooseTheme('System');
+
+  // A chat link picks the connector and name; nothing is connected until the form is submitted.
+  await page.goto(`${origin}/console/databases/new?engine=mysql&name=reporting`);
+  await page.getByText('A link filled in this form', { exact: false }).waitFor();
+  check(
+    (await page.getByLabel('Connection name', { exact: true }).inputValue()) === 'reporting',
+    'a database link fills the name',
+  );
 
   // A link fills the form and names the host; nothing is added until Add is pressed.
   await page.goto(`${origin}/console/connections/new?url=mcp.example.test%2Fmcp&name=notes`);

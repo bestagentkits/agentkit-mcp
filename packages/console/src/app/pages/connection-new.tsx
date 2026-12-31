@@ -1,5 +1,5 @@
 import type { ConnectionSetupResult, ConnectionView, CredentialInput } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { ChangeOutcome, type InputEvent, Locked, Panel } from '../components.js';
 import { headerValueFor, hostOf, nameFromUrl, uniqueName, withScheme } from '../connection-name.js';
 import { holds } from '../format.js';
@@ -80,21 +80,19 @@ export function initialConnection(name: string, url: string, headerName?: string
 
 /**
  * Adding one server: its address is enough. The name follows the host until it is edited, a key is
- * asked for only when the service needs one, and one button adds it and opens its page. `runner`
- * is the form for a private database runner.
+ * asked for only when the service needs one, and one button adds it and opens its page. A private
+ * database runner is added with the databases.
  */
 export function AddOne({
   name = '',
   url = '',
   headerName,
   connections,
-  runner = false,
 }: {
   name?: string;
   url?: string;
   headerName?: string;
   connections: ReturnType<typeof useExistingConnections>;
-  runner?: boolean;
 }) {
   const { client } = useConsole();
   const [form, setForm] = useState<AddForm>(() => initialConnection('', url, headerName));
@@ -107,13 +105,13 @@ export function AddOne({
   const serverName = edited ?? uniqueName(name || nameFromUrl(form.url), names);
   const existing = matchingConnection(rows, address);
   const needsKey = headerName !== undefined;
-  const auth: AddForm['auth'] = runner ? 'database' : needsKey || form.headerValue.trim() ? 'api_key' : 'none';
+  const auth: AddForm['auth'] = needsKey || form.headerValue.trim() ? 'api_key' : 'none';
   const sent: AddForm = {
     ...form,
     auth,
     url: address,
     name: serverName,
-    headerValue: runner ? form.headerValue : headerValueFor(form.headerName, form.headerValue),
+    headerValue: headerValueFor(form.headerName, form.headerValue),
   };
   const problem =
     addFormProblem(sent) ?? (names.has(serverName) ? 'A server already has this name. Choose another name.' : null);
@@ -121,12 +119,7 @@ export function AddOne({
 
   const submit = async () => {
     if (problem) return;
-    const body = {
-      name: sent.name,
-      url: sent.url,
-      credential: credentialOf(sent),
-      ...(runner ? { kind: 'database' } : {}),
-    };
+    const body = { name: sent.name, url: sent.url, credential: credentialOf(sent) };
     // The secret leaves the page with this request; the form forgets it whatever the answer.
     set({ headerValue: '' });
     const result = await change.run('Add server', () => client.post('POST /connections', {}, body));
@@ -137,7 +130,7 @@ export function AddOne({
   };
 
   return (
-    <Panel title={runner ? 'Add a database runner' : 'Add one server'} id="add-one">
+    <Panel title="Add one server" id="add-one">
       <form
         aria-label="Add one server"
         noValidate
@@ -147,14 +140,14 @@ export function AddOne({
         }}
       >
         <label class="field field-wide">
-          {runner ? 'Database runner HTTPS URL' : 'Server address'}
+          Server address
           <input
             type="text"
             inputMode="url"
             value={form.url}
             required
             maxLength={2048}
-            placeholder={runner ? 'https://runner.example.com/mcp' : 'https://mcp.example.com/mcp'}
+            placeholder="https://mcp.example.com/mcp"
             autocomplete="off"
             autocapitalize="off"
             spellcheck={false}
@@ -182,59 +175,38 @@ export function AddOne({
             onInput={(event: InputEvent) => setEdited(event.currentTarget.value)}
           />
         </label>
-        {runner ? (
-          <>
-            <label class="field">
-              Runner grant
-              <input
-                type="password"
-                required
-                value={form.headerValue}
-                maxLength={4089}
-                autocomplete="off"
-                spellcheck={false}
-                onInput={(event: InputEvent) => set({ headerValue: event.currentTarget.value })}
-              />
-            </label>
-            <p class="notice">
-              Enter the grant for one tenant. Keep the database password on the runner. Query results travel through the
-              gateway to your agent. Review the allowed tools on the server’s page before use.
-            </p>
-          </>
-        ) : (
-          <details class="add-key" open={needsKey}>
-            <summary>It needs a key or token</summary>
-            <label class="field">
-              Key or token
-              <input
-                type="password"
-                value={form.headerValue}
-                maxLength={4089}
-                autocomplete="off"
-                spellcheck={false}
-                onInput={(event: InputEvent) => set({ headerValue: event.currentTarget.value })}
-              />
-            </label>
-            <label class="field">
-              Sent in the header
-              <input
-                value={form.headerName}
-                maxLength={64}
-                autocomplete="off"
-                spellcheck={false}
-                onInput={(event: InputEvent) => set({ headerName: event.currentTarget.value })}
-              />
-            </label>
-            <p class="meta">
-              Leave the header as it is unless the service names another one. The key is sealed on the gateway and never
-              shown again. For several headers,{' '}
-              <a href={`${href('/connections/new')}#import-config`} data-native="true">
-                paste a configuration
-              </a>
-              .
-            </p>
-          </details>
-        )}
+        <details class="add-key" open={needsKey}>
+          <summary>It needs a key or token</summary>
+          <label class="field">
+            Key or token
+            <input
+              type="password"
+              value={form.headerValue}
+              maxLength={4089}
+              autocomplete="off"
+              spellcheck={false}
+              onInput={(event: InputEvent) => set({ headerValue: event.currentTarget.value })}
+            />
+          </label>
+          <label class="field">
+            Sent in the header
+            <input
+              value={form.headerName}
+              maxLength={64}
+              autocomplete="off"
+              spellcheck={false}
+              onInput={(event: InputEvent) => set({ headerName: event.currentTarget.value })}
+            />
+          </label>
+          <p class="meta">
+            Leave the header as it is unless the service names another one. The key is sealed on the gateway and never
+            shown again. For several headers,{' '}
+            <a href={`${href('/connections/new')}#import-config`} data-native="true">
+              paste a configuration
+            </a>
+            .
+          </p>
+        </details>
         {existing ? (
           <p class="notice" role="status">
             This address is already saved.{' '}
@@ -253,7 +225,7 @@ export function AddOne({
         >
           {change.busy ? 'Adding…' : 'Add'}
         </button>
-        {runner ? null : <span class="meta"> If the service asks you to sign in, you are offered that next.</span>}
+        <span class="meta"> If the service asks you to sign in, you are offered that next.</span>
       </form>
       {change.busy ? (
         <p class="meta" role="status">
@@ -274,7 +246,12 @@ export function ConnectionNewPage({ query }: { query: URLSearchParams }) {
   const given = query.has('url') ? query : prefill;
   const url = (given.get('url') ?? '').slice(0, 2048);
   const name = (given.get('name') ?? '').slice(0, 32);
-  const runner = given.get('kind') === 'database-runner';
+  // Older links to the runner form land on the database page's runner connector.
+  const runner = query.get('kind') === 'database-runner';
+  useEffect(() => {
+    if (runner) navigate(href('/databases/new', { engine: 'runner' }), true);
+  }, [runner]);
+  if (runner) return null;
   if (!holds(session.scopes, MANAGE)) {
     return (
       <>
@@ -291,12 +268,10 @@ export function ConnectionNewPage({ query }: { query: URLSearchParams }) {
           <a href={href('/connections')}>Servers</a>
           <span aria-hidden="true">›</span>
         </p>
-        <h1>{runner ? 'Add a database runner' : 'Add a server'}</h1>
-        {runner ? null : (
-          <a class="button" href={href('/discover')}>
-            Browse the registry
-          </a>
-        )}
+        <h1>Add a server</h1>
+        <a class="button" href={href('/discover')}>
+          Browse the registry
+        </a>
       </div>
       <div class="narrow-page">
         {url ? (
@@ -308,13 +283,12 @@ export function ConnectionNewPage({ query }: { query: URLSearchParams }) {
           </p>
         ) : null}
         <AddOne
-          key={`${url} ${name} ${runner}`}
+          key={`${url} ${name}`}
           url={url}
           name={CONNECTION_NAME.test(name) ? name : ''}
-          runner={runner}
           connections={connections}
         />
-        {runner ? null : <ImportConfig open={location.hash === '#import-config'} />}
+        <ImportConfig open={location.hash === '#import-config'} />
       </div>
     </>
   );
