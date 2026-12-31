@@ -111,11 +111,11 @@ turns them on; anything marked "off by default" does nothing until an operator e
     alone returns one in full; calls are still validated against the full schema
     ([ADR 0047](adr/0047-compact-tool-listing.md));
   - **Only what is set up is listed** ([ADR 0086](adr/0086-list-what-the-owner-set-up.md)): a
-    person's agent is listed the core, what starts each feature and the tools of the features the
-    owner has set up (a connection, a collection, an SSH runner, a subscription and so on). Every
-    other tool stays callable under the same checks, `server_info` names them, and "show all tools"
-    lists them: `tool_listing` in chat, `PUT /api/v1/tool-listing`, or `GATEWAY_LIST_ALL_TOOLS` as
-    the instance's default;
+    person's agent is listed the core, what starts each feature and what that leads to, and the tools
+    of what the owner has set up (a server or API collection, a first held call, incident or
+    diagnostic share and so on). Every other tool stays callable under the same checks, `server_info`
+    names them, and "show all tools" lists them: `tool_listing` in chat, the console's Settings page,
+    `PUT /api/v1/tool-listing`, or `GATEWAY_LIST_ALL_TOOLS` as the instance's default;
   - `mcp_diagnose` (also `mcp:discover`) says before a long run whether it can start: pass the
     `tools` it will call or a saved `workflow`, or nothing to check every enabled server. It answers
     everything that is missing at once (an ended sign-in, a missing or refused key, a server that is

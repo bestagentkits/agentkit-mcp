@@ -20,16 +20,18 @@ and its budget test ran with one hosted feature on.
    `mcp:discover` (the callers whose list is already compact). A service or organization client, and
    a token without `mcp:discover`, is listed everything it may call, as before.
 3. **What is listed:** the core (discovery and calls, skills, server info, permissions), whatever
-   starts each feature together with the next step that start leads to, and each group whose setup
-   exists. A tool named in no group is always listed, so a new tool shows up until somebody decides
-   otherwise. [`listed-tools.ts`](../../packages/core/src/modules/gateway/listed-tools.ts) owns the
-   groups and what unlocks each: something connected, a collection, a saved function or workflow, a
-   Swarm channel, an SSH runner, a subscription, a file artifact, a first held call, incident or
-   diagnostic share, and so on. Rarely needed diagnostic reads are listed only by the switch below;
-   the everyday ones (overview, log search, one invocation, errors, approvals) stay.
-   A start and its next step stay together even at a cost in size (proposing a function and calling
-   it, about 600 tokens), because a host cannot call a tool its list lacks and the approval between
-   them happens mid-conversation.
+   starts each feature together with what that start leads to, and each group whose setup exists. A
+   tool named in no group is always listed, so a new tool shows up until somebody decides otherwise.
+   [`listed-tools.ts`](../../packages/core/src/modules/gateway/listed-tools.ts) owns the groups and
+   what unlocks each.
+   **A host often reads the list once per chat and can call nothing else.** So a tool is grouped only
+   when no listed tool, answer or prompt sends the agent to it, and when what it follows is not set up
+   from chat in one sitting. Workflows, function undo, Swarm channels, SSH hosts, subscriptions, file
+   artifacts, Build with AK and single log and trace records are therefore listed to any token that
+   may use them, although that costs size. The groups left are the tools of a connected server or API
+   collection, the decision layer, the first held call, incidents, diagnostic shares and rarely needed
+   diagnostic reports. A collection shared through a workspace counts once something is shared, not on
+   membership alone.
 4. **One cheap query, failing open.** The switch and every setup fact are read by one query of
    indexed `EXISTS` checks, once per request that lists or reports. When it fails, everything is
    listed.
@@ -52,25 +54,27 @@ and its budget test ran with one hosted feature on.
 ## Measured
 
 Estimated tokens (characters / 4) of `tools/list` with the hosted flags of
-`apps/worker/wrangler.jsonc`, asserted by
-[`tool-listing.test.ts`](../../packages/core/test/gateway/tool-listing.test.ts):
+`apps/worker/wrangler.jsonc`;
+[`tool-listing.test.ts`](../../packages/core/test/gateway/tool-listing.test.ts) asserts them:
 
-| Owner              | Token               | Everything listed (before) | After            |
-| ------------------ | ------------------- | -------------------------- | ---------------- |
-| New                | discover and invoke | 34 tools, 5,269            | 15 tools, 1,870  |
-| New                | every scope         | 116 tools, 23,468          | 45 tools, 8,987  |
-| One API collection | discover and invoke | 34 tools, 5,269            | 26 tools, 4,042  |
-| One API collection | every scope         | 116 tools, 23,468          | 66 tools, 14,874 |
+| Owner              | Token               | Everything listed | What this ADR lists |
+| ------------------ | ------------------- | ----------------- | ------------------- |
+| New                | discover and invoke | 34 tools, 5,269   | 19 tools, 2,480     |
+| New                | every scope         | 116 tools, 23,486 | 77 tools, 13,934    |
+| One API collection | discover and invoke | 34 tools, 5,269   | 32 tools, 4,901     |
+| One API collection | every scope         | 116 tools, 23,486 | 100 tools, 20,069   |
 
-"Everything listed" includes `tool_listing` itself; without it the first row was 33 tools, 5,177.
+"Everything listed" includes `tool_listing` itself.
 
 ## Consequences
 
+- **The 2,000-token target of ADR 0047 is not met**: a new owner's agent is listed 2,480. The four
+  workflow and file tools a new owner can reach from chat account for about 610 of it. Shortening the
+  compact summaries across the gateway's tools is open work; its test stays red until then or until
+  the owner changes the target.
 - A host that cached `tools/list` sees a newly unlocked group when it next lists or reconnects. On the
-  2026-07-28 era a `subscriptions/listen` stream is notified for most setups, not for a first held
-  call, incident, share, artifact or Build with AK use. The tool stays callable meanwhile.
-- The 2,000-token target of ADR 0047 holds for a new owner's agent, not for every setup: an owner with
-  a connection is listed the tools that use it, and in hybrid mode the reads they used, whose size is
-  their upstreams' own.
-- A new gateway tool needs a decision: leave it in no group (always listed) or add it to one.
-- The web console has no control for the switch yet; chat and the management API do.
+  2026-07-28 era a `subscriptions/listen` stream is notified; a 2025-era client reconnects, which
+  `server_info` and `tool_listing` say. The tool stays callable meanwhile.
+- A new gateway tool needs a decision: leave it in no group (always listed) or add it to one. A test
+  fails when a listed tool or prompt names a tool the list leaves out.
+- The switch is also on the web console's Settings, Permission mode page.
