@@ -745,6 +745,9 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await pane().getByText('Close any preview tabs you have open.', { exact: false }).first().waitFor();
     await page.getByRole('link', { name: 'Open preview' }).waitFor({ state: 'detached', timeout: 15_000 });
     check(true, 'a closed preview offers no way in');
+    // The steps above made many of the 30 management changes an owner gets per clock minute, and
+    // what follows makes more: go on in a fresh minute, or the approval is refused now and then.
+    await page.waitForTimeout(60_000 - (Date.now() % 60_000) + 1000);
     await pressed('Approve');
     await page.getByLabel('New limit in dollars').filter({ visible: true }).first().waitFor();
     await page.getByText('The next step could cost more', { exact: false }).waitFor();
