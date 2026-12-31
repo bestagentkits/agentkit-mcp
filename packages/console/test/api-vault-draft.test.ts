@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createClient } from '../src/app/api.js';
-import { importReview, importSelection, importSource, requestFor } from '../src/app/api-vault-draft.js';
+import { addCredential, importReview, importSelection, importSource, requestFor } from '../src/app/api-vault-draft.js';
 
 function recorder() {
   const calls: { url: string; method?: string | undefined; body: unknown }[] = [];
@@ -95,7 +95,7 @@ describe('API Vault draft editor', () => {
   });
   it('requires an import digest and summarizes only review fields', async () => {
     const { client, calls } = recorder();
-    const data = fields({ document: 'curl https://api.example.com', name: 'orders' });
+    const data = fields({ from: 'paste', document: 'curl https://api.example.com', name: 'orders' });
     const digest = 'a'.repeat(64);
     const review = importReview({
       digest,
@@ -104,8 +104,8 @@ describe('API Vault draft editor', () => {
     });
     expect(JSON.stringify(review)).not.toContain('private');
     expect(importReview({ digest: 'bad', environments: [], operations: [] })).toBeNull();
-    expect(() => requestFor(client, { kind: 'import' }, data)).toThrow('Preview');
-    await requestFor(client, { kind: 'import' }, data, review?.digest)(false);
+    expect(() => requestFor(client, { kind: 'create' }, data)).toThrow('Preview');
+    await requestFor(client, { kind: 'create' }, data, review?.digest)(false);
     expect(calls[0]).toMatchObject({
       url: '/console/api/v1/connections/rest-import/apply',
       body: { digest, name: 'orders', document: 'curl https://api.example.com' },
@@ -195,5 +195,50 @@ describe('API Vault draft editor', () => {
       variables: { region: 'ca' },
       credentialQuery: null,
     });
+  });
+
+  it('adds an API from its base URL alone, sealing an optional key the way it was named', async () => {
+    const { client, calls } = recorder();
+    const key = ['synthetic', 'key'].join('-');
+    const data = fields({ from: 'base', name: 'orders', baseUrl: 'https://api.example.com/v1', apiKey: key });
+    await requestFor(client, { kind: 'create' }, data)(false);
+    expect(calls[0]).toEqual({
+      url: '/console/api/v1/connections',
+      method: 'POST',
+      body: {
+        kind: 'rest',
+        name: 'orders',
+        environment: { name: 'default', baseUrl: 'https://api.example.com/v1', variables: {} },
+        credential: { type: 'bearer', token: key },
+      },
+    });
+    data.set('apiKey', '');
+    await requestFor(client, { kind: 'create' }, data)(false);
+    expect(calls[1]?.body).not.toHaveProperty('credential');
+  });
+
+  it('sends a key the way the person named, else the way the document says, else as Bearer', () => {
+    const key = ['synthetic', 'key'].join('-');
+    const made = (values: Record<string, string>, auth: Parameters<typeof addCredential>[1]) =>
+      addCredential(fields({ apiKey: key, ...values }), auth);
+    const header = { type: 'api_key', in: 'header', name: 'X_Api_Key' };
+    expect(made({}, header)).toEqual({ credential: { type: 'api_key', headers: { X_Api_Key: key } } });
+    expect(made({ keyHeader: 'X-Token' }, header)).toEqual({
+      credential: { type: 'api_key', headers: { 'X-Token': key } },
+    });
+    expect(made({}, { type: 'api_key', in: 'query', name: 'api_key' })).toEqual({
+      credential: { type: 'api_key', headers: { 'X-API-Key': key } },
+    });
+    expect(made({}, { type: 'basic', in: '', name: '' })).toEqual({ problem: expect.stringMatching(/username/) });
+    expect(made({ apiUser: 'reader' }, { type: 'basic', in: '', name: '' })).toEqual({
+      credential: { type: 'basic', username: 'reader', password: key },
+    });
+    expect(made({ apiKey: `Bearer ${key}` }, null)).toEqual({ credential: { type: 'bearer', token: key } });
+    expect(made({ apiKey: '  ' }, null)).toBeNull();
+  });
+
+  it('keeps the key out of what reads a document', () => {
+    const data = fields({ from: 'url', openapiUrl: 'https://docs.example.com/openapi.json', apiKey: 'synthetic' });
+    expect(JSON.stringify(importSource(data))).not.toContain('synthetic');
   });
 });

@@ -3,6 +3,7 @@ import type {
   ConnectionList,
   PolicyView,
   ProfileView,
+  RunSummaryView,
   ToolList,
 } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
@@ -17,7 +18,7 @@ import {
   withPin,
 } from '../src/app/exposure.js';
 import { approvalLink, safeExternalUrl } from '../src/app/links.js';
-import { onboardingSteps } from '../src/app/onboarding.js';
+import { firstCall, firstRunCard, onboardingSteps, tryPrompt } from '../src/app/onboarding.js';
 import { riskImpact } from '../src/app/pages/approvals.js';
 import { incidentActions } from '../src/app/pages/attention.js';
 import { needsReview } from '../src/app/pages/catalog-items.js';
@@ -82,7 +83,7 @@ describe('exposure', () => {
   it('stores a default profile from the built-in values on the first change', () => {
     expect(profileChange(profile(), { pinned: ['c1/a'] })).toEqual({
       kind: 'create',
-      body: { name: 'default', mode: 'hybrid', hybridLimit: 3, pinned: ['c1/a'], isDefault: true },
+      body: { name: 'default', mode: 'hybrid', hybridLimit: 3, pinned: ['c1/a'] },
     });
   });
 
@@ -258,11 +259,11 @@ describe('add and import forms', () => {
     headerValue: '',
   };
 
-  it('checks shapes before the review and leaves the rest to the gateway', () => {
+  it('checks shapes before adding and leaves the rest to the gateway', () => {
     expect(addFormProblem(form)).toBeNull();
     expect(addFormProblem({ ...form, name: 'Docs' })).toMatch(/lowercase/);
-    expect(addFormProblem({ ...form, url: 'mcp.test' })).toMatch(/absolute/);
-    expect(addFormProblem({ ...form, url: 'ftp://mcp.test' })).toMatch(/https/);
+    expect(addFormProblem({ ...form, url: 'mcp.test' })).toMatch(/server’s address/);
+    expect(addFormProblem({ ...form, url: 'ftp://mcp.test' })).toMatch(/https:/);
     expect(addFormProblem({ ...form, auth: 'api_key' })).toMatch(/key or token/);
     expect(addFormProblem({ ...form, auth: 'api_key', headerName: 'bad header', headerValue: 'x' })).toMatch(/header/);
   });
@@ -383,85 +384,89 @@ describe('onboarding', () => {
   const stateOf = (result: ReturnType<typeof onboardingSteps>, id: string) =>
     result.steps.find((s) => s.id === id)?.state;
 
-  it('starts at adding a connection and links the page that does it', () => {
-    const result = onboardingSteps({
+  const runs = (calls?: { total: number; succeeded: number }) =>
+    ok({
+      runs: calls ? [{ kind: 'agent', calls: { ...calls, failed: 0, refused: 0, unclear: 0, waited: 0 } }] : [],
+    } as unknown as RunSummaryView);
+  const steps = (patch: Partial<Parameters<typeof onboardingSteps>[0]> = {}) =>
+    onboardingSteps({
       scopes,
       capabilities: undefined,
       connections: ok(list([])),
       tools: undefined,
-      profiles: ok({ items: [], nextOffset: null, effective: profile() }),
+      call: 'none',
+      ...patch,
     });
-    expect(stateOf(result, 'add')).toBe('todo');
-    expect(result.steps.find((s) => s.id === 'add')?.action?.path).toBe('/connections/new');
-    expect(stateOf(result, 'test')).toBe('blocked');
+
+  it('is three steps, and starts at adding a source with a link to the page that does it', () => {
+    const result = steps();
+    expect(result.steps.map((step) => step.id)).toEqual(['connect', 'source', 'try']);
+    expect(stateOf(result, 'connect')).toBe('todo');
+    expect(result.steps.find((s) => s.id === 'source')?.action?.path).toBe('/connections/new');
+    expect(stateOf(result, 'try')).toBe('waiting');
     expect(result.complete).toBe(false);
   });
 
-  it('never reports readiness it could not read', () => {
-    const result = onboardingSteps({
-      scopes,
-      capabilities: undefined,
-      connections: failed,
-      tools: undefined,
-      profiles: failed,
-    });
-    for (const id of ['add', 'test', 'authenticate', 'discover', 'pin', 'exposure'])
-      expect(stateOf(result, id)).toBe('unknown');
-    expect(result.steps.find((s) => s.id === 'add')?.detail).toContain('down');
+  it('never reports a step done from an answer it could not read', () => {
+    const result = steps({ connections: failed, call: 'unknown' });
+    expect(stateOf(result, 'source')).toBe('unknown');
+    expect(result.steps.find((s) => s.id === 'source')?.detail).toContain('down');
+    expect(stateOf(result, 'connect')).toBe('todo');
     expect(result.complete).toBe(false);
-    const toolsUnknown = onboardingSteps({
-      scopes,
-      capabilities: undefined,
-      connections: ok(list([connection()])),
-      tools: failed,
-      profiles: undefined,
-    });
-    expect(stateOf(toolsUnknown, 'discover')).toBe('unknown');
   });
 
-  it('asks for OAuth when a connection needs it, and is complete once tools are discovered', () => {
-    const pending = onboardingSteps({
-      scopes,
-      capabilities: undefined,
+  it('asks to sign in to a source that needs it, then to try it', () => {
+    const pending = steps({
       connections: ok(list([connection({ id: 'c2', name: 'mail', status: 'auth_required', authType: 'oauth' })])),
-      tools: undefined,
-      profiles: undefined,
     });
-    expect(stateOf(pending, 'test')).toBe('todo');
-    expect(stateOf(pending, 'authenticate')).toBe('todo');
-    const ready = onboardingSteps({
-      scopes,
-      capabilities: undefined,
-      connections: ok(list([connection()])),
-      tools: ok(tools(2)),
-      profiles: ok({ items: [], nextOffset: null, effective: profile({ mode: 'direct' }) }),
+    expect(pending.steps.find((s) => s.id === 'source')?.action).toEqual({
+      label: 'Sign in to mail',
+      path: '/connections/c2',
     });
-    expect(ready.complete).toBe(true);
-    expect(stateOf(ready, 'pin')).toBe('skipped');
-    expect(stateOf(ready, 'exposure')).toBe('optional');
+    const ready = steps({ connections: ok(list([connection()])), tools: ok(tools(2)) });
+    expect(stateOf(ready, 'source')).toBe('done');
+    expect(stateOf(ready, 'try')).toBe('todo');
+    expect(tryPrompt('docs')).toContain('"docs"');
   });
 
-  it('locks setup for a session without mcp:manage and explains an instance without the gateway module', () => {
-    const reader = onboardingSteps({
-      scopes: ['observability:read'],
-      capabilities: undefined,
-      connections: undefined,
-      tools: undefined,
-      profiles: undefined,
-    });
-    expect(stateOf(reader, 'sign_in')).toBe('todo');
-    expect(stateOf(reader, 'add')).toBe('locked');
+  it('reads the first call from the run summary and the waiting calls', () => {
+    expect(firstCall(undefined, 0)).toBe('unknown');
+    expect(firstCall(failed, 0)).toBe('unknown');
+    expect(firstCall(undefined, 1)).toBe('arrived');
+    expect(firstCall(runs(), 0)).toBe('none');
+    expect(firstCall(runs({ total: 1, succeeded: 0 }), 0)).toBe('arrived');
+    expect(firstCall(runs({ total: 2, succeeded: 1 }), 0)).toBe('succeeded');
+    const arrived = steps({ call: 'arrived' });
+    expect(stateOf(arrived, 'connect')).toBe('done');
+    expect(stateOf(arrived, 'try')).toBe('waiting');
+    const done = steps({ call: 'succeeded' });
+    expect(done.complete).toBe(true);
+  });
+
+  it('keeps the card until the first result, announces it while the setup is new, and can be hidden', () => {
+    const base = {
+      manage: true,
+      remembered: null,
+      call: 'none' as const,
+      settled: true,
+      connections: list([connection({ createdAt: 1_000 })]),
+      now: 2_000,
+    };
+    expect(firstRunCard(base)).toBe('setup');
+    expect(firstRunCard({ ...base, settled: false })).toBeNull();
+    expect(firstRunCard({ ...base, call: 'succeeded' })).toBe('received');
+    expect(firstRunCard({ ...base, remembered: 'seen' })).toBe('received');
+    expect(firstRunCard({ ...base, remembered: 'seen', now: 1_000 + 15 * 86_400_000 })).toBeNull();
+    expect(firstRunCard({ ...base, remembered: 'hidden' })).toBeNull();
+    expect(firstRunCard({ ...base, manage: false })).toBeNull();
+  });
+
+  it('says when this session cannot add servers or the gateway serves none', () => {
+    const reader = steps({ scopes: ['observability:read'], connections: undefined, call: 'unknown' });
+    expect(stateOf(reader, 'source')).toBe('locked');
     const capabilities = { modules: [{ id: 'gateway', enabled: false, status: 'off' }] } as unknown as Parameters<
       typeof onboardingSteps
     >[0]['capabilities'];
-    const off = onboardingSteps({
-      scopes,
-      capabilities,
-      connections: undefined,
-      tools: undefined,
-      profiles: undefined,
-    });
-    expect(stateOf(off, 'add')).toBe('unavailable');
-    expect(off.steps.find((s) => s.id === 'add')?.detail).toContain('MODULES');
+    expect(stateOf(steps({ capabilities }), 'source')).toBe('unavailable');
   });
 });

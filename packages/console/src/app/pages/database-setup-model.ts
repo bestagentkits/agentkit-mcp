@@ -414,3 +414,15 @@ export function toolGrant(engine: Engine, access: Access): Check<ToolGrant> {
   if (engine === 'mongodb' && access.aggregate) tools.push('db_aggregate');
   return { value: { ...scope, objects, tools, operations: [] } };
 }
+
+/**
+ * The connector the form starts on: the one a link asks for, else the first usable one. A connector
+ * this gateway cannot dial itself starts on the database runner, and says which one was asked for.
+ */
+export function startingPreset(engines: readonly string[], wanted: string | null) {
+  const usable = (preset: Preset) => preset.engine === 'runner' || engines.includes(preset.engine);
+  const asked = presets.find((preset) => preset.engine === wanted);
+  if (!asked) return { preset: presets.find(usable) as Preset, unavailable: null };
+  if (usable(asked)) return { preset: asked, unavailable: null };
+  return { preset: presets.find((preset) => preset.engine === 'runner') as Preset, unavailable: asked.label };
+}

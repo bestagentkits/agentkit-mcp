@@ -314,7 +314,9 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // Which tools an assistant is listed (ADR 0086). It changes a list, never what may be called.
   { method: 'PUT', path: /^\/api\/v1\/tool-listing$/, fields: ['showAll'] },
   // Exposure: the default profile's mode, hybrid limit and pinned tools, guarded by the revision read.
-  { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned', 'isDefault'] },
+  // A create never names itself the default: the store makes it the default only while the owner has
+  // none, so a page cannot replace a restricted default with an unrestricted one.
+  { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned'] },
   { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned', 'revision'] },
   // Attention Inbox: acknowledge or resolve an incident, and a rule's settings.
   { method: 'POST', path: /^\/api\/v1\/observability\/incidents\/[^/]+\/(?:acknowledge|resolve)$/ },

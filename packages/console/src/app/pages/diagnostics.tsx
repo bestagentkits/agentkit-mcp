@@ -23,6 +23,7 @@ import {
 } from '../components.js';
 import {
   type DiagnosticsFilters,
+  downloadTarget,
   EXPORT_FORMATS,
   EXPORT_SOURCES,
   type ExportFormat,
@@ -37,7 +38,6 @@ import {
   readDiagnosticsFilters,
   SEVERITIES,
   SHARE_DURATIONS,
-  sameOriginTarget,
   shareBody,
 } from '../diagnostics.js';
 import { codeLabel, countOf, holds, sentence, WINDOW_PRESETS } from '../format.js';
@@ -53,8 +53,8 @@ const READ = 'observability:read';
 
 /**
  * Fetch an exported artifact through its short-lived download target and save it. The target's
- * intent header authorizes the request, so no session cookie is sent; a target on another origin is
- * left to the management API, since the page may only connect to its own.
+ * intent header authorizes the request, so no session cookie is sent; the page may only connect to
+ * its own origin, see {@link downloadTarget}.
  */
 async function downloadArtifact(
   client: ConsoleClient,
@@ -71,22 +71,21 @@ async function downloadArtifact(
     message,
     receivedAt: Date.now(),
   });
-  if (!sameOriginTarget(download.url, window.location.origin)) {
-    return failure(`The artifact is stored elsewhere; download artifact ${artifact.id} with the management API`);
-  }
+  const target = downloadTarget(download.url, window.location.origin);
+  if (!target) return failure('This file is kept outside the gateway, so this page cannot fetch it.');
   try {
-    const response = await fetch(download.url, {
+    const response = await fetch(target, {
       method: 'GET',
       headers: download.headers,
       credentials: 'omit',
       cache: 'no-store',
       redirect: 'error',
     });
-    if (!response.ok) return failure(`The download was refused (HTTP ${response.status}); export again`);
+    if (!response.ok) return failure(`The download was refused (HTTP ${response.status}). Press Export again.`);
     saveFile(await response.blob(), artifact.mimeType, artifact.filename);
     return answer;
   } catch {
-    return failure('The download did not complete; issue a new one');
+    return failure('The download did not finish. Try the download again.');
   }
 }
 
@@ -222,7 +221,7 @@ function FilterForm({ filters }: { filters: DiagnosticsFilters }) {
       <p class="meta">
         The window is fixed when you export or share. A traces export applies the window and server only.{' '}
         <a href={href('/observability/audit', { hours: String(filters.hours), connectionId: filters.connectionId })}>
-          Review these records in Audit
+          Review these records in Activity
         </a>
         .
       </p>

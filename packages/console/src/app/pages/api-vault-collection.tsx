@@ -57,7 +57,7 @@ function refusalSummary(reasons: string[]): string {
     ? 'this sign-in changed them and cannot approve its own change; sign in to the console as the owner'
     : reasons.includes('fingerprint_mismatch')
       ? 'they changed while this page was open; try again'
-      : `the gateway answered ${[...new Set(reasons)].join(', ')}`;
+      : `AgentKit could not switch them (${[...new Set(reasons)].join(', ')})`;
   return `${reasons.length} were not switched: ${why}.`;
 }
 
@@ -350,9 +350,7 @@ export function ApiCollectionPage({ id, query, enable }: { id: string; query: UR
             return (
               <>
                 {change.last?.label} completed.
-                {data?.error ? (
-                  <p>Review the connection status. The gateway could not refresh the collection.</p>
-                ) : null}
+                {data?.error ? <p>Check the connection status. The collection could not be refreshed.</p> : null}
                 {Array.isArray(data?.warnings)
                   ? data.warnings.map((message) => <p key={stringValue(message)}>{stringValue(message)}</p>)
                   : null}

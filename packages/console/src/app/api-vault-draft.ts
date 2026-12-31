@@ -1,4 +1,5 @@
 import type { ApiResult, ConsoleClient } from './api.js';
+import { typedCredentialBody } from './credential-requests.js';
 
 export type Definition = Record<string, unknown>;
 export const object = (raw: unknown): Definition | null =>
@@ -14,7 +15,7 @@ export function definition(page: unknown, field: 'id' | 'name', key: string) {
 
 export type Draft =
   | { kind: 'create' }
-  | { kind: 'import'; id?: string; name?: string }
+  | { kind: 'import'; id: string; name?: string }
   | { kind: 'activate'; id: string; original: Definition }
   | { kind: 'duplicate'; id: string; original: Definition }
   | { kind: 'toggle'; id: string; name: string; enabled: boolean }
@@ -24,9 +25,9 @@ export type Draft =
 export function title(draft: Draft) {
   switch (draft.kind) {
     case 'create':
-      return 'New collection';
+      return 'Add an API';
     case 'import':
-      return draft.id ? `Import into ${draft.name ?? 'collection'}` : 'Import collection';
+      return `Import into ${draft.name ?? 'collection'}`;
     case 'activate':
       return `Activate ${stringValue(draft.original.name)}`;
     case 'duplicate':
@@ -108,6 +109,48 @@ export function importSource(data: FormData) {
   return openapiUrl ? { openapiUrl, environment } : { format: 'auto', document: field(data, 'document'), environment };
 }
 
+/** A new API read from a document; `base` starts from its address alone. */
+export const fromSpec = (data: FormData) => !['', 'base'].includes(field(data, 'from'));
+
+/** How a spec says it signs requests. */
+export interface SpecAuth {
+  type: string;
+  in: string;
+  name: string;
+}
+
+/**
+ * The one credential a new API's key makes, sent the way the person named (a header or query
+ * parameter), else the way the spec says, else as a Bearer token. Null when no key was typed.
+ */
+export function addCredential(
+  data: FormData,
+  auth: SpecAuth | null,
+): { credential: Record<string, unknown> } | { problem: string } | null {
+  const typed = stringValue(data.get('apiKey'));
+  if (!typed.trim()) return null;
+  const built = (result: ReturnType<typeof typedCredentialBody>) =>
+    'problem' in result ? result : { credential: result.body.credential };
+  if (auth?.type === 'basic') {
+    return built(typedCredentialBody('basic', typed, { username: field(data, 'apiUser') }));
+  }
+  const key = typed.trim().replace(/^Bearer\s+/i, '');
+  const header = field(data, 'keyHeader');
+  // With a query parameter the gateway sends the key there, so the header's name is only a holder.
+  if (field(data, 'credentialQuery') || auth?.in === 'query') {
+    return built(typedCredentialBody('api_key', key, { header: 'X-API-Key' }));
+  }
+  if (header && header.toLowerCase() !== 'authorization') {
+    return built(typedCredentialBody('api_key', key, { header }));
+  }
+  if (!header && auth?.type === 'api_key' && auth.name && auth.name.toLowerCase() !== 'authorization') {
+    // The spec's header may hold characters a typed name may not; the gateway checks it.
+    if (/\s/.test(key)) return { problem: 'A credential value cannot contain spaces or line breaks.' };
+    return { credential: { type: 'api_key', headers: { [auth.name]: key } } };
+  }
+  return built(typedCredentialBody('bearer', key));
+}
+
 export interface ImportSelection {
   include: { operations: string[]; environments: string[] };
   conflicts?: {
@@ -148,13 +191,17 @@ export function importReview(raw: unknown) {
   const omissions = (Array.isArray(view.omissions) ? view.omissions : [])
     .map((item) => stringValue(object(item)?.message))
     .filter(Boolean);
+  const auth = object(view.auth);
   return {
     digest: view.digest,
+    title: stringValue(view.title),
+    baseUrl: stringValue(object(view.environments[0])?.baseUrl),
     operations,
     environments,
     omissions,
-    auth: stringValue(object(view.auth)?.type),
-    summary: `${operations.length} operation${operations.length === 1 ? '' : 's'} and ${environments.length} environment${environments.length === 1 ? '' : 's'}`,
+    auth: stringValue(auth?.type),
+    signsWith: auth ? { type: stringValue(auth.type), in: stringValue(auth.in), name: stringValue(auth.name) } : null,
+    summary: `${operations.length} endpoint${operations.length === 1 ? '' : 's'} and ${environments.length} environment${environments.length === 1 ? '' : 's'}`,
   };
 }
 
@@ -193,21 +240,26 @@ export function requestFor(
   const name = field(data, 'name');
   switch (draft.kind) {
     case 'create': {
+      if (fromSpec(data)) {
+        if (!digest) throw new Error('Preview the document first.');
+        const body = { ...importSource(data), digest, ...selection, name };
+        return (test) => client.post('POST /connections/rest-import/apply', {}, body, query(test));
+      }
       const environment = {
-        name: field(data, 'environment'),
+        name: field(data, 'environment') || 'default',
         baseUrl: field(data, 'baseUrl'),
         variables: pairs(data, 'variable'),
         credentialQuery: field(data, 'credentialQuery') || undefined,
       };
-      return (test) => client.post('POST /connections', {}, { kind: 'rest', name, environment }, query(test));
+      const signed = addCredential(data, null);
+      if (signed && 'problem' in signed) throw new Error(signed.problem);
+      const body = { kind: 'rest' as const, name, environment, ...signed };
+      return (test) => client.post('POST /connections', {}, body, query(test));
     }
     case 'import': {
       if (!digest) throw new Error('Preview the document first.');
       const body = { ...importSource(data), digest, ...selection };
-      return (test) =>
-        draft.id
-          ? client.post('POST /connections/{id}/import/apply', { id: draft.id }, body, query(test))
-          : client.post('POST /connections/rest-import/apply', {}, { ...body, name }, query(test));
+      return (test) => client.post('POST /connections/{id}/import/apply', { id: draft.id }, body, query(test));
     }
     case 'toggle':
       return (test) =>
@@ -218,7 +270,8 @@ export function requestFor(
       const { original, id } = draft;
       const path = { id, name: stringValue(original?.name) };
       if (draft.remove) return (test) => client.del('DELETE /connections/{id}/operations/{name}', path, query(test));
-      if (original?.protocol || original?.graphql) throw new Error('Edit GraphQL documents with the management API.');
+      if (original?.protocol || original?.graphql)
+        throw new Error('This GraphQL operation cannot be edited here. Ask your AI app to change it.');
       const body = operation(data, original);
       return (test) =>
         original

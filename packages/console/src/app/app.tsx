@@ -68,6 +68,8 @@ export interface NavItem {
   module?: string;
   /** For swarm settings, which share the `/swarm` path: the `?view=` that selects the entry. */
   view?: string;
+  /** Listed behind the area's "Advanced" tab. */
+  advanced?: boolean;
 }
 
 const SWARM = { scope: MANAGE_SWARM, module: 'swarm' } as const;
@@ -149,16 +151,31 @@ export const NAV: readonly { area: NavArea; label: string; icon: IconName; items
     label: 'Activity',
     icon: 'activity',
     items: [
-      { label: 'Audit', path: '/observability/audit', pages: ['audit'], scope: READ, icon: 'audit' },
-      { label: 'Traces', path: '/observability/traces', pages: ['traces', 'trace'], scope: READ, icon: 'traces' },
-      { label: 'Telemetry', path: '/observability/telemetry', pages: ['telemetry'], scope: READ, icon: 'telemetry' },
+      { label: 'All activity', path: '/observability/audit', pages: ['audit'], scope: READ, icon: 'audit' },
       { label: 'Health', path: '/observability/health', pages: ['health'], scope: READ, icon: 'health' },
+      {
+        label: 'Traces',
+        path: '/observability/traces',
+        pages: ['traces', 'trace'],
+        scope: READ,
+        icon: 'traces',
+        advanced: true,
+      },
+      {
+        label: 'Telemetry',
+        path: '/observability/telemetry',
+        pages: ['telemetry'],
+        scope: READ,
+        icon: 'telemetry',
+        advanced: true,
+      },
       {
         label: 'Export and share',
         path: '/observability/diagnostics',
         pages: ['diagnostics'],
         scope: READ,
         icon: 'export',
+        advanced: true,
       },
     ],
   },
@@ -228,7 +245,7 @@ export const TITLES: Record<Route['page'], string> = {
   library: 'Skills',
   memory: 'Memory',
   overview: 'Home',
-  audit: 'Audit',
+  audit: 'Activity',
   traces: 'Traces',
   trace: 'Trace',
   telemetry: 'Telemetry',
@@ -487,7 +504,8 @@ function Frame({
 
   /** The same offer the navigation makes for a locked page, for a page opened by its address. */
   const renewSignIn = (scope: string) =>
-    (scope === MANAGE_SWARM || scope === MANAGE_SUBSCRIPTIONS) && renewable.includes(scope) ? loginHref() : null;
+    // A view may name alternatives ("a or b"); one the sign-in can grant is enough.
+    scope.split(/ or | and /).some((name) => renewable.includes(name)) ? loginHref() : null;
 
   return (
     <ShellDataContext.Provider value={{ ...data, agents }}>
@@ -595,13 +613,13 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
     case 'databases':
       return <DatabasesPage query={query} />;
     case 'database_new':
-      return <DatabaseNewPage />;
+      return <DatabaseNewPage query={query} />;
     case 'connections':
       return <ConnectionsPage query={query} />;
     case 'setup':
       return <SetupPage servers={route.servers} />;
     case 'connection_new':
-      return <ConnectionNewPage />;
+      return <ConnectionNewPage query={query} />;
     case 'connection':
       return <ConnectionPage id={route.id} query={query} />;
     case 'swarm_cloudflare':

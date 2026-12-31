@@ -27,8 +27,8 @@ export async function smokeDatabases({ page, chooseTheme, check, mint }) {
     await page.keyboard.press('Enter');
   };
   const button = (name) => page.getByRole('button', { name, exact: true });
-  const tabs = page.getByRole('navigation', { name: 'Database sections' });
-  const tab = (name) => tabs.getByRole('link', { name, exact: true });
+  const advanced = page.getByRole('navigation', { name: 'Advanced database views' });
+  const view = (name) => advanced.getByRole('link', { name, exact: true });
   async function widths(view) {
     for (const theme of ['Light', 'Dark']) {
       await chooseTheme(theme);
@@ -72,29 +72,21 @@ export async function smokeDatabases({ page, chooseTheme, check, mint }) {
   await widths('scope');
   await activate(button('Save and turn on'));
   await button('Review order_status').waitFor();
-  const sections = [
-    'Connections',
-    'Schema Explorer',
-    'Published Tools',
-    'Permissions',
-    'Activity & Traces',
-    'Query Playground',
-  ];
-  for (const section of sections) {
-    await activate(tab(section));
-    await page.waitForLoadState('networkidle');
-    check((await tab(section).getAttribute('aria-current')) === 'page', `Active database section ${section}`);
-    await widths(section.split(' ')[0].toLowerCase());
-  }
+  await page.waitForLoadState('networkidle');
+  check(!(await advanced.count()), 'Schema, permissions and activity wait under Advanced');
+  await widths('tools');
+  await activate(page.getByRole('link', { name: 'Try order_status', exact: true }));
+  await page.getByText(/Use AgentKit to run order_status on my order_reports database/).waitFor();
+  check(await button('Copy prompt').isVisible(), 'Try gives a request to paste into the AI app');
+  await widths('try');
+  await page.getByText('Or run it here with an access token', { exact: true }).click();
+  await widths('run');
   await chooseTheme('System');
   await page.getByLabel('ref', { exact: true }).fill('A123');
   const credential = page.getByLabel('MCP access token', { exact: true });
   await credential.fill(mint('mcp:discover mcp:invoke', 'smoke-person', { client: 'smoke-database-agent' }));
   await activate(button('Run query'));
-  await page
-    .getByText(/delivered/)
-    .first()
-    .waitFor();
+  await page.getByRole('table', { name: 'Query results' }).getByText('delivered', { exact: true }).waitFor();
   check((await credential.inputValue()) === '', 'Query clears the invocation credential');
   check(
     await page.evaluate(
@@ -102,17 +94,25 @@ export async function smokeDatabases({ page, chooseTheme, check, mint }) {
     ),
     'Query returns only the approved field and tenant',
   );
-  await activate(tab('Activity & Traces'));
+  await page.getByText('Advanced: schema, permissions and activity', { exact: true }).click();
+  for (const section of ['Schema', 'Permissions', 'Activity & traces']) {
+    await activate(view(section));
+    await page.waitForLoadState('networkidle');
+    check((await view(section).getAttribute('aria-current')) === 'page', `Advanced database view ${section}`);
+    await widths(section.split(' ')[0].toLowerCase());
+  }
+  await chooseTheme('System');
   // The whole run shares one account's observability allowance per minute; wait it out if spent.
-  await page
-    .getByText(/order_status|Rate limited/)
+  const views = page.locator('#db-advanced');
+  await views
+    .getByText(/order_status|Too many requests/)
     .first()
     .waitFor();
-  if (await page.getByText('Rate limited', { exact: true }).count()) {
+  if (await views.getByText('Too many requests', { exact: true }).count()) {
     await page.waitForTimeout(61_000);
-    await activate(button('Refresh'));
+    await activate(views.getByRole('button', { name: 'Refresh' }).first());
   }
-  await page
+  await views
     .getByText(/order_status/)
     .first()
     .waitFor();

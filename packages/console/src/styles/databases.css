@@ -1,17 +1,17 @@
 .db-actions a {
   font-size: var(--ak-text-sm);
 }
-/* The sections stay visible at every width. At tablet and phone sizes use multiple rows. */
 .db-tabs {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: var(--ak-space-1);
-  margin-bottom: var(--ak-space-5);
+  margin-block: var(--ak-space-4) var(--ak-space-5);
   padding: var(--ak-space-1);
   background: var(--ak-color-surface-muted);
   border-radius: var(--ak-radius-lg);
 }
 .db-tabs > a {
+  flex: 1 1 8rem;
   display: grid;
   place-items: center;
   min-height: var(--ak-control-height-lg);
@@ -32,6 +32,19 @@
   color: var(--ak-color-accent-soft-text);
   background: var(--ak-color-surface);
   box-shadow: var(--ak-shadow-sm);
+}
+.db-advanced {
+  margin-block: var(--ak-space-5);
+}
+.db-advanced > summary,
+.db-run-here > summary {
+  min-height: var(--ak-control-height-lg);
+  align-content: center;
+  cursor: pointer;
+  font-weight: var(--ak-weight-medium);
+}
+.db-picker h2 {
+  margin: 0;
 }
 .db-mark {
   display: grid;
@@ -77,9 +90,6 @@
 .db-result,
 .db-filter {
   margin-block: var(--ak-space-4);
-}
-#db-connections a[aria-current] {
-  font-weight: var(--ak-weight-semibold);
 }
 .db-form {
   margin: var(--ak-space-4) 0;
@@ -135,17 +145,6 @@
 .db-result .db-actions {
   margin-top: var(--ak-space-3);
 }
-@media (max-width: 78rem) {
-  .db-tabs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-@media (max-width: 36rem) {
-  .db-tabs {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 /* Match the shared table's negative margin so it ends inside the panel border. */
 @media (min-width: 48.01rem) {
   .db-workspace .panel {

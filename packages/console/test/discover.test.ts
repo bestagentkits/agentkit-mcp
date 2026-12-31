@@ -53,10 +53,10 @@ describe('server discovery and setup', () => {
     expect(matchingConnection([row], 'https://notes.test/mcp')).toBeUndefined();
     expect(matchingConnection([row], 'invalid')).toBeUndefined();
   });
-  it('does not open a review with URL credentials or fragments', () => {
+  it('refuses URL credentials and fragments', () => {
     for (const url of ['https://user:pass@notes.test', 'https://notes.test/#secret']) {
       expect(addFormProblem({ name: 'notes', url, auth: 'none', headerName: '', headerValue: '' })).toMatch(
-        /credentials/,
+        /user name, password/,
       );
     }
   });

@@ -89,7 +89,7 @@ async function smokeCloudflare({ page, check, shoot, focused }) {
   const cleared = async () => !(await token.inputValue()) && !(await key.inputValue()) && !(await picker.count());
   const signingKey = randomBytes(32).toString('hex');
   await save('c', signingKey);
-  await page.getByText(/HTTP 502, provider_unavailable/).waitFor();
+  await page.getByText(/HTTP 502, provider_unavailable/).waitFor({ state: 'attached' });
   check(
     (await cleared()) && !(await page.getByText('Outcome unknown.').count()),
     'a refused verification clears secrets without warning that a change may have happened',
@@ -99,7 +99,7 @@ async function smokeCloudflare({ page, check, shoot, focused }) {
   check(
     (await focused('Choose a Worker')) &&
       (await picker.evaluate((select) => select.required && select.validity.valueMissing)) &&
-      !(await page.getByText('Request failed').count()) &&
+      !(await page.getByText('That did not work').count()) &&
       (await token.inputValue()) === 'smoke-fixture' &&
       (await key.inputValue()) === signingKey,
     'the runtime prompt takes focus with no default, retaining the masked inputs',
@@ -312,6 +312,8 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
         .first()
         .click();
     const openSettings = (path) => page.goto(`${origin}/console/swarm${path}`);
+    /** The console's one stop control, in the sidebar or the mobile header. */
+    const stopAllButton = () => page.getByRole('button', { name: 'Stop all', exact: true });
 
     await signIn();
     await page.getByRole('navigation', { name: 'Quick links' }).getByRole('link', { name: 'Sessions' }).click();
@@ -575,8 +577,9 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('heading', { name: 'Approved, waiting for your agent to start' }).waitFor();
     check(
       (await page.getByRole('heading', { name: CODING.goal }).isVisible()) &&
-        (await page.getByRole('button', { name: 'Stop everything' }).isVisible()),
-      'an approval no agent used yet stays in sight and can be stopped',
+        (await stopAllButton().isVisible()) &&
+        (await page.getByRole('button', { name: 'Stop everything' }).count()) === 0,
+      'an approval no agent used yet stays in sight, with one stop control on the page',
     );
     await shoot('swarm-approved');
     const controls = '**/console/api/v1/swarm/controls';
@@ -586,7 +589,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.reload();
     await page.getByText('could not check whether Swarm is stopped', { exact: false }).waitFor();
     check(
-      await page.getByRole('button', { name: 'Stop everything' }).isVisible(),
+      await stopAllButton().isVisible(),
       'stopping stays on offer, with the failure shown, when its state cannot be read',
     );
     await shoot('swarm-controls-unread', ['light']);
@@ -742,6 +745,9 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await pane().getByText('Close any preview tabs you have open.', { exact: false }).first().waitFor();
     await page.getByRole('link', { name: 'Open preview' }).waitFor({ state: 'detached', timeout: 15_000 });
     check(true, 'a closed preview offers no way in');
+    // The steps above made many of the 30 management changes an owner gets per clock minute, and
+    // what follows makes more: go on in a fresh minute, or the approval is refused now and then.
+    await page.waitForTimeout(60_000 - (Date.now() % 60_000) + 1000);
     await pressed('Approve');
     await page.getByLabel('New limit in dollars').filter({ visible: true }).first().waitFor();
     await page.getByText('The next step could cost more', { exact: false }).waitFor();
@@ -1030,10 +1036,15 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     check((await api('/limits')).apps[0]?.perMonthMicros === 25_000_000, 'the person lowers the limit of one app');
     await shoot('swarm-spending');
     await page.goto(`${origin}/console/swarm`);
-    await pressed('Stop everything');
-    await page.getByRole('button', { name: 'Stop everything', exact: true }).click();
+    // A Swarm stop made elsewhere (a chat, the CLI) is shown here, with the way back.
+    await fetch(`${origin}/api/v1/swarm/controls/stop`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${mint('swarm:read swarm:manage', 'smoke-person', { client: CLIENT, audience })}`,
+      },
+    });
+    await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByText('Swarm is stopped: no new run can start.', { exact: true }).waitFor();
-    check(await page.getByText('Stopping 1 run.', { exact: true }).isVisible(), 'a stop says that runs are stopping');
     await shoot('swarm-stopped');
     const { state } = await api(`/runs/${second}`);
     check(['cancelled', 'paused', 'active', 'recovering'].includes(state), `the stop reached the run (${state})`);
@@ -1044,7 +1055,7 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
     await page.getByRole('button', { name: 'Refresh' }).click();
     await page.getByText('It was stopped when last checked', { exact: false }).waitFor();
     check(
-      (await page.getByRole('button', { name: 'Stop everything' }).isVisible()) &&
+      (await stopAllButton().isVisible()) &&
         !(await page.getByText('Swarm is stopped: no new run can start.').isVisible()),
       'an outdated stopped state never hides the stop button',
     );

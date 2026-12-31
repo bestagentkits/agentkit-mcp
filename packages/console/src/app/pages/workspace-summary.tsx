@@ -8,13 +8,14 @@ import { readLibrary } from './skill-library.js';
 export function WorkspaceSummary({
   generation,
   connected,
-  verified,
   pending,
+  clientSetup,
 }: {
   generation: number;
   connected: string | undefined;
-  verified: boolean;
   pending: string | undefined;
+  /** Whether to offer the AI app setup here: the first-run card above already does while it shows. */
+  clientSetup: boolean;
 }) {
   const { session, capabilities, client } = useConsole();
   const manage = holds(session.scopes, 'mcp:manage');
@@ -38,7 +39,6 @@ export function WorkspaceSummary({
   const tools = catalog.result?.ok ? catalog.result.data : undefined;
   const active = tools?.items.filter((t) => t.enabled && t.connectionEnabled).length;
   const enabled = skills?.filter((s) => s.enabled).length;
-  const complete = verified && (off || Boolean(enabled));
   return (
     <>
       <div class="gateway-intro">
@@ -50,7 +50,7 @@ export function WorkspaceSummary({
           <h2>Install once, use everywhere.</h2>
           <p>Give your AI clients the same set of skills.</p>
           {off ? (
-            <p class="notice">Personal skills are off. The operator can enable SKILL_LIBRARY_ENABLED.</p>
+            <p class="notice">Personal skills are not turned on for this gateway.</p>
           ) : manage ? (
             <a class="button-primary" href={href('/skills/store')}>
               Browse Skills
@@ -73,7 +73,8 @@ export function WorkspaceSummary({
       </div>
       {!manage && (
         <p class="notice">
-          Sign out and sign in with mcp:manage to install skills or connect servers. Keep invocation in your AI client.
+          This sign-in can only look. To install skills or add servers, sign out and sign in again with permission to
+          manage them.
         </p>
       )}
       <div class="workspace-totals">
@@ -124,34 +125,12 @@ export function WorkspaceSummary({
           </a>
         )}
       </div>
-      <details class="setup-guide" open={!complete && manage} key={complete ? 'ready' : 'guide'}>
-        <summary>{complete ? 'Client configuration' : 'Connect your AI client'}</summary>
-        <ClientSetup />
-        {manage && (
-          <ol>
-            {!off && (
-              <li>
-                {enabled ? (
-                  'A skill is enabled.'
-                ) : (
-                  <a href={href('/skills/store')}>Install your first skill or enable one in Skills.</a>
-                )}
-              </li>
-            )}
-            <li>
-              {verified ? (
-                'Server and catalog checks passed.'
-              ) : (
-                <a href={href('/discover')}>Connect your first MCP server and test it.</a>
-              )}
-            </li>
-            <li>
-              Verify in your client. Ask “List my skills and connected servers” and check for the items you added.
-              Refresh the client’s tools or reconnect if needed.
-            </li>
-          </ol>
-        )}
-      </details>
+      {clientSetup && (
+        <details class="setup-guide">
+          <summary>Connect an AI app</summary>
+          <ClientSetup />
+        </details>
+      )}
     </>
   );
 }
