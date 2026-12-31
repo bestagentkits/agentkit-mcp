@@ -2474,13 +2474,13 @@ paths:
           "$ref": "#/components/responses/Unavailable"
       x-required-scopes:
         - "mcp:manage"
-  /connections/{id}/tools/approve:
+  /connections/{id}/tools/bulk:
     post:
-      operationId: approveConnectionTools
+      operationId: bulkUpdateConnectionTools
       tags:
         - tools
-      summary: "Approve the reviewed fingerprints of several REST operations at once"
-      description: "The approval of `PATCH /connections/{id}/tools/{name}`, for up to 25 operations of one REST collection, charged once. Each keeps its own fingerprint and editor check; one that is refused is listed in `failed` and the others still apply. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      summary: "Turn several REST operations on or off at once"
+      description: "For up to 25 operations of one REST collection, charged once. `enabled: true` with a `fingerprint` is also the approval of `PATCH /connections/{id}/tools/{name}`, with its fingerprint and editor checks. One that is refused is listed in `failed` and the others still apply. On a deployment with a small per-request budget (Workers Free) the rest come back in `deferred`, to send again. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2495,14 +2495,14 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/ToolApprovalsRequest"
+              "$ref": "#/components/schemas/ToolBulkRequest"
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/ToolApprovalsResult"
+                "$ref": "#/components/schemas/ToolBulkResult"
         "400":
           description: "Invalid request: `invalid_request`"
           content:
@@ -55208,9 +55208,11 @@ components:
           type: boolean
           const: true
       additionalProperties: false
-    ToolApprovalsRequest:
+    ToolBulkRequest:
       type: object
       properties:
+        enabled:
+          type: boolean
         tools:
           minItems: 1
           maxItems: 25
@@ -55228,15 +55230,15 @@ components:
                 maxLength: 80
             required:
               - name
-              - fingerprint
             additionalProperties: false
       required:
+        - enabled
         - tools
       additionalProperties: false
-    ToolApprovalsResult:
+    ToolBulkResult:
       type: object
       properties:
-        approved:
+        changed:
           type: array
           items:
             type: string
@@ -55252,9 +55254,14 @@ components:
             required:
               - name
               - error
+        deferred:
+          type: array
+          items:
+            type: string
       required:
-        - approved
+        - changed
         - failed
+        - deferred
     ResourceApprovalRequest:
       type: object
       properties:

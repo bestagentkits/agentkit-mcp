@@ -267,7 +267,7 @@ import {
   OwnerSubscriptionUsage,
   OwnerUnlinkBody,
 } from '../modules/gateway/rest-subscription-owner.js';
-import { ToolApprovals, ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
+import { ToolBulk, ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import {
   WORKFLOW_WRITE_FAILURES,
   WorkflowEnvelope,
@@ -544,8 +544,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OAuthStartRequest: StartBody,
   OAuthCompleteRequest: CompleteBody,
   ToolPatchRequest: ToolPatch,
-  ToolApprovalsRequest: ToolApprovals,
-  ToolApprovalsResult: S.ToolApprovalsResult,
+  ToolBulkRequest: ToolBulk,
+  ToolBulkResult: S.ToolBulkResult,
   ResourceApprovalRequest: ResourceApprovalBody,
   PromptApprovalRequest: PromptApprovalBody,
   ApprovalDecisionRequest: DecisionBody,
@@ -1320,14 +1320,14 @@ const OPERATIONS: readonly Operation[] = [
   },
   {
     method: 'post',
-    path: '/connections/{id}/tools/approve',
-    operationId: 'approveConnectionTools',
+    path: '/connections/{id}/tools/bulk',
+    operationId: 'bulkUpdateConnectionTools',
     tag: 'tools',
-    summary: 'Approve the reviewed fingerprints of several REST operations at once',
-    description: `The approval of \`PATCH /connections/{id}/tools/{name}\`, for up to 25 operations of one REST collection, charged once. Each keeps its own fingerprint and editor check; one that is refused is listed in \`failed\` and the others still apply. ${DURABLE_AUDIT}`,
+    summary: 'Turn several REST operations on or off at once',
+    description: `For up to 25 operations of one REST collection, charged once. \`enabled: true\` with a \`fingerprint\` is also the approval of \`PATCH /connections/{id}/tools/{name}\`, with its fingerprint and editor checks. One that is refused is listed in \`failed\` and the others still apply. On a deployment with a small per-request budget (Workers Free) the rest come back in \`deferred\`, to send again. ${DURABLE_AUDIT}`,
     access: 'manage',
-    body: 'ToolApprovalsRequest',
-    ok: { 200: 'ToolApprovalsResult' },
+    body: 'ToolBulkRequest',
+    ok: { 200: 'ToolBulkResult' },
     errors: { 400: ['invalid_request'], 403: ['principal_not_allowed'], 404: ['not_found'], ...AUDIT_503 },
   },
   {

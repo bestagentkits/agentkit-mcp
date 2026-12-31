@@ -17,6 +17,9 @@ export interface OperationRow {
   state: string;
   /** The fingerprint to approve, when the tool waits for approval. */
   fingerprint: string | null;
+  /** Agents may call it: approved as it is now and not switched off. */
+  on: boolean;
+  summary: string;
 }
 
 export interface EnvironmentRow {
@@ -127,6 +130,8 @@ export function readOperations(operations: unknown, tools: unknown): Page<Operat
       risk: text(e.risk) ?? 'unknown',
       state,
       fingerprint: state !== 'stale' && fingerprint && fingerprint !== approved ? fingerprint : null,
+      on: state === 'active' && tool?.enabled !== false && !(fingerprint && fingerprint !== approved),
+      summary: text(e.description) ?? '',
     };
   });
 }

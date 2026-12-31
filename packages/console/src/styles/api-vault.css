@@ -327,9 +327,60 @@ button.ghost.vault-danger {
 }
 
 .vault-operations {
+  flex: 1;
+  min-height: 0;
   margin: 0;
   padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
   list-style: none;
+}
+
+/* The list stays in view and scrolls on its own, beside the chosen endpoint. */
+@media (min-width: 64.01rem) {
+  .vault-list {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    /* What is left under the page's header and intro, so the page itself has nothing to scroll. */
+    height: max(24rem, calc(100dvh - 19rem));
+  }
+}
+
+.vault-operations li {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-1);
+}
+
+.vault-filters {
+  display: flex;
+  gap: var(--ak-space-2);
+}
+
+.vault-filters select {
+  flex: 1;
+  min-width: 0;
+}
+
+.vault-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ak-space-2);
+}
+
+.vault-bulk label,
+.vault-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-2);
+}
+
+.vault-on {
+  color: var(--ak-color-accent-soft-text);
+  font-size: var(--ak-text-xs);
 }
 
 .vault-operations button {

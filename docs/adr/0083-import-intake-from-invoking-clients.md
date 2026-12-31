@@ -24,7 +24,8 @@ owner should check the base URL, which is where a credential they add would be s
 ## Approving on the console
 
 The owner signed in to the gateway's own console (`CONSOLE_OAUTH_CLIENT_ID`) may approve their own
-imports and edits, one or up to 25 at a time (`POST /connections/{id}/tools/approve`). That client is
+imports and edits, one or up to 25 at a time (`POST /connections/{id}/tools/bulk`). In the console this is the
+operation's on/off switch: turning it on approves what it shows. That client is
 a person's hands: a token with `mcp:invoke` can approve nothing, and every other client still cannot
 approve what it changed. The residual risk of ADR 0005 stands: whoever can mint a console token can
 both edit and approve.

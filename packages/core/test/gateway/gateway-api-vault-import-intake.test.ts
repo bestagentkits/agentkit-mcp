@@ -79,10 +79,14 @@ describe('bulk approval of a collection', () => {
     const base = `/connections/${connection?.id}/tools`;
     const [tool] = (await h.api('GET', base, person)).json.items as { name: string; fingerprint: string }[];
     const pick = { name: tool?.name, fingerprint: tool?.fingerprint };
-    const approve = (token: string, tools: unknown) => h.api('POST', `${base}/approve`, token, { tools });
+    const approve = (token: string, tools: unknown, enabled = true) =>
+      h.api('POST', `${base}/bulk`, token, { enabled, tools });
     expect((await approve(h.mixed, [pick])).json.error).toBe('separation_of_duties');
     const stale = await approve(person, [{ ...pick, fingerprint: 'sha256:old' }]);
     expect(stale.json.failed).toEqual([{ name: tool?.name, error: 'fingerprint_mismatch' }]);
-    expect((await approve(person, [pick])).json.approved).toEqual([tool?.name]);
+    expect((await approve(person, [pick])).json.changed).toEqual([tool?.name]);
+    expect((await approve(person, [{ name: tool?.name }], false)).json.changed).toEqual([tool?.name]);
+    const [after] = (await h.api('GET', base, person)).json.items as { enabled: boolean; state: string }[];
+    expect(after).toMatchObject({ enabled: false, state: 'active' });
   });
 });
