@@ -1,0 +1,25 @@
+diff --git a/lib/base/connection.js b/lib/base/connection.js
+index 8cbd52fb65608d6c1ec58bb027c4f166eabe7929..4511ae79a87d3db8295d9ff5e89e43709efa10c0 100644
+--- a/lib/base/connection.js
++++ b/lib/base/connection.js
+@@ -455,11 +455,15 @@ class BaseConnection extends EventEmitter {
+       {
+         rejectUnauthorized,
+         requestCert: rejectUnauthorized,
+-        checkServerIdentity: verifyIdentity
+-          ? Tls.checkServerIdentity
+-          : function () {
+-              return undefined;
+-            },
++        // Workers refuse a `checkServerIdentity` option. Node's default already is
++        // `Tls.checkServerIdentity`, so only the opt-out has to be passed.
++        ...(verifyIdentity
++          ? {}
++          : {
++              checkServerIdentity: function () {
++                return undefined;
++              },
++            }),
+         secureContext,
+         session: sessionSlot.get(),
+         isServer: false,

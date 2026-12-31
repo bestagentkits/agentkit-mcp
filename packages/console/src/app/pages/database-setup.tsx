@@ -32,6 +32,8 @@ function safeFailure(failure: Failure, inspect = false) {
     return 'The name is taken or the connection changed. Refresh Connections and check before trying again.';
   if (!inspect && outcomeUnknown(failure))
     return 'The gateway did not confirm the change. Check Connections before trying again.';
+  // The gateway words this one itself from a fixed list, so it is safe to show.
+  if (failure.code === 'source_unavailable') return failure.message;
   if (failure.code === 'invalid_source' || inspect)
     return 'Could not read this schema. Check the endpoint, credentials, network access and read permissions. Only if the server has no TLS or a self-signed certificate, paste its URL with sslmode=disable or sslmode=prefer; the login can then be read on the network.';
   return 'The gateway could not save these settings. Check your connection details and access choices.';

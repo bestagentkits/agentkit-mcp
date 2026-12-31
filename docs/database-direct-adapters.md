@@ -41,6 +41,8 @@ For a provider that requires private networking, special driver options, client 
 
 ## Inspect and scope reads
 
+A failed test says which step failed (host name, connection, TLS, login, database, permission or time limit) from a fixed list. The audit trail keeps that word and the driver's short error code, never its message.
+
 Inspection returns object names, field names and scalar types to the owner. SQL inspection reads the schema. MongoDB computes field names and BSON types on the server from up to eight documents in each of up to 32 collections, considering the first 64 keys per document. It omits ambiguous, unsupported and all-null fields. Empty collections or fields absent from this sample may be missing. Document values stay at the source during inspection.
 
 Discovery considers up to 512 metadata rows and returns up to 64 objects with 32 fields each. The owner can select up to 32 objects per connection. Use ASCII names of up to 63 characters starting with a letter or underscore. Avoid reserved JavaScript property names and case collisions. Supported types are string, number and boolean. Use a reporting view to expose nested data, ObjectIds or large integers as text. SQL fixed decimals in PostgreSQL and MySQL stay as text.

@@ -44,6 +44,31 @@ function sameSource(previous: DatabaseSource, next: DatabaseSource) {
   }
 }
 
+// The only text about a failed inspection that leaves the gateway. Driver messages never do.
+const inspectFailures: Record<string, string> = {
+  invalid_source: 'The gateway does not accept this connection URL. Check its host, database and options.',
+  query_timeout: 'The server did not answer within 5 seconds. Check the host, port and firewall.',
+  dns: 'The host name could not be resolved.',
+  network: 'The server did not accept the connection. Check the host, port and firewall.',
+  tls: 'The TLS connection failed: the certificate is not from a public authority, or the server has no TLS. Only sslmode=disable connects without it, and sends the password unencrypted.',
+  auth: 'The server refused the username or password.',
+  database_missing: 'The server has no database with that name.',
+  permission: 'The login may not read the schema.',
+};
+
+/** A runtime reports a fixed reason and a short driver code. Anything else is ignored. */
+function inspectFailure(error: unknown) {
+  const { code, reason, driverCode } = (error ?? {}) as Record<string, unknown>;
+  const key = [reason, code].find((v): v is string => typeof v === 'string' && Object.hasOwn(inspectFailures, v));
+  return {
+    message: key ? inspectFailures[key] : undefined,
+    detail: {
+      ...(key ? { reason: key } : {}),
+      ...(typeof driverCode === 'string' && /^[A-Z0-9_]{1,48}$/.test(driverCode) ? { code: driverCode } : {}),
+    },
+  };
+}
+
 async function inspect(c: ApiContext, source: DatabaseSource) {
   const { principal, gateway } = c.var;
   const runtime = gateway.databaseRuntime;
@@ -69,13 +94,18 @@ async function inspect(c: ApiContext, source: DatabaseSource) {
       detail: { ...detail, objects: data.objects.length },
     });
     return data;
-  } catch {
-    await gateway.audit.record(principal, { action: 'gateway.database.inspect', outcome: 'error', detail });
+  } catch (error) {
+    const failure = inspectFailure(error);
+    await gateway.audit.record(principal, {
+      action: 'gateway.database.inspect',
+      outcome: 'error',
+      detail: { ...detail, ...failure.detail },
+    });
     return apiError(
       c,
       400,
       'source_unavailable',
-      'Could not inspect the database. Check its address, TLS, login and read permissions.',
+      failure.message ?? 'Could not inspect the database. Check its address, TLS, login and read permissions.',
     );
   }
 }

@@ -42,6 +42,9 @@
   "pnpm": {
     "overrides": {
       "ws@>=8.0.0 <8.23.0": "8.23.1"
+    },
+    "patchedDependencies": {
+      "mysql2@3.27.0": "patches/mysql2@3.27.0.patch"
     }
   }
 }

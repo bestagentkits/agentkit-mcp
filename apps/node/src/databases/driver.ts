@@ -1,3 +1,4 @@
+import { failureReason } from './failure.js';
 import { mongo } from './mongo.js';
 import {
   DatabaseError,
@@ -84,6 +85,7 @@ async function withDatabase<T>(
     if (['42703', '42P01', 'ER_BAD_FIELD_ERROR', 'ER_NO_SUCH_TABLE'].includes(String(code)))
       throw new DatabaseError('schema_changed');
     if (['57014', 'ER_QUERY_TIMEOUT', '50'].includes(String(code))) throw new DatabaseError('query_timeout');
-    throw new DatabaseError('query_failed');
+    const { reason, driverCode } = failureReason(error);
+    throw new DatabaseError('query_failed', reason, driverCode);
   }
 }
