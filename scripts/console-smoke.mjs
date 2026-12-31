@@ -617,6 +617,11 @@ try {
   const added = (await gatewayRead('/connections?kind=rest'))?.items?.find((item) => item.name === 'order-desk');
   const sealed = added ? (await gatewayRead(`/connections/${added.id}/environments`))?.items : [];
   check(sealed?.some((environment) => environment.hasCredential) === true, 'the typed key is sealed after the import');
+  const tools = added ? (await gatewayRead(`/connections/${added.id}/tools`))?.items : [];
+  check(
+    tools?.some((tool) => tool.name === 'list_orders' && tool.state === 'active') === true,
+    'the read endpoint stays on after the key is sealed',
+  );
   check(!(await page.locator('body').innerText()).includes(apiKey), 'the key is never shown');
 
   await page.goto(`${origin}/console/api-vault`);
