@@ -4,6 +4,7 @@ import { type EnvironmentRow, type OperationRow, readOperations } from '../api-v
 import { KeyValues, Status } from '../components.js';
 import { Icon } from '../icons.js';
 import { policyLabels } from './api-vault-environments.js';
+import { type Sender, SendPanel } from './api-vault-send.js';
 
 const riskLabels: Record<string, string> = {
   read: 'Read',
@@ -128,6 +129,7 @@ export function OperationList({
   busy,
   open,
   setEnabled,
+  send,
 }: {
   id: string;
   data: unknown;
@@ -136,6 +138,7 @@ export function OperationList({
   busy: boolean;
   open: (draft: Draft) => void;
   setEnabled: (rows: OperationRow[], enabled: boolean) => void;
+  send: Sender;
 }) {
   const [search, setSearch] = useState('');
   const [method, setMethod] = useState('all');
@@ -326,6 +329,7 @@ export function OperationList({
                 ...(original.protocol ? [['Protocol', 'GraphQL'] as [string, string]] : []),
               ]}
             />
+            <SendPanel key={row.name} row={row} original={original} environment={environment} send={send} />
             <Request original={original} />
           </article>
         ) : (

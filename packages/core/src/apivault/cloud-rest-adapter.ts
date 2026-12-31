@@ -81,6 +81,8 @@ export interface PreparedRestCall {
    * reach the model and outlive the run that asked.
    */
   noArtifacts?: boolean;
+  /** Answer with every response header but the session ones: a person reads it (ADR 0085). */
+  allHeaders?: boolean;
   projection?: CompiledProjection;
   /** Pagination of a `read` operation that declares a spec and a call that asked for pages. */
   paging?: { spec: PaginationSpec; params: Record<string, string>; follow: number };
@@ -288,10 +290,15 @@ export function bodyOf(
 /** The cap one kept response header value is cut to. */
 export const RESPONSE_HEADER_VALUE_CAP = MAX_HEADER_VALUE_CHARS;
 
-export function headersOf(response: Response, secrets: readonly string[]): Record<string, string> {
+/** Headers a person's own send from the console never gets either: they hand out sessions. */
+const SESSION_HEADERS = new Set(['set-cookie', 'set-cookie2']);
+const MAX_ALL_HEADERS = 100;
+
+export function headersOf(response: Response, secrets: readonly string[], all = false): Record<string, string> {
   const kept: Record<string, string> = {};
   for (const [name, value] of response.headers) {
-    if (!RESPONSE_HEADERS.has(name)) continue;
+    if (all ? SESSION_HEADERS.has(name) || Object.keys(kept).length >= MAX_ALL_HEADERS : !RESPONSE_HEADERS.has(name))
+      continue;
     kept[name] = scrubString(value, secrets).slice(0, MAX_HEADER_VALUE_CHARS);
   }
   return kept;
@@ -312,7 +319,7 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
     runtime: 'cloud',
 
     async prepare(input: ExecutionInput) {
-      const { owner, principal, connection, tool, arguments: args, controls, share, noArtifacts } = input;
+      const { owner, principal, connection, tool, arguments: args, controls, share, noArtifacts, allHeaders } = input;
       if (!ctx.config.apiVaultEnabled) {
         return refusal('api_vault_disabled', 'REST connections are turned off on this gateway', 'Ask the operator.');
       }
@@ -462,6 +469,7 @@ export function cloudRestAdapter(ctx: GatewayContext): ExecutionAdapter<Prepared
           ...(connectionIv !== undefined ? { connectionIv } : {}),
           principal,
           ...(noArtifacts ? { noArtifacts: true } : {}),
+          ...(allHeaders ? { allHeaders: true } : {}),
           credentialQuery: environment.credentialQuery,
           credentialSource: resolved.source,
           ...(share?.maxResponseBytes !== undefined ? { maxBytes: share.maxResponseBytes } : {}),
@@ -890,7 +898,7 @@ async function sendRest(ctx: GatewayContext, call: PreparedRestCall, options: Se
     const contentType = (response.headers.get('content-type') ?? '').trim();
     return {
       status: response.status,
-      headers: headersOf(response, secrets),
+      headers: headersOf(response, secrets, call.allHeaders),
       rawHeaders: response.headers,
       bytes,
       contentType,

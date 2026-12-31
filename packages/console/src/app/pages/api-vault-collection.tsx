@@ -367,6 +367,13 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
                 open={open}
                 busy={busy || operations.loading || tools.loading || !operations.result?.ok || !tools.result?.ok}
                 setEnabled={switchOperations}
+                send={(name, args, environment) =>
+                  client.post(
+                    'POST /connections/{id}/operations/{name}/send',
+                    { id, name },
+                    { arguments: args, ...(environment ? { environment } : {}) },
+                  )
+                }
               />
             )}
           </Resource>
