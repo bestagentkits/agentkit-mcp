@@ -1,4 +1,6 @@
+import type { RunSummaryView } from '@agentkit-mcp/core/console-api';
 import { useEffect, useState } from 'preact/hooks';
+import type { ApiResult } from '../api.js';
 import { Panel, Status } from '../components.js';
 import { holds, type Tone } from '../format.js';
 import {
@@ -24,6 +26,26 @@ const WAIT_MS = 30_000;
 const FIRST_RUN_KEY = 'akmcp-console-first-run';
 
 type Remembered = 'seen' | 'hidden' | null;
+
+/**
+ * A week of calls read moments ago answers again, so moving around the console does not spend the
+ * owner's observability queries, which are limited per minute and per day.
+ */
+const RUNS_FRESH_MS = 45_000;
+type Client = ReturnType<typeof useConsole>['client'];
+let recentRuns: { at: number; client: Client; answer: Promise<ApiResult<RunSummaryView>> } | undefined;
+
+function weekOfRuns(client: Client): Promise<ApiResult<RunSummaryView>> {
+  if (recentRuns?.client === client && Date.now() - recentRuns.at < RUNS_FRESH_MS) return recentRuns.answer;
+  const since = new Date(Date.now() - FIRST_CALL_WINDOW_MS).toISOString();
+  const answer = client.get('GET /observability/runs', {}, { since });
+  recentRuns = { at: Date.now(), client, answer };
+  // A failed read is asked again next time.
+  void answer.then((result) => {
+    if (!result.ok && recentRuns?.answer === answer) recentRuns = undefined;
+  });
+  return answer;
+}
 
 function remembered(): Remembered {
   try {
@@ -63,14 +85,7 @@ export function useOnboarding(generation: number) {
     WAIT_MS,
   );
   const runs = useResource(
-    manage && read && !done
-      ? () =>
-          client.get(
-            'GET /observability/runs',
-            {},
-            { since: new Date(Date.now() - FIRST_CALL_WINDOW_MS).toISOString() },
-          )
-      : null,
+    manage && read && !done ? () => weekOfRuns(client) : null,
     [manage, read, done, generation],
     WAIT_MS,
   );
@@ -109,6 +124,7 @@ export function useOnboarding(generation: number) {
     recheck() {
       connections.reload();
       tools.reload();
+      recentRuns = undefined;
       runs.reload();
     },
     hide() {

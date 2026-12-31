@@ -77,11 +77,8 @@ const PLAIN_FAILURES: Readonly<Record<string, string>> = {
 export function failureMessage(failure: Failure): string {
   if (Object.hasOwn(PLAIN_FAILURES, failure.code)) return PLAIN_FAILURES[failure.code] as string;
   if (failure.kind === 'denied') return 'This needs more permission than this sign-in has.';
-  if (failure.kind === 'unavailable') {
-    return failure.status === 503
-      ? 'This is temporarily unavailable, or not turned on for this gateway.'
-      : 'This is not turned on for this gateway.';
-  }
+  // A missing route means the feature is off here; a 503 carries its own reason.
+  if (failure.kind === 'unavailable' && failure.status !== 503) return 'This is not turned on for this gateway.';
   return failure.message;
 }
 

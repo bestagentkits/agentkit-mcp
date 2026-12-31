@@ -263,6 +263,7 @@ try {
   // Management changes go through the proxy with the CSRF header; each answer is shown, never resent.
   await page.goto(`${origin}/console/connections/new`);
   await page.getByRole('heading', { name: 'Add a server', level: 1 }).waitFor();
+  await page.locator('#import-config > summary').click();
   await page
     .getByLabel('Configuration JSON')
     .fill(JSON.stringify({ mcpServers: { local: { command: 'npx', args: ['server'] } } }));
@@ -277,15 +278,13 @@ try {
     'an import preview refuses a local command and stores no connection',
   );
 
-  await page.getByRole('combobox', { name: /^Credential/ }).selectOption('database');
-  await page.getByLabel('Name', { exact: true }).fill('orders');
+  // The database runner form is reached only by its query.
+  await page.goto(`${origin}/console/connections/new?kind=database-runner`);
+  await page.getByRole('heading', { name: 'Add a database runner', level: 1 }).waitFor();
   await page.getByLabel('Database runner HTTPS URL').fill('https://runner.test/mcp');
   const runnerGrant = randomUUID();
   await page.getByLabel('Runner grant', { exact: true }).fill(runnerGrant);
-  await page.getByRole('button', { name: 'Review', exact: true }).press('Enter');
-  const dbReview = page.getByRole('region', { name: 'Review the new server' });
-  await dbReview.waitFor();
-  check(!(await dbReview.textContent())?.includes(runnerGrant), 'the database review hides the grant');
+  check(!(await page.locator('main').textContent())?.includes(runnerGrant), 'the runner form never shows the grant');
   for (const theme of ['Light', 'Dark']) {
     await chooseTheme(theme);
     for (const width of [390, 768, 1024, 1440]) {
@@ -297,19 +296,28 @@ try {
     }
   }
   await chooseTheme('System');
-  await page.reload();
+
+  // A link fills the form and names the host; nothing is added until Add is pressed.
+  await page.goto(`${origin}/console/connections/new?url=mcp.example.test%2Fmcp&name=notes`);
+  await page.getByText('A link filled in this address', { exact: false }).waitFor();
+  check(
+    (await page.getByLabel('Server address', { exact: true }).inputValue()) === 'mcp.example.test/mcp' &&
+      (await page.getByLabel('Name', { exact: true }).inputValue()) === 'notes' &&
+      (await page.locator('.connects-to').textContent())?.includes('mcp.example.test') &&
+      (await gatewayRead('/connections'))?.total === 0,
+    'a link fills the form without adding anything',
+  );
+
+  await page.goto(`${origin}/console/connections/new`);
+  await page.getByLabel('Server address', { exact: true }).fill('127.0.0.1/mcp');
+  check((await page.getByLabel('Name', { exact: true }).inputValue()) === 'server', 'the name follows the address');
   await page.getByLabel('Name', { exact: true }).fill('smoke');
-  await page.getByLabel('Streamable HTTP URL', { exact: true }).fill('https://127.0.0.1/mcp');
-  await page.getByRole('combobox', { name: /^Credential/ }).selectOption('api_key');
-  await page.getByLabel('Header value', { exact: true }).fill('smoke-secret-value');
-  await page.getByRole('button', { name: 'Review', exact: true }).click();
-  const review = page.getByRole('region', { name: 'Review the new server' });
-  await review.waitFor();
-  check(!(await review.textContent())?.includes('smoke-secret-value'), 'the review never shows the credential value');
-  await review.getByRole('button', { name: 'Add server' }).click();
+  await page.getByText('It needs a key or token', { exact: true }).click();
+  await page.getByLabel('Key or token', { exact: true }).fill('smoke-secret-value');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByText('That address is not allowed', { exact: false }).first().waitFor();
   check(
-    (await page.getByLabel('Header value', { exact: true }).inputValue()) === '',
+    (await page.getByLabel('Key or token', { exact: true }).inputValue()) === '',
     'the credential field is cleared once sent',
   );
 
@@ -492,7 +500,7 @@ try {
   await nav.waitFor({ state: 'visible', timeout: 5000 });
   check((await menu.getAttribute('aria-expanded')) === 'true', 'the menu toggle reports its state');
   await nav.getByRole('link', { name: 'Skills' }).click();
-  await page.getByText('The skill library is turned off', { exact: false }).waitFor();
+  await page.getByText('The skill library is not turned on', { exact: false }).waitFor();
   await page.reload();
   await page.getByRole('heading', { name: 'Skills', level: 1, exact: true }).waitFor();
   check(
@@ -669,6 +677,9 @@ try {
   );
   await page.unroute('**/console/api/**');
 
+  // The pages above spent this minute's observability queries (the limit is per owner, per clock
+  // minute), so the database walk, which reads activity, starts in a fresh one.
+  await page.waitForTimeout(60_000 - (Date.now() % 60_000) + 1000);
   await smokeDatabases({ page, chooseTheme, check, mint });
   await page.locator('.account summary').click();
   await page.getByRole('button', { name: 'Sign out' }).click();
