@@ -87,7 +87,7 @@ the service client path is for future use.
 A refused token gets the same `401 invalid_token` answer and challenge as any other verification
 failure, on `/mcp` and on `/api/v1`, so the response never reveals that the signature was good or
 who the owner is. The instance logs one fixed line, `owner pin refused a token`, with no subject or
-token data. The capability registry (`GET /api/v1/capabilities`, embedded in `server_info`) reports
+token data. The capability registry (`GET /api/v1/capabilities`, and `server_info` with `full: true`) reports
 `auth.ownerPinned` as a boolean and never the configured id. Unset or empty leaves the instance
 unpinned, which is how the hosted multi-tenant deployment runs. A value with whitespace or control
 characters inside is refused at startup; a value that is not a lowercase UUID, the shape of an

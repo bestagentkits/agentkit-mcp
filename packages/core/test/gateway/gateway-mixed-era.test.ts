@@ -109,7 +109,7 @@ describe('protocol era bridging through the gateway', () => {
         const serverInfo = meta['io.modelcontextprotocol/serverInfo'] as { name?: string } | undefined;
         if (serverInfo) expect(serverInfo.name).toBe('agentkit-mcp');
 
-        const info = payload(await client.callTool({ name: 'server_info', arguments: {} }));
+        const info = payload(await client.callTool({ name: 'server_info', arguments: { full: true } }));
         const advertised = (info.capabilities.extensions as Array<{ id: string; enabled: boolean }>)
           .filter((entry) => entry.enabled)
           .map((entry) => entry.id);

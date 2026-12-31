@@ -341,13 +341,18 @@ describe('capability registry', () => {
     );
     const { body } = await capabilitiesOf(built);
     const client = await connectClient(built.fetchApp, await built.issuer.sign({ scope: 'skills:read' }));
-    const info = (await client.callTool({ name: 'server_info', arguments: {} })).structuredContent as Record<
+    const summary = (await client.callTool({ name: 'server_info', arguments: {} })).structuredContent as Record<
       string,
       unknown
     >;
+    const info = (await client.callTool({ name: 'server_info', arguments: { full: true } }))
+      .structuredContent as Record<string, unknown>;
     const listed = (await client.listTools()).tools.find((tool) => tool.name === 'server_info');
     await client.close();
     expect(info.capabilities).toEqual(body);
+    // The default answer is the short summary: the same fields without the registry.
+    const { capabilities: _registry, ...short } = info;
+    expect(summary).toEqual(short);
     // The registry is an open object in the output schema, so tools/list does not carry its schema.
     expect(listed?.outputSchema).toMatchObject({ properties: { capabilities: { type: 'object' } } });
     expect(JSON.stringify(listed?.outputSchema).length).toBeLessThan(1500);

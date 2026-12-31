@@ -110,6 +110,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
     short: summary descriptions, compact input schemas, no output schemas. `mcp_get_tool` with `tool`
     alone returns one in full; calls are still validated against the full schema
     ([ADR 0047](adr/0047-compact-tool-listing.md));
+  - the best three `mcp_search_tools` hits carry a compact input schema and the fingerprint, so
+    `mcp_call_tool` can follow the search directly; a hit that is held for review, or whose schema
+    stays too large, is read with `mcp_get_tool`. An empty server, tool or search answer says what
+    to do next in `next`, with the console page in `consoleUrl` where the console is on;
   - `mcp_diagnose` (also `mcp:discover`) says before a long run whether it can start: pass the
     `tools` it will call or a saved `workflow`, or nothing to check every enabled server. It answers
     everything that is missing at once (an ended sign-in, a missing or refused key, a server that is
@@ -154,6 +158,17 @@ turns them on; anything marked "off by default" does nothing until an operator e
     once, and keeps the answer for the agent, which gets it by repeating the call
     ([ADR 0053](adr/0053-gateway-runs-the-approved-call.md)). An approval is single use and is consumed
     when the call starts, so a call whose upstream then fails needs a new approval.
+    - `projection` (`{syntax: jsonpath|jmespath, expression}`) narrows an answer. For an MCP server's
+      tool it reads the structured content, or a single JSON text block, and answers `{projected}`;
+      when it cannot be applied, the whole answer comes back with a note, never an error that would
+      invite repeating a call that ran. Code, functions and workflows filter an MCP answer themselves,
+      so an MCP `projection` there is refused; an error answer is never filtered or cut.
+    - An MCP answer over 64 KiB that goes to a model is cut: it starts with `RESULT CUT`, the full
+      size, the top-level fields and how to narrow with `projection`, then the first 24 KiB. Nothing is
+      dropped silently. Code (a Code Mode run, a function or a workflow) reads the whole answer, and a
+      tool declared to change things is never cut, since asking again would repeat the change. The
+      projection and the cut apply as the answer is handed over: the response cache, a kept answer and
+      a background job hold it whole, within their own size limits.
     - The outcome can be unknown when a call breaks after its request was sent. This covers a
       transport failure, a timeout, a cancellation, or an oversized or malformed answer. The error
       then carries `outcome: "unknown"`, and `retryable: true` only for a read tool. For any other
@@ -334,7 +349,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
       template), the same secret-free view `mcp_diagnose` returns. They never contact an upstream
       and cost at most 2 D1 queries. Four static prompts (`gateway_connect_server`,
       `gateway_diagnose_tool_call`, `gateway_review_approvals`, `gateway_find_tool`) walk a person
-      through the real tools, resources and management routes; an argument only fills in a name
+      through the real tools, resources and console pages; an argument only fills in a name
       (line breaks and hidden characters removed), and a prompt grants nothing.
     - Federated upstream resources, resource templates and prompts need `mcp:discover` and
       `mcp:invoke`. Prompts are named `<connection>__<prompt>` with the tool alias rules (the
@@ -577,6 +592,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
   - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything
     (every POST, PATCH and DELETE answers `403 separation_of_duties`), so an agent can neither lift
     nor undo the controls on its own calls. Use a management client whose token has `mcp:manage` only.
+    Each refused change names the console page where the owner makes it, and
+    such a token's API Vault management tools say first, in their listing, that they only read. An
+    `insufficient_scope` refusal names the scope to approve.
   - Per-owner caps: 50 connections, 200 policies, 100 pending approvals (50 per client) and 20 profiles. Past a cap the API
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
@@ -1024,8 +1042,10 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     event.
   - Each stays unavailable until the token-exchange client and its audience
     (`ACCOUNT_API_AUDIENCE` or `CONTRIBUTOR_API_AUDIENCE`) are set.
-- Diagnostics tools: `server_info` (which embeds the same capability registry as
-  `GET /api/v1/capabilities`), `server_health`.
+- Diagnostics tools: `server_info` (a short summary of the version, enabled modules and the
+  caller's scopes; with `full: true` also the capability registry of `GET /api/v1/capabilities`),
+  `server_health`. The MCP server instructions say what an owner can do from chat and that
+  `mcp_search_tools` is where a task starts.
 - AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;
   [ADR 0049](adr/0049-swarm-execution-contracts.md)): an agent starts a cloud run with `swarm_start`,
   after an optional `swarm_preview`, and follows it with `swarm_status`, `swarm_events`, `swarm_result`
@@ -1309,7 +1329,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
 
 ## Databases over MCP
 
-A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports foreground calls, explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.
+A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports calls the client waits for (`mcp_call_tool`, `api_call_batch` and a waited `mcp_run_code` run, which store nothing; [ADR 0090](adr/0090-database-reads-in-batch-and-code-mode.md)), explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.
 
 ## SSH over MCP
 

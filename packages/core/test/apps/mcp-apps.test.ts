@@ -562,7 +562,7 @@ describe('MCP Apps through the gateway', () => {
       {
         view: 'capabilities',
         tool: 'server_info',
-        args: {},
+        args: { full: true },
         line: /^agentkit-mcp v\S+: \d+ modules? on, \d+ tools$/,
         shows: 'Extensions',
       },

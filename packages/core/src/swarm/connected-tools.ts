@@ -194,7 +194,13 @@ export function connectedTools(ctx: GatewayContext): ConnectedTools {
       // A machine client has no person who owns the connections and reads what is asked for.
       if (principal.kind === 'service') return fail('tool_not_usable', 'A service client cannot give a run tools');
       for (const scope of [SCOPES.mcpDiscover, SCOPES.mcpInvoke]) {
-        if (!hasScope(principal, scope)) return fail('insufficient_scope', `Connected tools need ${scope}`);
+        if (!hasScope(principal, scope)) {
+          return fail(
+            'insufficient_scope',
+            `Connected tools need ${scope}`,
+            `Sign in again and approve the ${scope} scope.`,
+          );
+        }
       }
       const pins: PinnedTool[] = [];
       for (const one of asked) {

@@ -35,8 +35,10 @@ import {
 export const SERVER_NAME = 'agentkit-mcp';
 
 export const SERVER_INSTRUCTIONS = [
-  'AgentKit MCP is a capability gateway: it serves agent skills (Skills over MCP) and, when enabled, tools from connected MCP servers.',
-  'Call server_info first to see enabled modules and your granted scopes.',
+  'AgentKit MCP lets an owner use their connected MCP servers, REST APIs and agent skills from chat, where those modules are on.',
+  'For a task, start with mcp_search_tools and call the hit with mcp_call_tool; mcp_list_servers shows what is connected, and mcp_diagnose why something fails.',
+  'Secrets and approval decisions are never typed into chat: when a result carries a console link, give it to the owner.',
+  'server_info shows the enabled modules and your scopes.',
   'Hosts with native skills support use skills/list and resources/read; other hosts use skills_search and skills_read.',
 ].join(' ');
 

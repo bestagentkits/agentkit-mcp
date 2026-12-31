@@ -17,6 +17,7 @@ import { consumeToolCall } from './rate-limit.js';
 import {
   diagnoseAccount,
   failureMessage,
+  failureRemediation,
   followIntent,
   type IntentResult,
   listSubscriptions,
@@ -24,7 +25,6 @@ import {
   refreshSubscriptions,
   requestSubscriptionAccess,
   requestSubscriptionDisconnect,
-  SUBSCRIPTION_ERRORS,
   SubscriptionConnectInput,
   SubscriptionDiagnoseInput,
   SubscriptionDiagnosis,
@@ -71,7 +71,7 @@ interface IntentState {
 const MANAGE_ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 
 function failed(failure: SurfaceFailure): CallToolResult {
-  return toolError(failure.code, failureMessage(failure), SUBSCRIPTION_ERRORS[failure.code].remediation, {
+  return toolError(failure.code, failureMessage(failure), failureRemediation(failure), {
     ...(failure.scopes ? { scopes: failure.scopes.join(' ') } : {}),
     ...(failure.field ? { field: failure.field } : {}),
   });
