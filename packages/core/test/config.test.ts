@@ -450,35 +450,15 @@ describe('parseConfig account and contributor APIs', () => {
     expect(overridden.contributorApiAudience).toBe('https://agentkit.best/api/contributor');
   });
 
-  it('defaults the website API to the issuer, leaves its audience unset and accepts overrides', () => {
-    const defaults = parseConfig(base, { version: '1' });
-    expect(defaults.agentkitApiUrl).toBe('https://staging.agentkit.best');
-    expect(defaults.agentkitApiAudience).toBeUndefined();
-    const overridden = parseConfig(
-      {
-        ...base,
-        AGENTKIT_API_URL: 'https://api.example.com/',
-        AGENTKIT_API_AUDIENCE: 'https://agentkit.best/api/agent',
-      },
-      { version: '1' },
-    );
-    expect(overridden.agentkitApiUrl).toBe('https://api.example.com');
-    expect(overridden.agentkitApiAudience).toBe('https://agentkit.best/api/agent');
-  });
-
-  it.each([
-    'ACCOUNT_API_URL',
-    'ACCOUNT_API_AUDIENCE',
-    'CONTRIBUTOR_API_URL',
-    'CONTRIBUTOR_API_AUDIENCE',
-    'AGENTKIT_API_URL',
-    'AGENTKIT_API_AUDIENCE',
-  ])('refuses a plain-http or credential-bearing %s', (key) => {
-    expect(() => parseConfig({ ...base, [key]: 'http://api.example.com/x' }, { version: '1' })).toThrow(/https/);
-    expect(() => parseConfig({ ...base, [key]: 'https://u:p@api.example.com/x' }, { version: '1' })).toThrow(
-      /credentials/,
-    );
-  });
+  it.each(['ACCOUNT_API_URL', 'ACCOUNT_API_AUDIENCE', 'CONTRIBUTOR_API_URL', 'CONTRIBUTOR_API_AUDIENCE'])(
+    'refuses a plain-http or credential-bearing %s',
+    (key) => {
+      expect(() => parseConfig({ ...base, [key]: 'http://api.example.com/x' }, { version: '1' })).toThrow(/https/);
+      expect(() => parseConfig({ ...base, [key]: 'https://u:p@api.example.com/x' }, { version: '1' })).toThrow(
+        /credentials/,
+      );
+    },
+  );
 });
 
 describe('parseConfig APPROVAL_PAGE_URL', () => {

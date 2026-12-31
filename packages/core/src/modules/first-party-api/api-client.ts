@@ -126,12 +126,7 @@ function boundedDetails(details: Record<string, unknown>, secrets: readonly stri
   } catch {
     return undefined;
   }
-  if (text.length > MAX_ERROR_DETAILS_BYTES) {
-    // A wrapped operation's status must survive even when its answer is too large to repeat.
-    return typeof details.httpStatus === 'number'
-      ? { httpStatus: details.httpStatus, truncated: text.slice(0, MAX_ERROR_DETAILS_BYTES - 100) }
-      : undefined;
-  }
+  if (text.length > MAX_ERROR_DETAILS_BYTES) return undefined;
   try {
     return JSON.parse(text);
   } catch {

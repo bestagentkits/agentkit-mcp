@@ -475,16 +475,6 @@ export interface GatewayConfig {
   /** `CONTRIBUTOR_API_URL`: base URL of the Contributor API. Defaults to `<issuer>/api/v1/contributor`. */
   contributorApiUrl: string;
   /**
-   * `AGENTKIT_API_URL`: base URL of the AgentKit website; the `agentkit_api` module calls
-   * `<AGENTKIT_API_URL>/api/v1/agent`. Defaults to the issuer.
-   */
-  agentkitApiUrl: string;
-  /**
-   * `AGENTKIT_API_AUDIENCE`: the `resource` (audience) requested at token exchange for the website
-   * API. No default: the `agentkit_api` module stays unavailable until the operator names it.
-   */
-  agentkitApiAudience?: string;
-  /**
    * `APPROVAL_PAGE_URL`: base URL of the web page where a person decides a held call; the gateway
    * links `<base>/<approvalId>?resource=<MCP_RESOURCE_URL>`. Defaults to
    * `<issuer>/account/mcp/approvals`, the AgentKit authorization server's page.
@@ -702,7 +692,6 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     buildWithAkApiUrl: '',
     accountApiUrl: '',
     contributorApiUrl: '',
-    agentkitApiUrl: '',
     approvalPageUrl: '',
   };
   config.buildWithAkApiUrl = env.BUILD_WITH_AK_API_URL
@@ -715,11 +704,6 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     ? requireUrl(env, 'CONTRIBUTOR_API_URL')
     : `${config.issuer}/api/v1/contributor`;
   if (env.CONTRIBUTOR_API_AUDIENCE) config.contributorApiAudience = requireUrl(env, 'CONTRIBUTOR_API_AUDIENCE');
-  config.agentkitApiUrl = (env.AGENTKIT_API_URL ? requireUrl(env, 'AGENTKIT_API_URL') : config.issuer).replace(
-    /\/+$/,
-    '',
-  );
-  if (env.AGENTKIT_API_AUDIENCE) config.agentkitApiAudience = requireUrl(env, 'AGENTKIT_API_AUDIENCE');
   config.approvalPageUrl = (
     env.APPROVAL_PAGE_URL ? requireUrl(env, 'APPROVAL_PAGE_URL') : `${config.issuer}/account/mcp/approvals`
   ).replace(/\/+$/, '');
@@ -960,7 +944,6 @@ function parsePreviewDomain(env: Record<string, string | undefined>, config: Gat
     config.ema?.issuer,
     config.accountApiUrl,
     config.contributorApiUrl,
-    config.agentkitApiUrl,
     config.approvalPageUrl,
   ].flatMap((url) => (url ? [new URL(url).hostname] : []));
   const site = (host: string) => host.split('.').slice(-2).join('.');
@@ -1106,9 +1089,7 @@ function applySignin(config: GatewayConfig, signin: SigninConfig): void {
   if (config.ema) refuse('cannot be combined with EMA_ENABLED');
   if (config.swarmEnabled) refuse('cannot be combined with SWARM_ENABLED');
   if (config.subscriptionsEnabled) refuse('cannot be combined with SUBSCRIPTIONS_ENABLED');
-  const agentkitOnly = ['account', 'contributor', 'build_with_ak', 'agentkit_api'].find((id) =>
-    config.enabledModules.includes(id),
-  );
+  const agentkitOnly = ['account', 'contributor', 'build_with_ak'].find((id) => config.enabledModules.includes(id));
   if (agentkitOnly) refuse(`cannot be combined with the ${agentkitOnly} module`);
   if (!config.enabledModules.includes('gateway')) refuse('needs the gateway module: add gateway to MODULES');
   if (!config.consoleEnabled || !config.dataEncryptionKeys) {

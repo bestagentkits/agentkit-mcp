@@ -79,24 +79,6 @@ export const SCOPES = {
   contributorRead: 'contributor:read',
   /** Propose a mission, submit a publication for review and withdraw one (confirmed). */
   contributorWrite: 'contributor:write',
-  /**
-   * Find, describe and run the read-only operations of the AgentKit website API that the caller's
-   * own account may use, through the `agentkit_api` module. Exchanged for a website API token,
-   * never forwarded.
-   */
-  siteRead: 'site:read',
-  /**
-   * Run website operations that change something for the caller's own account. Destructive ones are
-   * confirmed first; money and privilege changes are only prepared, and a person runs them.
-   */
-  siteWrite: 'site:write',
-  /**
-   * Run read-only admin operations of the website API. The website still checks the caller's admin
-   * role on every call. Never advertised: a client asks for it when an admin operation needs it.
-   */
-  siteAdminRead: 'site:admin:read',
-  /** Run changing admin operations, with the same role check and tiers. Never advertised. */
-  siteAdminWrite: 'site:admin:write',
   /** Preview a Swarm run and read the caller's own runs, events, results and channel messages (`SWARM_ENABLED`). */
   swarmRead: 'swarm:read',
   /** Start or control runs, link them in channels, send messages and lower a limit. */

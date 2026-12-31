@@ -64,12 +64,9 @@
         "MCP_RESOURCE_URL": "https://staging.mcp.agentkit.best/mcp",
         "OAUTH_ISSUER": "https://staging.agentkit.best",
         "ACCOUNT_API_AUDIENCE": "https://staging.agentkit.best/api/account",
-        "CONTRIBUTOR_API_AUDIENCE": "https://staging.agentkit.best/api/contributor",
-        // The website's agent operations API, behind the agentkit_api tools (ADR 0082).
-        "AGENTKIT_API_AUDIENCE": "https://staging.agentkit.best/api/agent",
         "AUTH_MODE": "required",
         "DEPLOY_ENV": "staging",
-        "MODULES": "gateway,build_with_ak,ssh,account,contributor,agentkit_api",
+        "MODULES": "gateway,build_with_ak,ssh",
         // Advertises the MCP Tasks extension and serves catalog refreshes as tasks (see README).
         "MCP_TASKS_ENABLED": "true",
         // Mounts the MCP Events webhook subscriptions under /api/v1/events and delivers signed
@@ -157,8 +154,8 @@
       },
       // DATA_ENCRYPTION_KEYS (and DATA_ENCRYPTION_KEY_ID once rotated) and
       // AGENTKIT_MCP_GATEWAY_CLIENT_SECRET are Worker secrets. The client ID and the secret are set
-      // together or not at all. The account, contributor and agentkit_api modules each need their
-      // audience, and the authorization server must issue their scopes before they are enabled.
+      // together or not at all. The account and contributor modules also need ACCOUNT_API_AUDIENCE
+      // and CONTRIBUTOR_API_AUDIENCE before they can be enabled.
       // Artifact bytes; the scheduled GC removes expired objects, so the bucket has no lifecycle rule.
       "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "agentkit-mcp-artifacts-staging" }],
       // The Swarm Workers, used only while SWARM_ENABLED is set. Both have to

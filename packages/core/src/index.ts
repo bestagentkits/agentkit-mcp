@@ -118,13 +118,6 @@ export {
   createAccountModule,
 } from './modules/account/index.js';
 export {
-  AGENTKIT_API_TOOL_NAMES,
-  AGENTKIT_API_TOOL_SCOPES,
-  type AgentkitApiModuleOptions,
-  agentkitApiModule,
-  createAgentkitApiModule,
-} from './modules/agentkit-api/index.js';
-export {
   BUILD_WITH_AK_TOOL_NAMES,
   BUILD_WITH_AK_TOOL_SCOPES,
   type BuildWithAkModuleOptions,
