@@ -30,11 +30,12 @@ const action = 'gateway.database.configure';
 function sameSource(previous: DatabaseSource, next: DatabaseSource) {
   if (previous.engine !== next.engine) return false;
   if (next.engine === 'sqlite' || next.engine === 'd1') return previous.url === next.url;
+  // The login and the driver options may change. The server, port and database may not.
   const destination = (value: string) => {
     const url = new URL(value);
-    url.username = '';
-    url.password = '';
-    return url.href;
+    const port = url.port || { 'mysql:': '3306', 'mongodb:': '27017', 'mongodb+srv:': '' }[url.protocol] || '5432';
+    const scheme = url.protocol === 'postgres:' ? 'postgresql:' : url.protocol;
+    return `${scheme}//${url.hostname.toLowerCase()}:${port}${url.pathname}`;
   };
   try {
     return destination(previous.url) === destination(next.url);

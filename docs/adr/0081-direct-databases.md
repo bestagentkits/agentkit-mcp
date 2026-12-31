@@ -36,3 +36,15 @@ Node also supports administrator-registered owner-specific SQLite snapshots. The
 guide](../database-direct-adapters.md) describes the limits. Returning to a release without
 direct support requires disabling these connections first and keeping the isolated runner
 for any reads that should remain available.
+
+## Amendment: ports, TLS modes and logins
+
+The first release limited ports to a few per engine, refused every URL option but
+`sslmode=require` and required a password. Real provider strings failed on all three.
+Any port and any `sslmode` are now accepted, unknown URL options are ignored without reaching
+a driver, and the login is the owner's choice. A port list added little protection: the
+destination must still be a public address, only the signed-in owner can inspect a source and
+errors carry no network detail. An owner who asks for an unverified or unencrypted connection
+gets one, with a warning in the console; a URL that says nothing stays verified. Reads remain
+fixed, read-only operations, so a read-write login adds no write tool. It does raise what a
+stolen keyring or a driver flaw could do, which is why a read-only login stays recommended.

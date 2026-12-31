@@ -5,6 +5,7 @@ import {
   initialAccess,
   type Preset,
   presets,
+  tlsWarning,
   toggleField,
   toolGrant,
 } from '../src/app/pages/database-setup-model.js';
@@ -94,15 +95,45 @@ describe('database setup', () => {
     const p = preset('PostgreSQL');
     const form = filled(p);
     expect(directSource(p, { ...form, host: 'details@example.com' }).value).toBeUndefined();
-    expect(directSource(p, { ...form, host: '192.0.2.1' }).value).toBeUndefined();
-    expect(directSource(p, { ...form, port: '22' }).value).toBeUndefined();
+    expect(directSource(p, { ...form, host: '192.0.2.999' }).value).toBeUndefined();
+    for (const port of ['', '0', '65536', '5432x', '-1'])
+      expect(directSource(p, { ...form, port }).value).toBeUndefined();
     const sql = `postgres://user:${form.password}@reports.test:5432/shop`;
     expect(directSource(p, { ...form, byUrl: true, url: sql }).value?.engine).toBe('postgres');
-    for (const url of [`${sql}?sslmode=disable`, `${sql}#fragment`, sql.replace('postgres', 'mysql'), form.password]) {
+    for (const url of [
+      `${sql}?sslmode=sometimes`,
+      `${sql}#fragment`,
+      sql.replace('postgres', 'mysql'),
+      form.password,
+    ]) {
       const result = directSource(p, { ...form, byUrl: true, url });
       expect(result.value === undefined).toBe(true);
       expect(result.error?.includes(form.password)).toBe(false);
     }
+  });
+  it('accepts any port, any TLS mode, extra options and a login without a password', () => {
+    const p = preset('PostgreSQL');
+    const form = filled(p);
+    const custom = directSource(p, { ...form, port: '15432', host: '203.0.114.10', password: '' }).value;
+    expect(custom?.url).toContain('@203.0.114.10:15432/');
+    const paste = (url: string, database = '') => directSource(p, { ...form, byUrl: true, database, url }).value?.url;
+    const base = 'postgresql://writer:pa%23ss@db.example.test';
+    for (const mode of ['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full'])
+      expect(paste(`${base}:6000/shop?sslmode=${mode}&channel_binding=require`)).toContain(`sslmode=${mode}`);
+    expect(paste(`${base}/shop`)).toBe(`${base}/shop`);
+    expect(paste(base, 'shop')).toBe(`${base}/shop`);
+    const mongo = preset('MongoDB Atlas');
+    const srv = 'mongodb+srv://u:p@cluster.abc.mongodb.net/?retryWrites=true&w=majority';
+    expect(directSource(mongo, { ...filled(mongo), byUrl: true, database: 'shop', url: srv }).value?.url).toContain(
+      '.mongodb.net/shop?retryWrites=true',
+    );
+    const bare = 'mongodb://root:pw@db.example.test:27018';
+    const plain = preset('MongoDB');
+    const source = directSource(plain, { ...filled(plain), byUrl: true, database: 'shop', url: bare });
+    expect(source.value?.url).toBe(`${bare}/shop?authSource=admin`);
+    expect(tlsWarning(`${base}/shop?sslmode=disable`)).toMatch(/plain text/);
+    expect(tlsWarning(`${base}/shop?sslmode=prefer`)).toMatch(/verified certificate/);
+    expect(tlsWarning(`${base}/shop?sslmode=require`)).toBe('');
   });
   it('requires explicit row scope and excludes the tenant key from results and filters', () => {
     expect(toolGrant('postgres', { ...initialAccess(), objects: both }).value).toBeUndefined();

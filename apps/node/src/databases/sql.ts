@@ -12,6 +12,7 @@ import {
   sqlPlan,
   TIMEOUT,
 } from './plan.js';
+import { sqlTlsMode, type TlsMode } from './tls.js';
 
 // These fixed metadata requests deliberately omit defaults, comments and sample values.
 // Never concatenate user-provided identifiers into a metadata request.
@@ -38,48 +39,96 @@ async function checkedRead(
   return read(plan.select, plan.values);
 }
 
+const sslOptions: Record<Exclude<TlsMode, 'disable'>, object> = {
+  prefer: { rejectUnauthorized: false, verifyIdentity: false },
+  unverified: { rejectUnauthorized: false, verifyIdentity: false },
+  // node-postgres reads `checkServerIdentity`, mysql2 reads `verifyIdentity`.
+  'verify-ca': { rejectUnauthorized: true, verifyIdentity: false, checkServerIdentity: () => undefined },
+  'verify-full': { rejectUnauthorized: true, verifyIdentity: true },
+};
+
 export function sqlConnection(source: DatabaseSource) {
   const url = new URL(source.url);
+  const requested = sqlTlsMode(url);
   if (
     !url.username ||
     !url.hostname ||
     url.hash ||
     !/^\/[^/]+$/.test(url.pathname) ||
-    (url.search && url.search !== '?sslmode=require') ||
+    requested === null ||
     (source.engine === 'mysql' ? url.protocol !== 'mysql:' : !['postgres:', 'postgresql:'].includes(url.protocol))
   )
     throw new DatabaseError('invalid_source');
   const host = url.hostname.replace(/^\[|\]$/g, '');
-  const ssl =
-    source.engine === 'supabase' || url.search || !['127.0.0.1', '::1'].includes(host)
-      ? { rejectUnauthorized: true, verifyIdentity: true }
-      : undefined;
+  const loopback = ['127.0.0.1', '::1'].includes(host);
+  const mode = requested ?? (source.engine !== 'supabase' && loopback ? 'disable' : 'verify-full');
   return {
-    user: decodeURIComponent(url.username),
-    password: decodeURIComponent(url.password),
-    host,
-    port: Number(url.port) || (source.engine === 'mysql' ? 3306 : 5432),
-    database: decodeURIComponent(url.pathname.slice(1)),
-    ssl,
+    options: {
+      user: decodeURIComponent(url.username),
+      password: decodeURIComponent(url.password),
+      host,
+      port: Number(url.port) || (source.engine === 'mysql' ? 3306 : 5432),
+      database: decodeURIComponent(url.pathname.slice(1)),
+      ssl: mode === 'disable' ? undefined : sslOptions[mode],
+    },
+    /** `prefer` and `allow`: connect without TLS when the TLS attempt cannot connect. */
+    plaintextFallback: mode === 'prefer',
   };
+}
+
+async function postgresClient(source: DatabaseSource, signal: AbortSignal) {
+  const { options, plaintextFallback } = sqlConnection(source);
+  const open = async (ssl: object | false) => {
+    const client = new Client({
+      ...options,
+      // An empty string or an unset value would make the driver read the process environment.
+      password: options.password || (() => ''),
+      ssl,
+      stream: source.access?.pgStream,
+      connectionTimeoutMillis: TIMEOUT,
+      query_timeout: TIMEOUT,
+    });
+    const close = () => {
+      void client.end().catch(() => {});
+    };
+    client.on('error', close);
+    signal.addEventListener('abort', close, { once: true });
+    const release = () => {
+      signal.removeEventListener('abort', close);
+      close();
+    };
+    // Ending a client that is still connecting never settles `connect()`, so also watch the
+    // deadline: a silent server must not keep the source's slot forever.
+    let stop = () => {};
+    const aborted = new Promise<never>((_, reject) => {
+      stop = () => reject(new DatabaseError('cancelled'));
+      signal.addEventListener('abort', stop, { once: true });
+    });
+    try {
+      signal.throwIfAborted();
+      await Promise.race([client.connect(), aborted]);
+      signal.removeEventListener('abort', stop);
+      signal.throwIfAborted();
+    } catch (error) {
+      signal.removeEventListener('abort', stop);
+      release();
+      throw error;
+    }
+    return { client, release };
+  };
+  try {
+    return await open(options.ssl ?? false);
+  } catch (error) {
+    // A wrong password is final. Do not send it a second time without encryption.
+    if (!plaintextFallback || signal.aborted || (error as { code?: unknown }).code === '28P01') throw error;
+    return open(false);
+  }
 }
 
 /** One short-lived, read-only transaction per call. No session state crosses principals. */
 export async function postgres(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
-  const client = new Client({
-    ...sqlConnection(source),
-    stream: source.access?.pgStream,
-    connectionTimeoutMillis: TIMEOUT,
-    query_timeout: TIMEOUT,
-  });
-  const close = () => {
-    void client.end().catch(() => {});
-  };
-  client.on('error', close);
-  signal.addEventListener('abort', close, { once: true });
+  const { client, release } = await postgresClient(source, signal);
   try {
-    await client.connect();
-    signal.throwIfAborted();
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await client.query(
       "SET LOCAL statement_timeout = '5s'; SET LOCAL lock_timeout = '1s'; SET LOCAL search_path = pg_catalog",
@@ -94,25 +143,40 @@ export async function postgres(source: DatabaseSource, q: DatabaseRead | null, s
     await client.query('ROLLBACK');
     return rows;
   } finally {
-    signal.removeEventListener('abort', close);
-    close();
+    release();
+  }
+}
+
+async function mysqlClient(source: DatabaseSource, signal: AbortSignal) {
+  const { options, plaintextFallback } = sqlConnection(source);
+  const open = (ssl: object | undefined) =>
+    createConnection({
+      ...options,
+      ssl,
+      // Without TLS, MySQL 8 accounts need the server's RSA key to send the password at all.
+      // Only a URL that turned encryption off, or allowed a plain retry, gets here.
+      ...(ssl ? {} : { allowPublicKeyRetrieval: true }),
+      stream: source.access?.mysqlStream?.(options.host, options.port),
+      connectTimeout: TIMEOUT,
+      multipleStatements: false,
+      // Use mysql2's static parser. Workers reject runtime code generation.
+      disableEval: true,
+      flags: ['-LOCAL_FILES'],
+      dateStrings: true,
+      supportBigNumbers: true,
+      bigNumberStrings: true,
+    });
+  try {
+    return await open(options.ssl);
+  } catch (error) {
+    if (!plaintextFallback || signal.aborted || (error as { code?: unknown }).code === 'ER_ACCESS_DENIED_ERROR')
+      throw error;
+    return open(undefined);
   }
 }
 
 export async function mysql(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
-  const options = sqlConnection(source);
-  const client = await createConnection({
-    ...options,
-    stream: source.access?.mysqlStream?.(options.host, options.port),
-    connectTimeout: TIMEOUT,
-    multipleStatements: false,
-    // Use mysql2's static parser. Workers reject runtime code generation.
-    disableEval: true,
-    flags: ['-LOCAL_FILES'],
-    dateStrings: true,
-    supportBigNumbers: true,
-    bigNumberStrings: true,
-  });
+  const client = await mysqlClient(source, signal);
   const close = () => client.destroy();
   signal.addEventListener('abort', close, { once: true });
   try {
