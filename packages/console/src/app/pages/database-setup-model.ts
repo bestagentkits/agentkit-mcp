@@ -216,6 +216,9 @@ export function directSource(preset: Preset, form: Credentials): Check<Source> {
     }
     if (mongo) {
       if (!validName.test(url.pathname.slice(1))) return { error: 'Enter a database name of letters, digits, _ or -.' };
+      const authSource = url.searchParams.get('authSource');
+      if (authSource !== null && !validName.test(authSource))
+        return { error: 'The authentication database is a name of up to 63 letters, digits, _ or -.' };
     } else {
       const mode = url.searchParams.get('sslmode') ?? url.searchParams.get('ssl-mode');
       if (mode !== null && !sslModes.includes(mode.toLowerCase()))
