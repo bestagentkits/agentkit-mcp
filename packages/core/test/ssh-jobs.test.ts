@@ -143,6 +143,44 @@ const restart = { targetId: 'box', actionId: 'service.restart', params: { servic
 const restarted = { status: 'succeeded', result: { verified: true, before: 'running', after: 'running' } };
 
 describe('SSH jobs', () => {
+  it('replaces an app’s access in one step, with exactly the new rights and an audit record of both', async () => {
+    const { db, api, grant, allow, call, agent } = await setup();
+    await allow('service.restart', 'web');
+    const open = await call('ssh_run_action', { targetId: 'box', actionId: 'task.reindex' });
+    const before = await grant();
+    const wanted = {
+      targetId: 'box',
+      clientId: 'client-1',
+      actions: ['system.summary', 'service.restart'],
+      services: ['web'],
+      read: [],
+      write: [],
+      export: [],
+      expiresAt: Date.now() + 3600000,
+    };
+    // A refused replacement (a service the server does not offer) leaves the access as it was.
+    expect((await api('/grants', { ...wanted, services: ['db'] })).status).toBe(403);
+    expect((await grant()).grantId).toBe(before.grantId);
+    expect((await api('/grants', wanted)).status).toBe(200);
+    const { grants, jobs } = (await api('')).data;
+    expect(grants).toHaveLength(1);
+    expect(grants[0].grantId).not.toBe(before.grantId);
+    // Nothing is carried over: not a right that was left out, not the standing approval.
+    expect(grants[0]).toMatchObject({ actions: ['system.summary', 'service.restart'], read: [] });
+    expect(grants[0].preapprovals).toEqual([expect.objectContaining({ approved: false })]);
+    expect(jobs).toContainEqual(expect.objectContaining({ jobId: open.jobId, status: 'cancelled' }));
+    const audit = await db
+      .prepare("SELECT action,target FROM audit_events WHERE action LIKE 'ssh.grant.%' AND outcome='success'")
+      .all<{ action: string; target: string }>();
+    expect(audit.results).toEqual(
+      expect.arrayContaining([
+        { action: 'ssh.grant.revoke', target: before.grantId },
+        { action: 'ssh.grant.create', target: grants[0].grantId },
+      ]),
+    );
+    await agent.close();
+  });
+
   it('says what happened and what to do for each refusal, without host details', async () => {
     const { call, api, issuer, agent } = await setup();
     const answers = [

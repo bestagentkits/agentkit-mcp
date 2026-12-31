@@ -145,7 +145,7 @@ export const SSH_ERRORS = {
   state_changed: {
     message: 'The state changed before this could be saved, or a limit was reached.',
     remediation:
-      'Refresh and check access, open jobs (at most 32) and existing grants (one per app and server), then try again.',
+      'Refresh and check access, open jobs (at most 32) and the number of grants (at most 256), then try again.',
     retryable: true,
   },
   target_not_found: {

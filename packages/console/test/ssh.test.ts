@@ -6,11 +6,15 @@ import { parseRoute } from '../src/app/router.js';
 import {
   EMPTY_SETUP,
   jobLabel,
+  jobOutcome,
+  jobStatus,
   keepLinkedName,
   readOnlyRights,
   requestedJob,
   type SshTarget,
+  sameRights,
   selectedRights,
+  serviceStartsTicked,
   setupFiles,
   setupProblems,
   takeLinkedName,
@@ -59,6 +63,25 @@ describe('SSH console', () => {
     for (const path of ['files', 'runner/poll', 'runner/complete', 'runner/pair', 'decide/extra']) {
       expect(consoleChange('POST', `/api/v1/ssh/${path}`)).toBeUndefined();
     }
+  });
+
+  it('starts services ticked, so one tick adds a service action without widening a grant', () => {
+    expect(serviceStartsTicked(undefined, 'nginx')).toBe(true);
+    const lookOnly = { actions: ['service.status'], services: ['nginx'], read: [], write: [], export: [] };
+    expect(serviceStartsTicked(lookOnly, 'nginx')).toBe(true);
+    expect(serviceStartsTicked(lookOnly, 'postgres')).toBe(false);
+    expect(serviceStartsTicked({ ...lookOnly, actions: ['disk.usage'], services: undefined }, 'nginx')).toBe(true);
+    expect(sameRights(lookOnly, { ...lookOnly })).toBe(true);
+    expect(sameRights(lookOnly, { ...lookOnly, actions: ['service.status', 'service.restart'] })).toBe(false);
+  });
+
+  it('says in plain words where a decided request stands', () => {
+    expect(jobOutcome('queued')).toBe('It was approved and waits for the runner to pick it up.');
+    for (const status of ['dispatched', 'cancel_requested', 'succeeded', 'failed', 'denied', 'expired', 'cancelled']) {
+      expect(jobOutcome(status), status).not.toContain('receipt');
+      expect(jobStatus(status), status).not.toContain('_');
+    }
+    expect(jobStatus('outcome_unknown')).toBe('result unknown');
   });
 
   it('restricts grants to the chosen server and includes read access for exports', () => {

@@ -216,28 +216,49 @@ export async function manage(ctx: Ctx, p: Principal, op: string, body: unknown) 
     );
     check(acl.read.length + acl.write.length + acl.actions.length > 0, 'empty_grant', 400);
     const grant = makeId();
-    await ctx.commit(
-      p,
-      { action: 'ssh.grant.create', outcome: 'success', target: grant },
-      db
-        .prepare(`INSERT INTO ssh_grants(id,issuer,owner,client,runner,target,rights,expires)
+    // One grant per app and server. Granting again replaces it in one transaction with exactly what
+    // was chosen now: nothing is carried over, and its open jobs and standing approvals end with it,
+    // as on a revoke.
+    const earlier = await db
+      .prepare('SELECT id FROM ssh_grants WHERE issuer=? AND owner=? AND client=? AND target=? AND revoked=0')
+      .bind(issuer, owner, clientId, targetId)
+      .first<{ id: string }>();
+    const created = { action: 'ssh.grant.create', outcome: 'success', target: grant } as const;
+    const insert = db
+      .prepare(`INSERT INTO ssh_grants(id,issuer,owner,client,runner,target,rights,expires)
  SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM ssh_runners WHERE id=? AND status='active')
  AND (SELECT count(*) FROM ssh_grants WHERE owner=? AND issuer=? AND revoked=0)<256
  ON CONFLICT DO NOTHING`)
-        .bind(
-          grant,
-          issuer,
-          owner,
-          clientId,
-          runner.id,
-          targetId,
-          JSON.stringify(acl),
-          expiresAt,
-          runner.id,
-          owner,
-          issuer,
-        ),
-    );
+      .bind(
+        grant,
+        issuer,
+        owner,
+        clientId,
+        runner.id,
+        targetId,
+        JSON.stringify(acl),
+        expiresAt,
+        runner.id,
+        owner,
+        issuer,
+      );
+    if (!earlier) await ctx.commit(p, created, insert);
+    else {
+      const evidence = ctx.audit.evidence?.(p, created);
+      check(evidence?.length, 'audit_unavailable', 503);
+      await ctx.commit(
+        p,
+        { action: 'ssh.grant.revoke', outcome: 'success', target: earlier.id, detail: { replacedBy: grant } },
+        db.prepare('UPDATE ssh_grants SET revoked=1 WHERE id=? AND revoked=0').bind(earlier.id),
+        [
+          db.prepare(cancelWhere('grant_id=? AND owner=? AND issuer=?')).bind(now, earlier.id, owner, issuer),
+          insert,
+          // A refused insert (runner gone) takes the whole change back, so the old access stays.
+          db.prepare('INSERT INTO ssh_checks(applied) SELECT 0 WHERE changes()=0'),
+          ...evidence,
+        ],
+      );
+    }
   } else if (op === 'revoke') {
     const { grantId } = controls.revoke.parse(body);
     await ctx.commit(

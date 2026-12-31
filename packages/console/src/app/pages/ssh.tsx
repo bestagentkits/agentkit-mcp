@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, Locked, Panel, RefreshButton, Resource, Status, Time, useNow } from '../components.js';
 import { href } from '../router.js';
-import { actionLabel, jobLabel, requestedJob, type SshView, takeLinkedName } from '../ssh.js';
+import { actionLabel, jobLabel, jobOutcome, jobStatus, requestedJob, type SshView, takeLinkedName } from '../ssh.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import type { Submit } from './ssh-grant.js';
 import { Runner } from './ssh-runners.js';
@@ -40,7 +40,7 @@ function Request({
       <div class="server-cell">
         <strong>{jobLabel(job)}</strong> · {name(job.targetId)}
         <Status tone={job.status === 'succeeded' ? 'ok' : pending ? 'warn' : 'unknown'}>
-          {pending ? 'waiting for you' : job.status.replaceAll('_', ' ')}
+          {pending ? 'waiting for you' : jobStatus(job.status)}
         </Status>
       </div>
       <p class="meta">
@@ -224,7 +224,7 @@ export function SshPage() {
               {linked && !waiting.some((job) => job.jobId === linked) && (
                 <p class="notice notice-warn" role="status">
                   {decided
-                    ? `That request is no longer waiting: ${decided.status.replaceAll('_', ' ')}.`
+                    ? `That request is no longer waiting. ${jobOutcome(decided.status)}`
                     : 'That request was not found. It may have expired, or belong to another account.'}
                 </p>
               )}
@@ -244,12 +244,13 @@ export function SshPage() {
               {paired.length > 0 && (
                 <Panel title="Runners" actions={refresh}>
                   {paired.map((r) => (
-                    <Runner key={r.runnerId} runner={r} busy={busy} submit={submit} now={now} />
+                    <Runner key={r.runnerId} runner={r} grants={grants} busy={busy} submit={submit} now={now} />
                   ))}
                 </Panel>
               )}
               {grants.length > 0 && (
                 <Panel title="App access">
+                  <p class="meta">To add to what an app may do, give it access again under its server above.</p>
                   {grants.map((g) => (
                     <div class="ssh-entry" key={g.grantId}>
                       <strong>{name(g.targetId)}</strong> · <code>{g.clientId}</code>
