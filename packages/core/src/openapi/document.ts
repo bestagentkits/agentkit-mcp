@@ -158,6 +158,7 @@ import {
   OBSERVABILITY_QUERIES_PER_DAY,
   OBSERVABILITY_QUERIES_PER_MINUTE,
 } from '../modules/gateway/limits.js';
+import { ToolListingBody } from '../modules/gateway/listed-tools.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
 import { CredentialRequestFulfillBody } from '../modules/gateway/rest-api-credential-requests.js';
 import { EnrollBody, RefuseBody, ResultBody, RotateBody } from '../modules/gateway/rest-api-device-runtime.js';
@@ -556,6 +557,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   PermissionOverrideRequest: PermissionOverrideBody,
   PermissionTightenRequest: PermissionTightenBody,
   EmptyRequest: NoFields,
+  ToolListingRequest: ToolListingBody,
   NewEventSubscriptionRequest: NewSubscriptionBody,
   PairDeviceRequest: PairDeviceBody,
   DevicePairingDecisionRequest: DevicePairingDecisionBody,
@@ -721,6 +723,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SetupServerView,
   SetupView,
   PermissionModeEnvelope: S.PermissionModeEnvelope,
+  ToolListingView: S.ToolListingView,
   PermissionOverrideEnvelope: S.PermissionOverrideEnvelope,
   PermissionTightenEnvelope: S.PermissionTightenEnvelope,
   StopEnvelope: S.StopEnvelope,
@@ -1918,6 +1921,30 @@ const OPERATIONS: readonly Operation[] = [
       429: ['rate_limited'],
       503: ['storage_unavailable', 'gateway_unavailable'],
     },
+  },
+  {
+    method: 'get',
+    path: '/tool-listing',
+    operationId: 'getToolListing',
+    tag: 'profiles',
+    summary: "Read whether the caller's agents are listed every tool",
+    description:
+      "An agent's `tools/list` holds the core tools and those of the features its owner has set up (ADR 0086). A tool left out stays callable; every scope and policy check is the same either way.",
+    access: 'manage',
+    ok: { 200: 'ToolListingView' },
+  },
+  {
+    method: 'put',
+    path: '/tool-listing',
+    operationId: 'setToolListing',
+    tag: 'profiles',
+    summary: "List every tool to the caller's agents, or only those of what is set up",
+    description:
+      'MCP twin: `tool_listing`. It changes what is listed, never what may be called. A service client is always listed everything (403 `principal_not_allowed`). Audited as `gateway.tool_listing.set`.',
+    access: 'manage',
+    body: 'ToolListingRequest',
+    ok: { 200: 'ToolListingView' },
+    errors: { 403: ['principal_not_allowed'] },
   },
   {
     method: 'get',

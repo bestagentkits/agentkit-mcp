@@ -116,6 +116,12 @@ export interface GatewayConfig {
    */
   gatewayResponseCacheEnabled: boolean;
   /**
+   * `GATEWAY_LIST_ALL_TOOLS`: the instance's default of the "show all tools" switch (ADR 0086). Off
+   * by default: a person's agent is listed the core tools and those of the features that person has
+   * set up. An owner's own choice (`tool_listing`, `PUT /api/v1/tool-listing`) wins over it.
+   */
+  gatewayListAllTools: boolean;
+  /**
    * `GATEWAY_CODE_MODE_ENABLED`: Code Mode (ADR 0042). Serves `mcp_run_code`, which runs the caller's
    * TypeScript or JavaScript in a QuickJS WebAssembly sandbox whose only way out is a broker SDK
    * (each call its own governed `invokeTool` call), and `mcp_code_types`, the TypeScript declarations
@@ -649,6 +655,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
     gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
     gatewayCodeModeEnabled: parseBoolean(env, 'GATEWAY_CODE_MODE_ENABLED'),
+    gatewayListAllTools: parseBoolean(env, 'GATEWAY_LIST_ALL_TOOLS'),
     gatewaySandboxRunsPerOwner: parseBoundedInteger(env, 'GATEWAY_SANDBOX_RUNS_PER_OWNER', 1, 16, 'runs'),
     apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
     apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),

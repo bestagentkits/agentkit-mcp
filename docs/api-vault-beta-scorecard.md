@@ -14,15 +14,15 @@ re-run the commands below before relying on a figure. Setup and operations are i
 
 ## Result
 
-| Target                                 | Measured                                                                                                                                  | Verdict            |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| ≥27/30 agent tasks with the gateway    | 30/30 with `gemini-3.8-flash` (reasoning low), one run per task; the raw HTTP arm 29/30. Reference replay 30/30 on both arms              | Met (one model)    |
-| Search P95 <200 ms at 1,000 endpoints  | 24.6 to 25.9 ms over 1,030 endpoints (tag-filtered 21.1 to 23.0 ms), three runs                                                           | Met (node:sqlite)  |
-| Gateway P95 <100 ms excluding upstream | 12.7 to 12.9 ms (P50 6.8 to 6.9 ms), three runs                                                                                           | Met (node:sqlite)  |
-| Initial MCP discovery <2,000 tokens    | Full agent listing 1,933 estimated tokens (17 tools; 1,714 o200k_base, 1,798 Gemini). API Vault tools plus the first three answers: 1,364 | Met                |
-| Supported setup <5 min                 | Gateway time of the scripted setup of all five collections 0.22 to 0.25 s (about 45 ms each); human time not measured                     | Met (machine time) |
-| Zero known Critical/High defects       | One High defect found by this qualification and fixed (below); none known open                                                            | Met                |
-| Zero credential leaks in tests         | 0 of 30 tasks expose any encoded form of any credential through the gateway; gitleaks over `dd4b242..HEAD`: no leaks                      | Met                |
+| Target                                 | Measured                                                                                                                                                                                      | Verdict            |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| ≥27/30 agent tasks with the gateway    | 30/30 with `gemini-3.8-flash` (reasoning low), one run per task; the raw HTTP arm 29/30. Reference replay 30/30 on both arms                                                                  | Met (one model)    |
+| Search P95 <200 ms at 1,000 endpoints  | 24.6 to 25.9 ms over 1,030 endpoints (tag-filtered 21.1 to 23.0 ms), three runs                                                                                                               | Met (node:sqlite)  |
+| Gateway P95 <100 ms excluding upstream | 12.7 to 12.9 ms (P50 6.8 to 6.9 ms), three runs                                                                                                                                               | Met (node:sqlite)  |
+| Initial MCP discovery <2,000 tokens    | Full agent listing 1,933 estimated tokens at qualification (17 tools; 1,714 o200k_base, 1,798 Gemini). API Vault tools plus the first three answers: 1,364. See the note under Discovery size | Met                |
+| Supported setup <5 min                 | Gateway time of the scripted setup of all five collections 0.22 to 0.25 s (about 45 ms each); human time not measured                                                                         | Met (machine time) |
+| Zero known Critical/High defects       | One High defect found by this qualification and fixed (below); none known open                                                                                                                | Met                |
+| Zero credential leaks in tests         | 0 of 30 tasks expose any encoded form of any credential through the gateway; gitleaks over `dd4b242..HEAD`: no leaks                                                                          | Met                |
 
 Verdict: every target is met on node:sqlite, with one model run per task. Production stays held
 until a Cloudflare Workers and D1 run (see remaining risks).
@@ -84,6 +84,12 @@ schemas; `mcp_get_tool` with `tool` alone returns a gateway tool's full definiti
 validated against the full schema ([ADR 0047](adr/0047-compact-tool-listing.md)). After it, the
 first three answers take 738 (the search now returns 5 hits by default instead of 10), so the API
 Vault path tools plus those answers take 1,364, and the whole listing plus them 2,693.
+
+Since [ADR 0086](adr/0086-list-what-the-owner-set-up.md) hybrid mode also lists the reads an owner has
+used, and the measured world ends setup with one read per API. The same test now reads 22 tools and
+2,719 estimated tokens: 17 gateway tools in 1,901, which the test still holds under 2,000, and the
+five upstream reads in the rest. The target is no longer met for the whole listing of an owner who
+has used reads. The API Vault path tools plus the first three answers take 1,359.
 
 **D1 queries.** Counted as Workers bills them (`run`, `all`, `first`, one per `batch`), wrapping the
 gateway's database:

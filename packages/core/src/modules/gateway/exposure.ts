@@ -2,7 +2,7 @@ import { holdOf } from '../../catalog/catalog-model.js';
 import { toolNameHash } from '../../catalog/index.js';
 import { parseStoredView, type UpstreamToolView } from '../../catalog/upstream-view.js';
 import { type CatalogToolRow, decide, type PolicyRule, toolRisk } from '../../policy/evaluate.js';
-import { NOT_READ_ONLY_HINTED, type SqlDatabase } from '../../store/sql.js';
+import type { SqlDatabase } from '../../store/sql.js';
 import { CONNECTION_NAME } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { type ExposureProfile, MAX_DIRECT_TOOLS, profileAllowsConnection, profileAllowsTool } from './profile-store.js';
@@ -172,19 +172,13 @@ const asApproved = (tool: ExposedTool): ExposedTool => ({
 });
 
 /**
- * Whether hybrid mode may list a tool without the owner pinning it: it is a `read` the gateway can
- * stand behind, and the owner's policies let it run without approval. A `read` resting only on the
- * upstream's `readOnlyHint` (a `hinted` read) counts only when the owner trusts that connection's
- * annotations; otherwise an upstream could earn a listing by claiming to be safe.
+ * Whether hybrid mode may list a tool the owner has used without them pinning it: it is a `read` and
+ * their policies already let it run without approval. A `read` that rests only on the upstream's
+ * `readOnlyHint` counts too (ADR 0086): the owner has called it, and listing it lets it do nothing
+ * that calling it through `mcp_call_tool` does not.
  */
-function autoFillable(
-  owner: string,
-  rules: readonly PolicyRule[],
-  trusted: ReadonlySet<string>,
-  tool: ExposedTool,
-): boolean {
-  const { risk, hinted } = toolRisk(tool.row);
-  if (risk !== 'read' || (hinted && !trusted.has(tool.connectionId))) return false;
+function autoFillable(owner: string, rules: readonly PolicyRule[], tool: ExposedTool): boolean {
+  if (toolRisk(tool.row).risk !== 'read') return false;
   return decide({ subject: owner, action: 'invoke', tool: tool.row }, rules).effect === 'allow';
 }
 
@@ -261,9 +255,8 @@ interface UsedRow extends ExposureRow {
 }
 
 /** The usage filter of a hybrid candidate, over catalog rows named `alias`. */
-function usedFilter(alias: string, verifiedOnly: boolean): string {
-  const verified = verifiedOnly ? ` AND ${NOT_READ_ONLY_HINTED.replaceAll('annotations', `${alias}.annotations`)}` : '';
-  return `${alias}.enabled = 1 AND ${alias}.state = 'active' AND ${alias}.use_count > 0 AND ${alias}.risk = 'read'${verified}`;
+function usedFilter(alias: string): string {
+  return `${alias}.enabled = 1 AND ${alias}.state = 'active' AND ${alias}.use_count > 0 AND ${alias}.risk = 'read'`;
 }
 
 /** Which connections a hybrid candidate query covers, and how. */
@@ -276,22 +269,15 @@ interface UsedScope {
 }
 
 /**
- * The `limit` most used read-risk rows of a scope, most used first; with `verifiedOnly`, only rows
- * without the upstream's read-only hint. Every path reads a bounded number of rows whatever the
+ * The `limit` most used read-risk rows of a scope, most used first. Every path reads a bounded number of rows whatever the
  * catalog size:
  * - an explicit tool list: those tools by primary key (at most `MAX_PROFILE_TOOLS` rows);
- * - every connection of the owner: the owner-wide partial index `catalog_tools_used_read` or
- *   `catalog_tools_used_verified` in index order, about `limit` rows;
+ * - every connection of the owner: the owner-wide partial index `catalog_tools_used_read` in index
+ *   order, about `limit` rows;
  * - some connections: the per-connection partial index (`..._by_connection`) in index order, at
  *   most `limit` rows per connection.
  */
-async function usedRows(
-  db: SqlDatabase,
-  owner: string,
-  scope: UsedScope,
-  limit: number,
-  verifiedOnly: boolean,
-): Promise<UsedRow[]> {
+async function usedRows(db: SqlDatabase, owner: string, scope: UsedScope, limit: number): Promise<UsedRow[]> {
   if (scope.connectionIds.length === 0 || scope.tools?.length === 0) return [];
   const select = `SELECT ${COLUMNS}, t.use_count, t.last_used_at`;
   const objectSchema = "json_extract(t.input_schema, '$.type') = 'object'";
@@ -300,7 +286,7 @@ async function usedRows(
       .prepare(
         `${select} FROM json_each(?) j
          JOIN catalog_tools t ON t.connection_id = json_extract(j.value, '$[0]') AND t.name = json_extract(j.value, '$[1]')
-         WHERE t.owner = ? AND ${usedFilter('t', verifiedOnly)} AND ${objectSchema}`,
+         WHERE t.owner = ? AND ${usedFilter('t')} AND ${objectSchema}`,
       )
       .bind(JSON.stringify(scope.tools), owner)
       .all<UsedRow>();
@@ -310,7 +296,7 @@ async function usedRows(
     const { results } = await db
       .prepare(
         `${select} FROM catalog_tools t
-         WHERE t.owner = ? AND ${usedFilter('t', verifiedOnly)} AND ${objectSchema}
+         WHERE t.owner = ? AND ${usedFilter('t')} AND ${objectSchema}
          ORDER BY t.use_count DESC, t.last_used_at DESC, t.name, t.connection_id LIMIT ?`,
       )
       .bind(owner, limit)
@@ -323,7 +309,7 @@ async function usedRows(
       `${select} FROM json_each(?) j
        CROSS JOIN catalog_tools t ON t.rowid IN (
          SELECT u.rowid FROM catalog_tools u
-         WHERE u.connection_id = j.value AND ${usedFilter('u', verifiedOnly)}
+         WHERE u.connection_id = j.value AND ${usedFilter('u')}
            AND json_extract(u.input_schema, '$.type') = 'object'
          ORDER BY u.use_count DESC, u.last_used_at DESC, u.name LIMIT ?)
        WHERE t.owner = ?`,
@@ -333,7 +319,7 @@ async function usedRows(
   return results.sort(byUse).slice(0, limit);
 }
 
-/** The order the `catalog_tools_used_*` indexes keep: most used, most recently used, name, connection. */
+/** The order the `catalog_tools_used_read*` indexes keep: most used, most recently used, name, connection. */
 function byUse(a: UsedRow, b: UsedRow): number {
   return (
     b.use_count - a.use_count ||
@@ -341,24 +327,6 @@ function byUse(a: UsedRow, b: UsedRow): number {
     compare(a.name, b.name) ||
     compare(a.connection_id, b.connection_id)
   );
-}
-
-/**
- * The hybrid candidates: the most used reads of connections whose annotations the owner trusts
- * (hinted or not) and the most used verified reads of the others, as up to two bounded
- * index-ordered queries merged by use.
- */
-async function hybridRows(
-  db: SqlDatabase,
-  owner: string,
-  scopes: { trusted: UsedScope; untrusted: UsedScope },
-  limit: number,
-): Promise<UsedRow[]> {
-  const [vouched, verified] = await Promise.all([
-    usedRows(db, owner, scopes.trusted, limit, false),
-    usedRows(db, owner, scopes.untrusted, limit, true),
-  ]);
-  return [...vouched, ...verified].sort(byUse).slice(0, limit);
 }
 
 const reference = (tool: ExposedTool) => `${tool.connectionId}/${tool.name}`;
@@ -430,9 +398,8 @@ export async function assignAliases<T>(
  * The owner's effective profile and the upstream tools it lists directly, computed per request
  * because serving is stateless. Cost: one D1 query for the profile; for `direct` and `hybrid` four
  * more (the owner's connections, its policies, the pinned tools by primary key and one bounded
- * catalog query), so at most 5 queries; `hybrid` runs a second catalog query when some connections'
- * annotations are trusted and others are not, and a listing with a hashed alias one more to find
- * the tools sharing it, so at most 7. Each catalog query reads only the columns a listing needs and
+ * catalog query), so at most 5 queries, and a listing with a hashed alias one more to find the
+ * tools sharing it, so at most 6. Each catalog query reads only the columns a listing needs and
  * a number of rows bounded by the listing, never by the catalog: at most {@link MAX_DIRECT_TOOLS}
  * in `direct` mode, and in `hybrid` mode `hybridLimit` (per connection when the profile covers only
  * some connections; see `usedRows`), plus the pins and one row per tool-level policy (which may drop
@@ -448,21 +415,20 @@ export async function resolveExposure(
   if (profile.mode === 'on_demand') return { profile, direct: [] };
   const [connections, rules] = await Promise.all([
     ctx.db
-      .prepare('SELECT id, name, enabled, trust_annotations, apps_federation FROM upstream_connections WHERE owner = ?')
+      .prepare('SELECT id, name, enabled, apps_federation FROM upstream_connections WHERE owner = ?')
       .bind(owner)
-      .all<{ id: string; name: string; enabled: number; trust_annotations: number; apps_federation: number }>(),
+      .all<{ id: string; name: string; enabled: number; apps_federation: number }>(),
     loadOwnerPolicies(ctx.db, owner),
   ]);
   const names = new Map<string, string>();
-  const trusted: string[] = [];
-  const untrusted: string[] = [];
+  const fillable: string[] = [];
   const federated = new Set<string>();
-  for (const { id, name, enabled, trust_annotations, apps_federation } of connections.results) {
+  for (const { id, name, enabled, apps_federation } of connections.results) {
     if (enabled !== 1 || !profileAllowsConnection(profile, id)) continue;
     if (apps_federation === 1) federated.add(id);
     const verdict = connectionVerdict(owner, id, rules);
     if (verdict.exposable) names.set(id, name);
-    if (verdict.fillable) (trust_annotations === 1 ? trusted : untrusted).push(id);
+    if (verdict.fillable) fillable.push(id);
   }
   if (names.size === 0) return { profile, direct: [] };
   const pins = referencePairs(profile.pinned, names);
@@ -475,12 +441,7 @@ export async function resolveExposure(
     profile.mode === 'hybrid'
       ? limit <= pins.length
         ? Promise.resolve([])
-        : hybridRows(
-            ctx.db,
-            owner,
-            hybridScopes(profile, names, trusted, untrusted, connections.results.length),
-            wanted,
-          )
+        : usedRows(ctx.db, owner, usedScope(profile, names, fillable, connections.results.length), wanted)
       : profile.tools === null
         ? directRows(ctx.db, owner, [...names.keys()], wanted)
         : rowsByReference(ctx.db, owner, referencePairs(profile.tools, names)),
@@ -490,10 +451,8 @@ export async function resolveExposure(
   const pinned = profile.pinned.flatMap((ref) => byReference.get(ref) ?? []).filter(keep);
   const chosen = new Set(pinned.map(reference));
   let rest = restRows.map(toExposedTool).filter((tool) => !chosen.has(reference(tool)) && keep(tool));
-  if (profile.mode === 'hybrid') {
-    const vouched = new Set(trusted);
-    rest = rest.filter((tool) => autoFillable(owner, rules, vouched, tool));
-  } else if (profile.tools !== null) rest.sort(byConnectionAndName);
+  if (profile.mode === 'hybrid') rest = rest.filter((tool) => autoFillable(owner, rules, tool));
+  else if (profile.tools !== null) rest.sort(byConnectionAndName);
   // A view link is listed only while its connection is opted in now: a refresh that loaded the
   // connection before an opt-out may still have catalogued one (ADR 0026).
   const selected = [...pinned, ...rest]
@@ -502,24 +461,22 @@ export async function resolveExposure(
   return { profile, direct: await withAliases(ctx.db, owner, selected, names, reserved, keep) };
 }
 
-/** The hybrid candidate scopes of the trusted and untrusted fillable connections. */
-function hybridScopes(
+/** The hybrid candidate scope: the fillable connections, narrowed to the profile's tool list. */
+function usedScope(
   profile: ExposureProfile,
   names: ReadonlyMap<string, string>,
-  trusted: readonly string[],
-  untrusted: readonly string[],
+  fillable: readonly string[],
   ownerConnections: number,
-): { trusted: UsedScope; untrusted: UsedScope } {
-  const tools = profile.tools === null ? null : referencePairs(profile.tools, names);
-  const scope = (connectionIds: readonly string[]): UsedScope => {
-    const within = new Set(connectionIds);
-    return {
-      connectionIds,
-      ownerWide: connectionIds.length === ownerConnections,
-      tools: tools === null ? null : tools.filter(([connectionId]) => within.has(connectionId)),
-    };
+): UsedScope {
+  const within = new Set(fillable);
+  return {
+    connectionIds: fillable,
+    ownerWide: fillable.length === ownerConnections,
+    tools:
+      profile.tools === null
+        ? null
+        : referencePairs(profile.tools, names).filter(([connectionId]) => within.has(connectionId)),
   };
-  return { trusted: scope(trusted), untrusted: scope(untrusted) };
 }
 
 /** Why a direct call names no tool: no exposable tool has that alias, or more than one does. */

@@ -6,6 +6,7 @@ import { stoppedAt } from '../../policy/owner-stop.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
+import { registerToolListingRoutes } from './listed-tools.js';
 import type { RetentionWindows } from './observability-tools.js';
 import { mayStop } from './owner-stop.js';
 import { registerCredentialRequestRoutes } from './rest-api-credential-requests.js';
@@ -158,6 +159,7 @@ export function registerGatewayRoutes(
   registerPermissionRoutes(api);
   registerSetupRoutes(api);
   registerProfileRoutes(api);
+  registerToolListingRoutes(api);
   registerJobRoutes(api);
   registerArtifactRoutes(api);
   registerSkillLibraryRoutes(api, services);

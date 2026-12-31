@@ -64,3 +64,9 @@ declare module 'node:async_hooks' {
     getStore(): T | undefined;
   }
 }
+
+// Vite's raw import, as `apps/worker/test/wrangler-config.ts` reads the hosted settings.
+declare module '*?raw' {
+  const text: string;
+  export default text;
+}

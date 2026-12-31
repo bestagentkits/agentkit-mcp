@@ -463,8 +463,23 @@ describe('MCP Apps through the gateway', () => {
       expect(listedNames).toContain(step);
       expect(linked, step).not.toHaveProperty(step);
     }
-    // No tool is added and nothing else in the list changes.
-    const withApps = (await apps.listTools()).tools;
+    // No tool the model sees is added and nothing else in the list changes. A view's tool that the
+    // listing leaves out for this owner (ADR 0086) stays for the view alone, so its buttons work.
+    const listedWithApps = (await apps.listTools()).tools;
+    const appOnly = listedWithApps.filter((tool) => {
+      const ui = (tool._meta as { ui?: { visibility?: string[] } } | undefined)?.ui;
+      return ui?.visibility?.join() === 'app';
+    });
+    expect(appOnly.map((tool) => tool.name).sort()).toEqual([
+      'observability_get_approval',
+      'observability_get_health_snapshot',
+      'observability_get_incident',
+      'observability_get_log',
+      'observability_get_usage',
+      'observability_list_incidents',
+      'observability_list_usage_tools',
+    ]);
+    const withApps = listedWithApps.filter((tool) => !appOnly.includes(tool));
     const without = (await plain.listTools()).tools;
     expect(withApps.map((tool) => tool.name)).toEqual(without.map((tool) => tool.name));
     expect(await linkedViews(plain)).toEqual({});

@@ -67,6 +67,7 @@ import {
   PURGE_AUDIT_ROUNDS,
   PURGE_COUNTER_ROUNDS,
 } from './limits.js';
+import { listingFollowsSetup, registerToolListingTool, unlistedGroups } from './listed-tools.js';
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
@@ -1036,6 +1037,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       ) {
         registerPermissionModeTool(server, principal, context);
       }
+      // The owner's "show all tools" switch (ADR 0086), for the callers whose listing follows it.
+      if (listingFollowsSetup(principal)) registerToolListingTool(server, principal, context);
       // Credential requests (ADR 0048): an agent that manages collections asks the owner for a
       // credential through a console page; the tool never takes or answers a secret. Not listed for an
       // invoke-only token, whose compact listing stays inside the discovery budget (ADR 0047); its
@@ -1130,6 +1133,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         // Upstream view federation is advertised only to the OAuth clients the operator qualified.
         ...(federationClient(services.config, principal) ? { appsFederation: true as const } : {}),
       };
+    },
+    unlistedTools(services, principal) {
+      // ADR 0086: a person's agent is listed the core and what the person has set up.
+      if (!listingFollowsSetup(principal) || !services.db) return undefined;
+      const context = callerContext(services, principal);
+      return async () => unlistedGroups(await context(), principal.subject);
     },
     dynamicTools(services, principal) {
       // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.

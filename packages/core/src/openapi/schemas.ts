@@ -423,7 +423,9 @@ export const ConnectionView = z.object({
   enabled: z.boolean(),
   trustAnnotations: z
     .boolean()
-    .describe("The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"),
+    .describe(
+      "The owner vouches for the upstream's tool annotations (recorded; hybrid auto-fill no longer depends on it)",
+    ),
   autoApproveContent: z
     .boolean()
     .describe(
@@ -1062,6 +1064,10 @@ export const PermissionTightenEnvelope = z.object({
 });
 export const PermissionModeEnvelope = z.object({ mode: z.enum(PERMISSION_MODES) });
 export const PermissionOverrideEnvelope = z.object({ override: PermissionOverrideView });
+export const ToolListingView = z.object({
+  showAll: z.boolean().describe('Whether tools/list holds every tool, not only those of what is set up'),
+  source: z.enum(['owner', 'default']).describe("The owner's own choice, or the instance's default"),
+});
 export const ProfileList = z.object({
   items: z.array(ProfileView),
   nextOffset: nextOffset(),

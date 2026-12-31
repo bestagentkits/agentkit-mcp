@@ -110,6 +110,12 @@ turns them on; anything marked "off by default" does nothing until an operator e
     short: summary descriptions, compact input schemas, no output schemas. `mcp_get_tool` with `tool`
     alone returns one in full; calls are still validated against the full schema
     ([ADR 0047](adr/0047-compact-tool-listing.md));
+  - **Only what is set up is listed** ([ADR 0086](adr/0086-list-what-the-owner-set-up.md)): a
+    person's agent is listed the core, what starts each feature and the tools of the features the
+    owner has set up (a connection, a collection, an SSH runner, a subscription and so on). Every
+    other tool stays callable under the same checks, `server_info` names them, and "show all tools"
+    lists them: `tool_listing` in chat, `PUT /api/v1/tool-listing`, or `GATEWAY_LIST_ALL_TOOLS` as
+    the instance's default;
   - `mcp_diagnose` (also `mcp:discover`) says before a long run whether it can start: pass the
     `tools` it will call or a saved `workflow`, or nothing to check every enabled server. It answers
     everything that is missing at once (an ended sign-in, a missing or refused key, a server that is
@@ -257,12 +263,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
     - `hybrid` is the default. It also lists at most `hybridLimit` tools (default 20, at most 50):
       the pinned tools of any risk first, then, most used first, tools the owner has used through
       the gateway that are read-only and that the owner's policy runs without approval. An
-      upstream's own `readOnlyHint` counts only on a connection whose annotations the owner trusts
-      (`PATCH /api/v1/connections/{id}` with `{"trustAnnotations": true}`): the owner vouches for
-      that upstream. Trust changes nothing else; a drifted tool is still quarantined. Until the
-      owner trusts a connection, hybrid lists only pinned tools. Without a stored profile every
-      owner gets this built-in hybrid default (all connections, no pins), so a new owner sees only
-      the meta-tools until they pin a tool, trust a connection or switch to `direct`.
+      upstream's own `readOnlyHint` counts here ([ADR 0086](adr/0086-list-what-the-owner-set-up.md)).
+      Without a stored profile every owner gets this built-in hybrid default (all connections, no
+      pins), so a new owner sees only the meta-tools until they use a read, pin a tool or switch to
+      `direct`.
     - A tool is listed only while it is in the profile, enabled, neither quarantined nor stale,
       has an object input schema, is not hidden by a `discover` deny and is not denied for
       `invoke`. The profile also scopes `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`,
@@ -293,8 +297,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
       To repeat an `approval_required` call, use `mcp_call_tool` with the `approvalId`, or the alias
       with `_meta["best.agentkit/approvalId"]`.
     - The list is computed per request: 1 D1 query in `on_demand`, 4 in `direct` and 5 with pins or
-      in `hybrid` (profile, connections, policies, pins, catalog), or 6 when a hybrid profile spans
-      both trusted and untrusted connections (one catalog query for each), plus one when a hashed
+      in `hybrid` (profile, connections, policies, pins, catalog), plus one when a hashed
       alias is listed (to find tools sharing it). Each catalog read is a bounded, index-ordered
       query: at most the listing bound, or that bound per connection for a hybrid profile that
       covers only some connections, never the catalog size, with no outbound fetch. A call reads
