@@ -204,12 +204,12 @@ describe('API Vault: REST connections', () => {
       url: REST_BASE_URL,
       status: 'connected',
     });
-    // A REST operation is its editor's own text: every new one waits for a person's approval (the
-    // `create` helper then approves them from the reviewing client).
+    // New writes wait for a person's approval (the `create` helper then approves them from the
+    // reviewing client); reads run at once (ADR 0084).
     expect(created.json.catalog).toMatchObject({
       total: OPERATIONS.length,
       added: OPERATIONS.length,
-      quarantined: OPERATIONS.length,
+      quarantined: OPERATIONS.filter((operation) => operation.risk !== 'read').length,
     });
     const id = created.json.connection.id as string;
     expect(h.rest.count()).toBe(0);

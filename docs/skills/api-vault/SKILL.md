@@ -25,7 +25,8 @@ To turn documentation into a new collection, use the
 - One token never does both: with a token that holds both scopes, the management tools read but
   every change answers `separation_of_duties`. Tell the user which kind of client is needed; never
   try another route around it. One exception: `api_import` may preview and create a **new**
-  collection (no credential); the user then approves its operations in the console.
+  collection (no credential). Its read operations are on at once; the user switches on the writes
+  in the console.
 
 ## Never handle a secret
 
@@ -53,7 +54,7 @@ To turn documentation into a new collection, use the
    `operations_quarantined` (the user must approve them again), `approvals_voided` (pending
    approvals are cancelled), `credential_removed` (calls will answer `auth_required`).
 3. **Make the change only after the user agrees**, with the same arguments and no `dryRun`.
-4. **New or changed operations start quarantined.** Tell the user to approve each one in the
+4. **New writes and changed operations start quarantined; new reads run at once.** Tell the user to approve each one in the
    console before it can be called.
 5. **Undo with a version.** `api_versions` `list` and `diff`, then `rollback` with `dryRun: true`,
    then `rollback` with `expectedVersion` set to the newest version, so a change someone else made

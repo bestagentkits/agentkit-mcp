@@ -182,7 +182,11 @@ export function registerApiDraftRoutes(api: Hono<ApiEnv>): void {
     if ('ok' in proposal) {
       return refuse(c, action, { status: proposal.status, error: proposal.code, message: proposal.message }, id);
     }
-    const options = { editor: { subject: draft.owner, clientId: draft.clientId }, detail: { draftId: draft.id } };
+    const options = {
+      editor: { subject: draft.owner, clientId: draft.clientId },
+      detail: { draftId: draft.id },
+      review: draft.content.counts.suspiciousInstructions > 0,
+    };
     let response: Response;
     if (proposal.target.kind === 'existing') {
       const connection = await gateway.connections.get(principal.subject, proposal.target.connectionId);

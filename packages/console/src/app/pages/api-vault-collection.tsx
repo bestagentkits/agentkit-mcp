@@ -353,8 +353,8 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
             Operations
           </h2>
           <p class="vault-intro">
-            Agents can call only the endpoints that are switched on. Switching one on approves it as it is now; if it
-            changes later, it switches off until you turn it on again.
+            Agents can call only the endpoints that are switched on. New read endpoints start on; switch on writes
+            yourself. One that changes later switches off until you turn it on again.
           </p>
           {tools.result && !tools.result.ok ? <FailureNotice failure={tools.result} onRetry={tools.reload} /> : null}
           <Resource state={operations} now={now} label="operations">

@@ -41,7 +41,7 @@ import type { SqlStatement } from '../../store/sql.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError } from '../../upstream/credential.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
-import { fingerprintsOf } from './api-automatic.js';
+import { fingerprintsOf, lowRiskApprovals, lowRiskOf } from './api-automatic.js';
 import {
   dryRunAnswer,
   dryRunParam,
@@ -406,6 +406,8 @@ export interface ImportApplyOptions {
   detail?: Record<string, string | number | boolean | null>;
   /** A new collection only: its operations are approved as they are saved (ADR 0056). */
   approved?: boolean;
+  /** A person reviews every operation, reads too (a draft whose source read like an instruction). */
+  review?: boolean;
   /** Check everything and answer what the apply would do, writing nothing (`?dryRun=true`). */
   dryRun?: boolean;
   /**
@@ -644,8 +646,15 @@ export async function applyImport(
     throw error;
   }
   const changesOperations = plan.insert.length + plan.replace.length + plan.remove.length > 0;
+  // A proposal from a sync source is somebody else's change, so it waits like any other (ADR 0084).
+  const approves =
+    options.review || options.closes
+      ? undefined
+      : await lowRiskApprovals(c.var.gateway, c.var.principal, store, connection, plan.insert);
   const rebuilt =
-    changesOperations || activeRetargeted || existingCredentials.length > 0 ? await rebuild(c, connection) : {};
+    changesOperations || activeRetargeted || existingCredentials.length > 0
+      ? await rebuild(c, connection, approves)
+      : {};
   const version = await createVersionStore(gateway.db, gateway.now).head(owner, connection.id);
   return c.json({ applied, omissions: prepared.omissions, changed: true, version, ...rebuilt });
 }
@@ -862,11 +871,12 @@ export async function createFromImport(
   // Approved is what this request wrote, not what the collection holds by now: an environment changed
   // since the commit gives other fingerprints, and its operations wait for a person.
   const written = plan.newEnvironments.find((environment) => environment.name === activeName);
-  const environment = options.approved && written ? await store.activeEnvironment(owner, created.id) : null;
+  const runs = options.approved ? plan.insert : options.review ? [] : lowRiskOf(principal, plan.insert);
+  const environment = runs.length > 0 && written ? await store.activeEnvironment(owner, created.id) : null;
   const approves =
     environment && written
       ? await fingerprintsOf(
-          plan.insert,
+          runs,
           {
             ...environment,
             baseUrl: written.baseUrl as string,

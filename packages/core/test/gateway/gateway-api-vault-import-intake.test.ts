@@ -7,7 +7,12 @@ const spec = {
   openapi: '3.1.0',
   info: { title: 'Orders' },
   servers: [{ url: REST_BASE_URL, description: 'prod' }],
-  paths: { '/orders': { get: { operationId: 'listOrders', responses: { '200': { description: 'OK' } } } } },
+  paths: {
+    '/orders': {
+      get: { operationId: 'listOrders', responses: { '200': { description: 'OK' } } },
+      post: { operationId: 'createOrder', responses: { '200': { description: 'OK' } } },
+    },
+  },
 };
 const aud = 'http://127.0.0.1:8787/mcp';
 
@@ -25,7 +30,7 @@ async function setup() {
 }
 
 describe('API Vault import from a token that can also invoke', () => {
-  it('previews and creates a new collection whose operations wait for approval', async () => {
+  it('previews and creates a new collection whose reads run and whose writes wait for approval', async () => {
     const h = await setup();
     const source = { openapiUrl: 'https://docs.rest.test/openapi.json' };
     const reviewed = await h.api('POST', '/connections/rest-import/preview', h.mixed, source);
@@ -34,9 +39,13 @@ describe('API Vault import from a token that can also invoke', () => {
     expect(made.status).toBe(201);
     const [connection] = (await h.api('GET', '/connections', h.mixed)).json.items as { id: string }[];
     const tools = (await h.api('GET', `/connections/${connection?.id}/tools`, h.mixed)).json.items as {
+      name: string;
       state: string;
     }[];
-    expect(tools.map((tool) => tool.state)).toEqual(['quarantined']);
+    expect(tools.map((tool) => [tool.name, tool.state]).sort()).toEqual([
+      ['create_order', 'quarantined'],
+      ['list_orders', 'active'],
+    ]);
   });
 
   it('refuses a second environment, which approval would open to the same operations', async () => {
@@ -77,7 +86,9 @@ describe('bulk approval of a collection', () => {
     const person = await h.token('mcp:manage', 'user-1', 'console', { aud });
     const [connection] = (await h.api('GET', '/connections', person)).json.items as { id: string }[];
     const base = `/connections/${connection?.id}/tools`;
-    const [tool] = (await h.api('GET', base, person)).json.items as { name: string; fingerprint: string }[];
+    const [tool] = (
+      (await h.api('GET', base, person)).json.items as { name: string; fingerprint: string; state: string }[]
+    ).filter((item) => item.state === 'quarantined');
     const pick = { name: tool?.name, fingerprint: tool?.fingerprint };
     const approve = (token: string, tools: unknown, enabled = true) =>
       h.api('POST', `${base}/bulk`, token, { enabled, tools });
@@ -89,7 +100,8 @@ describe('bulk approval of a collection', () => {
     expect(stale.json.failed).toEqual([{ name: tool?.name, error: 'fingerprint_mismatch' }]);
     expect((await approve(person, [pick])).json.changed).toEqual([tool?.name]);
     expect((await approve(person, [{ name: tool?.name }], false)).json.changed).toEqual([tool?.name]);
-    const [after] = (await h.api('GET', base, person)).json.items as { enabled: boolean; state: string }[];
+    const listed = (await h.api('GET', base, person)).json.items as { name: string; enabled: boolean; state: string }[];
+    const after = listed.find((item) => item.name === tool?.name);
     expect(after).toMatchObject({ enabled: false, state: 'active' });
   });
 });

@@ -755,7 +755,7 @@ describe('API Vault P1: discovery and execution', () => {
     expect(badMeta.isError).toBe(true);
   });
 
-  it('refreshes clients: a new operation bumps the tool list revision and is usable through the meta-tools once approved', async () => {
+  it('refreshes clients: a new operation bumps the tool list revision and is usable through the meta-tools at once when it reads', async () => {
     const h = await setup();
     const id = await h.create();
     const revision = async () =>
@@ -771,10 +771,7 @@ describe('API Vault P1: discovery and execution', () => {
       parameters: [{ name: 'id', in: 'path' }],
       risk: 'read',
     });
-    expect(added.json.catalog).toMatchObject({ added: 1, quarantined: 1 });
-    // Quarantined until a person approves it from another client than the one that added it.
-    expect((await h.tool('mcp_search_tools', { query: 'customer', tags: ['crm'] })).results).toEqual([]);
-    await h.approveAll(id);
+    expect(added.json.catalog).toMatchObject({ added: 1, quarantined: 0 });
     // A client with dynamic refresh is told the list changed (the change feed reads this counter).
     expect(await revision()).toBeGreaterThan(before);
     // A client without it keeps its listing and reaches the new operation through the meta-tools.

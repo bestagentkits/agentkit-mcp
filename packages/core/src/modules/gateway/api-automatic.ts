@@ -28,6 +28,49 @@ export async function draftRunsAtOnce(ctx: GatewayContext, principal: Principal,
   );
 }
 
+/**
+ * The operations of `operations`, just added, that run without a review: the reads (ADR 0084). None
+ * for a service or organization client, which acts with less than the account's own rights.
+ */
+export function lowRiskOf(principal: Principal, operations: readonly RestOperation[]): RestOperation[] {
+  if (principal.kind !== 'user' && principal.kind !== 'delegated') return [];
+  return operations.filter((operation) => operation.risk === 'read');
+}
+
+/**
+ * What a refresh is to approve after `operations` were added to a collection: the fingerprints of the
+ * {@link lowRiskOf} ones in its active environment. Only names the catalog never held, so one deleted
+ * and added back still waits. None for a collection shared with a workspace (its approvers decide) or
+ * one routed to a device. Call it before the catalog is rebuilt.
+ */
+export async function lowRiskApprovals(
+  ctx: GatewayContext,
+  principal: Principal,
+  store: ReturnType<typeof createApiVaultStore>,
+  connection: UpstreamConnection,
+  operations: readonly RestOperation[],
+): Promise<Map<string, string> | undefined> {
+  const reads = lowRiskOf(principal, operations);
+  if (reads.length === 0) return undefined;
+  const { owner, id } = connection;
+  const [known, environment, shared, route] = await Promise.all([
+    ctx.db
+      .prepare('SELECT name FROM catalog_tools WHERE owner = ? AND connection_id = ?')
+      .bind(owner, id)
+      .all<{ name: string }>(),
+    store.activeEnvironment(owner, id),
+    ctx.db.prepare('SELECT 1 AS x FROM api_workspace_shares WHERE connection_id = ? LIMIT 1').bind(id).first(),
+    createDeviceStore(ctx.db).getRoute(owner, id),
+  ]);
+  if (!environment || shared || route) return undefined;
+  const held = new Set(known.results.map((tool) => tool.name));
+  return fingerprintsOf(
+    reads.filter((operation) => !held.has(operation.name)),
+    environment,
+    await activePlacement(ctx, store, connection, environment),
+  );
+}
+
 /** The fingerprint of each operation in `environment`, by name: what a refresh is to approve. */
 export async function fingerprintsOf(
   operations: readonly RestOperation[],
@@ -49,7 +92,7 @@ export async function fingerprintsOf(
 /**
  * The operations that stay approved when a person sets the first credential of the active environment
  * for the host it goes to (a key kept for another host is not sent there, ADR 0034), with their fingerprint under it: those that run now exactly as stored, so nothing about them changes but
- * the key, which the person just gave to that destination. None outside Automatic mode, for a collection
+ * the key, which the person just gave to that destination. Outside Automatic mode reads only; none for a collection
  * shared with a workspace (its approvers decide) or one routed to a device.
  */
 export async function approvedWithFirstCredential(
@@ -65,7 +108,8 @@ export async function approvedWithFirstCredential(
   if (principal.kind !== 'user' || !environment.active || holdsOwnKey(environment) || placement === null) return none;
   const before = await activePlacement(ctx, store, connection, environment);
   if (before !== null && before.type !== 'none') return none;
-  if (!(await worksAutomatically(ctx, principal))) return none;
+  // Outside Automatic mode only the reads, which ran without a review, keep running (ADR 0084).
+  const automatic = await worksAutomatically(ctx, principal);
   const [shared, route, operations, running] = await Promise.all([
     ctx.db.prepare('SELECT 1 AS x FROM api_workspace_shares WHERE connection_id = ? LIMIT 1').bind(id).first(),
     createDeviceStore(ctx.db).getRoute(owner, id),
@@ -84,7 +128,7 @@ export async function approvedWithFirstCredential(
     running.results.filter((tool) => now.get(tool.name) === tool.fingerprint).map((tool) => tool.name),
   );
   return fingerprintsOf(
-    operations.filter((operation) => kept.has(operation.name)),
+    operations.filter((operation) => kept.has(operation.name) && (automatic || operation.risk === 'read')),
     { ...environment, secretRef: environmentSecretRef(environment.id) },
     placement,
   );
