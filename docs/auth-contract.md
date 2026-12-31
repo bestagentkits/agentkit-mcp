@@ -195,7 +195,7 @@ What a service principal may do:
   audience the gateway scopes plus `events:read`. Of those, `skills:install` and `skills:toggle`
   are dropped because they act on a person's installed kits, which a machine principal has no
   claim to, and `events:read` is dropped because no module here serves event reads to a service
-  principal. `account:*`, `contributor:*`, `site:*` and `build-with-ak:*` are never issued to a service
+  principal. `account:*`, `contributor:*` and `build-with-ak:*` are never issued to a service
   client on this audience; one that arrives anyway (leaked, misissued or from another issuer) is
   dropped the same way.
 - **Modules opt in.** A module serves service principals only when it sets `servicePrincipals`
@@ -440,10 +440,6 @@ Module routes under `/api/v1/` always require a valid token, whatever the mode
 | `account:security:manage` | Revoke the caller's device, CLI session or connected app (confirmed) | Same | Enforced |
 | `contributor:read` | Read the caller's Contributor Program status, policy, contributions, periods, missions and publications | Same ([`modules/contributor/`](../packages/core/src/modules/contributor/)); the delegated token is for the Contributor API audience | Enforced |
 | `contributor:write` | Propose a mission, submit a publication for admin review, withdraw one (confirmed) | Same | Enforced |
-| `site:read` | Read the AgentKit website through its agent operations API: search and describe operations, run the read-only ones on what the account may read, and check a change awaiting approval | Tools registered per request only with `site:read` or `site:admin:read` and checked again on each call ([`modules/agentkit-api/`](../packages/core/src/modules/agentkit-api/)); the delegated token is for `AGENTKIT_API_AUDIENCE`; the API authorizes every operation | Enforced |
-| `site:write` | Run website operations that change something (`agentkit_api_write`); the API decides which run at once, which need a confirmation and which only the person can approve on the website | `agentkit_api_write` registered only with `site:write` or `site:admin:write`; the delegated token carries only the write scopes held ([AgentKit website API](#agentkit-website-api-token-exchange)) | Enforced |
-| `site:admin:read` | Read admin operations of the website API; only an account with the admin role can use it. Never a default scope, never advertised: asked with the 403 scope challenge when a call names an admin operation | Same as `site:read`; the API checks the admin role on every call | Enforced |
-| `site:admin:write` | Run admin operations that change something. Same rules | Same as `site:write`; the API checks the admin role on every call | Enforced |
 | `subscriptions:read` | List the caller's subscription accounts the owner granted this client `read` access to, and read their quota from stored snapshots (never a refresh). Grants no inference, shell, tool invocation or management right | The subscription access service ([`subscription-access.ts`](../packages/core/src/subscriptions/subscription-access.ts)) on every call: the scope **and** an active `read` grant to the token's `client_id` on that account of the token's subject; anything else is `not_found`. Served, enforced and advertised only with `SUBSCRIPTIONS_ENABLED` and the gateway module on. Never held by service or enterprise principals, and refused for them again by the service. Not yet registered at the authorization server; see open items | Enforced (service layer; `subscription_list`, `subscription_usage` and `/api/v1/subscriptions`) |
 | `subscriptions:refresh` | Ask for a bounded refresh of the accounts the owner granted this client `refresh` access to | Same, with a `refresh` grant (a `read` grant does not stand in) | Enforced (service layer; `subscription_refresh`, `POST /api/v1/subscriptions/refresh`; the refresh itself is #76's) |
 | `subscriptions:diagnose` | Read binding and source health of the accounts the owner granted this client `diagnose` access to | Same, with a `diagnose` grant | Enforced (service layer; `subscription_diagnose`, `GET /api/v1/subscriptions/{accountId}/diagnosis`) |
@@ -495,12 +491,10 @@ management API to read only ([ADR 0005](adr/0005-separation-of-duties.md)).
 | `api_sync` | `mcp:manage` (with `API_VAULT_SYNC_ENABLED`) | Sync of a REST collection, dispatched in process to the `/connections/{id}/sync/` routes: list, get, add and remove sources, check one, upload a HAR file or network log (`evidence`), suggest from history, list and read proposals (one computed from payload history only as a person: `person_only` for a delegated token). `apply` and `dismiss` are always `person_only` (a proposal is applied by a person from another client); with `mcp:invoke` too every change is `separation_of_duties` ([ADR 0045](adr/0045-api-vault-sync-and-suggestions.md)) | Enforced (management gate) |
 | Direct tools `<connection>__<tool>` in `tools/list` and `tools/call` | `mcp:discover` and `mcp:invoke` | Listed per the owner's default exposure profile and called through the same checks as `mcp_call_tool` ([`direct-tools.ts`](../packages/core/src/modules/gateway/direct-tools.ts), [ADR 0007](adr/0007-exposure-profiles-and-modes.md)); with either scope missing, none is listed or callable |
 | `build_with_ak_*` reads (`get_analytics`, `list_listings`, `get_listing`, `get_blocks`, `check_slug_availability`, `list_media_assets`) and local tools (`validate_listing`, `list_templates`, `apply_template`) | `build-with-ak:read` | Remote reads exchange the caller's token for a delegated `build-with-ak:read` API token ([`tools.ts`](../packages/core/src/modules/build-with-ak/tools.ts)); local tools make no request |
-| `build_with_ak_*` writes (`create_listing`, `update_listing`, `submit_listing`, `patch_block`, `reorder_blocks`, `add_block`, `delete_block`, `replace_blocks`, `create_upload_intent`, `finalize_media`, `upload_media_payload`) | `build-with-ak:write` | The delegated API token holds only `build-with-ak:write`; writes are never retried |
+| `build_with_ak_*` writes (`create_listing`, `update_listing`, `submit_listing`, `patch_block`, `reorder_blocks`, `create_upload_intent`, `finalize_media`, `upload_media_payload`) | `build-with-ak:write` | The delegated API token holds only `build-with-ak:write`; writes are never retried |
 | `resources/read` on `build-with-ak://...`, the Build with AK `prompts/get` and `completion/complete` | `build-with-ak:read` | Listed only with the scope; `remote/listing` and `remote/analytics` read through the API ([`content.ts`](../packages/core/src/modules/build-with-ak/content.ts)) |
 | `account_*` reads and changes (30 tools, listed in the [features reference](features.md)) | The tool's scopes (see the scope registry) | Each exchanges the caller's token for a delegated Account API token with exactly those scopes ([`tools.ts`](../packages/core/src/modules/account/tools.ts)); changes carry an `Idempotency-Key`; removals and revocations take a preview call and a confirming call ([ADR 0010](adr/0010-first-party-account-and-contributor-modules.md)) |
 | `contributor_*` reads and changes (11 tools) | `contributor:read` or `contributor:write` | Same, for the Contributor API audience ([`tools.ts`](../packages/core/src/modules/contributor/tools.ts)) |
-| `agentkit_api_search`, `agentkit_api_describe`, `agentkit_api_read`, `agentkit_api_action` | `site:read` or `site:admin:read`; an admin operation needs `site:admin:read` | The delegated token holds only the read scopes the caller has; `agentkit_api_read` can only read, because the website refuses a change without a write scope ([`tools.ts`](../packages/core/src/modules/agentkit-api/tools.ts)) |
-| `agentkit_api_write` | `site:write` or `site:admin:write`; an admin operation needs `site:admin:write` | The delegated token holds only the write scopes the caller has; writes carry an `Idempotency-Key` and are never retried by the gateway ([ADR 0082](adr/0082-agentkit-website-api-module.md)) |
 | `resources/list`, `resources/templates/list`, `prompts/list` | None (entries need scopes) | First-party entries listed with `mcp:discover`, federated ones with `mcp:discover` and `mcp:invoke`; without them the gateway adds nothing, and no list is challenged ([`content-source.ts`](../packages/core/src/modules/gateway/content-source.ts)) |
 | `resources/read` on `agentkit-mcp://gateway/...`, first-party `prompts/get` and `completion/complete` | `mcp:discover` | Read-only views of the caller's own effective profile and connection diagnostics, and static prompts; the policy summary (`agentkit-mcp://gateway/policy-summary`) also needs `mcp:manage` and is listed only with it ([`first-party-resources.ts`](../packages/core/src/modules/gateway/first-party-resources.ts), [`first-party-prompts.ts`](../packages/core/src/modules/gateway/first-party-prompts.ts)) |
 | `resources/read` on `agentkit-mcp://upstream/...`, `prompts/get` and `completion/complete` for `<connection>__<prompt>` or a federated template | `mcp:discover` and `mcp:invoke` | Proxied through the tool call checks: rate limit (completions use their own `completion` bucket), profile coverage, `invoke` policy (an approve rule refuses), approved fingerprint, argument checks, template expansion checks, request budget, result cap, scrubbing and audit ([`federated-content.ts`](../packages/core/src/modules/gateway/federated-content.ts)) |
@@ -1356,39 +1350,6 @@ with these differences ([ADR 0010](adr/0010-first-party-account-and-contributor-
   `confirmation_stale`, `410` `expired`, `422` `refused`, `429` `rate_limited` with
   `retryAfterSeconds`, `5xx` `upstream_unavailable`.
 
-### AgentKit website API token exchange
-
-The `agentkit_api` module uses the same exchange, cache and API call rules
-([`first-party-api/delegation.ts`](../packages/core/src/modules/first-party-api/delegation.ts)),
-with these differences ([ADR 0082](adr/0082-agentkit-website-api-module.md)):
-
-- `resource` is `AGENTKIT_API_AUDIENCE` (no default; the module is unavailable until it is set), for
-  example `<issuer>/api/agent`. The API base is `AGENTKIT_API_URL` (default: the issuer) plus
-  `/api/v1/agent`.
-- `scope` is every `site:*` scope of the call's kind that the caller's token holds: the read scopes
-  for `search`, `describe`, `read` and `action`, the write scopes for `write`. Never both kinds.
-- The admin scopes are never in `scopes_supported`. A call that names an admin operation (an
-  `admin` word in the operation id, or `admin: true`) without the matching scope gets the HTTP `403`
-  scope challenge naming it.
-- The operations API it calls:
-
-  | Request                 | Answer                                                                                                                                                        |
-  | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `GET /operations`       | `{ operations, total, nextCursor }`, filtered by `q`, `tag`, `effect`, `access`, `includeUnavailable`, `limit` (at most 50) and `cursor`                      |
-  | `GET /operations/{id}`  | `{ operation }` with `requiredScope`, its tier and the JSON Schemas of its path, query and body                                                               |
-  | `POST /operations/{id}` | Body `{ path?, query?, body?, confirmationToken? }`, optional `Idempotency-Key`; answers `status` `completed`, `confirmation_required` or `approval_required` |
-  | `GET /actions/{id}`     | `{ action }`: the state of a change prepared for approval, for the same user only                                                                             |
-
-- The API decides each operation's tier. `direct` runs; `confirm` changes nothing until the same
-  call repeats with the returned `confirmationToken`; `approval` changes nothing until the person
-  signs in at `approvalUrl` and runs it there, so no gateway tool can carry it out; `tool` and
-  `excluded` operations are refused as `operation_unavailable`.
-- API errors (`{ code, error, ...details }`) map to the gateway envelope with the API code in
-  `apiCode`, as for the Account API. An operation's own `4xx` or `5xx` keeps the code
-  `operation_failed`. A write whose outcome is unknown is never marked `retryable`.
-- One audit event per call records the tool, scopes, operation id, effect, confirmation phase,
-  request count, status and code, never arguments, results, tokens or the idempotency key.
-
 ## Errors
 
 | Status | Body code                                                                                                                   | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -1747,7 +1708,7 @@ version 0.
    self-hosted resource URLs, and the gateway serves the proof
    ([self-hosted registration proof](#self-hosted-registration-proof)). Still open: token exchange
    for a self-hosted audience, which the authorization server refuses, so the `build_with_ak`,
-   `account`, `contributor` and `agentkit_api` modules work only on the hosted gateway.
+   `account` and `contributor` modules work only on the hosted gateway.
 6. **Client credentials and service principals.** The gateway accepts the AgentKit authorization
    server's client credentials tokens ([service principals](#service-principals-oauth-client-credentials),
    [ADR 0011](adr/0011-service-principals-and-machine-identity.md)). Still open: private-key JWT

@@ -1,19 +1,7 @@
 import type { Scope } from '../../auth/scopes.js';
-import type { GatewayModule, ModuleServices } from '../module.js';
+import type { GatewayModule } from '../module.js';
 import { contextLoader, type FirstPartyApiModuleOptions, type FirstPartyApiTarget } from './delegation.js';
 import { registerFirstPartyTools, type ToolSpec, toolScopeChallenge } from './tool-kit.js';
-
-/** A first-party module runs only with the gateway's token-exchange client and its API audience. */
-export function firstPartyAvailability(
-  target: FirstPartyApiTarget,
-  services: ModuleServices,
-): { ok: true } | { ok: false; reason: string } {
-  const missing = [
-    ...(services.config.gatewayClient ? [] : ['AGENTKIT_MCP_GATEWAY_CLIENT_ID and AGENTKIT_MCP_GATEWAY_CLIENT_SECRET']),
-    ...(target.audience(services.config) ? [] : [target.audienceVariable]),
-  ];
-  return missing.length === 0 ? { ok: true } : { ok: false, reason: `needs ${missing.join(' and ')}` };
-}
 
 /**
  * A first-party module over one of the versioned AgentKit APIs: off unless listed in `MODULES`,
@@ -33,7 +21,15 @@ export function createFirstPartyApiModule(spec: {
     id: target.moduleId,
     description: spec.description,
     scopes: spec.scopes,
-    available: (services) => firstPartyAvailability(target, services),
+    available(services) {
+      const missing = [
+        ...(services.config.gatewayClient
+          ? []
+          : ['AGENTKIT_MCP_GATEWAY_CLIENT_ID and AGENTKIT_MCP_GATEWAY_CLIENT_SECRET']),
+        ...(target.audience(services.config) ? [] : [target.audienceVariable]),
+      ];
+      return missing.length === 0 ? { ok: true } : { ok: false, reason: `needs ${missing.join(' and ')}` };
+    },
     registerTools(server, services, principal) {
       if (!principal) return;
       registerFirstPartyTools(server, principal, tools, () => load(services));

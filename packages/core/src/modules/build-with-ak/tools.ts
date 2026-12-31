@@ -7,8 +7,6 @@ import { apiError } from './api-client.js';
 import {
   analyticsQuerySchema,
   authoringDraftSchema,
-  blockContentSchema,
-  blocksSchema,
   mediaKindSchema,
   mediaMimeSchema,
   patchBlockSchema,
@@ -26,8 +24,7 @@ import { BUILD_WITH_AK_TEMPLATES, instantiateTemplate, isTemplateId } from './te
 
 /**
  * The `build_with_ak_*` tools: the names, input schemas and descriptions of the standalone Build
- * with AK MCP (bestagentkits/build-with-ak-toolkits, MIT), served by the gateway, plus the gateway's
- * own tools to add, delete and replace draft blocks. Remote tools
+ * with AK MCP (bestagentkits/build-with-ak-toolkits, MIT), served by the gateway. Remote tools
  * exchange the caller's token for a Build with AK API token with exactly the scope the tool needs;
  * the local ones (validate, templates) call nothing. The local-only `build_with_ak_upload_media_file`
  * reads the caller's disk and stays in the stdio package.
@@ -58,9 +55,6 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = {
   build_with_ak_get_blocks: SCOPES.buildWithAkRead,
   build_with_ak_patch_block: SCOPES.buildWithAkWrite,
   build_with_ak_reorder_blocks: SCOPES.buildWithAkWrite,
-  build_with_ak_add_block: SCOPES.buildWithAkWrite,
-  build_with_ak_delete_block: SCOPES.buildWithAkWrite,
-  build_with_ak_replace_blocks: SCOPES.buildWithAkWrite,
   build_with_ak_create_upload_intent: SCOPES.buildWithAkWrite,
   build_with_ak_finalize_media: SCOPES.buildWithAkWrite,
   build_with_ak_upload_media_payload: SCOPES.buildWithAkWrite,
@@ -99,14 +93,6 @@ const blockIdSchema = z
   .refine((id) => id !== '.' && id !== '..', { message: 'blockId cannot be "." or ".."' });
 const patchBlockInputSchema = z.object({ blockId: blockIdSchema, patch: patchBlockSchema, listingId: listingIdSchema });
 const reorderBlocksInputSchema = z.object({ blockIds: z.array(blockIdSchema).min(1), listingId: listingIdSchema });
-/** No `order`: a new block goes to the end of the draft, and `reorder_blocks` moves it. */
-const addBlockInputSchema = z.object({
-  content: blockContentSchema,
-  id: blockIdSchema.optional().describe('A block id not yet in the draft. Omitted, one is generated.'),
-  listingId: listingIdSchema,
-});
-const deleteBlockInputSchema = z.object({ blockId: blockIdSchema, listingId: listingIdSchema });
-const replaceBlocksInputSchema = z.object({ blocks: blocksSchema, listingId: listingIdSchema });
 /**
  * Media listing input: the standalone `kind` filter plus the API's paging, an additive extension
  * beyond the standalone schema. Omitting `limit` and `cursor` asks for the API's first page.
@@ -402,39 +388,6 @@ const TOOLS = [
     annotations: { ...WRITE, idempotentHint: true },
     remote: (session, { blockIds, listingId }) =>
       session.call({ method: 'POST', path: '/listing/blocks/reorder', query: { listingId }, body: { blockIds } }),
-  }),
-  tool({
-    name: 'build_with_ak_add_block',
-    title: 'Add Block',
-    description:
-      'Add one block at the end of the draft; move it with build_with_ak_reorder_blocks. A draft holds at most 30 blocks. Pass listingId to pick one of several listings.',
-    inputSchema: addBlockInputSchema,
-    annotations: WRITE,
-    remote: (session, { content, id, listingId }) =>
-      session.call({ method: 'POST', path: '/listing/blocks', query: { listingId }, body: { id, content } }),
-  }),
-  tool({
-    name: 'build_with_ak_delete_block',
-    title: 'Delete Block',
-    description: 'Remove one block from the draft. Pass listingId to pick one of several listings.',
-    inputSchema: deleteBlockInputSchema,
-    annotations: { ...WRITE, destructiveHint: true, idempotentHint: true },
-    remote: (session, { blockId, listingId }) =>
-      session.call({
-        method: 'DELETE',
-        path: `/listing/blocks/${encodeURIComponent(blockId)}`,
-        query: { listingId },
-      }),
-  }),
-  tool({
-    name: 'build_with_ak_replace_blocks',
-    title: 'Replace Blocks',
-    description:
-      'Replace every draft block with this list (at most 30); a block you leave out is removed, so read them first with build_with_ak_get_blocks. Pass listingId to pick one of several listings.',
-    inputSchema: replaceBlocksInputSchema,
-    annotations: { ...WRITE, destructiveHint: true, idempotentHint: true },
-    remote: (session, { blocks, listingId }) =>
-      session.call({ method: 'PUT', path: '/listing/blocks', query: { listingId }, body: { blocks } }),
   }),
   tool({
     name: 'build_with_ak_create_upload_intent',
