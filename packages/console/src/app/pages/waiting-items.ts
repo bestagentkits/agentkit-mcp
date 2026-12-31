@@ -206,9 +206,15 @@ const APPROVAL_LABELS: Readonly<Record<string, string>> = {
   expired: 'Expired',
 };
 
+/** A saved workflow's approval is used only when the change was stored. */
+const WORKFLOW_LABELS: Readonly<Record<string, string>> = {
+  approved: 'Approved, not saved',
+  consumed: 'Approved and saved',
+};
+
 /** Where an approval stands, in words; an approved workflow change is saved, not run. */
 export const approvalLabel = (status: string, workflow = false): string =>
-  workflow && status === 'consumed' ? 'Approved and saved' : (APPROVAL_LABELS[status] ?? status);
+  (workflow ? WORKFLOW_LABELS[status] : undefined) ?? APPROVAL_LABELS[status] ?? status;
 
 export function historyItems(
   approvals: readonly ApprovalView[],
@@ -267,7 +273,7 @@ export function settledToday(
       sub:
         savedWorkflow(approval) === null
           ? `${SETTLED[approval.status] ?? approval.status} · on ${names.get(approval.connectionId) ?? approval.connectionId}`
-          : approval.status === 'consumed'
+          : approval.status === 'consumed' || approval.status === 'approved'
             ? approvalLabel(approval.status, true)
             : (SETTLED[approval.status] ?? approval.status),
       at,

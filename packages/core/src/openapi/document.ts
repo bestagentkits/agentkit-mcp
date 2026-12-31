@@ -311,6 +311,7 @@ import {
   WORKFLOW_RUN_RETENTION_DAYS,
 } from '../modules/gateway/workflow-limits.js';
 import { WorkflowBody, WorkflowReplaceBody } from '../modules/gateway/workflow-model.js';
+import { WORKFLOW_BLOCKS } from '../modules/gateway/workflow-save.js';
 import {
   ApiChainView,
   ApiLatencyView,
@@ -1462,7 +1463,7 @@ const OPERATIONS: readonly Operation[] = [
       DURABLE_AUDIT,
     body: 'ApprovalDecisionRequest',
     ok: { 200: 'ApprovalEnvelope' },
-    errors: merge(fromFailures(DECISION_FAILURES), AUDIT_503),
+    errors: merge(fromFailures(DECISION_FAILURES), { 409: Object.keys(WORKFLOW_BLOCKS) }, AUDIT_503),
   },
   {
     method: 'get',

@@ -3390,16 +3390,20 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `expired`, `mismatch`, `not_approved`, `not_pending`"
+          description: "Conflict: `expired`, `limit_reached`, `mismatch`, `name_taken`, `not_approved`, `not_pending`, `workflow_changed`, `workflow_deleted`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - expired
+            - limit_reached
             - mismatch
+            - name_taken
             - not_approved
             - not_pending
+            - workflow_changed
+            - workflow_deleted
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "429":
@@ -36135,6 +36139,7 @@ components:
               - connection_updated
               - connection_removed
               - operations_quarantined
+              - reads_enabled
               - operations_stale
               - approvals_voided
               - credential_sealed
@@ -38079,6 +38084,11 @@ components:
                   additionalProperties: false
                 - type: "null"
               description: "The tool as catalogued now, or null when it is gone"
+            blocked:
+              description: "For a waiting workflow change that can no longer be saved, why, in plain words (approving it answers 409 and saves nothing); otherwise null"
+              type:
+                - string
+                - "null"
             arguments:
               anyOf:
                 - type: object
@@ -38113,6 +38123,7 @@ components:
             - workflowStep
             - connectionName
             - tool
+            - blocked
             - arguments
             - argumentsRedacted
             - alwaysAllowTarget

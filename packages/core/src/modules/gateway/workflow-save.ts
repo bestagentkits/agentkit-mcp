@@ -196,22 +196,71 @@ const FAILURES = {
   conflict: 'The workflow changed while you were saving it',
 } as const;
 
+/** Why a waiting change can no longer be stored, in words for the person deciding it. */
+export const WORKFLOW_BLOCKS = {
+  workflow_changed:
+    'This change can no longer be saved: the workflow changed after it was asked for. Ask your agent to save it again.',
+  workflow_deleted:
+    'This change can no longer be saved: the workflow was deleted after it was asked for. Ask your agent to save it again.',
+  name_taken:
+    'This change can no longer be saved: another of your workflows now has this name. Ask your agent to save it under another name.',
+  limit_reached: `This change cannot be saved: you already have ${MAX_WORKFLOWS_PER_OWNER} workflows, the most allowed. Delete one you no longer use, then try again.`,
+} as const;
+
+export type WorkflowBlock = keyof typeof WORKFLOW_BLOCKS;
+
+const BLOCK_OF = {
+  conflict: 'workflow_changed',
+  not_found: 'workflow_deleted',
+  name_taken: 'name_taken',
+  limit_reached: 'limit_reached',
+} as const;
+
+/** The waiting change's name, or null for an approval of anything else. */
+const proposedName = (connectionId: string): string | null =>
+  connectionId.startsWith(WORKFLOW_APPROVAL_PREFIX) ? connectionId.slice(WORKFLOW_APPROVAL_PREFIX.length) : null;
+
+/** Why approving `approval`, still undecided, would store nothing; null when it would be stored. */
+export async function workflowBlock(
+  ctx: GatewayContext,
+  owner: string,
+  approval: Pick<Approval, 'id' | 'connectionId'>,
+): Promise<WorkflowBlock | null> {
+  const name = proposedName(approval.connectionId);
+  if (name === null) return null;
+  const proposal = await getProposal(ctx.db, owner, name);
+  if (proposal?.approvalId !== approval.id) return 'workflow_changed';
+  const current = await getWorkflowByName(ctx.db, owner, name);
+  if (proposal.baseId === null) {
+    if (current) return 'name_taken';
+    const { items } = await listWorkflows(ctx.db, owner, { limit: MAX_WORKFLOWS_PER_OWNER, offset: 0 });
+    return items.length >= MAX_WORKFLOWS_PER_OWNER ? 'limit_reached' : null;
+  }
+  if (!current) return 'workflow_deleted';
+  return current.id === proposal.baseId && current.revision === proposal.baseRevision ? null : 'workflow_changed';
+}
+
 /**
  * Store what a person just approved, once: only the change bound to this approval, and only while the
- * workflow is still the one it was written against. Nothing happens for any other approval.
+ * workflow is still the one it was written against. Answers why an approved change was not stored;
+ * such an approval is never marked used. Nothing happens for any other approval.
  */
 export async function applyWorkflowApproval(
   ctx: GatewayContext,
   principal: Principal,
   approval: Approval,
-): Promise<void> {
-  if (!approval.connectionId.startsWith(WORKFLOW_APPROVAL_PREFIX)) return;
+): Promise<WorkflowBlock | null> {
+  const name = proposedName(approval.connectionId);
+  if (name === null) return null;
   const owner = principal.subject;
-  const name = approval.connectionId.slice(WORKFLOW_APPROVAL_PREFIX.length);
   const proposal = await getProposal(ctx.db, owner, name);
-  if (proposal?.approvalId !== approval.id) return;
-  if (approval.status === 'denied') return dropProposal(ctx.db, owner, name, approval.id);
-  if (approval.status !== 'approved') return;
+  if (proposal?.approvalId !== approval.id) {
+    // Stored by another request meanwhile (used), or replaced before it could be.
+    const now = await ctx.approvals.get(owner, approval.id);
+    return now?.status === 'approved' ? 'workflow_changed' : null;
+  }
+  if (approval.status === 'denied') await dropProposal(ctx.db, owner, name, approval.id);
+  if (approval.status !== 'approved') return null;
   const current = await getWorkflowByName(ctx.db, owner, name);
   const unchanged = (current?.id ?? null) === proposal.baseId && (current?.revision ?? 0) === proposal.baseRevision;
   // What a person wrote stays theirs, so the next change to it waits for them too.
@@ -221,13 +270,15 @@ export async function applyWorkflowApproval(
         approvalId: approval.id,
         proposedBy: proposal.clientId,
       })
-    : { ok: false, reason: 'conflict' };
+    : { ok: false, reason: current ? 'conflict' : 'not_found' };
   if (!result.ok) {
     await ctx.audit.record(principal, {
       action: 'gateway.workflow.propose',
       outcome: 'denied',
       detail: { approvalId: approval.id, reason: result.reason },
     });
+    await dropProposal(ctx.db, owner, name, approval.id);
+    return proposal.baseId === null && current ? 'name_taken' : BLOCK_OF[result.reason];
   }
   await ctx.approvals.consumeApproval(approval.id, owner, {
     connectionId: approval.connectionId,
@@ -237,24 +288,30 @@ export async function applyWorkflowApproval(
     requesterClientId: approval.requesterClientId,
   });
   await dropProposal(ctx.db, owner, name, approval.id);
+  return null;
 }
 
 /**
  * What an approval page shows for a waiting workflow change, in place of a connection and a catalogued
- * tool; null for any other approval.
+ * tool; null for any other approval. `current` says whether the workflow is still at the revision the
+ * change was written against, and `blocked` why approving it now would store nothing.
  */
-export function workflowApprovalView(connectionId: string) {
-  if (!connectionId.startsWith(WORKFLOW_APPROVAL_PREFIX)) return null;
-  const name = connectionId.slice(WORKFLOW_APPROVAL_PREFIX.length);
+export async function workflowApprovalView(ctx: GatewayContext, owner: string, approval: Approval) {
+  const name = proposedName(approval.connectionId);
+  if (name === null) return null;
+  const block = approval.status === 'pending' ? await workflowBlock(ctx, owner, approval) : null;
+  const base = Number(approval.fingerprint.slice(WORKFLOW_APPROVAL_PREFIX.length));
+  const revision = (await getWorkflowByName(ctx.db, owner, name))?.revision ?? 0;
   return {
     connectionName: 'your saved workflows',
+    blocked: block ? WORKFLOW_BLOCKS[block] : null,
     tool: {
       title: `Save workflow "${name}"`,
       description:
         'An agent asks to save this workflow, shown in full in the arguments. Approving stores it; nothing runs now, and every step is checked again when it runs.',
       risk: 'write',
       annotations: null,
-      current: true,
+      current: revision === base && (block === null || block === 'limit_reached'),
     },
   };
 }
@@ -277,6 +334,21 @@ const REMEDIATION: Record<WorkflowRefusal['code'], string> = {
   invalid_target: 'Use a server from mcp_list_servers and a tool name from mcp_search_tools.',
 };
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value);
+
+/**
+ * Agents often write `inputs` as the properties alone, such as `{"city": {"type": "string"}}`. That
+ * means an object schema with those properties; anything else is left for the definition checks.
+ */
+function withInputSchema(input: unknown): unknown {
+  if (!isObject(input) || !isObject(input.inputs)) return input;
+  const { inputs } = input;
+  const shorthand =
+    typeof inputs.type !== 'string' && !('properties' in inputs) && Object.values(inputs).every(isObject);
+  return shorthand ? { ...input, inputs: { type: 'object', properties: inputs } } : input;
+}
+
 /** Save `input`, a management API workflow body, for a person or their agent. */
 export async function saveWorkflowFromChat(
   ctx: GatewayContext,
@@ -296,7 +368,7 @@ export async function saveWorkflowFromChat(
     await ctx.audit.record(principal, { action, outcome: 'denied', detail: { reason: code } });
     return toolError(code, message, remediation, { retryable: code === 'conflict' });
   };
-  const body = validateBody(WorkflowBody, input);
+  const body = validateBody(WorkflowBody, withInputSchema(input));
   if (!body.ok) return denied('invalid_workflow', body.message, REMEDIATION.invalid_workflow);
   const profile = await ctx.profiles.effective(owner);
   const checked = await checkWorkflow(ctx, owner, body.data, (connectionId, tool) =>

@@ -77,7 +77,7 @@ export interface SigninServerDeps {
 
 class Refused extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 413 | 429 | 503,
+    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 429 | 503,
     readonly code: string,
     message: string,
     readonly detail?: string,
@@ -580,6 +580,7 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
         connectionName: string | null;
         tool: { risk: string; current: boolean } | null;
         draftTest?: unknown;
+        blocked: string | null;
         arguments: unknown;
         argumentsRedacted: boolean;
       };
@@ -601,7 +602,10 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
         tool: approval.toolName,
         notes: [
           ...(approval.tool ? [`Risk: ${approval.tool.risk}`] : []),
-          ...(approval.tool && !approval.tool.current ? ['The tool has changed since this call was asked for.'] : []),
+          ...(approval.blocked ? [approval.blocked] : []),
+          ...(approval.tool && !approval.tool.current && !approval.blocked
+            ? ['The tool has changed since this call was asked for.']
+            : []),
           ...(approval.draftTest ? ['This is a test request of an API your agent drafted.'] : []),
           ...(approval.argumentsRedacted ? ['Values that look like credentials are hidden below.'] : []),
         ],
@@ -635,6 +639,11 @@ export function registerSigninRoutes(app: Hono, signin: SigninConfig, deps: Sign
         decision,
       },
     );
+    // A conflict says in plain words why nothing happened, such as a workflow that changed meanwhile.
+    if (response.status === 409) {
+      const { message } = (await response.json()) as { message: string };
+      throw new Refused(409, 'invalid_request', message);
+    }
     if (!response.ok) throw new Refused(400, 'invalid_request', 'The call could not be decided; it may have expired');
     return pageResponse(
       messagePage(
