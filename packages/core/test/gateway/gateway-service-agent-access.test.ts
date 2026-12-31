@@ -27,7 +27,7 @@ async function setup(env: Record<string, string> = {}, extra: Parameters<typeof 
         scope,
         ...access,
       },
-      { expiresIn: '10m' },
+      { expiresIn: '60s' },
     );
   const call = async (access: Access, tool = 'fails', server = 'upstream', args: Record<string, unknown> = {}) => {
     const result = await (await h.mcp(await token(AGENT, access))).callTool({
