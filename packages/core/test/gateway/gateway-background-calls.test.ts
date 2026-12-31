@@ -588,9 +588,17 @@ describe('the upstream of a long call', () => {
     const h = await setup({}, { callBackgroundWaitMs: 4_000 });
     h.tools.current = [
       ...h.tools.current,
-      { name: 'big', description: 'Large', inputSchema: OBJECT, annotations: { readOnlyHint: true } },
+      // Declared a change, so its answer is never cut: the model could not safely ask for it again.
+      {
+        name: 'big',
+        description: 'Large',
+        inputSchema: OBJECT,
+        annotations: { readOnlyHint: false, destructiveHint: false },
+      },
     ];
     await h.api('POST', `/connections/${h.connectionId}/refresh`, h.manager);
+    const allow = { level: 'connection', target: h.connectionId, action: 'invoke', effect: 'allow' };
+    expect((await h.api('POST', '/policies', h.manager, allow)).status).toBe(201);
     const large = { arguments: { bytes: 1_200_000 } };
     expect(text(await h.callRaw('big', large))).toHaveLength(1_200_000);
     expect(await jobs(h)).toBe(1);

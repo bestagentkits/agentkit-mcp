@@ -36,7 +36,7 @@ token` (no subject or token data). A client acting on the owner's behalf still w
 token's `sub` is the owner. A service client owned by the user also passes, but it still acts as
 its own principal, keyed by its client id, not as the user; the authorization server currently
 issues service tokens only for the hosted gateway audience, so on a self-hosted instance that path
-is for future use. `GET /api/v1/capabilities` (and `server_info`) report `auth.ownerPinned`, never
+is for future use. `GET /api/v1/capabilities` (and `server_info` with `full: true`) report `auth.ownerPinned`, never
 the id itself. Leave the setting unset only for a deployment that deliberately serves several
 accounts.
 

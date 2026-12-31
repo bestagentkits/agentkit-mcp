@@ -4,6 +4,7 @@ import type { Approval } from '../../policy/approvals.js';
 import { decide, type PolicyRule } from '../../policy/evaluate.js';
 import type { SqlDatabase } from '../../store/sql.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
+import { scrubUpstreamText } from '../../upstream/upstream-error.js';
 
 /** Listing entries show a shorter description than the full view. */
 const MAX_SUMMARY_DESCRIPTION = 500;
@@ -52,6 +53,58 @@ export function toolSummary(tool: CatalogTool, server: string) {
     risk: tool.risk,
     state: tool.state,
   };
+}
+
+/** Longest compact input schema (JSON characters) one search hit carries. */
+export const MAX_COMPACT_SCHEMA_CHARS = 2000;
+const MAX_SCHEMA_DESCRIPTION = 120;
+const MAX_SCHEMA_DEPTH = 8;
+/** What a caller needs to form a call; validation keywords, titles and examples are left out. */
+const PLAIN_KEYWORDS = ['type', 'format', 'enum', 'const', 'required', '$ref'];
+const ONE_SCHEMA = ['items', 'additionalProperties'];
+const SCHEMA_LISTS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'];
+const SCHEMA_MAPS = ['properties', 'patternProperties', '$defs', 'definitions'];
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+class TooDeep extends Error {}
+
+function reduceSchema(node: unknown, descriptions: boolean, depth: number): unknown {
+  if (!isObject(node)) return node;
+  if (depth > MAX_SCHEMA_DEPTH) throw new TooDeep();
+  const next = (child: unknown) => reduceSchema(child, descriptions, depth + 1);
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (PLAIN_KEYWORDS.includes(key)) out[key] = value;
+    else if (ONE_SCHEMA.includes(key)) out[key] = Array.isArray(value) ? value.map(next) : next(value);
+    else if (SCHEMA_LISTS.includes(key) && Array.isArray(value)) out[key] = value.map(next);
+    else if (SCHEMA_MAPS.includes(key) && isObject(value)) {
+      out[key] = Object.fromEntries(Object.entries(value).map(([name, child]) => [name, next(child)]));
+    } else if (key === 'default' && (value === null || typeof value !== 'object')) out[key] = value;
+    else if (key === 'description' && descriptions && typeof value === 'string') {
+      out[key] = capText(scrubUpstreamText(value, []), MAX_SCHEMA_DESCRIPTION);
+    }
+  }
+  return out;
+}
+
+/**
+ * An upstream input schema small enough to travel with a search hit: property names, types, allowed
+ * values and capped, scrubbed descriptions. Undefined when it does not fit even without
+ * descriptions, so a caller never sees half of one: it then asks `mcp_get_tool`.
+ */
+export function compactSearchSchema(schema: Record<string, unknown>): Record<string, unknown> | undefined {
+  for (const descriptions of [true, false]) {
+    try {
+      const out = reduceSchema(schema, descriptions, 0) as Record<string, unknown>;
+      if (JSON.stringify(out).length <= MAX_COMPACT_SCHEMA_CHARS) return out;
+    } catch (error) {
+      if (!(error instanceof TooDeep)) throw error;
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 /** The newer definition a tool waits with, for the person who reviews it; never for an agent. */

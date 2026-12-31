@@ -185,6 +185,12 @@ export const PURGE_COUNTER_ROUNDS = 5;
  * write rechecks the approval and the operation before it sends).
  */
 export const BATCH_ITEM_QUERIES = 15;
+/**
+ * The same for a database read, which checks its authorization again as it is sent: 19 for a read and
+ * 22 with its `approvalId`, pinned in `database.test.ts`.
+ */
+export const BATCH_DATABASE_ITEM_QUERIES = 19;
+export const BATCH_DATABASE_APPROVED_ITEM_QUERIES = 22;
 
 /**
  * The allowance of one tool call: the MCP handshake (initialize and its notification), the SDK's
@@ -207,3 +213,12 @@ export const BATCH_ITEM_QUERIES = 15;
  */
 export const CALL_MAX_REQUESTS = 4;
 export const CALL_MAX_REDIRECTS = 2;
+
+/**
+ * Text of one MCP tool answer (UTF-8 bytes) returned whole to a model; a longer one is cut with a
+ * marker. About 16,000 tokens, far below the hard cap on what an upstream may send
+ * (`UPSTREAM_MAX_RESULT_BYTES`, 2 MiB by default).
+ */
+export const MCP_RESULT_MAX_BYTES = 64 * 1024;
+/** How much of a cut answer is shown, with room for the marker and JSON escaping. */
+export const MCP_RESULT_PREVIEW_BYTES = 24 * 1024;

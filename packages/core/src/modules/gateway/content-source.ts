@@ -284,6 +284,8 @@ export function gatewayContentSource(
   principal: Principal | undefined,
   load: () => Promise<GatewayContext>,
   appsFederation = false,
+  /** The web console, for the links first-party prompts give a person; null without one. */
+  consoleUrl: string | null = null,
 ): DynamicContentSource {
   const discover = hasScope(principal, SCOPES.mcpDiscover);
   const federates = discover && hasScope(principal, SCOPES.mcpInvoke);
@@ -378,7 +380,7 @@ export function gatewayContentSource(
       const caller = requireScopes(principal, scopes, () => promptNotFound(name));
       return guardedContent(async () => {
         if (FIRST_PARTY_PROMPT_NAMES.has(name)) {
-          const result = getFirstPartyPrompt(name, args ?? {});
+          const result = getFirstPartyPrompt(name, args ?? {}, consoleUrl);
           if (!result) throw promptNotFound(name);
           return result;
         }

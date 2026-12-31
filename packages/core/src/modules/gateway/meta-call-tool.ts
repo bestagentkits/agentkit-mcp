@@ -1,6 +1,6 @@
 import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { EnvironmentControl, PageControl, ProjectionControl } from '../../apivault/call-controls.js';
+import { controlsOf, EnvironmentControl, PageControl, ProjectionControl } from '../../apivault/call-controls.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool } from './invoke-tool.js';
@@ -11,7 +11,7 @@ const CallInput = z
     server: ServerRef,
     tool: ToolRef,
     arguments: z.record(z.string(), z.unknown()).default({}).describe('Per the tool input schema'),
-    fingerprint: z.string().max(80).optional().describe('From mcp_get_tool; refuses a changed tool'),
+    fingerprint: z.string().max(80).optional().describe('From search or mcp_get_tool'),
     approvalId: z.string().max(64).optional().describe('From an approval_required answer'),
     idempotencyKey: z.string().min(1).max(200).optional().describe('Names a write, so a repeat runs once'),
   })
@@ -33,13 +33,12 @@ const CachedCallInput = CallInput.extend({
 }).strict();
 
 /**
- * The REST call controls (ADR 0034), listed only while `API_VAULT_ENABLED` is on, so the input
- * schema with the flag off stays exactly what it was. They are top-level fields rather than
- * arguments: an operation's generated input schema holds its parameters only.
+ * The REST call controls (ADR 0034), listed only while `API_VAULT_ENABLED` is on. They are
+ * top-level fields rather than arguments: an operation's generated input schema holds its
+ * parameters only. `projection` filters any tool's answer, so it is always listed.
  */
 const REST_CONTROLS = {
   environment: EnvironmentControl.optional(),
-  projection: ProjectionControl.optional(),
   page: PageControl.optional(),
 };
 
@@ -59,7 +58,13 @@ export function registerCallTool(
   background = false,
 ): void {
   const base = responseCache ? CachedCallInput : CallInput;
-  const inputSchema = base.extend({ ...(apiVault ? REST_CONTROLS : {}), ...(background ? BACKGROUND : {}) }).strict();
+  const inputSchema = base
+    .extend({
+      projection: ProjectionControl.optional(),
+      ...(apiVault ? REST_CONTROLS : {}),
+      ...(background ? BACKGROUND : {}),
+    })
+    .strict();
   server.registerTool(
     'mcp_call_tool',
     {
@@ -67,14 +72,14 @@ export function registerCallTool(
       description:
         'Call one upstream tool, after policy checks. If it answers status approval_required, ask a human to ' +
         'approve it at approvalUrl, then repeat the exact same call with that approvalId.\n\n' +
-        'The approval answer is {status:"approval_required", approvalId, approvalUrl}. Inspect the tool with mcp_get_tool first. ' +
+        'The approval answer is {status:"approval_required", approvalId, approvalUrl}. Take the input schema and fingerprint from mcp_search_tools, or from mcp_get_tool for a hit without them. ' +
+        `projection (jsonpath or jmespath) returns only the part of the answer you need; a very large answer of an MCP read is cut, says so, and can be narrowed with it. ` +
         'An idempotencyKey (any unique name you choose) makes a write safe to repeat for 24 hours; after an error, follow its remediation before you use a new one.' +
         (background
           ? ' A call that takes long answers {status:"running", callId} and goes on: get its result with mcp_get_call_result.'
           : '') +
         (apiVault
-          ? ' For a REST operation, environment selects where it is sent, projection filters the JSON answer ' +
-            '(jsonpath or jmespath), and page reads a page of a paginated read.'
+          ? ' For a REST operation, environment selects where it is sent and page reads a page of a paginated read.'
           : ''),
       inputSchema,
       annotations: { readOnlyHint: false, openWorldHint: true },
@@ -87,7 +92,7 @@ export function registerCallTool(
           projection?: z.infer<typeof ProjectionControl>;
           page?: z.infer<typeof PageControl>;
         };
-        const rest = apiVault ? { environment, projection, page } : undefined;
+        const rest = controlsOf({ environment, projection, page });
         return invokeTool(await load(), principal, { ...call, rest }, request, { detachable: true });
       }),
   );

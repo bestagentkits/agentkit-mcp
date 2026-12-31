@@ -583,8 +583,8 @@ describe('API Vault: flag off, client refresh and query budget', () => {
    * collection controls landed.
    */
   const FLAG_OFF_LISTING = {
-    mcp_call_tool: 'cfde207e73bb8f8286681af59ac39c5ba13aafe62b1981e532954985840916ce',
-    mcp_search_tools: '2dee6e5da20481526230cd884902431a78e9326c815c769628f77ca1bfbd2391',
+    mcp_call_tool: '34a0716d2e20e3bdadbb3d8f3fddf9ae98e02d8310c2ea9d927214772990fe8b',
+    mcp_search_tools: '317b44c66231dbb3f12dd7f2131de0a6c18f892e5c61e65b01127130995b4d68',
     upstream__echo: '0fc256949abbb26a9e65241d0f75888367cefc641b109697c0614d97ec34cfb6',
   };
 
@@ -611,13 +611,12 @@ describe('API Vault: flag off, client refresh and query budget', () => {
     // No REST control in either meta-tool, listed or in its full definition.
     const call = tools.find((entry) => entry.name === 'mcp_call_tool');
     expect(Object.keys(call?.inputSchema.properties ?? {}).sort()).toEqual(
-      ['approvalId', 'arguments', 'fingerprint', 'idempotencyKey', 'server', 'tool'].sort(),
+      ['approvalId', 'arguments', 'fingerprint', 'idempotencyKey', 'projection', 'server', 'tool'].sort(),
     );
     for (const name of ['mcp_call_tool', 'mcp_search_tools']) {
       const full = payload(await agent.callTool({ name: 'mcp_get_tool', arguments: { tool: name } }));
       const properties = Object.keys(full.inputSchema.properties);
-      for (const control of ['environment', 'projection', 'page', 'tags'])
-        expect(properties, name).not.toContain(control);
+      for (const control of ['environment', 'page', 'tags']) expect(properties, name).not.toContain(control);
     }
   });
 

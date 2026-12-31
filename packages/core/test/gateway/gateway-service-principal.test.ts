@@ -53,7 +53,7 @@ describe('gateway: service principals', () => {
     const agent = await h.mcp(await serviceToken(h, `${AGENT} account:read account:financial:read`));
     const names = (await agent.listTools()).tools.map((tool) => tool.name);
     expect(names).toEqual(expect.arrayContaining(['mcp_list_servers', 'mcp_search_tools', 'mcp_call_tool']));
-    const info = payload(await agent.callTool({ name: 'server_info', arguments: {} }));
+    const info = payload(await agent.callTool({ name: 'server_info', arguments: { full: true } }));
     expect(info.principal).toEqual({ subject: CLIENT, clientId: CLIENT, kind: 'service', scopes: AGENT.split(' ') });
     const gateway = info.capabilities.modules.find((module: { id: string }) => module.id === 'gateway');
     expect(gateway.servicePrincipals).toBe(true);

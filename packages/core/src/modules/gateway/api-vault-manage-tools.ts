@@ -8,6 +8,7 @@ import { API_VAULT_LIMITS, ENVIRONMENT_INVOKE, EnvironmentInput, OperationInput 
 import { POLICY_MODES } from '../../apivault/policy.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { SYNC_LIMITS } from '../../apivault/sync/source-model.js';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
 import { envelopeOf } from '../../tools/error-envelope.js';
@@ -123,6 +124,16 @@ export async function dispatchManagement(
   return { status: response.status, body };
 }
 
+/**
+ * A tool description that says first, to a token that can also invoke, that every change through it
+ * is refused (separation of duties) and where the change is made instead.
+ */
+export function withReadOnlyNotice(principal: Principal, consoleUrl: string | null): (description: string) => string {
+  if (!hasScope(principal, SCOPES.mcpInvoke)) return (description) => description;
+  const where = consoleUrl ? `at ${consoleUrl}` : 'with a separate management client';
+  return (description) => `Read-only for this token: the user makes changes ${where}. ${description}`;
+}
+
 /** A management answer as a tool result: its body, or a tool error with the shared envelope. */
 export function managementResult(answer: { status: number; body: unknown }): CallToolResult {
   if (answer.status < 400) {
@@ -138,11 +149,13 @@ export function managementResult(answer: { status: number; body: unknown }): Cal
     message: 'The gateway could not complete this request',
     retryable: false,
   };
-  const retryAfter = envelope.details?.retryAfter;
+  const { retryAfter, requiredScope, excludedScope } = envelope.details ?? {};
   return toolError(envelope.code, envelope.message, envelope.remediation, {
     retryable: envelope.retryable,
     status: answer.status,
     ...(typeof retryAfter === 'number' ? { retryAfter } : {}),
+    ...(typeof requiredScope === 'string' ? { requiredScope } : {}),
+    ...(typeof excludedScope === 'string' ? { excludedScope } : {}),
   });
 }
 
@@ -383,9 +396,10 @@ export function registerApiVaultManageTools(
   server: McpServer,
   principal: Principal,
   load: () => Promise<GatewayContext>,
-  options: { devices?: boolean; webhooks?: boolean } = {},
+  options: { devices?: boolean; webhooks?: boolean; consoleUrl?: string | null } = {},
 ): void {
   const owner = principal.subject;
+  const described = withReadOnlyNotice(principal, options.consoleUrl ?? null);
   const run = (build: (ctx: GatewayContext) => Promise<ManagementRequest | CallToolResult>) =>
     guarded(async () => {
       const ctx = await load();
@@ -398,10 +412,11 @@ export function registerApiVaultManageTools(
     'api_collections',
     {
       title: 'Manage REST collections',
-      description:
+      description: described(
         'List, read, create, update, delete or export your REST API collections (a collection is a server whose tools are its operations). ' +
-        'create takes name, environment {name, baseUrl, variables} and operations; a new read operation runs at once, and every new write or changed operation waits in quarantine until a person approves it. ' +
-        'Set dryRun: true to see the diff and effects of a change without making it. Never pass a credential: a person sets it in the console.',
+          'create takes name, environment {name, baseUrl, variables} and operations; a new read operation runs at once, and every new write or changed operation waits in quarantine until a person approves it. ' +
+          'Set dryRun: true to see the diff and effects of a change without making it. Never pass a credential: a person sets it in the console.',
+      ),
       inputSchema: CollectionsInput,
       annotations: MANAGE,
     },
@@ -483,9 +498,10 @@ export function registerApiVaultManageTools(
     'api_operations',
     {
       title: "Manage a REST collection's operations",
-      description:
+      description: described(
         'List, read, add, replace or delete the operations (endpoints) of a REST collection. Add one with definition {name, method, path, parameters, body, risk} or several with operations. ' +
-        'A new write or a changed operation is quarantined until a person approves it from another client (a new read runs at once). Set dryRun: true to see the diff first.',
+          'A new write or a changed operation is quarantined until a person approves it from another client (a new read runs at once). Set dryRun: true to see the diff first.',
+      ),
       inputSchema: OperationsInput,
       annotations: MANAGE,
     },
@@ -519,9 +535,10 @@ export function registerApiVaultManageTools(
     'api_environments',
     {
       title: "Manage a REST collection's environments",
-      description:
+      description: described(
         "List, read, add, change, activate or delete the environments of a REST collection (base URL, non-secret variables, credential placement, Ask or Deny binding), or empty an environment's credential (remove_credential). " +
-        'Credentials are never shown, and never set here: ask the user to set one in the console. Set dryRun: true to preview a change.',
+          'Credentials are never shown, and never set here: ask the user to set one in the console. Set dryRun: true to preview a change.',
+      ),
       inputSchema: EnvironmentsInput,
       annotations: MANAGE,
     },
@@ -559,9 +576,10 @@ export function registerApiVaultManageTools(
     'api_versions',
     {
       title: "Read and roll back a REST collection's versions",
-      description:
+      description: described(
         'Every definition change records an immutable version. List versions, read one, diff two (breaking changes are flagged), or roll back to one. ' +
-        'Preview a rollback with dryRun: true first; a rollback restores operations only (credentials, variables and policy stay) and every operation it restores waits in quarantine until a person approves it from another client, even one approved before.',
+          'Preview a rollback with dryRun: true first; a rollback restores operations only (credentials, variables and policy stay) and every operation it restores waits in quarantine until a person approves it from another client, even one approved before.',
+      ),
       inputSchema: VersionsInput,
       annotations: MANAGE,
     },
@@ -592,9 +610,10 @@ export function registerApiVaultManageTools(
     'api_policy',
     {
       title: "Read or set a REST collection's Auto/Ask/Deny modes",
-      description:
+      description: described(
         'Read the modes of a collection, its operations and environments, or set one (auto, ask, deny, inherit); and read or set whether call payloads are kept in history. ' +
-        'A service principal cannot set auto. Set dryRun: true to see the change first.',
+          'A service principal cannot set auto. Set dryRun: true to see the change first.',
+      ),
       inputSchema: PolicyInput,
       annotations: MANAGE,
     },
@@ -676,9 +695,10 @@ export function registerApiVaultManageTools(
       'api_webhooks',
       {
         title: 'Inspect inbound webhook receivers of a REST collection',
-        description:
+        description: described(
           "List or read a collection's inbound webhook receivers, list the deliveries one received (metadata only: id, time, size), or delete a receiver and its deliveries. " +
-          'create is always refused (credential_not_accepted): a receiver involves a signing secret, so the user creates it with the management API. Set dryRun: true to see a delete first.',
+            'create is always refused (credential_not_accepted): a receiver involves a signing secret, so the user creates it with the management API. Set dryRun: true to see a delete first.',
+        ),
         inputSchema: WebhooksInput,
         annotations: MANAGE,
       },
@@ -708,10 +728,11 @@ export function registerApiVaultManageTools(
     'api_devices',
     {
       title: 'Manage devices and where a REST collection runs',
-      description:
+      description: described(
         'List or read your enrolled devices, or revoke one; read or set where a collection runs (get_route, set_route): the cloud, or one active device that resolves an AK Vault reference (akvault://NAME) locally. ' +
-        'Setting a route quarantines every operation of the collection until a person approves it again from another client. ' +
-        'Approving a device enrollment or removing a device is not offered here: the user does that in the console (approving with the code the device printed). Set dryRun: true to see a change first.',
+          'Setting a route quarantines every operation of the collection until a person approves it again from another client. ' +
+          'Approving a device enrollment or removing a device is not offered here: the user does that in the console (approving with the code the device printed). Set dryRun: true to see a change first.',
+      ),
       inputSchema: DevicesInput,
       annotations: MANAGE,
     },

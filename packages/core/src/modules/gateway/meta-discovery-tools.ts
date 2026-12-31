@@ -2,6 +2,7 @@ import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { createApiVaultStore } from '../../apivault/store.js';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { CatalogTool, VisibleTool } from '../../catalog/index.js';
 import { policyRow, searchCatalog, visibleTools } from '../../catalog/index.js';
@@ -10,7 +11,15 @@ import { DESCRIBE_TOOL, fullToolDefinition } from '../../tools/tool-listing.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { quarantinedTool } from './held-tool.js';
-import { DISCOVERY_ANNOTATIONS, enabledServer, guarded, isToolResult, ServerRef, ToolRef } from './meta-shared.js';
+import {
+  consoleLink,
+  DISCOVERY_ANNOTATIONS,
+  enabledServer,
+  guarded,
+  isToolResult,
+  ServerRef,
+  ToolRef,
+} from './meta-shared.js';
 import { profileAllowsConnection, profileAllowsTool } from './profile-store.js';
 import { reachableConnections } from './service-access.js';
 import {
@@ -21,7 +30,7 @@ import {
   sharedVisibleTools,
   sharingOn,
 } from './sharing-access.js';
-import { discoverFilter, toolSummary, visibleText } from './views.js';
+import { compactSearchSchema, discoverFilter, toolSummary, visibleText } from './views.js';
 
 const ToolSummary = z.object({
   server: z.string(),
@@ -31,6 +40,15 @@ const ToolSummary = z.object({
   risk: z.string(),
   state: z.string(),
 });
+
+/** How many of the best hits carry what a call needs, so a search can be followed by the call. */
+const CALLABLE_HITS = 3;
+
+/** Where to go when discovery has nothing to show. */
+const NEXT = {
+  next: z.string().optional().describe('What to do when there is nothing to show'),
+  consoleUrl: z.string().optional().describe('The web console page for that'),
+};
 
 /**
  * Discovery meta-tools; the caller already holds `mcp:discover`. Nothing here contacts an upstream.
@@ -73,6 +91,7 @@ export function registerDiscoveryTools(
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({
         servers: z.array(z.object({ name: z.string(), status: z.string(), lastRefreshedAt: z.number().nullable() })),
+        ...NEXT,
       }),
       annotations: DISCOVERY_ANNOTATIONS,
     },
@@ -103,7 +122,10 @@ export function registerDiscoveryTools(
             lastRefreshedAt: target.connection.lastRefreshedAt,
           });
         }
-        return jsonResult({ servers });
+        return jsonResult({
+          servers,
+          ...(servers.length === 0 ? noServers(ctx, principal, connections.length > 0, apiVault) : {}),
+        });
       }),
   );
 
@@ -112,10 +134,19 @@ export function registerDiscoveryTools(
     {
       title: 'Search upstream tools',
       description:
-        'Keyword search over the tools of your connected servers. Inspect a hit with mcp_get_tool, then call it with mcp_call_tool.\n\n' +
-        'BM25 over name and description. Finding a tool does not grant permission to call it.',
+        "Search your connected servers' tools. Top hits carry inputSchema and fingerprint for mcp_call_tool.\n\n" +
+        `BM25 over name and description. The top ${CALLABLE_HITS} hits carry a compact input schema; for another hit, a schema too large to include, or the full definition, use mcp_get_tool. Finding a tool does not grant permission to call it.`,
       inputSchema: searchInput,
-      outputSchema: z.object({ results: z.array(ToolSummary.extend({ score: z.number() })) }),
+      outputSchema: z.object({
+        results: z.array(
+          ToolSummary.extend({
+            score: z.number(),
+            fingerprint: z.string().optional().describe('Pass it to mcp_call_tool'),
+            inputSchema: z.record(z.string(), z.unknown()).optional(),
+          }),
+        ),
+        ...NEXT,
+      }),
       annotations: DISCOVERY_ANNOTATIONS,
     },
     (input) =>
@@ -165,8 +196,20 @@ export function registerDiscoveryTools(
           extra,
           extraOnly: sharedOnly,
         });
+        const results = hits.map((hit, rank) => {
+          const summary = { ...toolSummary(hit.tool, hit.connectionName), score: hit.score };
+          // Only a tool that can be called now; a stale one is inspected first.
+          if (rank >= CALLABLE_HITS || hit.tool.state !== 'active') return summary;
+          const inputSchema = compactSearchSchema(hit.tool.inputSchema);
+          return { ...summary, fingerprint: hit.tool.fingerprint, ...(inputSchema ? { inputSchema } : {}) };
+        });
+        if (results.length > 0) return jsonResult({ results });
+        const connected = (await ctx.connections.list(owner)).length > 0;
         return jsonResult({
-          results: hits.map((hit) => ({ ...toolSummary(hit.tool, hit.connectionName), score: hit.score })),
+          results,
+          ...(connected || targets.length > 0
+            ? { next: 'No tool matches. Try fewer or other keywords, or see what is connected with mcp_list_servers.' }
+            : noServers(ctx, principal, false, apiVault)),
         });
       }),
   );
@@ -183,7 +226,7 @@ export function registerDiscoveryTools(
           offset: z.number().int().min(0).default(0),
         })
         .strict(),
-      outputSchema: z.object({ tools: z.array(ToolSummary), nextOffset: z.number().nullable() }),
+      outputSchema: z.object({ tools: z.array(ToolSummary), nextOffset: z.number().nullable(), ...NEXT }),
       annotations: DISCOVERY_ANNOTATIONS,
     },
     ({ server: name, limit, offset }) =>
@@ -208,6 +251,7 @@ export function registerDiscoveryTools(
         return jsonResult({
           tools: tools.slice(offset, offset + limit).map((entry) => toolSummary(entry.tool, entry.connectionName)),
           nextOffset: offset + limit < tools.length ? offset + limit : null,
+          ...(tools.length === 0 ? noTools(ctx, connection.id) : {}),
         });
       }),
   );
@@ -270,6 +314,29 @@ export function registerDiscoveryTools(
         return describeTool(connection.name, tool);
       }),
   );
+}
+
+/** The next step when the caller has no server to use: none connected, or none available to it. */
+function noServers(ctx: GatewayContext, principal: Principal, connected: boolean, apiVault: boolean) {
+  const url = consoleLink(ctx.config, connected ? '/connections' : '/connections/new');
+  const where = url ? 'on the web console' : 'with the management API (ask whoever runs this gateway)';
+  const importing =
+    apiVault && hasScope(principal, SCOPES.mcpManage) ? ' A REST API can also be imported here with api_import.' : '';
+  return {
+    next: connected
+      ? `Servers are connected, but none is enabled and available to this client. Turn one on or add it to the exposure profile ${where}.`
+      : `No server is connected yet. The owner adds one ${where}; then search again.${importing}`,
+    ...(url ? { consoleUrl: url } : {}),
+  };
+}
+
+/** The next step when a server shows no tool. */
+function noTools(ctx: GatewayContext, connectionId: string) {
+  const url = consoleLink(ctx.config, `/connections/${encodeURIComponent(connectionId)}`);
+  return {
+    next: `This server shows no tool you can use. Its tools may need a refresh, a review or to be turned on ${url ? 'on the web console' : 'with the management API'}.`,
+    ...(url ? { consoleUrl: url } : {}),
+  };
 }
 
 /** A shared server the caller does not reach answers exactly like an unknown server. */

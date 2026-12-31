@@ -163,12 +163,21 @@ export function brokerAnswer(
   };
 }
 
+/**
+ * Whether a run has called a database. From then on nothing the run sends is recorded, since it may
+ * carry what was read (ADR 0085).
+ */
+export interface RunData {
+  database: boolean;
+}
+
 /** The broker of one run: every call as the caller, on the run's signal, tagged with the run id. */
 export function gatewayBroker(
   ctx: GatewayContext,
   principal: Principal,
   request: ServerContext,
   runId: string,
+  data: RunData,
   background?: Pick<BackgroundTurn, 'called' | 'resumes'>,
 ): Broker {
   return {
@@ -202,6 +211,11 @@ export function gatewayBroker(
           batchItem: true,
           codeRun: runId,
           invocationId,
+          onDatabase: () => {
+            data.database = true;
+          },
+          // Read as the call is made: one already sent cannot carry an answer still on its way.
+          ...(data.database ? { holdsDatabaseValues: true as const } : {}),
           ...(background ? { detached: true, sharedResumes: background.resumes } : {}),
         },
       );

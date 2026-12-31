@@ -70,6 +70,7 @@ import {
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
+import { consoleLink } from './meta-shared.js';
 import { type RetentionWindows, registerObservabilityTools } from './observability-tools.js';
 import { registerOperatorViewTools, registerTenantViewTools, viewServed } from './observability-view-tools.js';
 import { registerPermissionModeTool } from './permission-mode-tool.js';
@@ -1087,9 +1088,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerApiVaultManageTools(server, principal, context, {
           devices: services.config.apiVaultDeviceEnabled,
           webhooks: services.config.apiVaultProtocols.includes('webhooks'),
+          consoleUrl: consoleLink(services.config, '/api-vault'),
         });
         // Sync sources and proposals (ADR 0045): proposes only; applying stays a person's act.
-        if (services.config.apiVaultSyncEnabled) registerApiSyncTools(server, principal, context);
+        if (services.config.apiVaultSyncEnabled) {
+          registerApiSyncTools(server, principal, context, consoleLink(services.config, '/api-vault'));
+        }
       }
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
@@ -1145,6 +1149,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         principal,
         callerContext(services, principal),
         services.config.mcpAppsFederationEnabled,
+        consoleLink(services.config),
       );
     },
     changeFeed(services, principal) {

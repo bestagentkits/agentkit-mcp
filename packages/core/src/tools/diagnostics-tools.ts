@@ -25,7 +25,8 @@ const ServerInfoOutput = z.object({
   // tools/list. The document's schema is CapabilitiesDocument in docs/openapi.yaml.
   capabilities: z
     .looseObject({})
-    .describe('The capability registry: the GET /api/v1/capabilities document (CapabilitiesDocument)'),
+    .optional()
+    .describe('With full: the GET /api/v1/capabilities document (CapabilitiesDocument)'),
   principal: z
     // Kept terse: this schema rides on every tools/list. docs/auth-contract.md explains the fields.
     .object({
@@ -60,14 +61,14 @@ export function registerDiagnosticsTools(
     {
       title: 'Server info',
       description:
-        'Show this gateway: version, modules, capabilities and your scopes.\n\n' +
-        'Also its environment, supported protocol versions and OAuth authorization server; capabilities is ' +
-        'its full capability registry. Call this first.',
-      inputSchema: z.object({}).strict(),
+        'Show this gateway: version, enabled modules and your scopes.\n\n' +
+        'A short summary with its environment, protocol versions and OAuth authorization server; pass ' +
+        'full:true only when you need the whole capability registry.',
+      inputSchema: z.object({ full: z.boolean().optional().describe('Add the capability registry') }).strict(),
       outputSchema: ServerInfoOutput,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async () =>
+    async ({ full }) =>
       jsonResult({
         // The summary fields predate the registry and are read from it, so both always agree.
         ...capabilities.server,
@@ -76,7 +77,7 @@ export function registerDiagnosticsTools(
         authMode: capabilities.auth.mode,
         protocolVersions: capabilities.protocol.versions,
         modules: capabilities.modules.map(({ id, enabled, status }) => ({ id, enabled, status })),
-        capabilities,
+        ...(full ? { capabilities } : {}),
         principal: principal ? principalView(principal) : null,
       }),
   );
