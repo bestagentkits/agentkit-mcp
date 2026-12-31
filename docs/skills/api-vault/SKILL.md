@@ -24,7 +24,8 @@ To turn documentation into a new collection, use the
 - **Call** (`mcp:invoke`): `mcp_search_tools`, `mcp_call_tool` and `api_call_batch`.
 - One token never does both: with a token that holds both scopes, the management tools read but
   every change answers `separation_of_duties`. Tell the user which kind of client is needed; never
-  try another route around it.
+  try another route around it. One exception: `api_import` may preview and create a **new**
+  collection (no credential); the user then approves its operations in the console.
 
 ## Never handle a secret
 
@@ -60,7 +61,8 @@ To turn documentation into a new collection, use the
    rollback restores comes back quarantined, even one that was approved before: tell the user to
    approve each one in the console.
 
-Imports: `api_import` `preview` with the document inline (OpenAPI, Postman, cURL, dotenv), show the
+Imports: `api_import` `preview` with the document inline (OpenAPI, Postman, cURL, dotenv) or a public OpenAPI URL in
+`openapiUrl` (use it for large APIs), show the
 diff, conflicts and omissions, then `apply` with the preview's `digest`.
 
 ## Call operations

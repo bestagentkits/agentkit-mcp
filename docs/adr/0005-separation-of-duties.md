@@ -13,7 +13,8 @@ not prevent this when one token carries both invoke and manage rights.
 
 1. **A token holding `mcp:invoke` cannot change management state.** Any non-GET request to
    `/api/v1` from such a token answers `403 separation_of_duties` and is audited, even if the token
-   also holds `mcp:manage` ([`rest-routes.ts`](../../packages/core/src/modules/gateway/rest-routes.ts),
+   also holds `mcp:manage`, except creating a new collection by import
+   ([ADR 0083](0083-import-intake-from-invoking-clients.md)) ([`rest-routes.ts`](../../packages/core/src/modules/gateway/rest-routes.ts),
    [`rest-helpers.ts`](../../packages/core/src/modules/gateway/rest-helpers.ts) `refuseIfInvoker`).
 2. **Approvals need a different client.** The decider must be the same owner on a different OAuth
    client than the one that requested the call; the check is part of the conditional update, so it
