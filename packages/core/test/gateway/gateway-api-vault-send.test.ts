@@ -90,4 +90,13 @@ describe('sending an operation from the console', () => {
     expect(answer.json.ok).toBe(false);
     expect(rest.count()).toBe(sends);
   });
+
+  it('refuses after a stop, sending nothing', async () => {
+    const { h, send, rest, console_ } = await setup();
+    const stopped = await h.api('POST', '/permissions/stop', console_, {});
+    expect(stopped.status).toBeLessThan(300);
+    const answer = await send('create_item', { body: { label: 'one' } });
+    expect(answer.json.ok).toBe(false);
+    expect(rest.count()).toBe(0);
+  });
 });

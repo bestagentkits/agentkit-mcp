@@ -2577,7 +2577,7 @@ paths:
       tags:
         - tools
       summary: "Send one REST operation from the console"
-      description: "Only the owner signed in to this gateway's console (403 `person_only`). The call is the governed one an agent makes: the operation must be on, a Deny rule, a stop and the limits refuse it, and it is audited; a rule that asks for approval is answered by the person sending. The answer carries the response status, body and every header except the session cookies, with credential values scrubbed. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Only the owner signed in to this gateway's console (403 `person_only`). The call is the governed one an agent makes: the operation must be on, a Deny rule, a stop and the limits refuse it, and it is audited; a rule that asks for approval is answered by the person sending. The answer carries the response status, body and headers except those that hand out sessions or tokens, with credential values scrubbed; a 401 or 403 carries its status only. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"

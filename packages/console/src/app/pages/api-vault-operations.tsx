@@ -129,7 +129,7 @@ export function OperationList({
   busy,
   open,
   setEnabled,
-  send,
+  sender,
 }: {
   id: string;
   data: unknown;
@@ -138,7 +138,7 @@ export function OperationList({
   busy: boolean;
   open: (draft: Draft) => void;
   setEnabled: (rows: OperationRow[], enabled: boolean) => void;
-  send: Sender;
+  sender: Sender;
 }) {
   const [search, setSearch] = useState('');
   const [method, setMethod] = useState('all');
@@ -329,7 +329,7 @@ export function OperationList({
                 ...(original.protocol ? [['Protocol', 'GraphQL'] as [string, string]] : []),
               ]}
             />
-            <SendPanel key={row.name} row={row} original={original} environment={environment} send={send} />
+            <SendPanel key={row.name} row={row} original={original} environment={environment} sender={sender} />
             <Request original={original} />
           </article>
         ) : (

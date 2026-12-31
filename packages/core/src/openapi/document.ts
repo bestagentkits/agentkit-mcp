@@ -1339,7 +1339,7 @@ const OPERATIONS: readonly Operation[] = [
     operationId: 'sendConnectionOperation',
     tag: 'tools',
     summary: 'Send one REST operation from the console',
-    description: `Only the owner signed in to this gateway's console (403 \`person_only\`). The call is the governed one an agent makes: the operation must be on, a Deny rule, a stop and the limits refuse it, and it is audited; a rule that asks for approval is answered by the person sending. The answer carries the response status, body and every header except the session cookies, with credential values scrubbed. ${DURABLE_AUDIT}`,
+    description: `Only the owner signed in to this gateway's console (403 \`person_only\`). The call is the governed one an agent makes: the operation must be on, a Deny rule, a stop and the limits refuse it, and it is audited; a rule that asks for approval is answered by the person sending. The answer carries the response status, body and headers except those that hand out sessions or tokens, with credential values scrubbed; a 401 or 403 carries its status only. ${DURABLE_AUDIT}`,
     access: 'manage',
     body: 'OperationSendRequest',
     ok: { 200: 'OperationSendResult' },

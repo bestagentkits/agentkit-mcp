@@ -290,14 +290,14 @@ export function bodyOf(
 /** The cap one kept response header value is cut to. */
 export const RESPONSE_HEADER_VALUE_CAP = MAX_HEADER_VALUE_CHARS;
 
-/** Headers a person's own send from the console never gets either: they hand out sessions. */
-const SESSION_HEADERS = new Set(['set-cookie', 'set-cookie2']);
+/** Headers a person's own send from the console never gets either: they hand out sessions and tokens. */
+const SESSION_HEADER = /(^|-)(set-cookie2?|cookie|authorization|authentication-info|token|secret|api-?key)($|-)/;
 const MAX_ALL_HEADERS = 100;
 
 export function headersOf(response: Response, secrets: readonly string[], all = false): Record<string, string> {
   const kept: Record<string, string> = {};
   for (const [name, value] of response.headers) {
-    if (all ? SESSION_HEADERS.has(name) || Object.keys(kept).length >= MAX_ALL_HEADERS : !RESPONSE_HEADERS.has(name))
+    if (all ? SESSION_HEADER.test(name) || Object.keys(kept).length >= MAX_ALL_HEADERS : !RESPONSE_HEADERS.has(name))
       continue;
     kept[name] = scrubString(value, secrets).slice(0, MAX_HEADER_VALUE_CHARS);
   }
