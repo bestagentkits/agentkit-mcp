@@ -109,7 +109,7 @@ const APPROVAL_QUERIES = 15;
  * Who asks to approve. The console client (the built-in sign-in's, or `CONSOLE_OAUTH_CLIENT_ID`)
  * counts only for a person signed in directly, never a delegated actor (ADR 0083).
  */
-function approverOf(c: ApiContext): Approver {
+export function approverOf(c: ApiContext): Approver {
   const { gateway, principal } = c.var;
   const { config } = gateway;
   const consoleClientId = config.signin ? SIGNIN_CONSOLE_CLIENT_ID : config.consoleOAuthClientId;

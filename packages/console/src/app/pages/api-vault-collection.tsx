@@ -24,6 +24,7 @@ import { VaultEnvironments } from './api-vault-environments.js';
 import { VaultHistory, VaultVersions } from './api-vault-history.js';
 import { OffNotice } from './api-vault-off.js';
 import { OperationList } from './api-vault-operations.js';
+import { useSends } from './api-vault-send.js';
 
 const MANAGE = 'mcp:manage';
 /** The most endpoints one bulk request switches. */
@@ -56,7 +57,7 @@ function refusalSummary(reasons: string[]): string {
 export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchParams }) {
   const view = query.get('view') ?? '';
   const section: Section = Object.hasOwn(sections, view) ? (view as Section) : 'operations';
-  const { client, session } = useConsole();
+  const { client, session, onSignedOut } = useConsole();
   const now = useNow();
   const manage = holds(session.scopes, MANAGE);
   const load = <T,>(fetch: () => Promise<ApiResult<T>>) => (manage ? fetch : null);
@@ -93,6 +94,15 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
     [manage, id, section === 'history'],
   );
   const change = useChange<unknown>();
+  const sender = useSends(
+    (name, args, environment) =>
+      client.post(
+        'POST /connections/{id}/operations/{name}/send',
+        { id, name },
+        { arguments: args, ...(environment ? { environment } : {}) },
+      ),
+    onSignedOut,
+  );
   const [draft, setDraft] = useState<Draft | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [diff, setDiff] = useState<{ version: number; view: DiffView | null } | null>(null);
@@ -367,6 +377,7 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
                 open={open}
                 busy={busy || operations.loading || tools.loading || !operations.result?.ok || !tools.result?.ok}
                 setEnabled={switchOperations}
+                sender={sender}
               />
             )}
           </Resource>

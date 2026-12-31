@@ -39,6 +39,7 @@ import { registerObservabilityRoutes } from './rest-observability.js';
 import { registerPermissionRoutes, STOP_PATH } from './rest-permissions.js';
 import { registerProfileRoutes } from './rest-profiles.js';
 import { purgeAfterManagementChange, registerResponseCacheRoutes } from './rest-response-cache.js';
+import { registerSendRoute } from './rest-send.js';
 import { registerSetupRoutes } from './rest-setup.js';
 import { registerSkillLibraryRoutes } from './rest-skills.js';
 import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js';
@@ -111,7 +112,7 @@ function isImportIntake(c: Context<ApiEnv>): boolean {
 /**
  * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
  * resource with `mcp:manage`, and acts only on the token subject's own rows. Changes (any method
- * but GET) also need a token without `mcp:invoke` (except {@link isImportIntake}, which only creates operations that stay quarantined). The read-only diagnostics under
+ * but GET) also need a token without `mcp:invoke` (except {@link isImportIntake}). The read-only diagnostics under
  * `/api/v1/observability` have their own `observability:read` gate and are mounted first, as are
  * the subscription routes under `/api/v1/subscriptions` (`SUBSCRIPTIONS_ENABLED`).
  */
@@ -176,6 +177,7 @@ export function registerGatewayRoutes(
   // REST connection operations and environments stay unmounted (404) unless turned on (ADR 0033).
   if (services.config.apiVaultEnabled) {
     registerApiVaultRoutes(api);
+    registerSendRoute(api);
     // Import, export formats and versions of REST collections (ADR 0035).
     registerImportVersionRoutes(api);
     // Their call history and Auto/Ask/Deny modes (ADR 0036), under the same flag.
