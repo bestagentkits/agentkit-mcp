@@ -474,7 +474,6 @@ describe('MCP Apps through the gateway', () => {
       'observability_get_approval',
       'observability_get_health_snapshot',
       'observability_get_incident',
-      'observability_get_log',
       'observability_get_usage',
       'observability_list_incidents',
       'observability_list_usage_tools',

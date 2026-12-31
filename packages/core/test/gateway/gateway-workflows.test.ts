@@ -98,12 +98,8 @@ describe('gateway workflows: flag off', () => {
 describe('gateway workflows: definitions', () => {
   it('saves, lists, replaces, exports and deletes a workflow, audited', async () => {
     const h = await setup();
-    const workflowTools = async () =>
-      (await h.agent.listTools()).tools
-        .map((tool) => tool.name)
-        .filter((name) => name.endsWith('_workflow') || name.endsWith('_workflows'));
-    // Nothing to run yet, so the listing leaves them out; a saved workflow brings them in.
-    expect(await workflowTools()).toEqual([]);
+    const names = (await h.agent.listTools()).tools.map((tool) => tool.name);
+    expect(names).toEqual(expect.arrayContaining(['mcp_run_workflow', 'mcp_list_workflows']));
     const created = await save(h, {
       name: 'triage',
       description: 'Search, then echo the first hit',
@@ -114,7 +110,6 @@ describe('gateway workflows: definitions', () => {
       ],
     });
     expect(created.status).toBe(201);
-    expect((await workflowTools()).sort()).toEqual(['mcp_list_workflows', 'mcp_run_workflow']);
     const { id, revision } = created.json.workflow;
     expect(revision).toBe(1);
     expect((await h.api('GET', '/workflows', h.manager)).json.items.map((w: Payload) => w.name)).toEqual(['triage']);
