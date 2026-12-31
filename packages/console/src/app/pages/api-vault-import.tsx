@@ -8,7 +8,7 @@ const sources = { url: 'OpenAPI URL', file: 'Upload file', paste: 'Paste text' }
 type Source = keyof typeof sources;
 /** Where a new API comes from: a document, or only its address. */
 export type ApiSource = Source | 'base';
-const apiSources = { ...sources, base: 'Base URL only' } as const;
+const apiSources = { ...sources, base: 'Base URL' } as const;
 
 function SourcePicker<Key extends string>({
   options,

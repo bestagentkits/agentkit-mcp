@@ -236,9 +236,7 @@ export function VaultCredentials({
                 </p>
                 <p class="row-sub">
                   <code class="vault-url">{row.baseUrl}</code>
-                  {row.credentialQuery
-                    ? `Query parameter · ${row.credentialQuery}`
-                    : 'Sent in a header'}
+                  {row.credentialQuery ? `Query parameter · ${row.credentialQuery}` : 'Sent in a header'}
                 </p>
                 {row.needsCredential ? (
                   <p class="row-sub">The stored key belongs to another host and will not be sent here.</p>

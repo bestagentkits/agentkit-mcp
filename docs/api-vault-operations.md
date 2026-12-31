@@ -15,7 +15,7 @@ from a public OpenAPI URL. The MCP tool `api_import` takes an inline document.
 ## Manage collections in the console
 
 1. In **API Vault**, select **Add an API**. Choose **OpenAPI URL**, **Upload file** or **Paste
-   text**, or **Base URL only**, and enter the API key if there is one. Remove secrets from documents
+   text**, or **Base URL**, and enter the API key if there is one. Remove secrets from documents
    first. Environment name, where the key is sent, variables and a fallback base URL for a missing or
    relative server are under **Advanced**. A document is read before anything is named: select
    **Review import**, check the suggested name, hosts and omissions, then choose which environments

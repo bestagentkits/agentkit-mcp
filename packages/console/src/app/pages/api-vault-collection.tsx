@@ -350,9 +350,7 @@ export function ApiCollectionPage({ id, query, enable }: { id: string; query: UR
             return (
               <>
                 {change.last?.label} completed.
-                {data?.error ? (
-                  <p>Check the connection status. The collection could not be refreshed.</p>
-                ) : null}
+                {data?.error ? <p>Check the connection status. The collection could not be refreshed.</p> : null}
                 {Array.isArray(data?.warnings)
                   ? data.warnings.map((message) => <p key={stringValue(message)}>{stringValue(message)}</p>)
                   : null}

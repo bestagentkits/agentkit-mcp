@@ -581,19 +581,24 @@ try {
           await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth),
           `${what} fits ${width} px (${theme})`,
         );
+        if (process.env.CONSOLE_SMOKE_SHOTS && (width === 390 || width === 1440)) {
+          const file = `api-${what.split(' ').at(-1)}-${theme}-${width}.png`;
+          await page.screenshot({ path: `${process.env.CONSOLE_SMOKE_SHOTS}/${file}` });
+        }
       }
     }
     await page.emulateMedia({ colorScheme: null });
   };
   await addApi.press('Enter');
-  await dialog.getByRole('button', { name: 'Base URL only' }).press('Enter');
+  await dialog.getByRole('button', { name: 'Base URL' }).press('Enter');
   await dialog.locator('summary').press('Enter');
   await fits('the base URL form');
   await dialog.getByRole('button', { name: 'Paste text' }).press('Enter');
   const spec = {
     openapi: '3.0.3',
     info: { title: 'Order Desk', version: '1' },
-    servers: [{ url: 'https://api.example.test/v1' }],
+    // A public address, so the check needs no name lookup; nothing is ever sent to it.
+    servers: [{ url: 'https://93.184.216.34/v1' }],
     components: { securitySchemes: { token: { type: 'http', scheme: 'bearer' } } },
     security: [{ token: [] }],
     paths: { '/orders': { get: { operationId: 'list_orders', responses: { 200: { description: 'ok' } } } } },

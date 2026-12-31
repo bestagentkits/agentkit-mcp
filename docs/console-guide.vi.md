@@ -145,8 +145,7 @@ bấm nút. Xem [hướng dẫn database](databases.md) để có ví dụ đầ
 
 ## Thêm một API
 
-Mở **API Vault** → **Add an API**. Đưa link OpenAPI, tải lên hoặc dán tài liệu, hoặc chọn **Base URL
-only**, và thêm key nếu API có. Tên được lấy từ tài liệu hoặc địa chỉ; environment, vị trí gửi key và
+Mở **API Vault** → **Add an API**. Đưa link OpenAPI, tải lên hoặc dán tài liệu, hoặc chọn **Base URL**, và thêm key nếu API có. Tên được lấy từ tài liệu hoặc địa chỉ; environment, vị trí gửi key và
 biến nằm trong **Advanced**. Với tài liệu, chọn các endpoint, rồi **Test and preview** và **Confirm and
 save**. Key được khoá lại sau khi lưu collection và không bao giờ hiển thị lại. Xem
 [vận hành API Vault](api-vault-operations.md).

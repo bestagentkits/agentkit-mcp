@@ -147,7 +147,7 @@ Use [the database guide](databases.md) for an end-to-end example and runner opti
 ## Add an API
 
 Open **API Vault** → **Add an API**. Give its OpenAPI link, upload or paste a document, or choose
-**Base URL only**, and add the key if it has one. The name is read from the document or the address;
+**Base URL**, and add the key if it has one. The name is read from the document or the address;
 environment, where the key goes and variables sit under **Advanced**. From a document, choose the
 endpoints, then **Test and preview** and **Confirm and save**. The key is sealed after the collection is
 saved and never shown again. See [API Vault operations](api-vault-operations.md).

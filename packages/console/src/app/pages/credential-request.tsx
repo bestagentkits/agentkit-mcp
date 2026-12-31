@@ -50,7 +50,9 @@ export function CredentialRequestPage({ id }: { id: string }) {
             return row ? (
               <RequestAnswer row={row} now={now} onAnswered={request.reload} />
             ) : (
-              <p class="notice notice-warn">AgentKit sent back something this page does not understand. Reload and try again.</p>
+              <p class="notice notice-warn">
+                AgentKit sent back something this page does not understand. Reload and try again.
+              </p>
             );
           }}
         </Resource>
@@ -113,9 +115,7 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
         <section aria-labelledby="reason-title">
           <h2 id="reason-title">Your AI app's note</h2>
           <blockquote>{row.reason}</blockquote>
-          <p class="meta">
-            Written by your AI app, not by AgentKit: check it matches what you asked for.
-          </p>
+          <p class="meta">Written by your AI app, not by AgentKit: check it matches what you asked for.</p>
         </section>
       ) : null}
       <KeyValues items={details} />
@@ -126,8 +126,8 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
             {row.runtime === 'device' ? (
               <>
                 Your device reads the secret from AK Vault and sends it only to <code>{row.environment.baseUrl}</code>.
-                It never reaches AgentKit or your AI app. The endpoints of this collection wait for your approval
-                again afterwards.
+                It never reaches AgentKit or your AI app. The endpoints of this collection wait for your approval again
+                afterwards.
               </>
             ) : (
               <>
