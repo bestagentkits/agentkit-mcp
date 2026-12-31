@@ -9,6 +9,7 @@ import {
   type DatabaseRead,
   type DatabaseSource,
   MAX_BYTES,
+  MAX_METADATA_ROWS,
   sqlPlan,
   TIMEOUT,
 } from './plan.js';
@@ -17,11 +18,12 @@ import { sqlTlsMode, type TlsMode } from './tls.js';
 // These fixed metadata requests deliberately omit defaults, comments and sample values.
 // Never concatenate user-provided identifiers into a metadata request.
 function metadataQuery(dialect: 'postgres' | 'mysql' | 'sqlite') {
+  const limit = `LIMIT ${MAX_METADATA_ROWS}`;
   if (dialect === 'postgres')
-    return "SELECT table_name AS object_name, column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema='public' AND has_column_privilege(format('%I.%I',table_schema,table_name),column_name,'SELECT') ORDER BY table_name, ordinal_position LIMIT 513";
+    return `SELECT table_name AS object_name, column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema='public' AND has_column_privilege(format('%I.%I',table_schema,table_name),column_name,'SELECT') ORDER BY table_name, ordinal_position ${limit}`;
   if (dialect === 'mysql')
-    return "SELECT TABLE_NAME AS object_name, COLUMN_NAME AS name, COLUMN_TYPE AS type FROM information_schema.columns WHERE TABLE_SCHEMA=DATABASE() AND FIND_IN_SET('select',PRIVILEGES) ORDER BY TABLE_NAME, ORDINAL_POSITION LIMIT 513";
-  return "SELECT s.name AS object_name, p.name AS name, p.type AS type FROM sqlite_schema s JOIN pragma_table_info(s.name) p WHERE s.type IN ('table','view') AND s.name NOT GLOB 'sqlite_*' AND s.name NOT GLOB '_cf_*' ORDER BY s.name, p.cid LIMIT 513";
+    return `SELECT TABLE_NAME AS object_name, COLUMN_NAME AS name, COLUMN_TYPE AS type FROM information_schema.columns WHERE TABLE_SCHEMA=DATABASE() AND FIND_IN_SET('select',PRIVILEGES) ORDER BY TABLE_NAME, ORDINAL_POSITION ${limit}`;
+  return `SELECT s.name AS object_name, p.name AS name, p.type AS type FROM sqlite_schema s JOIN pragma_table_info(s.name) p WHERE s.type IN ('table','view') AND s.name NOT GLOB 'sqlite_*' AND s.name NOT GLOB '_cf_*' ORDER BY s.name, p.cid ${limit}`;
 }
 
 type Read = (stmt: string, values: (boolean | number | string)[]) => Promise<Record<string, unknown>[]>;
@@ -246,7 +248,7 @@ export async function sqlite(source: DatabaseSource, q: DatabaseRead | null, sig
   }
 }
 
-async function d1Rows(response: Response) {
+async function d1Rows(response: Response, maxBytes: number) {
   if (!response.ok || !response.body) throw new DatabaseError('query_failed');
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -255,7 +257,7 @@ async function d1Rows(response: Response) {
     const part = await reader.read();
     if (part.done) break;
     bytes += part.value.byteLength;
-    if (bytes > 2 * MAX_BYTES) {
+    if (bytes > maxBytes) {
       await reader.cancel();
       throw new DatabaseError('result_too_large');
     }
@@ -299,6 +301,8 @@ export async function d1(source: DatabaseSource, q: DatabaseRead | null, signal:
           signal,
           body: JSON.stringify({ sql, params }),
         }),
+        // A schema listing is one row per column, so it needs more room than a read.
+        q ? 2 * MAX_BYTES : 32 * MAX_BYTES,
       ),
     signal,
   );

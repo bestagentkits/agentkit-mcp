@@ -2609,6 +2609,109 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /connections/{id}/operations/{name}/send:
+    post:
+      operationId: sendConnectionOperation
+      tags:
+        - tools
+      summary: "Send one REST operation from the console"
+      description: "Only the owner signed in to this gateway's console (403 `person_only`). The call is the governed one an agent makes: the operation must be on, a Deny rule, a stop and the limits refuse it, and it is audited; a rule that asks for approval is answered by the person sending. The answer carries the response status, body and headers except those that hand out sessions or tokens, with credential values scrubbed; a 401 or 403 carries its status only. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/OperationSendRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/OperationSendResult"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `person_only`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - person_only
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `audit_unavailable`, `gateway_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - audit_unavailable
+            - gateway_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /connections/{id}/tools/{name}:
     patch:
       operationId: updateConnectionTool
@@ -55298,6 +55401,36 @@ components:
           type: boolean
           const: true
       additionalProperties: false
+    OperationSendRequest:
+      type: object
+      properties:
+        arguments:
+          default: {}
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        environment:
+          type: string
+          minLength: 1
+          maxLength: 64
+      additionalProperties: false
+    OperationSendResult:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        durationMs:
+          type: number
+        result:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+      required:
+        - ok
+        - durationMs
+        - result
     ToolBulkRequest:
       type: object
       properties:

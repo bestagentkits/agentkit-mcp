@@ -18,7 +18,7 @@ function whatHappened(tool: CatalogTool): string {
 }
 
 /** The answer for a quarantined tool the caller could otherwise discover; the rest of the server still works. */
-export function quarantinedTool(tool: CatalogTool) {
+export function quarantinedTool(tool: CatalogTool, enableUrl?: string) {
   if (tool.hold !== null) {
     return toolError(
       'tool_quarantined',
@@ -28,7 +28,9 @@ export function quarantinedTool(tool: CatalogTool) {
   return toolError(
     'tool_quarantined',
     `${whatHappened(tool)}. It is not available until a person approves its current definition`,
-    'Repeating the call does not help. Use another tool (mcp_search_tools), or go on with the work that does not need ' +
-      "this one and tell the person that it waits for approval on the server's page in the gateway console.",
+    enableUrl
+      ? `Give the user this link and ask them to switch it on there (one button), then repeat the call: ${enableUrl}`
+      : 'Repeating the call does not help. Use another tool (mcp_search_tools), or go on with the work that does not need ' +
+          "this one and tell the person that it waits for approval on the server's page in the gateway console.",
   );
 }
