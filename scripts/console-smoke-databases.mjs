@@ -57,17 +57,21 @@ export async function smokeDatabases({ page, chooseTheme, check, mint }) {
   await page.getByLabel('Snapshot filename', { exact: true }).fill('reports.sqlite');
   await widths('connect');
   await activate(button('Test connection'));
-  await page.getByRole('combobox', { name: /^Tenant field/ }).selectOption('tenant_id');
+  check(await button('Save and turn on').isEnabled(), 'The preset is ready to save without any choice');
+  await widths('preset');
+  await page.getByRole('checkbox', { name: 'orders', exact: true }).press('Enter');
+  check(await button('Save and turn on').isVisible(), 'Enter on a checkbox does not save');
+  await page.getByText('More options', { exact: true }).click();
+  await page.getByRole('combobox', { name: /^Rows agents can read/ }).selectOption('tenant_id');
   await page.getByLabel('Tenant value', { exact: true }).fill('north');
   await activate(button('Saved lookup'));
   await page.getByLabel('Tool name', { exact: true }).fill('order_status');
+  await activate(button('Fields of orders'));
   await page.getByLabel('Return orders.status').check();
   await page.getByLabel('Filter orders.ref').check();
   await widths('scope');
-  await activate(button('Save connection'));
-  await activate(button('Review order_status'));
-  await activate(button('Approve this definition'));
-  await page.getByText('Approve order_status completed.', { exact: true }).waitFor();
+  await activate(button('Save and turn on'));
+  await button('Review order_status').waitFor();
   const sections = [
     'Connections',
     'Schema Explorer',
@@ -99,6 +103,15 @@ export async function smokeDatabases({ page, chooseTheme, check, mint }) {
     'Query returns only the approved field and tenant',
   );
   await activate(tab('Activity & Traces'));
+  // The whole run shares one account's observability allowance per minute; wait it out if spent.
+  await page
+    .getByText(/order_status|Rate limited/)
+    .first()
+    .waitFor();
+  if (await page.getByText('Rate limited', { exact: true }).count()) {
+    await page.waitForTimeout(61_000);
+    await activate(button('Refresh'));
+  }
   await page
     .getByText(/order_status/)
     .first()
