@@ -44,6 +44,7 @@ import { credentialSecrets, type UpstreamCredential } from '../../upstream/crede
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import { isOutcomeUnknown, UpstreamError } from '../../upstream/upstream-error.js';
 import { type CallHistoryFacts, recordCallHistory, resultPayload, resultStatus } from './api-history-record.js';
+import { enableOperationsUrl } from './api-vault-next.js';
 import {
   approvalAnswer,
   approvalInputRequired,
@@ -498,7 +499,13 @@ async function governedInvoke(
       detail: { connectionId: connection.id, reason: hidden ?? 'tool_not_found' },
     });
     // The caller could find this tool but for its definition, so it learns why it cannot go on with it.
-    if (tool && hidden === SCHEMA_DRIFT) return quarantinedTool(tool);
+    if (tool && hidden === SCHEMA_DRIFT) {
+      const linked = connection.kind === 'rest' && !shared && ctx.config.consoleEnabled;
+      return quarantinedTool(
+        tool,
+        linked ? enableOperationsUrl(ctx.config.resourceUrl, connection.id, [tool.name]) : undefined,
+      );
+    }
     return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
   }
   if (database && (!onlyReads(tool) || !tool.description || tool.approvedFingerprint !== tool.fingerprint)) {

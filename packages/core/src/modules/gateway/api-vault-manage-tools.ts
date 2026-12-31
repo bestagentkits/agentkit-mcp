@@ -1,6 +1,7 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import { Hono } from 'hono';
 import * as z from 'zod/v4';
+import { credentialRequestHint } from '../../apivault/cloud-rest-adapter.js';
 import { RouteInput } from '../../apivault/device/device-model.js';
 import { HISTORY_OUTCOMES } from '../../apivault/history.js';
 import { IMPORT_FORMATS, IMPORT_LIMITS } from '../../apivault/import/types.js';
@@ -8,12 +9,15 @@ import { API_VAULT_LIMITS, ENVIRONMENT_INVOKE, EnvironmentInput, OperationInput 
 import { POLICY_MODES } from '../../apivault/policy.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { SYNC_LIMITS } from '../../apivault/sync/source-model.js';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { logFailure } from '../../observability/log-line.js';
 import { envelopeOf } from '../../tools/error-envelope.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { nextSteps } from './api-vault-next.js';
 import type { GatewayContext } from './context.js';
 import { guarded } from './meta-shared.js';
+import { profileAllowsTool } from './profile-store.js';
 import { registerDeviceRoutes } from './rest-api-devices.js';
 import { registerApiDraftRoutes } from './rest-api-drafts.js';
 import { registerApiHistoryRoutes } from './rest-api-history.js';
@@ -386,13 +390,71 @@ export function registerApiVaultManageTools(
   options: { devices?: boolean; webhooks?: boolean } = {},
 ): void {
   const owner = principal.subject;
-  const run = (build: (ctx: GatewayContext) => Promise<ManagementRequest | CallToolResult>) =>
+  /** `added` names the collection a successful call added operations to: its answer says what next. */
+  const run = (
+    build: (ctx: GatewayContext) => Promise<ManagementRequest | CallToolResult>,
+    added?: (body: Record<string, unknown>) => string | undefined,
+  ) =>
     guarded(async () => {
       const ctx = await load();
       const request = await build(ctx);
       if ('content' in request) return request;
-      return managementResult(await dispatchManagement(ctx, principal, request));
+      const answer = await dispatchManagement(ctx, principal, request);
+      if (answer.status === 403 && hasScope(principal, SCOPES.mcpInvoke)) {
+        return chatRefusal(ctx, request, managementResult(answer));
+      }
+      const id =
+        answer.status < 300 && !request.query?.dryRun ? added?.(answer.body as Record<string, unknown>) : undefined;
+      if (id === undefined) return managementResult(answer);
+      // The change is made: advice that cannot be built is left out, never reported as a failure.
+      const steps = await stepsAfter(ctx, id).catch((error: unknown) => {
+        logFailure('gateway.api_vault_tools', 'next_steps_failed', error);
+        return undefined;
+      });
+      return managementResult(steps ? { ...answer, body: { ...(answer.body as object), nextSteps: steps } } : answer);
     });
+  /** A change this connection may not make says where the user makes it, and what works from chat. */
+  const chatRefusal = (ctx: GatewayContext, request: ManagementRequest, result: CallToolResult) => {
+    const [first] = result.content;
+    if (!ctx.config.consoleEnabled || first?.type !== 'text' || !first.text.includes('separation_of_duties')) {
+      return result;
+    }
+    const id = /^\/connections\/([^/]+)\//.exec(request.path)?.[1];
+    const page = `${new URL(ctx.config.resourceUrl).origin}/console/api-vault${id && id !== 'rest-import' ? `/${id}` : ''}`;
+    return toolError(
+      'separation_of_duties',
+      'This connection can add a new collection from chat, but not change an existing one',
+      `Either import it as a new collection under another name, which works here, or give the user ${page} to make the change. Do not repeat this call.`,
+      { retryable: false, status: 403 },
+    );
+  };
+  const stepsAfter = async (ctx: GatewayContext, id: string) => {
+    const connection = await ctx.connections.get(principal.subject, id);
+    if (!connection) return undefined;
+    const base = `/connections/${segment(id)}`;
+    const environments = await dispatchManagement(ctx, principal, { method: 'GET', path: `${base}/environments` });
+    // The change is made: a listing that cannot be read leaves only the advice out.
+    if (environments.status !== 200) return undefined;
+    const tools: Awaited<ReturnType<typeof ctx.catalog.list>>['items'] = [];
+    for (let offset: number | null = 0; offset !== null && tools.length < 1000; ) {
+      const page = await ctx.catalog.list(principal.subject, id, { limit: 100, offset });
+      tools.push(...page.items);
+      offset = page.nextOffset;
+    }
+    const profile = await ctx.profiles.effective(principal.subject);
+    return nextSteps({
+      server: connection.name,
+      connectionId: id,
+      resourceUrl: ctx.config.resourceUrl,
+      consoleEnabled: ctx.config.consoleEnabled,
+      canInvoke: hasScope(principal, SCOPES.mcpInvoke),
+      exposed: (name) => profileAllowsTool(profile, id, name),
+      credentialHint: credentialRequestHint(ctx, id),
+      tools,
+      environments: (environments.body as { items: Parameters<typeof nextSteps>[0]['environments'] }).items,
+    });
+  };
+  const newConnection = (body: Record<string, unknown>) => (body.connection as { id?: string } | undefined)?.id;
 
   server.registerTool(
     'api_collections',
@@ -406,44 +468,47 @@ export function registerApiVaultManageTools(
       annotations: MANAGE,
     },
     (input) =>
-      run(async (ctx) => {
-        if (input.credential !== undefined) return credentialRefused();
-        const dryRun = input.dryRun ? true : undefined;
-        if (input.action === 'list') {
-          return {
-            method: 'GET',
-            path: '/connections',
-            query: { kind: 'rest', fields: fieldsQuery(input.fields), limit: input.limit, offset: input.offset },
-          };
-        }
-        if (input.action === 'create') {
-          return {
-            method: 'POST',
-            path: '/connections',
-            query: { dryRun },
-            body: {
-              kind: 'rest',
-              name: input.name,
-              environment: input.environment,
-              ...(input.operations ? { operations: input.operations } : {}),
-            },
-          };
-        }
-        if (input.collection === undefined) return missing('collection', input.action);
-        const resolved = await collectionId(ctx, owner, input.collection);
-        // An MCP server is managed with the connection routes, never as a collection.
-        const existing = await ctx.connections.get(owner, resolved);
-        if (existing && existing.kind !== 'rest') return notRest();
-        const id = segment(resolved);
-        if (input.action === 'get') {
-          return { method: 'GET', path: `/connections/${id}`, query: { fields: fieldsQuery(input.fields) } };
-        }
-        if (input.action === 'update') {
-          return { method: 'PATCH', path: `/connections/${id}`, query: { dryRun }, body: { enabled: input.enabled } };
-        }
-        if (input.action === 'delete') return { method: 'DELETE', path: `/connections/${id}`, query: { dryRun } };
-        return { method: 'GET', path: `/connections/${id}/export`, query: { format: input.format } };
-      }),
+      run(
+        async (ctx) => {
+          if (input.credential !== undefined) return credentialRefused();
+          const dryRun = input.dryRun ? true : undefined;
+          if (input.action === 'list') {
+            return {
+              method: 'GET',
+              path: '/connections',
+              query: { kind: 'rest', fields: fieldsQuery(input.fields), limit: input.limit, offset: input.offset },
+            };
+          }
+          if (input.action === 'create') {
+            return {
+              method: 'POST',
+              path: '/connections',
+              query: { dryRun },
+              body: {
+                kind: 'rest',
+                name: input.name,
+                environment: input.environment,
+                ...(input.operations ? { operations: input.operations } : {}),
+              },
+            };
+          }
+          if (input.collection === undefined) return missing('collection', input.action);
+          const resolved = await collectionId(ctx, owner, input.collection);
+          // An MCP server is managed with the connection routes, never as a collection.
+          const existing = await ctx.connections.get(owner, resolved);
+          if (existing && existing.kind !== 'rest') return notRest();
+          const id = segment(resolved);
+          if (input.action === 'get') {
+            return { method: 'GET', path: `/connections/${id}`, query: { fields: fieldsQuery(input.fields) } };
+          }
+          if (input.action === 'update') {
+            return { method: 'PATCH', path: `/connections/${id}`, query: { dryRun }, body: { enabled: input.enabled } };
+          }
+          if (input.action === 'delete') return { method: 'DELETE', path: `/connections/${id}`, query: { dryRun } };
+          return { method: 'GET', path: `/connections/${id}/export`, query: { format: input.format } };
+        },
+        input.action === 'create' ? newConnection : undefined,
+      ),
   );
 
   server.registerTool(
@@ -454,29 +519,37 @@ export function registerApiVaultManageTools(
         'Preview, then apply, an OpenAPI, Postman, cURL or dotenv document (inline, or a public OpenAPI URL in openapiUrl) as a new collection or into an existing one. ' +
         'preview writes nothing and returns the diff, conflicts, omissions and a digest; apply needs that digest (and name for a new collection). ' +
         'New read operations run at once; new writes and changed operations start quarantined. dryRun on apply checks everything without writing. Credentials are never accepted here. ' +
-        'A token that also holds mcp:invoke may only preview and create a new collection; the user then switches on its writes in the console.',
+        'A token that also holds mcp:invoke may only preview and create a new collection. After apply, follow `next` in the same chat: ask for the credential, try an operation, offer the link that switches writes on.',
       inputSchema: ImportInput,
       annotations: MANAGE,
     },
-    (input) =>
-      run(async (ctx) => {
-        if (input.credentials !== undefined) return credentialRefused();
-        const { action, collection, dryRun, credentials: _c, ...body } = input;
-        const base =
-          collection === undefined
-            ? '/connections/rest-import'
-            : `/connections/${segment(await collectionId(ctx, owner, collection))}/import`;
-        if (action === 'preview') {
-          const { name: _n, active: _a, digest: _d, include: _i, conflicts: _x, remove: _r, ...preview } = body;
-          return { method: 'POST', path: `${base}/preview`, body: preview };
-        }
-        if (collection === undefined) {
-          const { conflicts: _x, remove: _r, ...create } = body;
-          return { method: 'POST', path: `${base}/apply`, query: { dryRun: dryRun ? true : undefined }, body: create };
-        }
-        const { name: _n, active: _a, ...apply } = body;
-        return { method: 'POST', path: `${base}/apply`, query: { dryRun: dryRun ? true : undefined }, body: apply };
-      }),
+    (input) => {
+      let existing: string | undefined;
+      return run(
+        async (ctx) => {
+          if (input.credentials !== undefined) return credentialRefused();
+          const { action, collection, dryRun, credentials: _c, ...body } = input;
+          existing = collection === undefined ? undefined : await collectionId(ctx, owner, collection);
+          const base = existing === undefined ? '/connections/rest-import' : `/connections/${segment(existing)}/import`;
+          if (action === 'preview') {
+            const { name: _n, active: _a, digest: _d, include: _i, conflicts: _x, remove: _r, ...preview } = body;
+            return { method: 'POST', path: `${base}/preview`, body: preview };
+          }
+          if (collection === undefined) {
+            const { conflicts: _x, remove: _r, ...create } = body;
+            return {
+              method: 'POST',
+              path: `${base}/apply`,
+              query: { dryRun: dryRun ? true : undefined },
+              body: create,
+            };
+          }
+          const { name: _n, active: _a, ...apply } = body;
+          return { method: 'POST', path: `${base}/apply`, query: { dryRun: dryRun ? true : undefined }, body: apply };
+        },
+        (answer) => (input.action === 'apply' ? (existing ?? newConnection(answer)) : undefined),
+      );
+    },
   );
 
   server.registerTool(
@@ -489,30 +562,36 @@ export function registerApiVaultManageTools(
       inputSchema: OperationsInput,
       annotations: MANAGE,
     },
-    (input) =>
-      run(async (ctx) => {
-        const id = segment(await collectionId(ctx, owner, input.collection));
-        const dryRun = input.dryRun ? true : undefined;
-        const base = `/connections/${id}/operations`;
-        if (input.action === 'list') {
-          return {
-            method: 'GET',
-            path: base,
-            query: { fields: fieldsQuery(input.fields), limit: input.limit, offset: input.offset },
-          };
-        }
-        if (input.action === 'create') {
-          const body = input.operations ? { operations: input.operations } : input.definition;
-          if (body === undefined) return missing('definition', input.action);
-          return { method: 'POST', path: base, query: { dryRun }, body };
-        }
-        if (input.operation === undefined) return missing('operation', input.action);
-        const path = `${base}/${segment(input.operation)}`;
-        if (input.action === 'get') return { method: 'GET', path, query: { fields: fieldsQuery(input.fields) } };
-        if (input.action === 'delete') return { method: 'DELETE', path, query: { dryRun } };
-        if (input.definition === undefined) return missing('definition', input.action);
-        return { method: 'PUT', path, query: { dryRun }, body: input.definition };
-      }),
+    (input) => {
+      let collection = input.collection;
+      return run(
+        async (ctx) => {
+          collection = await collectionId(ctx, owner, input.collection);
+          const id = segment(collection);
+          const dryRun = input.dryRun ? true : undefined;
+          const base = `/connections/${id}/operations`;
+          if (input.action === 'list') {
+            return {
+              method: 'GET',
+              path: base,
+              query: { fields: fieldsQuery(input.fields), limit: input.limit, offset: input.offset },
+            };
+          }
+          if (input.action === 'create') {
+            const body = input.operations ? { operations: input.operations } : input.definition;
+            if (body === undefined) return missing('definition', input.action);
+            return { method: 'POST', path: base, query: { dryRun }, body };
+          }
+          if (input.operation === undefined) return missing('operation', input.action);
+          const path = `${base}/${segment(input.operation)}`;
+          if (input.action === 'get') return { method: 'GET', path, query: { fields: fieldsQuery(input.fields) } };
+          if (input.action === 'delete') return { method: 'DELETE', path, query: { dryRun } };
+          if (input.definition === undefined) return missing('definition', input.action);
+          return { method: 'PUT', path, query: { dryRun }, body: input.definition };
+        },
+        () => (input.action === 'create' || input.action === 'update' ? collection : undefined),
+      );
+    },
   );
 
   server.registerTool(
@@ -525,34 +604,40 @@ export function registerApiVaultManageTools(
       inputSchema: EnvironmentsInput,
       annotations: MANAGE,
     },
-    (input) =>
-      run(async (ctx) => {
-        if (input.credential !== undefined) return credentialRefused();
-        const connectionId = await collectionId(ctx, owner, input.collection);
-        const dryRun = input.dryRun ? true : undefined;
-        const base = `/connections/${segment(connectionId)}/environments`;
-        if (input.action === 'list') {
-          return {
-            method: 'GET',
-            path: base,
-            query: { fields: fieldsQuery(input.fields), limit: input.limit, offset: input.offset },
-          };
-        }
-        if (input.action === 'create') {
+    (input) => {
+      let changed: string | undefined;
+      return run(
+        async (ctx) => {
+          if (input.credential !== undefined) return credentialRefused();
+          const connectionId = await collectionId(ctx, owner, input.collection);
+          const dryRun = input.dryRun ? true : undefined;
+          const base = `/connections/${segment(connectionId)}/environments`;
+          changed = connectionId;
+          if (input.action === 'list') {
+            return {
+              method: 'GET',
+              path: base,
+              query: { fields: fieldsQuery(input.fields), limit: input.limit, offset: input.offset },
+            };
+          }
+          if (input.action === 'create') {
+            if (input.definition === undefined) return missing('definition', input.action);
+            return { method: 'POST', path: base, query: { dryRun }, body: input.definition };
+          }
+          if (input.environment === undefined) return missing('environment', input.action);
+          const path = `${base}/${segment(await environmentId(ctx, owner, connectionId, input.environment))}`;
+          if (input.action === 'get') return { method: 'GET', path, query: { fields: fieldsQuery(input.fields) } };
+          if (input.action === 'delete') return { method: 'DELETE', path, query: { dryRun } };
+          if (input.action === 'remove_credential')
+            return { method: 'DELETE', path: `${path}/credential`, query: { dryRun } };
           if (input.definition === undefined) return missing('definition', input.action);
-          return { method: 'POST', path: base, query: { dryRun }, body: input.definition };
-        }
-        if (input.environment === undefined) return missing('environment', input.action);
-        const path = `${base}/${segment(await environmentId(ctx, owner, connectionId, input.environment))}`;
-        if (input.action === 'get') return { method: 'GET', path, query: { fields: fieldsQuery(input.fields) } };
-        if (input.action === 'delete') return { method: 'DELETE', path, query: { dryRun } };
-        if (input.action === 'remove_credential')
-          return { method: 'DELETE', path: `${path}/credential`, query: { dryRun } };
-        if (input.definition === undefined) return missing('definition', input.action);
-        // Sent as given: the route refuses what a change cannot do (a rename, `active: false`) exactly
-        // as it refuses it over HTTP.
-        return { method: 'PATCH', path, query: { dryRun }, body: input.definition };
-      }),
+          // Sent as given: the route refuses what a change cannot do (a rename, `active: false`) exactly
+          // as it refuses it over HTTP.
+          return { method: 'PATCH', path, query: { dryRun }, body: input.definition };
+        },
+        () => (input.action === 'create' || input.action === 'update' ? changed : undefined),
+      );
+    },
   );
 
   server.registerTool(
@@ -565,27 +650,33 @@ export function registerApiVaultManageTools(
       inputSchema: VersionsInput,
       annotations: MANAGE,
     },
-    (input) =>
-      run(async (ctx) => {
-        const base = `/connections/${segment(await collectionId(ctx, owner, input.collection))}/versions`;
-        if (input.action === 'list') {
+    (input) => {
+      let changed: string | undefined;
+      return run(
+        async (ctx) => {
+          changed = await collectionId(ctx, owner, input.collection);
+          const base = `/connections/${segment(changed)}/versions`;
+          if (input.action === 'list') {
+            return {
+              method: 'GET',
+              path: base,
+              query: { fields: fieldsQuery(input.fields), limit: input.limit, offset: input.offset },
+            };
+          }
+          if (input.version === undefined) return missing('version', input.action);
+          const path = `${base}/${input.version}`;
+          if (input.action === 'get') return { method: 'GET', path, query: { fields: fieldsQuery(input.fields) } };
+          if (input.action === 'diff') return { method: 'GET', path: `${path}/diff`, query: { from: input.from } };
           return {
-            method: 'GET',
-            path: base,
-            query: { fields: fieldsQuery(input.fields), limit: input.limit, offset: input.offset },
+            method: 'POST',
+            path: `${path}/rollback`,
+            query: { dryRun: input.dryRun ? true : undefined },
+            body: input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion },
           };
-        }
-        if (input.version === undefined) return missing('version', input.action);
-        const path = `${base}/${input.version}`;
-        if (input.action === 'get') return { method: 'GET', path, query: { fields: fieldsQuery(input.fields) } };
-        if (input.action === 'diff') return { method: 'GET', path: `${path}/diff`, query: { from: input.from } };
-        return {
-          method: 'POST',
-          path: `${path}/rollback`,
-          query: { dryRun: input.dryRun ? true : undefined },
-          body: input.expectedVersion === undefined ? {} : { expectedVersion: input.expectedVersion },
-        };
-      }),
+        },
+        () => (input.action === 'rollback' ? changed : undefined),
+      );
+    },
   );
 
   server.registerTool(

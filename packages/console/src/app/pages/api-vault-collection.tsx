@@ -2,7 +2,14 @@ import type { ToolBulkResult } from '@agentkit-mcp/core/console-api';
 import { useState } from 'preact/hooks';
 import type { ApiResult } from '../api.js';
 import { type Draft, object, stringValue } from '../api-vault-draft.js';
-import { type DiffView, type OperationRow, readDryRun, readEnvironments, readVersionDiff } from '../api-vault-views.js';
+import {
+  type DiffView,
+  type OperationRow,
+  readDryRun,
+  readEnvironments,
+  readOperations,
+  readVersionDiff,
+} from '../api-vault-views.js';
 import {
   ChangeOutcome,
   FailureNotice,
@@ -20,6 +27,7 @@ import { collectionUrl, connectionLabel, PlusIcon, type Section, sections } from
 import { type Pending, PendingChange } from './api-vault-changes.js';
 import { type CredentialTarget, VaultCredentials } from './api-vault-credentials.js';
 import { VaultEditor } from './api-vault-editor.js';
+import { EnableRequest } from './api-vault-enable.js';
 import { VaultEnvironments } from './api-vault-environments.js';
 import { VaultHistory, VaultVersions } from './api-vault-history.js';
 import { OffNotice } from './api-vault-off.js';
@@ -54,7 +62,7 @@ function refusalSummary(reasons: string[]): string {
 }
 
 /** One REST collection: operations with their review state, environments, versions and call history. */
-export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchParams }) {
+export function ApiCollectionPage({ id, query, enable }: { id: string; query: URLSearchParams; enable?: string }) {
   const view = query.get('view') ?? '';
   const section: Section = Object.hasOwn(sections, view) ? (view as Section) : 'operations';
   const { client, session, onSignedOut } = useConsole();
@@ -367,6 +375,14 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
             yourself. One that changes later switches off until you turn it on again.
           </p>
           {tools.result && !tools.result.ok ? <FailureNotice failure={tools.result} onRetry={tools.reload} /> : null}
+          {enable && operations.result?.ok && tools.result?.ok ? (
+            <EnableRequest
+              asked={enable}
+              rows={readOperations(operations.result.data, tools.result.data).items}
+              busy={busy || tools.loading}
+              setEnabled={switchOperations}
+            />
+          ) : null}
           <Resource state={operations} now={now} label="operations">
             {(data) => (
               <OperationList

@@ -131,6 +131,10 @@ before switching deployments. Each run and its cleanup stay on the deployment th
 review the changes, then apply. Manage environments and replace or remove their credentials
 from the collection. See [API Vault operations](api-vault-operations.md).
 
+A REST operation can be sent from its page ([ADR 0085](adr/0085-send-from-the-console.md)). An agent
+that hits a waiting operation hands the owner `/console/api-vault/{id}/enable/{names}` (or `_waiting`),
+which lists what waits and switches it on with one button.
+
 ## Changes the console makes
 
 The gateway's proxy replays reads and exactly the changes the pages use, listed in `CONSOLE_CHANGES`
