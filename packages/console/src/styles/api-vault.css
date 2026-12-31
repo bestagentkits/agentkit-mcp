@@ -861,3 +861,21 @@ dialog.vault-editor {
 .vault-headers dd {
   margin: 0;
 }
+
+.vault-enable {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 1rem 1rem;
+  padding: 1rem;
+  border: 1px solid currentcolor;
+  border-radius: 0.75rem;
+}
+
+.vault-enable ul {
+  max-block-size: 16rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
