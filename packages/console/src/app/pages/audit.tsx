@@ -21,7 +21,7 @@ import { href, navigate, segment } from '../router.js';
 import { useConsole, useResource } from '../state.js';
 import { ExplorerHeader } from './activity-header.js';
 import { AuditChart, countLabel } from './audit-chart.js';
-import { AuditRecords, ServerFilter, useServerNames } from './audit-table.js';
+import { AuditRecords, askedBy, callName, ServerFilter, useServerNames } from './audit-table.js';
 
 const READ = 'observability:read';
 const OUTCOMES = ['success', 'allowed', 'approval_required', 'denied', 'error'] as const;
@@ -105,8 +105,8 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
   if (!read) {
     return (
       <>
-        <h1>Audit</h1>
-        <Locked scope={READ} what="Audit" />
+        <h1>Activity</h1>
+        <Locked scope={READ} what="Activity" />
       </>
     );
   }
@@ -154,7 +154,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
   return (
     <>
       <ExplorerHeader
-        title="Audit"
+        title="Activity"
         hours={filters.hours}
         onHours={(hours) => show({ ...filters, hours })}
         filtersId="audit-filters"
@@ -178,7 +178,7 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
         </a>
         <RefreshButton busy={first.loading} onClick={first.reload} />
       </ExplorerHeader>
-      <form id="audit-filters" class="filters" hidden={!filtersOpen} onSubmit={apply} aria-label="Audit filters">
+      <form id="audit-filters" class="filters" hidden={!filtersOpen} onSubmit={apply} aria-label="Activity filters">
         <label class="field">
           Outcome
           <select value={draft.outcome} onChange={set('outcome')}>
@@ -189,21 +189,6 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
               </option>
             ))}
           </select>
-        </label>
-        <label class="field">
-          Severity
-          <select value={draft.severity} onChange={set('severity')}>
-            <option value="">Any</option>
-            {SEVERITIES.map((value) => (
-              <option key={value} value={value}>
-                {sentence(value)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label class="field">
-          Action
-          <input value={draft.action} onInput={set('action')} placeholder="gateway.tool.*" maxLength={100} />
         </label>
         <ServerFilter names={names} value={draft.connectionId} onInput={set('connectionId')} />
         {errorCodes.length ? (
@@ -219,6 +204,26 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
             </select>
           </label>
         ) : null}
+        <details class="more-filters" open={Boolean(filters.severity || filters.action)}>
+          <summary>More filters</summary>
+          <div class="filters">
+            <label class="field">
+              Severity
+              <select value={draft.severity} onChange={set('severity')}>
+                <option value="">Any</option>
+                {SEVERITIES.map((value) => (
+                  <option key={value} value={value}>
+                    {sentence(value)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label class="field">
+              Action code
+              <input value={draft.action} onInput={set('action')} placeholder="gateway.tool.*" maxLength={100} />
+            </label>
+          </div>
+        </details>
         <button type="submit" class="primary">
           Search
         </button>
@@ -226,28 +231,29 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
 
       <div class="flat titled-by-page">
         {recordId ? (
-          <Panel title="Record" id="record" actions={<a href={recordLink(undefined)}>Close</a>}>
-            <Resource state={record} now={now} label="the audit record">
+          <Panel title="One action" id="record" actions={<a href={recordLink(undefined)}>Close</a>}>
+            <Resource state={record} now={now} label="this action">
               {(data) => <RecordDetail record={data.record} names={names} now={now} />}
             </Resource>
           </Panel>
         ) : null}
 
-        <Panel title="Records" id="records">
-          <Resource state={first} now={now} label="audit records" maxAgeMs={60 * 60_000}>
+        <Panel title="What happened" id="records">
+          <Resource state={first} now={now} label="activity" maxAgeMs={60 * 60_000}>
             {(data) => {
               const complete = !lastPage?.nextCursor && !data.partial;
               const failed = rows.filter((row) => row.outcome === 'error').length;
               return (
                 <>
                   <p class="headline">
-                    {complete ? countLabel(rows.length, failed) : `Newest ${rows.length} records, ${failed} failed`}
+                    {complete ? countLabel(rows.length, failed) : `The newest ${rows.length}, ${failed} failed`}
                   </p>
                   <p class="meta">
-                    Window <Time value={data.window.since} now={now} /> to <Time value={data.window.until} now={now} />.
-                    Audit records are kept {data.retentionDays} days, diagnostic records {data.diagnosticRetentionDays}{' '}
-                    days.
-                    {data.partial ? ` Partial answer: ${data.partialReasons.join(', ')}.` : ''}
+                    From <Time value={data.window.since} now={now} /> to <Time value={data.window.until} now={now} />.
+                    Records are kept {data.retentionDays} days.
+                    {data.partial
+                      ? ` Not everything could be read: ${data.partialReasons.map(sentence).join(', ')}.`
+                      : ''}
                   </p>
                   {complete ? (
                     <AuditChart
@@ -260,16 +266,16 @@ export function AuditPage({ query }: { query: URLSearchParams }) {
                     rows={rows}
                     names={names}
                     now={now}
-                    caption={`${rows.length} records, newest first`}
+                    caption={`${rows.length} actions, newest first`}
                     open={recordLink}
                   />
                   {olderFailure ? <FailureNotice failure={olderFailure} onRetry={loadOlder} /> : null}
                   {lastPage?.nextCursor ? (
                     <button type="button" onClick={loadOlder} disabled={loadingOlder} aria-busy={loadingOlder}>
-                      {loadingOlder ? 'Loading…' : 'Load older records'}
+                      {loadingOlder ? 'Loading…' : 'Load older'}
                     </button>
                   ) : rows.length > 0 ? (
-                    <p class="meta">No older records in this window.</p>
+                    <p class="meta">Nothing older in this time.</p>
                   ) : null}
                 </>
               );
@@ -292,13 +298,23 @@ function RecordDetail({
 }) {
   const { correlation, principal } = record;
   const coded = (code: string) => <span title={code}>{codeLabel(code)}</span>;
-  const items: [string, ComponentChildren][] = [
+  const call = callName(record);
+  const server = correlation.connectionId;
+  const plain: [string, ComponentChildren][] = [
+    ['What', call.tool ? <code>{call.text}</code> : call.text],
+    [
+      'Server',
+      server ? <a href={href(`/connections/${segment(server)}`)}>{names.get(server) ?? 'Open the server'}</a> : null,
+    ],
+    ['Asked by', askedBy(record)],
+    ['Result', <Status tone={outcomeTone(record.outcome)}>{coded(record.outcome)}</Status>],
+    ['Error', record.errorCode ? coded(record.errorCode) : null],
+    ['When', <Time value={record.eventTime} now={now} />],
+  ];
+  const technical: [string, ComponentChildren][] = [
     ['Record', <code>{record.id}</code>],
     ['Action', <code>{record.action}</code>],
-    ['Outcome', <Status tone={outcomeTone(record.outcome)}>{coded(record.outcome)}</Status>],
     ['Severity', record.severity ? sentence(record.severity) : null],
-    ['Error', record.errorCode ? coded(record.errorCode) : null],
-    ['Event time', <Time value={record.eventTime} now={now} />],
     ['Target', record.target ? <code>{record.target}</code> : null],
     ['Principal', principal.kind],
     ['Client', principal.clientId],
@@ -310,23 +326,19 @@ function RecordDetail({
       ) : null,
     ],
     ['Invocation', correlation.invocationId ? <code>{correlation.invocationId}</code> : null],
-    [
-      'Server',
-      correlation.connectionId ? (
-        <a href={href(`/connections/${segment(correlation.connectionId)}`)} title={correlation.connectionId}>
-          {names.get(correlation.connectionId) ?? 'Server'}
-        </a>
-      ) : null,
-    ],
     ['Approval', correlation.approvalId ? <code>{correlation.approvalId}</code> : null],
   ];
+  // A row the record has nothing to say for is left out.
+  const said = ([, value]: [string, ComponentChildren]) => value !== null && value !== undefined && value !== '';
   return (
     <>
-      {/* A row the record has nothing to say for is left out. */}
-      <KeyValues items={items.filter(([, value]) => value !== null && value !== undefined && value !== '')} />
-      <h3>Detail</h3>
-      <p class="meta">Gateway-written and redacted; never arguments, results or credentials.</p>
-      <pre>{JSON.stringify(record.detail, null, 2)}</pre>
+      <KeyValues items={plain.filter(said)} />
+      <details>
+        <summary>Technical details</summary>
+        <KeyValues items={technical.filter(said)} />
+        <p class="meta">Gateway-written and redacted; never arguments, results or credentials.</p>
+        <pre>{JSON.stringify(record.detail, null, 2)}</pre>
+      </details>
     </>
   );
 }

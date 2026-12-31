@@ -6,8 +6,35 @@ import { useConsole, useResource } from '../state.js';
 /** Anything that reads as an identifier rather than a name: a UUID or a long hex or digit run. */
 const IDENTIFIER = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,}/i;
 
-/** `gateway.connection.refresh` as a person reads it: `Connection refresh`. */
+/** The common actions in the owner's words; any other is spelled out from its name. */
+const ACTIONS: Readonly<Record<string, string>> = {
+  'gateway.connection.add': 'Added a server',
+  'gateway.connection.import': 'Imported servers',
+  'gateway.connection.remove': 'Removed a server',
+  'gateway.connection.update': 'Changed a server',
+  'gateway.connection.test': 'Tested a server',
+  'gateway.connection.refresh': 'Updated a tool list',
+  'gateway.connection.renew': 'Renewed a sign-in',
+  'gateway.connection.oauth.authorize': 'Started signing in to a server',
+  'gateway.connection.oauth.confirm': 'Signed in to a server',
+  'gateway.tool.invoke': 'Used a tool',
+  'gateway.tool.repeat': 'Repeated a call',
+  'gateway.tool.cache_hit': 'Reused a saved answer',
+  'gateway.tool.update': 'Changed a tool',
+  'gateway.approval.decide': 'Answered an approval',
+  'gateway.policy.add': 'Added a rule',
+  'gateway.policy.remove': 'Removed a rule',
+  'gateway.code.run': 'Ran code',
+  'gateway.workflow.run': 'Ran a workflow',
+  'gateway.function.call': 'Ran a function',
+  'gateway.database.inspect': 'Looked at a database',
+  'console.session.create': 'Signed in here',
+  'signin.grant': 'Let an app sign in',
+  'signin.revoke': 'Removed an app’s sign-in',
+};
+
 export function actionLabel(action: string): string {
+  if (Object.hasOwn(ACTIONS, action)) return ACTIONS[action] as string;
   const words = action.replace(/^gateway\./, '').replace(/[._]+/g, ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
@@ -25,6 +52,9 @@ export function callName({ action, target, correlation }: DiagnosticRecord): { t
 /** Who asked: the client's name when it has a readable one, else the kind of principal. */
 export function askedBy({ principal }: DiagnosticRecord): string {
   const { clientId, kind } = principal;
+  // An app that registers by its own address is named by that address's host.
+  const host = clientId?.startsWith('https://') ? URL.parse(clientId)?.host : undefined;
+  if (host) return host;
   if (clientId && !IDENTIFIER.test(clientId)) return clientId;
   return kind ? actionLabel(kind) : 'unknown';
 }
@@ -64,7 +94,7 @@ export function ServerFilter({
   );
 }
 
-/** The Audit page's records. Identifiers stay in each record's detail, which the call opens. */
+/** What happened, one row each. Identifiers stay in each record's detail, which the row opens. */
 export function AuditRecords({
   rows,
   names,
@@ -86,11 +116,11 @@ export function AuditRecords({
         caption={caption}
         rows={rows}
         rowKey={(row) => row.id}
-        empty="No audit records in this window."
+        empty="Nothing happened in this time."
         columns={[
-          { header: 'Time', render: (row) => <Time value={row.eventTime} now={now} /> },
+          { header: 'When', render: (row) => <Time value={row.eventTime} now={now} /> },
           {
-            header: 'Call',
+            header: 'What',
             render: (row) => {
               const call = callName(row);
               return <a href={open(row.id)}>{call.tool ? <code>{call.text}</code> : call.text}</a>;
@@ -100,8 +130,8 @@ export function AuditRecords({
             header: 'Server',
             render: (row) => {
               const id = row.correlation.connectionId;
-              if (!id) return <span class="meta">gateway</span>;
-              return names.get(id) ?? <span class="meta">unknown server</span>;
+              if (!id) return <span class="meta">AgentKit</span>;
+              return names.get(id) ?? <span class="meta">{names.size ? 'a removed server' : 'a server'}</span>;
             },
           },
           { header: 'Asked by', render: askedBy },

@@ -212,7 +212,7 @@ try {
   };
   // Each area is one sidebar link; its sections are tabs above the page.
   for (const [area, section, heading] of [
-    ['Activity', 'Audit', 'Audit'],
+    ['Activity', 'All activity', 'Activity'],
     ['Activity', 'Traces', 'Traces'],
     ['Activity', 'Telemetry', 'Telemetry'],
     ['Activity', 'Health', 'Health'],
@@ -231,6 +231,13 @@ try {
     const current = section
       ? page.getByRole('navigation', { name: `${area} sections` }).getByRole('link', { name: section })
       : nav.getByRole('link', { name: area });
+    // The technical sections wait behind "Advanced".
+    if (section && !(await current.isVisible())) {
+      await page
+        .getByRole('navigation', { name: `${area} sections` })
+        .getByText('Advanced', { exact: true })
+        .click();
+    }
     if (section) await current.click();
     await page.getByRole('heading', { name: heading, level: 1, exact: typeof heading === 'string' }).waitFor();
     check(
@@ -320,6 +327,7 @@ try {
   );
 
   await page.goto(`${origin}/console/observability/health`);
+  await page.locator('details.health-advanced > summary').click();
   await page.getByRole('button', { name: 'Edit Approval waiting' }).click();
   await page.getByLabel(/^Threshold/).fill('15');
   await page.getByRole('button', { name: 'Save rule' }).click();

@@ -221,7 +221,7 @@ function FilterForm({ filters }: { filters: DiagnosticsFilters }) {
       <p class="meta">
         The window is fixed when you export or share. A traces export applies the window and server only.{' '}
         <a href={href('/observability/audit', { hours: String(filters.hours), connectionId: filters.connectionId })}>
-          Review these records in Audit
+          Review these records in Activity
         </a>
         .
       </p>

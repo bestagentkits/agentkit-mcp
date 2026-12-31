@@ -67,6 +67,8 @@ export interface NavItem {
   module?: string;
   /** For swarm settings, which share the `/swarm` path: the `?view=` that selects the entry. */
   view?: string;
+  /** Listed behind the area's "Advanced" tab. */
+  advanced?: boolean;
 }
 
 const SWARM = { scope: MANAGE_SWARM, module: 'swarm' } as const;
@@ -147,16 +149,31 @@ export const NAV: readonly { area: NavArea; label: string; icon: IconName; items
     label: 'Activity',
     icon: 'activity',
     items: [
-      { label: 'Audit', path: '/observability/audit', pages: ['audit'], scope: READ, icon: 'audit' },
-      { label: 'Traces', path: '/observability/traces', pages: ['traces', 'trace'], scope: READ, icon: 'traces' },
-      { label: 'Telemetry', path: '/observability/telemetry', pages: ['telemetry'], scope: READ, icon: 'telemetry' },
+      { label: 'All activity', path: '/observability/audit', pages: ['audit'], scope: READ, icon: 'audit' },
       { label: 'Health', path: '/observability/health', pages: ['health'], scope: READ, icon: 'health' },
+      {
+        label: 'Traces',
+        path: '/observability/traces',
+        pages: ['traces', 'trace'],
+        scope: READ,
+        icon: 'traces',
+        advanced: true,
+      },
+      {
+        label: 'Telemetry',
+        path: '/observability/telemetry',
+        pages: ['telemetry'],
+        scope: READ,
+        icon: 'telemetry',
+        advanced: true,
+      },
       {
         label: 'Export and share',
         path: '/observability/diagnostics',
         pages: ['diagnostics'],
         scope: READ,
         icon: 'export',
+        advanced: true,
       },
     ],
   },
@@ -225,7 +242,7 @@ export const TITLES: Record<Route['page'], string> = {
   store: 'Skill Store',
   library: 'Skills',
   overview: 'Home',
-  audit: 'Audit',
+  audit: 'Activity',
   traces: 'Traces',
   trace: 'Trace',
   telemetry: 'Telemetry',

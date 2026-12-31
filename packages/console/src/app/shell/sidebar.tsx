@@ -300,27 +300,39 @@ export function TabBar(props: ShellProps & { menuOpen: boolean; onMenu: () => vo
   );
 }
 
-/** The sections of an area as tabs above the page. */
+/** The sections of an area as tabs above the page; the technical ones wait behind "Advanced". */
 export function AreaTabs({ area, route, query, renewable, supported }: ShellProps & { area: NavArea | null }) {
   const listed = useListed();
   if (!area || area === 'main' || area === 'vault' || area === 'databases') return null;
   const entries = listed(area, supported);
   if (entries.length < 2) return null;
   const label = NAV.find((section) => section.area === area)?.label;
+  const advanced = entries.filter(({ item }) => item.advanced);
+  const tab = ({ item, lock }: (typeof entries)[number]) => (
+    <li key={item.path}>
+      <NavLink
+        item={item}
+        current={isCurrent(item, route, query)}
+        lock={lock}
+        renewable={renewable}
+        badge={item.path === '/observability/health' ? <IncidentBadge /> : undefined}
+      />
+    </li>
+  );
+  const open = advanced.some(({ item }) => isCurrent(item, route, query));
   return (
     <nav class="area-tabs" aria-label={`${label} sections`}>
       <ul>
-        {entries.map(({ item, lock }) => (
-          <li key={item.path}>
-            <NavLink
-              item={item}
-              current={isCurrent(item, route, query)}
-              lock={lock}
-              renewable={renewable}
-              badge={item.path === '/observability/health' ? <IncidentBadge /> : undefined}
-            />
+        {entries.filter(({ item }) => !item.advanced).map(tab)}
+        {advanced.length ? (
+          <li class="area-more">
+            {/* Keyed so that arriving on one of these pages opens it, and leaving closes it. */}
+            <details key={String(open)} open={open}>
+              <summary>Advanced</summary>
+              <ul>{advanced.map(tab)}</ul>
+            </details>
           </li>
-        ))}
+        ) : null}
       </ul>
     </nav>
   );

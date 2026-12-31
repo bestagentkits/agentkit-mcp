@@ -266,7 +266,7 @@ export function About() {
           </li>
           <li>
             {holds(session.scopes, 'observability:read') ? (
-              <a href={href('/observability/audit')}>Review clients and decisions in Audit</a>
+              <a href={href('/observability/audit')}>Review clients and decisions in Activity</a>
             ) : (
               'Sign in with observability:read to see client activity.'
             )}{' '}

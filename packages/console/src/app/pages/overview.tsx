@@ -1,13 +1,13 @@
 import type { DiagnosticRecord } from '@agentkit-mcp/core/console-api';
 import { useEffect, useState } from 'preact/hooks';
-import { DataTable, FailureNotice, Locked, Panel, Status, Time, useNow } from '../components.js';
-import { codeLabel, holds, outcomeTone } from '../format.js';
+import { FailureNotice, Locked, Panel, useNow } from '../components.js';
+import { holds } from '../format.js';
 import { Icon } from '../icons.js';
 import { outageOf, Section } from '../outage.js';
 import { href } from '../router.js';
 import { useShellData } from '../shell/data.js';
 import { useConsole, useResource } from '../state.js';
-import { actionLabel } from './audit-table.js';
+import { AuditRecords, useServerNames } from './audit-table.js';
 import { IncidentList } from './health.js';
 import { HomeHealth } from './home-health.js';
 import { HomeSessions, StartFromChat } from './home-sessions.js';
@@ -184,6 +184,7 @@ export function OverviewPage() {
   );
 }
 
+/** A few records as the Activity page lists them, each opening there. */
 export function AuditTable({
   rows,
   now,
@@ -193,41 +194,14 @@ export function AuditTable({
   now: number;
   caption: string;
 }) {
+  const names = useServerNames();
   return (
-    <DataTable
-      caption={caption}
+    <AuditRecords
       rows={rows}
-      rowKey={(row) => row.id}
-      empty="No audit records in this window."
-      columns={[
-        { header: 'Time', render: (row) => <Time value={row.eventTime} now={now} /> },
-        {
-          header: 'Action',
-          render: (row) => (
-            <a href={href('/observability/audit', { record: row.id })} title={row.action}>
-              {actionLabel(row.action)}
-            </a>
-          ),
-        },
-        {
-          header: 'Outcome',
-          render: (row) => <Status tone={outcomeTone(row.outcome)}>{codeLabel(row.outcome)}</Status>,
-        },
-        {
-          header: 'Error',
-          render: (row) =>
-            row.errorCode ? (
-              <span title={row.errorCode}>{codeLabel(row.errorCode)}</span>
-            ) : (
-              <span class="meta">none</span>
-            ),
-        },
-        {
-          header: 'Target',
-          render: (row) => (row.target ? <code>{row.target}</code> : <span class="meta">none</span>),
-        },
-        { header: 'Client', render: (row) => row.principal.clientId ?? <span class="meta">unknown</span> },
-      ]}
+      names={names}
+      now={now}
+      caption={caption}
+      open={(record) => href('/observability/audit', { record })}
     />
   );
 }
