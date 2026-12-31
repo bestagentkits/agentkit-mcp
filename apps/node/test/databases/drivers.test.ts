@@ -6,7 +6,7 @@ import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type DatabaseRead, type DatabaseSource, inspectMetadata, readDatabase } from '../../src/databases/driver.js';
 import { discoveredObjects } from '../../src/databases/managed.js';
-import { mongoPlan } from '../../src/databases/mongo.js';
+import { mongoPlan, mongoTarget } from '../../src/databases/mongo.js';
 import { checkSchema, finish, sqlPlan } from '../../src/databases/plan.js';
 import { sqlConnection } from '../../src/databases/sql.js';
 
@@ -107,15 +107,38 @@ describe('scoped database drivers', () => {
       code: 'cancelled',
     });
   });
-  it('requires validated TLS for Supabase and remote SQL, rejecting arbitrary driver options', () => {
+  it('verifies certificates unless the URL says otherwise', () => {
     const url = 'postgresql://reader@127.0.0.1:6543/postgres';
-    expect(sqlConnection({ engine: 'supabase', url })).toMatchObject({ port: 6543, ssl: { rejectUnauthorized: true } });
-    expect(sqlConnection({ engine: 'postgres', url }).ssl).toBeUndefined();
-    expect(sqlConnection({ engine: 'mysql', url: 'mysql://reader@db.example.invalid/shop' }).ssl).toMatchObject({
-      rejectUnauthorized: true,
-      verifyIdentity: true,
+    const ssl = (engine: 'mysql' | 'postgres' | 'supabase', value: string) =>
+      sqlConnection({ engine, url: value }).options.ssl;
+    expect(sqlConnection({ engine: 'supabase', url }).options).toMatchObject({
+      port: 6543,
+      ssl: { rejectUnauthorized: true },
     });
-    expect(() => sqlConnection({ engine: 'supabase', url: `${url}?sslmode=disable` })).toThrow('invalid_source');
+    expect(ssl('postgres', url)).toBeUndefined();
+    const remote = 'mysql://reader@db.example.invalid/shop';
+    for (const value of [remote, `${remote}?ssl-mode=REQUIRED`, `${remote}?sslaccept=strict`])
+      expect(ssl('mysql', value)).toMatchObject({ rejectUnauthorized: true, verifyIdentity: true });
+    expect(ssl('mysql', `${remote}?sslmode=verify-ca`)).toMatchObject({
+      rejectUnauthorized: true,
+      verifyIdentity: false,
+    });
+    for (const off of ['sslmode=disable', 'ssl-mode=DISABLED', 'ssl=false'])
+      expect(ssl('supabase', `${url}?${off}&channel_binding=require`)).toBeUndefined();
+    for (const lax of ['sslmode=prefer', 'sslmode=allow', 'sslmode=no-verify', 'sslaccept=accept_invalid_certs']) {
+      const connection = sqlConnection({ engine: 'mysql', url: `${remote}?${lax}` });
+      expect(connection.options.ssl).toMatchObject({ rejectUnauthorized: false });
+      expect(connection.plaintextFallback).toBe(true);
+    }
+    expect(() => ssl('postgres', `${url}?sslmode=off-ish`)).toThrow('invalid_source');
+  });
+  it('drops MongoDB options that could redirect the connection or read local files', () => {
+    const target = mongoTarget(
+      'mongodb://reader@db.example.invalid:30000/shop?authsource=admin&retryWrites=true&proxyHost=127.0.0.1&tlsCAFile=/etc/passwd&tlsInsecure=true',
+    );
+    expect(target.url.search).toBe('?authSource=admin');
+    expect(target).toMatchObject({ tls: true, skipCertificate: true, skipHostname: true });
+    expect(mongoTarget('mongodb://db.example.invalid/shop?tls=false').tls).toBe(false);
   });
   it('binds all dialects and returns only declared scalar outputs', () => {
     for (const dialect of ['postgres', 'mysql', 'sqlite'] as const) {

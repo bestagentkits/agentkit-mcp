@@ -12,8 +12,8 @@ the status and an update time. Give the agent only that operation.
 
 1. Check \`server_info\`. Use a separate management client with \`mcp:manage\` and without \`mcp:invoke\`
    for changes. Keep secrets, connection strings, tenant identifiers and local paths out of chat.
-2. In Console, open Databases and choose Connect a database. The owner enters a dedicated
-   read-only login on the trusted setup page. For private sources or to keep credentials off
+2. In Console, open Databases and choose Connect a database. The owner enters the
+   login on the trusted setup page. A dedicated read-only login is safest. For private sources or to keep credentials off
    the gateway, use Database runner and enter only its HTTPS endpoint and scoped grant there.
 3. Test the source with synthetic data. Bind one tenant, select just the required fields
    and filters and save a named lookup. A runner operator configures this on the runner.

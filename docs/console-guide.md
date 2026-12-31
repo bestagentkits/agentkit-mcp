@@ -126,7 +126,7 @@ connections before retrying an interrupted import.
 
 ## Connect a database
 
-Open **Databases** → **Connect a database**. Pick a preset, enter a read-only login over HTTPS,
+Open **Databases** → **Connect a database**. Pick a preset, enter the login over HTTPS (read-only is safest),
 test the source and choose the row scope, output fields and filters. Use **Published Tools** to
 review the definition. **Query Playground** uses an independent MCP credential for this account.
 Use [the database guide](databases.md) for an end-to-end example and runner options.

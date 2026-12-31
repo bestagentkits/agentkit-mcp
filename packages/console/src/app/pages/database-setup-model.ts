@@ -15,14 +15,14 @@ export const presets: Preset[] = [
     label: 'PostgreSQL',
     engine: 'postgres',
     port: 5432,
-    hint: 'Use a reporting login with SELECT on the views you want to share in the public schema.',
+    hint: 'Use a login with SELECT on the views you want to share in the public schema. Read-only is safest.',
   },
-  { label: 'MySQL', engine: 'mysql', port: 3306, hint: 'Use a read-only login for a MySQL 8 database.' },
+  { label: 'MySQL', engine: 'mysql', port: 3306, hint: 'Connect a MySQL 8 database. A read-only login is safest.' },
   {
     label: 'MongoDB',
     engine: 'mongodb',
     port: 27017,
-    hint: 'Use one host and a read-only database user. For an Atlas SRV endpoint, choose MongoDB Atlas.',
+    hint: 'Use one host. A read-only database user is safest. For an Atlas SRV endpoint, choose MongoDB Atlas.',
   },
   { label: 'SQLite', engine: 'sqlite', hint: 'Use the filename of a read-only snapshot registered by your operator.' },
   {
@@ -31,12 +31,12 @@ export const presets: Preset[] = [
     port: 5432,
     database: 'postgres',
     host: 'db.project-ref.supabase.co',
-    hint: 'Use the PostgreSQL details in Connect and a dedicated reader. The transaction pooler uses port 6543.',
+    hint: 'Use the PostgreSQL details in Connect, ideally with a dedicated reader. The transaction pooler uses port 6543.',
   },
   {
     label: 'Cloudflare D1',
     engine: 'd1',
-    hint: 'Find these IDs in the D1 dashboard. Use a D1 Read token scoped to your account.',
+    hint: 'Find these IDs in the D1 dashboard. A D1 Read token scoped to your account is safest.',
   },
   {
     label: 'Neon',
@@ -44,28 +44,28 @@ export const presets: Preset[] = [
     port: 5432,
     database: 'neondb',
     host: 'ep-name.region.aws.neon.tech',
-    hint: 'Copy the host from Connect and choose a read-only role for this branch.',
+    hint: 'Copy the host from Connect and choose a role for this branch.',
   },
   {
     label: 'Amazon RDS / Aurora PostgreSQL',
     engine: 'postgres',
     port: 5432,
     host: 'reader.region.rds.amazonaws.com',
-    hint: 'Use a TLS-enabled reporting endpoint with a read-only PostgreSQL login.',
+    hint: 'Use a TLS-enabled reporting endpoint. A read-only login is safest.',
   },
   {
     label: 'Amazon RDS / Aurora MySQL',
     engine: 'mysql',
     port: 3306,
     host: 'reader.region.rds.amazonaws.com',
-    hint: 'Use a TLS-enabled reporting endpoint with a read-only MySQL login.',
+    hint: 'Use a TLS-enabled reporting endpoint. A read-only login is safest.',
   },
   {
     label: 'PlanetScale MySQL',
     engine: 'mysql',
     port: 3306,
     host: 'region.connect.psdb.cloud',
-    hint: 'Create a read-only password for the selected branch and copy the connection details.',
+    hint: 'Create a password for the selected branch and copy the connection details.',
   },
   {
     label: 'TiDB Cloud',
@@ -79,7 +79,7 @@ export const presets: Preset[] = [
     engine: 'mongodb',
     srv: true,
     host: 'cluster.name.mongodb.net',
-    hint: 'Choose Connect, then Drivers. Use the cluster hostname with the SRV protocol and a read-only user.',
+    hint: 'Choose Connect, then Drivers. Use the cluster hostname with the SRV protocol.',
   },
   {
     label: 'Database runner',
@@ -110,10 +110,41 @@ const mysqlPorts = ['3306', '3307', '4000'];
 export const portsFor = ({ engine, srv }: Preset) =>
   engine === 'mongodb' ? (srv ? [] : ['27017']) : engine === 'mysql' ? mysqlPorts : pgPorts;
 
-const hostPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const hostPattern =
+  /^(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d))$/i;
 const validName = /^[a-zA-Z0-9_-]{1,63}$/;
 const databaseId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-const invalidURL = 'Use a complete connection URL with a read-only user, password, host and database.';
+const invalidURL =
+  'Use a connection URL such as scheme://user:password@host:port/database. Percent-encode #, / and ? in the password.';
+const sslModes = [
+  'disable',
+  'disabled',
+  'allow',
+  'prefer',
+  'preferred',
+  'no-verify',
+  'require',
+  'required',
+  'verify-ca',
+  'verify_ca',
+  'verify-full',
+  'verify_identity',
+];
+const validPort = (port: string) => /^[0-9]{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+
+/** A short warning when a pasted URL turns certificate checks off. Never blocks the connection. */
+export function tlsWarning(url: string) {
+  const query = url.toLowerCase().split('?')[1] ?? '';
+  if (/(^|&)(sslmode=disabled?|ssl-mode=disabled|ssl=(false|0)|tls=false)(&|$)/.test(query))
+    return 'This URL turns encryption off. The password and results cross the network in plain text.';
+  if (
+    /(^|&)(ssl-?mode=(allow|prefer|preferred|no-verify)|sslaccept=accept_invalid_certs|tls(insecure|allowinvalidcertificates)=true)(&|$)/.test(
+      query,
+    )
+  )
+    return 'This URL does not require a verified certificate. Someone on the network path could read the password.';
+  return '';
+}
 
 export function directSource(preset: Preset, form: Credentials): Check<Source> {
   const { engine } = preset;
@@ -131,7 +162,7 @@ export function directSource(preset: Preset, form: Credentials): Check<Source> {
       !databaseId.test(database) ||
       !/^[\x21-\x7e]{1,4096}$/.test(form.password.trim())
     )
-      return { error: 'Check the 32-character account ID, database UUID and D1 Read token.' };
+      return { error: 'Check the 32-character account ID, database UUID and D1 API token.' };
     return {
       value: {
         engine,
@@ -150,25 +181,27 @@ export function directSource(preset: Preset, form: Credentials): Check<Source> {
       const host = form.host.trim();
       if (!hostPattern.test(host))
         return { error: 'Enter just the database hostname, without a protocol, port or path.' };
-      if (!form.username.trim() || !form.password || !database)
-        return { error: 'Enter the database, username and password.' };
-      if (!preset.srv && !portsFor(preset).includes(form.port))
-        return { error: 'Choose a supported port for this connector.' };
-      const port = preset.srv ? '' : `:${form.port}`;
-      const user = encodeURIComponent(form.username.trim());
-      const pass = encodeURIComponent(form.password);
+      const name = form.username.trim();
+      if (!database) return { error: 'Enter the database name.' };
+      if (!name && (!mongo || form.password)) return { error: 'Enter the username.' };
+      if (!preset.srv && !validPort(form.port.trim())) return { error: 'Enter a port from 1 to 65535.' };
+      const port = preset.srv ? '' : `:${Number(form.port.trim())}`;
+      const password = form.password ? `:${encodeURIComponent(form.password)}` : '';
+      const login = name ? `${encodeURIComponent(name)}${password}@` : '';
       const search = mongo
         ? form.authSource
           ? `?authSource=${encodeURIComponent(form.authSource.trim())}`
           : ''
         : '?sslmode=require';
-      input = `${scheme}://${user}:${pass}@${host}${port}/${encodeURIComponent(database)}${search}`;
+      input = `${scheme}://${login}${host}${port}/${encodeURIComponent(database)}${search}`;
     }
     const url = new URL(input);
+    // Copied strings often end at the host. Take the name from the database field then.
+    if (database && (url.pathname === '' || url.pathname === '/')) url.pathname = `/${encodeURIComponent(database)}`;
     if (
       !schemeList.includes(url.protocol) ||
-      !url.username ||
-      !url.password ||
+      (!url.username && (!mongo || url.password)) ||
+      url.port === '0' ||
       url.hostname.length > 253 ||
       !hostPattern.test(url.hostname) ||
       [url.username, url.password, url.pathname].some((s) => /\p{Cc}/u.test(decodeURIComponent(s))) ||
@@ -180,19 +213,14 @@ export function directSource(preset: Preset, form: Credentials): Check<Source> {
     if (url.protocol === 'mongodb+srv:') {
       if (url.port || !url.hostname.toLowerCase().endsWith('.mongodb.net'))
         return { error: 'Use an Atlas SRV hostname ending in .mongodb.net without a port.' };
-    } else if (url.port && !portsFor({ ...preset, srv: false }).includes(url.port))
-      return { error: 'Use a supported database port. Switch to individual fields to see the choices.' };
+    }
     if (mongo) {
-      if (
-        !validName.test(url.pathname.slice(1)) ||
-        (url.search && !/^\?authSource=[a-zA-Z0-9_-]{1,63}$/.test(url.search))
-      )
-        return {
-          error:
-            'MongoDB requires a database name and only supports the authSource option. Use individual fields to set it.',
-        };
-    } else if (url.search && url.search !== '?sslmode=require')
-      return { error: 'Only sslmode=require is supported in a SQL URL. You can enter individual fields instead.' };
+      if (!validName.test(url.pathname.slice(1))) return { error: 'Enter a database name of letters, digits, _ or -.' };
+    } else {
+      const mode = url.searchParams.get('sslmode') ?? url.searchParams.get('ssl-mode');
+      if (mode !== null && !sslModes.includes(mode.toLowerCase()))
+        return { error: 'Use sslmode disable, allow, prefer, require, verify-ca or verify-full, or leave it out.' };
+    }
     return { value: { engine, url: url.href } };
   } catch {
     return { error: invalidURL };

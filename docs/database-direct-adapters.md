@@ -1,21 +1,38 @@
 # Direct database connections
 
-Open **Databases** in the dashboard and choose a connector. Use a dedicated read-only account. The owner enters connection details in the setup form, inspects the available fields, selects a row scope and chooses which reads to expose. A preset fills in connection defaults. The database provider still controls login, TLS, network access and grants.
+Open **Databases** in the dashboard and choose a connector. A dedicated read-only account is safest; a read-write login also works (see [connection URLs](#connection-urls)). The owner enters connection details in the setup form, inspects the available fields, selects a row scope and chooses which reads to expose. A preset fills in connection defaults. The database provider still controls login, TLS, network access and grants.
 
 A direct connection runs the [database runner](databases.md) protocol inside the gateway. The gateway stores the source and its credentials in the encrypted credential record. Use the [isolated runner](database-adapters.md) when the credentials must stay outside the gateway, the source is private, or the gateway restricts destinations to an explicit list of hosts. Keep secrets out of MCP tool arguments, agent sessions, screenshots and logs.
 
 ## Connection requirements
 
-| Connector     | Direct target                                                                      | Recommended grant                                                                                                                                                           |
-| ------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| PostgreSQL    | Public DNS name on 5432, 5433 or 6543                                              | Schema usage and SELECT on chosen reporting views in `public`                                                                                                               |
-| Supabase      | PostgreSQL database or pooler on a supported PostgreSQL port                       | Dedicated reporting role with access to the intended rows. Avoid the service role, owners and roles with `BYPASSRLS`                                                        |
-| MySQL         | Public DNS name on 3306, 3307 or 4000                                              | SELECT on chosen tables or views in the named database. The adapter uses MySQL 8 read-only transactions and execution limits                                                |
-| MongoDB       | Single server on 27017, or Atlas `mongodb+srv` under `.mongodb.net` without a port | Read access to selected collections or views and permission to list authorized collection names                                                                             |
-| Cloudflare D1 | Cloudflare account ID and database UUID                                            | [D1 Read](https://developers.cloudflare.com/api/d1/methods/query/) token scoped to the intended account. Verify whether the token can reach other databases in that account |
-| SQLite        | Node only, with a registered snapshot filename                                     | Read access to an operator-prepared snapshot containing only the intended data                                                                                              |
+| Connector     | Direct target                                                                         | Recommended grant                                                                                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| PostgreSQL    | Public DNS name or IPv4 address, any port                                             | Schema usage and SELECT on chosen reporting views in `public`                                                                                                               |
+| Supabase      | PostgreSQL database or pooler, any port                                               | Dedicated reporting role with access to the intended rows. Avoid the service role, owners and roles with `BYPASSRLS`                                                        |
+| MySQL         | Public DNS name or IPv4 address, any port                                             | SELECT on chosen tables or views in the named database. The adapter uses MySQL 8 read-only transactions and execution limits                                                |
+| MongoDB       | Single server on any port, or Atlas `mongodb+srv` under `.mongodb.net` without a port | Read access to selected collections or views and permission to list authorized collection names                                                                             |
+| Cloudflare D1 | Cloudflare account ID and database UUID                                               | [D1 Read](https://developers.cloudflare.com/api/d1/methods/query/) token scoped to the intended account. Verify whether the token can reach other databases in that account |
+| SQLite        | Node only, with a registered snapshot filename                                        | Read access to an operator-prepared snapshot containing only the intended data                                                                                              |
 
-SQL and MongoDB require a username, password, database name and verified TLS. When pasting a URL, percent-encode reserved characters in the username and password. SQL accepts only the optional `sslmode=require` setting. MongoDB accepts only `authSource`. The single-server form uses a direct connection. Atlas discovery uses SRV records. Numeric IPs, local destinations and arbitrary driver options are refused. Node checks addresses during socket resolution. Workers rely on the platform's public socket restrictions. D1 uses the fixed Cloudflare HTTPS query endpoint and rejects redirects.
+SQL needs a username and database name; a password is optional for servers that allow that. MongoDB needs a database name and accepts a server without authentication. Numeric IPv6, private and local destinations are refused. Node checks addresses during socket resolution (literal IPv4 addresses are checked before connecting). Workers rely on the platform's public socket restrictions. D1 uses the fixed Cloudflare HTTPS query endpoint and rejects redirects.
+
+## Connection URLs
+
+Percent-encode reserved characters such as `#`, `/` and `?` in the username and password. Options the gateway does not use (`channel_binding`, `pgbouncer`, `retryWrites`, `appName` and so on) are accepted and never passed to a driver.
+
+| SQL URL says                                                             | Transport                                                           |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| nothing, `sslmode=require`, `verify-full`                                | TLS with a verified certificate and host name                       |
+| `sslmode=verify-ca`                                                      | TLS with a verified certificate chain                               |
+| `sslmode=prefer`, `allow`, `no-verify`, `sslaccept=accept_invalid_certs` | TLS without a certificate check, then no TLS if that cannot connect |
+| `sslmode=disable`, `ssl-mode=DISABLED`, `ssl=false`                      | No TLS                                                              |
+
+`require` stays verified, as node-postgres reads it, so saved connections keep their protection. For MongoDB, TLS is on unless the URL says `tls=false` or `ssl=false`; `tlsInsecure` and `tlsAllowInvalidCertificates` are honored. Only `authSource`, `authMechanism` (SCRAM), `replicaSet`, `directConnection` and the TLS flags reach the MongoDB driver. A seed list with several hosts is not supported: use one host or an SRV URL.
+
+Workers cannot skip certificate checks on an outbound socket. On the hosted gateway a self-signed server therefore works only with `sslmode=disable` or `prefer` against a server that also accepts plain connections. Use a self-hosted Node gateway or a runner otherwise.
+
+Every read runs in a read-only transaction (PostgreSQL, MySQL) or as a fixed read operation (MongoDB, D1, SQLite), whatever the login may do. The gateway has no write tool.
 
 For a provider that requires private networking, special driver options, client certificates or a fixed source IP, deploy the isolated runner in an appropriate network. Keep inbound and outbound access limited to the required services. Avoid widening a provider firewall just to make a preset work.
 

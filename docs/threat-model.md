@@ -1314,7 +1314,11 @@ Paid AgentKit kit skills are synced per person and read under signed entitlement
 ## Direct database trust
 
 [ADR 0081](adr/0081-direct-databases.md) places the driver and decryption boundary inside the
-gateway for direct connections. Use a dedicated read-only login on a reporting view. Inspection
+gateway for direct connections. A dedicated read-only login on a reporting view is recommended, not enforced:
+reads are fixed and read-only, but the sealed login keeps whatever it may do. An owner may also
+choose any port and turn certificate checks or TLS off in the URL, which exposes that login to the
+network path; the default stays verified and the console warns. Targets must be public addresses,
+and URL options other than a fixed set never reach a driver. Inspection
 can reveal metadata visible to that login. Scope provider grants and egress separately. Only
 use role-only mode when the database enforces the entire row boundary. Review tools again
 after credential rotation and verify access with two tenants. Use an isolated runner for private
