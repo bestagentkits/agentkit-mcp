@@ -246,7 +246,7 @@ export interface SelectedObject extends InspectedObject {
 
 export function initialAccess() {
   return {
-    roleOnly: false,
+    roleOnly: true,
     tenantField: '',
     tenant: '',
     objects: [] as SelectedObject[],
@@ -271,7 +271,45 @@ export type ToolGrant = {
   }[];
 } & ({ roleOnly: true } | { tenantField: string; tenant: string });
 
-/** An explicit per-field choice is required for every column that may be returned or used in a filter. */
+const sensitive =
+  /pass(word|wd|phrase)|secret|token(?!s)|hash|salt|credential|private_?key|api_?key|(^|_)(otp|cvv|cvc|ssn|pin)(_|$)/i;
+const leftover = /^_|(^|_)(bak|backup|tmp|temp|old)(_|\d|$)/i;
+export const MAX_OBJECTS = 32;
+/** The gateway reads at most 64 KiB per request; leave room for the login and the tools. */
+const MAX_SELECTION_BYTES = 48_000;
+
+/** Fields offered for a table. The tenant field is private; password-like fields start off. */
+export function fieldsOf(object: InspectedObject, tenantField: string) {
+  const names = Object.keys(object.fields).filter((f) => f.toLowerCase() !== tenantField.toLowerCase());
+  return { all: names, safe: names.filter((f) => !sensitive.test(f)) };
+}
+
+/** A whole table: every field that is not password-like, returned and usable as an exact filter. */
+export function wholeObject(object: InspectedObject, tenantField: string): SelectedObject | undefined {
+  const fields = Object.fromEntries(fieldsOf(object, tenantField).safe.map((f) => [f, object.fields[f]])) as Fields;
+  return Object.keys(fields).length ? { name: object.name, fields, filters: { ...fields } } : undefined;
+}
+
+/** The ready-to-save preset: every table except backups and scratch copies, up to the connection limit. */
+export function defaultSelection(objects: InspectedObject[], tenantField: string): SelectedObject[] {
+  return objects
+    .filter((o) => !leftover.test(o.name) && (!tenantField || o.fields[tenantField] === 'string'))
+    .flatMap((o) => wholeObject(o, tenantField) ?? [])
+    .slice(0, MAX_OBJECTS);
+}
+
+/** One checkbox per field: what agents can read they can also filter on. */
+export function toggleShared(objects: SelectedObject[], object: InspectedObject, field: string) {
+  const selected = objects.find((x) => x.name === object.name);
+  const on = !!selected && Object.hasOwn(selected.fields, field);
+  let next = objects;
+  for (const mode of ['fields', 'filters'] as const) {
+    const has = Object.hasOwn(next.find((x) => x.name === object.name)?.[mode] ?? {}, field);
+    if (has === on) next = toggleField(next, object, field, mode);
+  }
+  return next;
+}
+
 export function toggleField(
   objects: SelectedObject[],
   object: InspectedObject,
@@ -293,9 +331,11 @@ export function toolGrant(engine: Engine, access: Access): Check<ToolGrant> {
   const { objects, tenantField, tenant, roleOnly, lookup, limit, operation } = access;
   if (!roleOnly && (!tenantField || !tenant.trim()))
     return {
-      error: 'Select a tenant field and enter the tenant value, or explicitly allow all rows the role can read.',
+      error: 'Enter the tenant value, or switch back to all rows.',
     };
-  if (!objects.length || objects.length > 32) return { error: 'Choose fields from 1 to 32 tables or collections.' };
+  if (!objects.length || objects.length > MAX_OBJECTS) return { error: 'Choose 1 to 32 tables or collections.' };
+  if (JSON.stringify(objects).length > MAX_SELECTION_BYTES)
+    return { error: 'That is too many fields for one connection. Untick a few tables.' };
   for (const obj of objects) {
     const projected = Object.keys(obj.fields);
     const filters = Object.keys(obj.filters);

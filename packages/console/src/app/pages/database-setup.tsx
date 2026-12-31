@@ -385,10 +385,24 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
     }
     previous.current = !!tested;
   }, [tested]);
+  // The owner just chose what these tools read, so approve them instead of asking again for each one.
+  // Anything that fails here stays off and waits under Published Tools.
+  async function turnOn(id: string) {
+    const listed = await client.get('GET /connections/{id}/tools', { id }, { limit: 100 });
+    if (!listed.ok) return;
+    for (const { name: tool, fingerprint, state } of listed.data.items) {
+      if (state !== 'quarantined') continue;
+      await client.patch('PATCH /connections/{id}/tools/{name}', { id, name: tool }, { approve: true, fingerprint });
+    }
+  }
   async function submit(grant: ToolGrant) {
     if (!tested || save.busy) return;
     const body = { name, source: tested.source, ...grant };
-    const response = await save.run('Saving…', () => client.post('POST /databases', {}, body));
+    const response = await save.run('Saving…', async () => {
+      const created = await client.post('POST /databases', {}, body);
+      if (created.ok) await turnOn(created.data.connection.id);
+      return created;
+    });
     if (!response) return;
     setTested(undefined);
     if (response.ok) onCreated(response.data.connection.id);

@@ -57,17 +57,19 @@ export async function smokeDatabases({ page, chooseTheme, check, mint }) {
   await page.getByLabel('Snapshot filename', { exact: true }).fill('reports.sqlite');
   await widths('connect');
   await activate(button('Test connection'));
-  await page.getByRole('combobox', { name: /^Tenant field/ }).selectOption('tenant_id');
+  check(await button('Save and turn on').isEnabled(), 'The preset is ready to save without any choice');
+  await widths('preset');
+  await page.getByText('More options', { exact: true }).click();
+  await page.getByRole('combobox', { name: /^Rows agents can read/ }).selectOption('tenant_id');
   await page.getByLabel('Tenant value', { exact: true }).fill('north');
   await activate(button('Saved lookup'));
   await page.getByLabel('Tool name', { exact: true }).fill('order_status');
+  await activate(button('Fields of orders'));
   await page.getByLabel('Return orders.status').check();
   await page.getByLabel('Filter orders.ref').check();
   await widths('scope');
-  await activate(button('Save connection'));
-  await activate(button('Review order_status'));
-  await activate(button('Approve this definition'));
-  await page.getByText('Approve order_status completed.', { exact: true }).waitFor();
+  await activate(button('Save and turn on'));
+  await button('Review order_status').waitFor();
   const sections = [
     'Connections',
     'Schema Explorer',
