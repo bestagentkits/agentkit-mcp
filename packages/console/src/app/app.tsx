@@ -604,7 +604,7 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
     case 'api_vault':
       return <ApiVaultPage query={query} />;
     case 'api_collection':
-      return <ApiCollectionPage key={route.id} id={route.id} query={query} />;
+      return <ApiCollectionPage key={route.id} id={route.id} enable={route.enable} query={query} />;
     case 'api_credential_request':
       return <CredentialRequestPage id={route.id} />;
     case 'approvals':

@@ -9,6 +9,7 @@ import { policyRow, searchCatalog, visibleTools } from '../../catalog/index.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
 import { DESCRIBE_TOOL, fullToolDefinition } from '../../tools/tool-listing.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { enableOperationsUrl } from './api-vault-next.js';
 import type { GatewayContext } from './context.js';
 import { quarantinedTool } from './held-tool.js';
 import {
@@ -311,7 +312,13 @@ export function registerDiscoveryTools(
         const decision = await evaluatePolicy(ctx.db, { subject: owner, action: 'discover', tool: policyRow(tool) });
         if (decision.effect !== 'allow')
           return toolError('policy_denied', 'Policy does not allow inspecting this tool');
-        return describeTool(connection.name, tool);
+        return describeTool(
+          connection.name,
+          tool,
+          connection.kind === 'rest' && ctx.config.consoleEnabled
+            ? enableOperationsUrl(ctx.config.resourceUrl, connection.id, [tool.name])
+            : undefined,
+        );
       }),
   );
 }
@@ -366,8 +373,8 @@ async function describeOwnTool(server: McpServer, name: string, context: ServerC
 }
 
 /** The answer of `mcp_get_tool` for a discoverable tool, or its quarantine refusal. */
-function describeTool(server: string, tool: CatalogTool) {
-  if (tool.state === 'quarantined') return quarantinedTool(tool);
+function describeTool(server: string, tool: CatalogTool, enableUrl?: string) {
+  if (tool.state === 'quarantined') return quarantinedTool(tool, enableUrl);
   return jsonResult({
     server,
     tool: tool.name,

@@ -111,7 +111,7 @@ describe('api_credential_request', () => {
 
     const status = await ask({ action: 'status', requestId: request.id });
     expect(status.body.request).toMatchObject({ status: 'fulfilled', environment: { hasCredential: true } });
-    expect(status.body.next).toContain('approve them again');
+    expect(status.body.next).toContain('mcp_call_tool');
 
     // Single use: a second answer is refused, and nothing else changes.
     const again = await h.api('POST', `/api-credential-requests/${request.id}/decline`, console);

@@ -1,4 +1,4 @@
-# 0085. Database reads work in a batch and in a waited code run
+# 0090. Database reads work in a batch and in a waited code run
 
 Status: accepted (2026-12-31, [#568](https://github.com/bestagentkits/agentkit-mcp/issues/568)).
 Amends the foreground rule of [ADR 0078](0078-databases-over-mcp.md).

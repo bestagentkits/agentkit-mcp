@@ -127,8 +127,9 @@ connections before retrying an interrupted import.
 ## Connect a database
 
 Open **Databases** → **Connect a database**. Pick a preset, enter the login over HTTPS (read-only is safest),
-test the source and choose the row scope, output fields and filters. Use **Published Tools** to
-review the definition. **Query Playground** uses an independent MCP credential for this account.
+test the source, untick anything agents should not read and select **Save and turn on**. Tenant
+scoping and saved lookups are under **More options**. Use **Published Tools** to review or
+quarantine a tool. **Query Playground** uses an independent MCP credential for this account.
 Use [the database guide](databases.md) for an end-to-end example and runner options.
 
 ## Manage a server and its catalog

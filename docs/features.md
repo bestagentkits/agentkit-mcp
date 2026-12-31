@@ -1326,7 +1326,7 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
 
 ## Databases over MCP
 
-A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports calls the client waits for (`mcp_call_tool`, `api_call_batch` and a waited `mcp_run_code` run, which store nothing; [ADR 0085](adr/0085-database-reads-in-batch-and-code-mode.md)), explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.
+A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports calls the client waits for (`mcp_call_tool`, `api_call_batch` and a waited `mcp_run_code` run, which store nothing; [ADR 0090](adr/0090-database-reads-in-batch-and-code-mode.md)), explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.
 
 ## SSH over MCP
 

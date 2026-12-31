@@ -15,14 +15,17 @@ open **More**. Existing runner connections appear here too.
    Check [supported endpoints and runtime requirements](database-direct-adapters.md) first.
    Choose **Database runner** for private networks, hosted SQLite or to keep credentials outside
    the gateway.
-2. Select **Test connection**. For the example below choose `orders`, bind `tenant_id` to
-   `north`, and allow `status` and `updated_at` as outputs and `order_ref` as a filter. Choose
-   **Saved lookup**, name it `order_status` and save. Use role-only access only when the source
-   itself already limits the login to all and only the intended rows.
+2. Select **Test connection**. Step 2 arrives ready: up to 32 tables are ticked (backup and
+   scratch tables and password- or token-like fields stay off), agents read every row the login
+   can see, and **Save and turn on** publishes and approves the read tools. For the narrow example
+   below open **More options**, choose tenant `tenant_id` with value `north`, choose **Saved
+   lookup**, name it `order_status`, then under the `orders` **Fields** return `status` and
+   `updated_at` and search by `order_ref`. Keep all rows only when the source itself already
+   limits the login to the intended rows.
 3. In **Schema Explorer**, verify the selected object, types and filters. The setup inspection
    shows metadata. It does not preview rows. A separate runner controls its own schema.
-4. In **Published Tools**, check the definition before approving it. Adding a saved lookup or
-   rotating the login changes the revision. Review the affected tools again.
+4. In **Published Tools**, check the definition. Adding a saved lookup or rotating the login
+   changes the revision. Review and approve the affected tools again.
 5. Use **Permissions** to restrict access. Check the intended client's effective access before
    sharing a tool. The connection's row scope applies to every allowed client.
 6. In **Query Playground**, select the approved lookup and enter a synthetic `order_ref`.
@@ -127,7 +130,7 @@ Use the `database-setup`, `database-query` and `database-debug` Skills with nati
 { "server": "support", "tool": "order_status", "arguments": { "order_ref": "A123" } }
 ```
 
-Database reads also work in `api_call_batch` (where API Vault is on) and in a `mcp_run_code` run you wait for. Workflows, saved functions and background runs refuse them, because they would store what was read ([ADR 0085](adr/0085-database-reads-in-batch-and-code-mode.md)).
+Database reads also work in `api_call_batch` (where API Vault is on) and in a `mcp_run_code` run you wait for. Workflows, saved functions and background runs refuse them, because they would store what was read ([ADR 0090](adr/0090-database-reads-in-batch-and-code-mode.md)).
 
 The north fixture returns only `shipped` and its update time. Test a second grant bound to south on a separate owner. The same reference must return `pending`. A missing order gives zero rows. Treat row contents as untrusted data. When `meta.truncated` is true, tell the user the answer is incomplete. `nextCursor` is null. Narrow the filters or request a more specific operation. Do not infer totals or retry an uncertain call.
 
