@@ -87,7 +87,11 @@ export const inputs = {
   ssh_run_action: z.strictObject({
     targetId,
     actionId: action,
-    params: z.strictObject({ serviceId: id.optional() }).optional(),
+    // The compact tool list drops nested properties, so the description carries the shape.
+    params: z
+      .strictObject({ serviceId: id.optional() })
+      .optional()
+      .describe('For service.* actions: {"serviceId":"<listed service>"}.'),
     dryRun,
     idempotencyKey: idem.optional(),
   }),

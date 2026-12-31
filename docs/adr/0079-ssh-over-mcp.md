@@ -52,6 +52,9 @@ subsequent operations reserve each nonce for 125 seconds. A retry signs a fresh 
    A conditional transition consumes the decision once. Approval and queue time together are bounded
    by ten minutes and the grant expiry. The owner can deny or revoke at any stage. A pending job
    answers with `approvalUrl` and `expiresAt`, and `ssh_get_job` can wait up to 25 seconds.
+   An app holds one grant per server. Granting again revokes it and creates the new one in one
+   transaction, with exactly the rights chosen then: its unfinished jobs and standing approvals end
+   as on a revoke, both changes are audited, and a refused replacement leaves the old grant.
 5. `poll` offers just a job ID and digest. `confirm` rechecks state, grant, stop, deadline,
    decision and source, then commits dispatch and audit atomically before returning any plan.
    The runner also persists a local one-use marker before touching the target. Duplicate

@@ -1,15 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { sshModule } from '../../src/modules/ssh/index.js';
 import { UPSTREAM_URL } from '../upstream/fake-upstream.js';
-import { createGatewayHarness, KEYRING, type Payload, payload } from './gateway-harness.js';
+import { createGatewayHarness, KEYRING, type Payload, payload, stubResolver } from './gateway-harness.js';
 
 const ON = { CONSOLE_ENABLED: 'true', CONSOLE_OAUTH_CLIENT_ID: 'console', DATA_ENCRYPTION_KEYS: KEYRING };
 const AGENT = 'mcp:discover mcp:invoke';
 /** Built at runtime, so no key-shaped literal is committed. */
 const KEY = ['sk', 'live', 'a1B2c3D4e5F6g7H8i9J0k1L2'].join('_');
 
-async function setup(env: Record<string, string> = ON, extraModules = [] as (typeof sshModule)[]) {
-  const h = await createGatewayHarness(env, {}, { extraModules });
+async function setup(
+  env: Record<string, string> = ON,
+  extraModules = [] as (typeof sshModule)[],
+  resolver = stubResolver,
+) {
+  const h = await createGatewayHarness(env, { resolver }, { extraModules });
   const manager = await h.token('mcp:manage', 'user-1', 'console');
   expect((await h.addConnection(manager)).status).toBe(201);
   const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
@@ -66,7 +70,6 @@ describe('mcp_add_server', () => {
       ['not a url', 'invalid_url'],
       ['http://tools.example.com/mcp', 'insecure_scheme'],
       ['https://10.0.0.8/mcp', 'blocked_destination'],
-      ['https://rebind.test/mcp', 'blocked_destination'],
     ];
     for (const [url, code] of refused) {
       const answer = await h.add({ url });
@@ -78,6 +81,26 @@ describe('mcp_add_server', () => {
     const named = await h.add({ url: 'https://tools.example.com/mcp', name: `token ${KEY}` });
     expect(named.text).toContain('invalid_name');
     expect(named.text).not.toContain(KEY);
+  });
+
+  it('takes an address without a scheme as https, as the console form does', async () => {
+    const h = await setup();
+    expect(await h.add({ url: 'mcp.example.test/mcp' })).toMatchObject({
+      status: 'confirm_in_console',
+      setupUrl: 'https://gw.test/console/connections/new?url=https%3A%2F%2Fmcp.example.test%2Fmcp&name=example',
+    });
+    expect((await h.add({ url: '10.0.0.8:8443/mcp' })).text).toContain('blocked_destination');
+  });
+
+  it('never resolves a name the agent sends: the console add checks DNS', async () => {
+    const resolver = vi.fn(stubResolver);
+    const h = await setup(ON, [], resolver);
+    resolver.mockClear();
+    // `rebind.test` resolves to a private address in this harness; a lookup would refuse it here.
+    expect((await h.add({ url: 'https://rebind.test/mcp' })).status).toBe('confirm_in_console');
+    expect(resolver).not.toHaveBeenCalled();
+    expect((await h.addConnection(h.manager, 'rebind', 'https://rebind.test/mcp')).status).toBe(400);
+    expect(resolver).toHaveBeenCalledWith('rebind.test');
   });
 
   it('links a database by engine and name only', async () => {

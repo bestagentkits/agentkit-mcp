@@ -973,6 +973,12 @@ export const ApprovalDetailEnvelope = z.object({
       })
       .nullable()
       .describe('The tool as catalogued now, or null when it is gone'),
+    blocked: z
+      .string()
+      .nullable()
+      .describe(
+        'For a waiting workflow change that can no longer be saved, why, in plain words (approving it answers 409 and saves nothing); otherwise null',
+      ),
     arguments: objectRecord()
       .nullable()
       .describe(

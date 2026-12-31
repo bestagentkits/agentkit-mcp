@@ -380,6 +380,7 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
       }),
       operations,
     );
+    const reads = lowRiskOf(principal, operations).length;
     return dryRunAnswer(c, {
       action,
       after,
@@ -388,7 +389,8 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
         ...(credential.type === 'none' ? [] : (['credential_sealed'] as const)),
         'version_recorded',
         'catalog_rebuilt',
-        ...(lowRiskOf(principal, operations).length < operations.length ? (['operations_quarantined'] as const) : []),
+        ...(reads < operations.length ? (['operations_quarantined'] as const) : []),
+        ...(reads > 0 ? (['reads_enabled'] as const) : []),
       ],
       preview: {
         name: body.data.name,
@@ -687,6 +689,7 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
         after: withOperations(before, operations),
         effects: [
           ...(approvedReads < operations.length ? (['operations_quarantined'] as const) : []),
+          ...(approvedReads > 0 ? (['reads_enabled'] as const) : []),
           'version_recorded',
           'catalog_rebuilt',
         ],

@@ -345,6 +345,7 @@ export const DRY_RUN_EFFECTS = [
   'connection_updated',
   'connection_removed',
   'operations_quarantined',
+  'reads_enabled',
   'operations_stale',
   'approvals_voided',
   'credential_sealed',

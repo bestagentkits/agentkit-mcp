@@ -196,6 +196,13 @@ describe('API Vault import: a new collection from a document', () => {
     expect(preview.json.digest).toMatch(/^[0-9a-f]{64}$/);
     // A read-only preview: no row, version or change record anywhere.
     expect(await h.counts()).toEqual(before);
+    // The dry run says both what starts switched on (the new GET) and what stays off (the writes).
+    const dry = await h.api('POST', '/connections/rest-import/apply?dryRun=true', h.manager, {
+      document: billingSpec(),
+      name: 'billing',
+      digest: preview.json.digest,
+    });
+    expect(dry.json.effects).toEqual(expect.arrayContaining(['operations_quarantined', 'reads_enabled']));
 
     const applied = await h.api('POST', '/connections/rest-import/apply', h.manager, {
       document: billingSpec(),

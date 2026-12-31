@@ -2,39 +2,14 @@ import type { DiagnosticRecord } from '@agentkit-mcp/core/console-api';
 import { DataTable, type InputEvent, Status, Time } from '../components.js';
 import { codeLabel, outcomeTone } from '../format.js';
 import { useConsole, useResource } from '../state.js';
+import { AUDIT_LABELS } from './audit-labels.js';
 
 /** Anything that reads as an identifier rather than a name: a UUID or a long hex or digit run. */
 const IDENTIFIER = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,}/i;
 
-/** The common actions in the owner's words; any other is spelled out from its name. */
-const ACTIONS: Readonly<Record<string, string>> = {
-  'gateway.connection.add': 'Added a server',
-  'gateway.connection.import': 'Imported servers',
-  'gateway.connection.remove': 'Removed a server',
-  'gateway.connection.update': 'Changed a server',
-  'gateway.connection.test': 'Tested a server',
-  'gateway.connection.refresh': 'Updated a tool list',
-  'gateway.connection.renew': 'Renewed a sign-in',
-  'gateway.connection.oauth.authorize': 'Started signing in to a server',
-  'gateway.connection.oauth.confirm': 'Signed in to a server',
-  'gateway.tool.invoke': 'Used a tool',
-  'gateway.tool.repeat': 'Repeated a call',
-  'gateway.tool.cache_hit': 'Reused a saved answer',
-  'gateway.tool.update': 'Changed a tool',
-  'gateway.approval.decide': 'Answered an approval',
-  'gateway.policy.add': 'Added a rule',
-  'gateway.policy.remove': 'Removed a rule',
-  'gateway.code.run': 'Ran code',
-  'gateway.workflow.run': 'Ran a workflow',
-  'gateway.function.call': 'Ran a function',
-  'gateway.database.inspect': 'Looked at a database',
-  'console.session.create': 'Signed in here',
-  'signin.grant': 'Let an app sign in',
-  'signin.revoke': 'Removed an app’s sign-in',
-};
-
+/** The action in the owner's words; one from a newer gateway is spelled out from its name. */
 export function actionLabel(action: string): string {
-  if (Object.hasOwn(ACTIONS, action)) return ACTIONS[action] as string;
+  if (Object.hasOwn(AUDIT_LABELS, action)) return AUDIT_LABELS[action] as string;
   const words = action.replace(/^gateway\./, '').replace(/[._]+/g, ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
 }

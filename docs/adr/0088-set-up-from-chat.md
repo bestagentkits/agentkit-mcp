@@ -22,9 +22,12 @@ part only a person should.
    owner is brought back to the filled form after signing in: of the three pages' queries the gateway
    carries only `url`, `name` and `engine`, each validated. No link can choose a trust setting, an SSH
    write right or a pre-approval.
-2. **What a URL may hold.** It passes the same destination checks as adding a connection (https, no
-   private or reserved address, DNS included), and is refused with userinfo, a fragment, a query
-   parameter whose name looks sensitive, or a credential-shaped value. A database takes an engine and
+2. **What a URL may hold.** A URL written without a scheme means https. It passes the destination
+   checks that need no network (https, no private or reserved IP literal, no local or denied host
+   name), and is refused with userinfo, a fragment, a query parameter whose name looks sensitive, or
+   a credential-shaped value. The proposal never resolves the host name: the tool changes nothing
+   and reaches nothing outside the gateway, and a lookup of a name the agent chose could carry data
+   out. The console add checks DNS. A database takes an engine and
    a plain name only, never a connection string. Refusals never repeat the value. The tool is listed
    only where the console is served, and only to a person or an agent acting for one.
 3. **An agent can save a workflow.** `mcp_save_workflow` (`mcp:invoke`) checks the same body as the

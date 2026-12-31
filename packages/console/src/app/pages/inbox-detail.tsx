@@ -66,9 +66,14 @@ export function CallDetail({ id }: { id: string }) {
               {approval.requesterClientId} {pending ? 'wants to' : 'asked to'}{' '}
               {workflow === null ? `run ${approval.toolName}` : `save the workflow ${workflow}`}
             </h2>
+            {pending && approval.blocked ? (
+              <p class="notice notice-warn" role="alert">
+                {approval.blocked}
+              </p>
+            ) : null}
             <p class="inbox-lead">
               {workflow === null && approval.tool ? `${riskImpact(approval.tool.risk)}. ` : ''}
-              {!pending
+              {!pending || approval.blocked
                 ? ''
                 : workflow === null
                   ? 'A yes counts for this one call, with exactly these arguments.'

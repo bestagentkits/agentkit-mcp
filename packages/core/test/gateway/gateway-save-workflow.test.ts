@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_WORKFLOWS_PER_OWNER } from '../../src/modules/gateway/workflow-limits.js';
 import { auditRows, createGatewayHarness, defaultTools, type Payload, payload } from './gateway-harness.js';
 
 const AGENT = 'mcp:discover mcp:invoke';
@@ -70,21 +71,56 @@ describe('mcp_save_workflow with review on', () => {
     expect((await auditRows(h, 'gateway.workflow.propose')).map((row) => row.outcome)).toContain('approval_required');
   });
 
-  it('stores nothing when the owner declines, or when the workflow changed in between', async () => {
+  it('stores nothing when the owner declines', async () => {
     const h = await setup('review');
     const declined = await h.save(workflow([say]));
     expect((await h.decide(declined.approvalId, 'denied')).status).toBe(200);
     expect(await h.stored()).toEqual([]);
     expect((await h.listed()).waitingForOwner).toBeUndefined();
+  });
 
+  it('refuses to approve a change that went stale, says why and leaves it to be denied', async () => {
+    const h = await setup('review');
+    const shown = async (id: string) => (await h.api('GET', `/approvals/${id}`, h.manager)).json.approval;
     const waiting = await h.save(workflow([say]));
+    expect(await shown(waiting.approvalId)).toMatchObject({ blocked: null, tool: { current: true } });
     expect((await h.api('POST', '/workflows', h.manager, workflow([hop]))).status).toBe(201);
-    expect((await h.decide(waiting.approvalId, 'approved')).status).toBe(200);
+    const stale = await shown(waiting.approvalId);
+    expect(stale.tool.current).toBe(false);
+    expect(stale.blocked).toContain('another of your workflows now has this name');
+    const refused = await h.decide(waiting.approvalId, 'approved');
+    expect(refused.status).toBe(409);
+    expect(refused.json).toMatchObject({ error: 'name_taken', message: stale.blocked });
+    expect((await shown(waiting.approvalId)).status).toBe('pending');
     expect(await h.stored()).toMatchObject([{ revision: 1, steps: [{ tool: 'hop_meta' }] }]);
-    expect((await auditRows(h, 'gateway.workflow.propose')).at(-1)).toMatchObject({
-      outcome: 'denied',
-      detail: { reason: 'conflict' },
-    });
+    expect((await h.decide(waiting.approvalId, 'denied')).status).toBe(200);
+
+    // A change to a workflow that the owner edited or deleted meanwhile.
+    const change = await h.save(workflow([say]));
+    const [mine] = await h.stored();
+    expect((await h.api('PUT', `/workflows/${mine?.id}`, h.manager, workflow([hop, say]))).status).toBe(200);
+    expect((await h.decide(change.approvalId, 'approved')).json.error).toBe('workflow_changed');
+    expect((await h.api('DELETE', `/workflows/${mine?.id}`, h.manager)).status).toBe(204);
+    expect((await h.decide(change.approvalId, 'approved')).json.error).toBe('workflow_deleted');
+    expect(await h.stored()).toEqual([]);
+  });
+
+  it('refuses to approve a new workflow over the limit until a slot is free', async () => {
+    const h = await setup('review');
+    const waiting = await h.save(workflow([say]));
+    for (let n = 0; n < MAX_WORKFLOWS_PER_OWNER; n++) {
+      await h.db
+        .prepare(
+          `INSERT INTO gateway_workflows (owner, id, name, description, definition, revision, created_at, updated_at)
+           VALUES ('user-1', ?, ?, '', '{"inputs":{},"steps":[]}', 1, 0, 0)`,
+        )
+        .bind(`w${n}`, `w${n}`)
+        .run();
+    }
+    const refused = await h.decide(waiting.approvalId, 'approved');
+    expect(refused).toMatchObject({ status: 409, json: { error: 'limit_reached' } });
+    expect((await h.api('DELETE', '/workflows/w0', h.manager)).status).toBe(204);
+    expect((await h.decide(waiting.approvalId, 'approved')).json.approval.status).toBe('consumed');
   });
 
   it('keeps one waiting change per name', async () => {
@@ -95,6 +131,17 @@ describe('mcp_save_workflow with review on', () => {
     expect((await h.decide(older.approvalId, 'approved')).status).not.toBe(200);
     expect((await h.decide(newer.approvalId, 'approved')).status).toBe(200);
     expect(await h.stored()).toMatchObject([{ steps: [{ tool: 'hop_meta' }] }]);
+  });
+
+  it('takes inputs written as the properties alone as an object schema', async () => {
+    const h = await setup('automatic');
+    const forecast = step('say', 'echo', { text: { $ref: 'inputs.city' } });
+    const saved = await h.save(workflow([forecast], { inputs: { city: { type: 'string' } } }));
+    expect(saved).toMatchObject({ status: 'saved' });
+    expect(await h.stored()).toMatchObject([{ inputs: { type: 'object', properties: { city: { type: 'string' } } } }]);
+    // Anything else that is not an object schema is refused with the shape to send.
+    const refused = await h.save(workflow([say], { inputs: { city: 'string' } }));
+    expect(refused.text).toContain('must be an object schema, such as');
   });
 
   it('refuses what the management API refuses', async () => {

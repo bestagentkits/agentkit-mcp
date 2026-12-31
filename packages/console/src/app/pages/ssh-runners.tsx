@@ -5,11 +5,13 @@ import { ConfirmButton } from './swarm-parts.js';
 
 export function Runner({
   runner,
+  grants,
   busy,
   submit,
   now,
 }: {
   runner: SshView['runners'][number];
+  grants: SshView['grants'];
   busy: boolean;
   submit: Submit;
   now: number;
@@ -58,7 +60,12 @@ export function Runner({
           {status === 'active' && (
             <details>
               <summary>Give an app access</summary>
-              <GrantForm target={target} busy={busy} submit={submit} />
+              <GrantForm
+                target={target}
+                grants={grants.filter((grant) => grant.targetId === target.targetId)}
+                busy={busy}
+                submit={submit}
+              />
             </details>
           )}
         </div>

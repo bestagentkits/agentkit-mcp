@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import * as z from 'zod/v4';
 import { inputs } from '../src/modules/ssh/jobs.js';
 import { expire } from '../src/modules/ssh/maintenance.js';
 import { builtinSkillFiles } from '../src/skills/builtin-skills.js';
 import { SSH_SKILL_FILES } from '../src/skills/ssh-skill-files.js';
 import { openNodeSqlite } from '../src/store/node-sqlite.js';
 import { ensureSchema } from '../src/store/sql.js';
+import { compactInputSchema } from '../src/tools/tool-listing.js';
 import { KEYRING } from './gateway/gateway-harness.js';
 import { connectClient, createTestApp } from './helpers.js';
 
@@ -27,6 +29,14 @@ describe('SSH module', () => {
     }
     expect(Object.keys(on).filter((k) => /^ssh-.*\/SKILL.md$/.test(k))).toHaveLength(2);
   });
+  it('names params.serviceId in the compact tool list, which drops nested properties', () => {
+    // Justified cast: a zod object converts to a JSON Schema object, which is what a listing carries.
+    const schema = z.toJSONSchema(inputs.ssh_run_action) as Parameters<typeof compactInputSchema>[0];
+    expect(compactInputSchema(schema).properties?.params).toMatchObject({
+      description: expect.stringContaining('"serviceId"'),
+    });
+  });
+
   it('does not accept destination, credential, command or unsafe path parameters', () => {
     for (const field of ['address', 'proxy', 'username', 'privateKey', 'command', 'shell'])
       expect(

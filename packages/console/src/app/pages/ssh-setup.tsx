@@ -235,7 +235,14 @@ export function AddServer({
               </p>
             )}
             {pending.map((runner) => (
-              <Runner key={runner.runnerId} runner={runner} busy={busy} submit={submit} now={now} />
+              <Runner
+                key={runner.runnerId}
+                runner={runner}
+                grants={view.grants}
+                busy={busy}
+                submit={submit}
+                now={now}
+              />
             ))}
           </li>
           <li>
@@ -251,7 +258,12 @@ export function AddServer({
                 <p>
                   <strong>{target.alias}</strong> · {target.environment}
                 </p>
-                <GrantForm target={target} busy={busy} submit={submit} />
+                <GrantForm
+                  target={target}
+                  grants={view.grants.filter((g) => g.targetId === target.targetId)}
+                  busy={busy}
+                  submit={submit}
+                />
               </div>
             ))}
           </li>

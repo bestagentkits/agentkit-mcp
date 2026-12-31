@@ -90,6 +90,24 @@ export function selectedRights(target: SshTarget, data: FormData): SshRights {
   };
 }
 
+/**
+ * Services start ticked, so ticking "Restart services · nginx" is enough on its own; a grant that
+ * already names services starts with its own, so changing it never adds one unasked.
+ */
+export const serviceStartsTicked = (existing: SshRights | undefined, serviceId: string): boolean =>
+  !existing?.services?.length || existing.services.includes(serviceId);
+
+/** Whether two sets of rights allow exactly the same. */
+export function sameRights(a: SshRights, b: SshRights): boolean {
+  const all = (rights: SshRights) =>
+    JSON.stringify(
+      [rights.actions, rights.services, rights.read, rights.write, rights.replace, rights.export].map((list) =>
+        [...(list ?? [])].sort(),
+      ),
+    );
+  return all(a) === all(b);
+}
+
 /** What an action does, for a person. */
 export function actionLabel(actionId: string, serviceId?: string): string {
   if (actionId === 'system.summary') return 'See system facts';
@@ -98,6 +116,23 @@ export function actionLabel(actionId: string, serviceId?: string): string {
   if (actionId === 'service.restart') return serviceId ? `Restart ${serviceId}` : 'Restart services';
   return actionId.startsWith('task.') ? `Run ${actionId}` : actionId;
 }
+
+/** Where a request that no longer waits for the owner stands: a short state, and what it means. */
+const JOB_STATES: Readonly<Record<string, readonly [string, string]>> = {
+  queued: ['approved, not run yet', 'It was approved and waits for the runner to pick it up.'],
+  dispatched: ['running', 'It was approved and the runner is working on it.'],
+  cancel_requested: ['stopping', 'It was cancelled, but the runner may already have acted.'],
+  succeeded: ['done', 'It ran successfully.'],
+  failed: ['failed', 'It did not succeed.'],
+  denied: ['denied', 'It was denied, so nothing ran.'],
+  expired: ['expired', 'Nobody answered in time, so nothing ran.'],
+  cancelled: ['cancelled', 'It was cancelled before it ran.'],
+  outcome_unknown: ['result unknown', 'It may have run; check the server.'],
+};
+const jobState = (status: string): readonly [string, string] =>
+  (Object.hasOwn(JOB_STATES, status) && JOB_STATES[status]) || [status.replaceAll('_', ' '), 'See its receipt below.'];
+export const jobStatus = (status: string): string => jobState(status)[0];
+export const jobOutcome = (status: string): string => jobState(status)[1];
 
 /** What a request asks for, in one line. */
 export function jobLabel({ tool, actionId, plan }: SshView['jobs'][number]): string {

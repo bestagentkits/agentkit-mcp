@@ -533,7 +533,10 @@ export async function applyImport(
       ? undefined
       : await lowRiskApprovals(c.var.gateway, c.var.principal, store, connection, plan.insert);
   const waiting = plan.replace.length + plan.insert.length - (approves?.size ?? 0);
-  if (options.dryRun) return applyDryRun(c, action, prepared, plan, current, waiting, body.data.credentials);
+  if (options.dryRun) {
+    const reads = approves?.size ?? 0;
+    return applyDryRun(c, action, prepared, plan, current, { waiting, reads }, body.data.credentials);
+  }
 
   const credentials = body.data.credentials ?? {};
   const planned: PlannedEnvironment[] = [];
@@ -775,15 +778,15 @@ export async function createFromImport(
     }
     const sealedNames = new Set(Object.keys(body.data.credentials ?? {}));
     const after = withPreparedEnvironments(withOperations(EMPTY_SNAPSHOT, plan.insert), plan, sealedNames, activeName);
+    const reads = options.review ? 0 : lowRiskOf(principal, plan.insert).length;
     return dryRunAnswer(c, {
       action,
       after,
       effects: [
         'connection_created',
         ...(sealedNames.size > 0 ? (['credential_sealed'] as const) : []),
-        ...((options.review ? 0 : lowRiskOf(principal, plan.insert).length) < plan.insert.length
-          ? (['operations_quarantined'] as const)
-          : []),
+        ...(reads < plan.insert.length ? (['operations_quarantined'] as const) : []),
+        ...(reads > 0 ? (['reads_enabled'] as const) : []),
         ...(plan.insert.length > 0 ? (['policy_changed'] as const) : []),
         'version_recorded',
         'catalog_rebuilt',
@@ -936,7 +939,7 @@ function applyDryRun(
   prepared: PreparedImport,
   plan: ImportPlan,
   current: CurrentCollection,
-  waiting: number,
+  { waiting, reads }: { waiting: number; reads: number },
   supplied: Record<string, unknown> | undefined,
 ): Response {
   const sealedNames = new Set(Object.keys(supplied ?? {}));
@@ -960,6 +963,7 @@ function applyDryRun(
       ? []
       : [
           ...(waiting > 0 ? (['operations_quarantined'] as const) : []),
+          ...(reads > 0 ? (['reads_enabled'] as const) : []),
           ...(writesOperations ? (['policy_changed'] as const) : []),
           ...(plan.remove.length > 0 ? (['operations_stale'] as const) : []),
           ...(sealedNames.size > 0 ? (['credential_sealed'] as const) : []),

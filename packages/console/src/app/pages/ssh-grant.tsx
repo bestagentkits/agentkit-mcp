@@ -1,5 +1,15 @@
 import { useState } from 'preact/hooks';
-import { actionLabel, readOnlyRights, type SshRights, type SshTarget, selectedRights, serviceOptions } from '../ssh.js';
+import {
+  actionLabel,
+  readOnlyRights,
+  type SshRights,
+  type SshTarget,
+  type SshView,
+  sameRights,
+  selectedRights,
+  serviceOptions,
+  serviceStartsTicked,
+} from '../ssh.js';
 
 export type SshChange =
   | 'POST /ssh/runners'
@@ -17,18 +27,54 @@ function summary(rights: SshRights): string {
   ].join(', ');
 }
 
-export function GrantForm({ target, busy, submit }: { target: SshTarget; busy: boolean; submit: Submit }) {
+/** The services to choose from once these actions are ticked. */
+function servicesFor(target: SshTarget, actions: readonly unknown[]) {
+  const ticked = new FormData();
+  for (const action of actions) ticked.append('actions', String(action));
+  return serviceOptions(target, ticked);
+}
+
+export function GrantForm({
+  target,
+  grants,
+  busy,
+  submit,
+}: {
+  target: SshTarget;
+  /** The access apps already have to this server. */
+  grants: SshView['grants'];
+  busy: boolean;
+  submit: Submit;
+}) {
   const [error, setError] = useState('');
-  const [services, setServices] = useState<string[] | undefined>(undefined);
+  const [actions, setActions] = useState<readonly unknown[]>([]);
+  const services = servicesFor(target, actions);
+  const [client, setClient] = useState('');
   const preset = readOnlyRights(target);
   const hasPreset = preset.actions.length + preset.read.length > 0;
   const [custom, setCustom] = useState(!hasPreset);
+  const grantOf = (id: string) => grants.find((grant) => grant.clientId === id.trim());
+  // Saving replaces what an app has, so the form starts from it: adding a permission is one tick.
+  const existing = grantOf(client);
+  const start = existing?.grantId ?? 'new';
+  const list = `ssh-clients-${target.targetId}`;
+  const follow = (id: string) => {
+    const found = grantOf(id);
+    if (found?.grantId !== existing?.grantId) {
+      setCustom(found ? !hasPreset || !sameRights(found, preset) : !hasPreset);
+      setActions(found?.actions ?? []);
+    }
+    setClient(id);
+  };
   return (
     <form
       class="ssh-grant"
       onChange={(event) => {
         setError('');
-        setServices(serviceOptions(target, new FormData(event.currentTarget)));
+        const { name } = event.target as HTMLInputElement;
+        if (name === 'actions') setActions(new FormData(event.currentTarget).getAll('actions'));
+        // Choosing a level draws the ticks afresh, from what the app has now.
+        if (name === 'level') setActions(existing?.actions ?? []);
       }}
       onSubmit={async (event) => {
         event.preventDefault();
@@ -44,7 +90,7 @@ export function GrantForm({ target, busy, submit }: { target: SshTarget; busy: b
           return;
         }
         setError('');
-        const ok = await submit('Access granted', 'POST /ssh/grants', {
+        const ok = await submit(existing ? 'Access updated' : 'Access granted', 'POST /ssh/grants', {
           ...rights,
           targetId: target.targetId,
           clientId: String(data.get('client')).trim(),
@@ -52,14 +98,29 @@ export function GrantForm({ target, busy, submit }: { target: SshTarget; busy: b
         });
         if (ok) {
           form.reset();
-          setServices(undefined);
+          setActions([]);
+          setClient('');
           setCustom(!hasPreset);
         }
       }}
     >
       <label class="field">
         App client ID
-        <input name="client" required maxLength={255} disabled={busy} autoComplete="off" spellcheck={false} />
+        <input
+          name="client"
+          required
+          maxLength={255}
+          disabled={busy}
+          autoComplete="off"
+          spellcheck={false}
+          list={list}
+          onInput={(event) => follow(event.currentTarget.value)}
+        />
+        <datalist id={list}>
+          {grants.map((grant) => (
+            <option key={grant.grantId} value={grant.clientId} />
+          ))}
+        </datalist>
         <span class="meta">
           Ask your app to list your SSH servers: its answer says its client ID. Never paste a key or token.
         </span>
@@ -74,6 +135,13 @@ export function GrantForm({ target, busy, submit }: { target: SshTarget; busy: b
           <option value="720">30 days</option>
         </select>
       </label>
+      {existing && (
+        <p class="notice notice-warn" role="status">
+          This app already has access to {target.alias}. Saving replaces it with exactly what is chosen here, starting
+          from what it has now. Anything it could run without asking asks again, and its unfinished requests are
+          cancelled.
+        </p>
+      )}
       {hasPreset && (
         <fieldset>
           <legend>What may it do?</legend>
@@ -91,52 +159,92 @@ export function GrantForm({ target, busy, submit }: { target: SshTarget; busy: b
       {custom && (
         <>
           {target.actions.length > 0 && (
-            <fieldset>
+            <fieldset key={`actions-${start}`}>
               <legend>Actions</legend>
               {target.actions.map(({ actionId, services }) => (
                 <label key={actionId}>
-                  <input type="checkbox" name="actions" value={actionId} disabled={busy} /> {actionLabel(actionId)}
+                  <input
+                    type="checkbox"
+                    name="actions"
+                    value={actionId}
+                    disabled={busy}
+                    defaultChecked={existing?.actions.includes(actionId)}
+                  />{' '}
+                  {actionLabel(actionId)}
                   {services?.length ? ` · ${services.join(', ')}` : ''}
                 </label>
               ))}
             </fieldset>
           )}
           {services && (
-            <fieldset>
+            <fieldset key={`services-${start}`}>
               <legend>Services for all selected service actions</legend>
               {services.length === 0 && (
                 <p class="meta">No service supports all selected actions. Remove an action to continue.</p>
               )}
               {services.map((id) => (
                 <label key={id}>
-                  <input type="checkbox" name="services" value={id} disabled={busy} /> {id}
+                  <input
+                    type="checkbox"
+                    name="services"
+                    value={id}
+                    disabled={busy}
+                    defaultChecked={serviceStartsTicked(existing, id)}
+                  />{' '}
+                  {id}
                 </label>
               ))}
             </fieldset>
           )}
           {target.roots.map((root) => (
-            <fieldset key={root.rootId}>
+            <fieldset key={`${start}-${root.rootId}`}>
               <legend>Folder {root.rootId}</legend>
               {root.read && (
                 <label>
-                  <input type="checkbox" name="read" value={root.rootId} disabled={busy} /> Read text
+                  <input
+                    type="checkbox"
+                    name="read"
+                    value={root.rootId}
+                    disabled={busy}
+                    defaultChecked={existing?.read.includes(root.rootId)}
+                  />{' '}
+                  Read text
                 </label>
               )}
               {root.read && root.export && (
                 <label>
-                  <input type="checkbox" name="export" value={root.rootId} disabled={busy} /> Export files (includes
-                  read)
+                  <input
+                    type="checkbox"
+                    name="export"
+                    value={root.rootId}
+                    disabled={busy}
+                    defaultChecked={existing?.export.includes(root.rootId)}
+                  />{' '}
+                  Export files (includes read)
                 </label>
               )}
               {root.write && (
                 <label>
-                  <input type="checkbox" name="write" value={root.rootId} disabled={busy} /> Create files
+                  <input
+                    type="checkbox"
+                    name="write"
+                    value={root.rootId}
+                    disabled={busy}
+                    defaultChecked={existing?.write.includes(root.rootId)}
+                  />{' '}
+                  Create files
                 </label>
               )}
               {root.backend === 'managed' && root.read && root.write && root.replace && (
                 <label>
-                  <input type="checkbox" name="replace" value={root.rootId} disabled={busy} /> Replace a matching
-                  version (includes read and create)
+                  <input
+                    type="checkbox"
+                    name="replace"
+                    value={root.rootId}
+                    disabled={busy}
+                    defaultChecked={existing?.replace?.includes(root.rootId)}
+                  />{' '}
+                  Replace a matching version (includes read and create)
                 </label>
               )}
             </fieldset>
@@ -149,7 +257,7 @@ export function GrantForm({ target, busy, submit }: { target: SshTarget; busy: b
         </p>
       )}
       <button class="primary" type="submit" disabled={busy}>
-        Give access to {target.alias}
+        {existing ? 'Update' : 'Give'} access to {target.alias}
       </button>
     </form>
   );
