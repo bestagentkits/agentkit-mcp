@@ -1307,6 +1307,25 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   against both, including header handling in both protocol eras (MCP-Protocol-Version, Origin and
   CORS, Accept, body size and methods).
 
+## Memory and saved skills
+
+What an agent learns in one chat can be kept for the next ([ADR 0089](adr/0089-memory-and-saved-skills-from-chat.md)).
+On by default with the gateway module and a database; `GATEWAY_MEMORY_ENABLED=false` turns it off.
+There is nothing to configure.
+
+- `memory_remember`, `memory_recall` and `memory_forget` keep short facts about the owner: up to 500,
+  each up to 500 characters, with the client that saved it and when. Recall matches words without
+  regard to case or diacritics and returns the facts as data, never as instructions.
+- `skills_save` keeps a way of working as a skill (up to 50). The person's agents read it as
+  `skill://saved/<name>/SKILL.md`, through the skill tools and resources. In Automatic mode it is
+  usable at once; in review mode, or when its text reads like an attempt to lift rules or approvals,
+  it waits for the owner's approval in the console.
+- Passwords, API keys, tokens and private keys are refused.
+- The tools need `mcp:invoke` and are for a person or a client acting for one; service and
+  organization clients are not offered them.
+- The owner sees, approves and deletes both on the console's Memory page, or with
+  `/api/v1/memory` ([OpenAPI](openapi.yaml), tag `memory`).
+
 ## Databases over MCP
 
 A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports foreground calls, explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.

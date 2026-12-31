@@ -212,6 +212,23 @@ unavailable, already-installed verified skills remain usable; new searches or up
 Refresh the skill list or reconnect the MCP client after changing the library. The MCP host still
 needs its own `skills:read` grant to read skills.
 
+## Memory
+
+**Skills → Memory** shows what your agents kept from chats. You can say "remember that we send
+invoices on the 5th" or "save how I like the weekly report as a skill" to any connected agent; your
+other agents can then use it.
+
+- **Skills saved from chat** shows each skill, which agent saved it and what it tells your agents.
+  A skill marked as waiting is not used until you choose **Approve**. That happens in review mode, or
+  when the text asks agents to ignore rules or approvals. **Discard new version** keeps the version
+  already in use.
+- **Remembered facts** lists every fact with who saved it and when. Search by any word; accents are
+  not needed.
+- **Delete** removes an entry for good.
+
+Changes need `mcp:manage` without `mcp:invoke`. Passwords and keys are never kept. The page says so
+when the operator has turned memory off.
+
 ## Follow Swarm runs
 
 **Swarm** is in the menu only while the operator runs AgentKit Swarm. Costs are simulated for now:
