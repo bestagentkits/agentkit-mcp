@@ -83,7 +83,7 @@ describe('exposure', () => {
   it('stores a default profile from the built-in values on the first change', () => {
     expect(profileChange(profile(), { pinned: ['c1/a'] })).toEqual({
       kind: 'create',
-      body: { name: 'default', mode: 'hybrid', hybridLimit: 3, pinned: ['c1/a'], isDefault: true },
+      body: { name: 'default', mode: 'hybrid', hybridLimit: 3, pinned: ['c1/a'] },
     });
   });
 

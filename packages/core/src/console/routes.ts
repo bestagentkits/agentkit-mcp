@@ -309,7 +309,9 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   // The stop of every agent and its end (ADR 0061): resuming brings back the rules the person had, no more.
   { method: 'POST', path: /^\/api\/v1\/permissions\/(?:stop|resume)$/, fields: [] },
   // Exposure: the default profile's mode, hybrid limit and pinned tools, guarded by the revision read.
-  { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned', 'isDefault'] },
+  // A create never names itself the default: the store makes it the default only while the owner has
+  // none, so a page cannot replace a restricted default with an unrestricted one.
+  { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned'] },
   { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned', 'revision'] },
   // Attention Inbox: acknowledge or resolve an incident, and a rule's settings.
   { method: 'POST', path: /^\/api\/v1\/observability\/incidents\/[^/]+\/(?:acknowledge|resolve)$/ },
