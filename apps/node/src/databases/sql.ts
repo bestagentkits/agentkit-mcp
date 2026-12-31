@@ -116,13 +116,20 @@ async function postgresClient(source: DatabaseSource, signal: AbortSignal) {
     }
     return { client, release };
   };
+  // A wrong password is final. Do not send it a second time.
+  const final = (error: unknown) => signal.aborted || (error as { code?: unknown }).code === '28P01';
   try {
     return await open(options.ssl ?? false);
   } catch (error) {
-    // A wrong password is final. Do not send it a second time without encryption.
-    if (!plaintextFallback || signal.aborted || (error as { code?: unknown }).code === '28P01') throw error;
-    return open(false);
+    if (!plaintextFallback || final(error)) throw error;
   }
+  // Workers cannot skip the certificate check, so try verified TLS before giving up on encryption.
+  try {
+    return await open(sslOptions['verify-full']);
+  } catch (error) {
+    if (final(error)) throw error;
+  }
+  return open(false);
 }
 
 /** One short-lived, read-only transaction per call. No session state crosses principals. */
@@ -166,13 +173,18 @@ async function mysqlClient(source: DatabaseSource, signal: AbortSignal) {
       supportBigNumbers: true,
       bigNumberStrings: true,
     });
+  const final = (error: unknown) => signal.aborted || (error as { code?: unknown }).code === 'ER_ACCESS_DENIED_ERROR';
   try {
     return await open(options.ssl);
   } catch (error) {
-    if (!plaintextFallback || signal.aborted || (error as { code?: unknown }).code === 'ER_ACCESS_DENIED_ERROR')
-      throw error;
-    return open(undefined);
+    if (!plaintextFallback || final(error)) throw error;
   }
+  try {
+    return await open(sslOptions['verify-full']);
+  } catch (error) {
+    if (final(error)) throw error;
+  }
+  return open(undefined);
 }
 
 export async function mysql(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
