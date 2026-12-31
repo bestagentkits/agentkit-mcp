@@ -442,7 +442,9 @@ describe('OpenAPI contract', () => {
               ? ['ssh:files:write']
               : path.endsWith('/{artifactId}')
                 ? ['ssh:files:read', 'ssh:files:export']
-                : ['ssh:manage'];
+                : path.endsWith('/preapprovals')
+                  ? ['ssh:manage', 'ssh:approve']
+                  : ['ssh:manage'];
           expect(op.security).toEqual(path.includes('/runner/') ? [{ sshProof: [] }] : [{ bearerAuth: scopes }]);
           continue;
         }

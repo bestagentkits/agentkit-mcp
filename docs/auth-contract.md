@@ -1877,12 +1877,16 @@ Delegated, service, enterprise and client principals receive no SSH authority. G
 | `ssh:files:export` | With read permission, request an approved download and retrieve its private artifact    |
 | `ssh:files:write`  | Stage a file and request creation or a separately granted, versioned replacement        |
 | `ssh:manage`       | Trusted console only, review state, pair and revoke runners, issue and revoke grants    |
-| `ssh:approve`      | Trusted console only, approve or deny an immutable pending job                          |
+| `ssh:approve`      | Trusted console only, approve or deny an immutable pending job, pre-approve an action   |
 
 Existing grants only allow creation on writable roots. Replacing a file requires both
 `ssh:files:read` and `ssh:files:write`, explicit read, write and replace rights on a managed
 root, the current SHA-256 content version, and approval for this precise request.
 Each `task.*` action needs `ssh:run`, an exact action grant and separate approval.
+
+The owner may let a named task or service restart of one grant run without asking. This needs a
+person signed in directly on the console client with both `ssh:manage` and `ssh:approve`; taking it
+back needs the same two scopes. See [ADR 0087](adr/0087-ssh-preapproved-actions.md).
 
 Neither console scope is advertised to ordinary MCP clients. The issuer must independently
 restrict these scopes to the pinned console client and exact callback. Management rejects

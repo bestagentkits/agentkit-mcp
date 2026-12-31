@@ -1356,6 +1356,21 @@ policy. The helper and OS ACLs remain the backstop. Never place untrusted writer
 to outside data in a file root. Disable the root if its jail cannot enforce this. Service output
 and snippets may be supplied to an external model. Explain this before granting read access.
 
+A standing approval ([ADR 0087](adr/0087-ssh-preapproved-actions.md)) removes the person from one
+named task or one service restart for one client and grant. Treat that client as able to repeat it,
+including under prompt injection, until the grant ends or the owner takes it back. Approval was the
+brake on a loop, so a pause replaces it: never while a run of that action on that server is open,
+not again for 5 minutes, and not for an hour, or until a person-approved run, after an unknown
+outcome. It never covers files, it asks again when the reviewed definition differs, and the owner
+stop overrides it. A restart's approval names the service
+alias; the unit behind the alias is target policy the gateway cannot see. Refusals and approval
+links carry fixed text and job ids only, never addresses, accounts, paths or credentials. An
+approval link grants nothing: deciding still needs the owner's own console sign-in.
+
+The console's setup step writes the runner configuration in the browser from what the person types.
+The address is not sent to the gateway, and the file names key paths, never key material. The
+person still reads the host key on the server and compares the runner fingerprint before activating.
+
 Audit events and sampled traces contain stable IDs and classifications. Encrypted plans may
 include paths, and encrypted results can include file fragments for one hour. Artifact bytes
 are kept separately in a private local store or R2. Protect all three stores and their backups.

@@ -24,7 +24,23 @@ export const SSH_RESPONSE_SCHEMAS = {
         lastSeen: z.number(),
       }),
     ),
-    grants: z.array(z.looseObject({ grantId: id, targetId: id, clientId: z.string(), expiresAt: z.number() })),
+    grants: z.array(
+      z.looseObject({
+        grantId: id,
+        targetId: id,
+        clientId: z.string(),
+        expiresAt: z.number(),
+        preapprovals: z.array(
+          z.strictObject({
+            actionId: z.string(),
+            serviceId: id.optional(),
+            version: z.string().optional(),
+            definition: z.string(),
+            approved: z.boolean(),
+          }),
+        ),
+      }),
+    ),
     jobs: z.array(z.looseObject({ jobId: id, status: z.string(), traceId: z.string() })),
   }),
   SshFile: z.strictObject({ artifactId: id, sha256: z.string(), size: z.number(), expiresAt: z.number() }),
@@ -39,7 +55,7 @@ export const SSH_RESPONSE_SCHEMAS = {
     deadline: z.number(),
   }),
   SshCancel: z.strictObject({ cancel: z.boolean() }),
-  SshRefusal: z.strictObject({ code: z.string(), message: z.string() }),
+  SshRefusal: z.strictObject({ code: z.string(), message: z.string(), remediation: z.string() }),
 };
 const management: Record<keyof typeof controls, string> = {
   pair: 'Issue a single-use runner pairing code',
@@ -47,6 +63,8 @@ const management: Record<keyof typeof controls, string> = {
   grants: 'Grant one client selected rights to a registered target',
   revoke: 'Revoke an SSH grant and stop outstanding work',
   decide: 'Approve or deny the exact pending job once',
+  preapprovals:
+    'Let one named task or service restart of a grant run without asking, or ask again. Both need ssh:approve too',
 };
 const proof: Record<keyof typeof runnerSchemas, [string, string]> = {
   pair: ['Register a pending runner and its targets', 'SshRunnerIdentity'],
@@ -77,7 +95,12 @@ export const SSH_OPERATIONS: Operation[] = [
       path: `/ssh/${op}`,
       operationId: `ssh${name(op)}`,
       summary,
-      scopes: [op === 'decide' ? SCOPES.sshApprove : SCOPES.sshManage],
+      scopes:
+        op === 'decide'
+          ? [SCOPES.sshApprove]
+          : op === 'preapprovals'
+            ? [SCOPES.sshManage, SCOPES.sshApprove]
+            : [SCOPES.sshManage],
       body: `Ssh${name(op)}`,
       ok: { 200: op === 'pair' ? 'SshPairCode' : 'SshOk' },
     }),

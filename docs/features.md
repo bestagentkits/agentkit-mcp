@@ -1347,6 +1347,8 @@ Existing writable grants and ordinary Linux SFTP remain create-only.
 `ssh_list_files` and `ssh_read_file` provide bounded inspection. `ssh_download_file` and
 `ssh_upload_file` use a private authenticated transfer API. `ssh_get_job` and `ssh_cancel_job`
 support recovery across chat sessions. See [ADR 0079](adr/0079-ssh-over-mcp.md) for deadlines,
-approval, evidence and supported adapter behavior. The console provides pairing, grants,
-decisions, receipts and revocation. The `ssh-operations` and `ssh-files` Skills ship with the
+approval, evidence and supported adapter behavior. The console provides a numbered setup that
+writes the runner configuration, pairing, grants with a look-only preset, decisions, receipts and
+revocation. Changes wait for the owner, who gets a link to each request; the owner can
+[pre-approve](adr/0087-ssh-preapproved-actions.md) a named task or restart. The `ssh-operations` and `ssh-files` Skills ship with the
 same module for both native and compatibility clients.

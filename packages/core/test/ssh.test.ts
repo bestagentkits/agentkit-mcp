@@ -76,8 +76,10 @@ describe('SSH module', () => {
           .map((t) => t.name)
           .sort(),
       ).toEqual(['ssh_get_target', 'ssh_list_targets']);
-      expect((await client.callTool({ name: 'ssh_list_targets', arguments: {} })).structuredContent).toEqual({
+      expect((await client.callTool({ name: 'ssh_list_targets', arguments: {} })).structuredContent).toMatchObject({
         targets: [],
+        clientId: 'client-1',
+        nextStep: expect.stringContaining('https://gw.test/console/ssh'),
       });
     } finally {
       await client.close();
