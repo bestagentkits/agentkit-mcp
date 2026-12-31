@@ -3004,35 +3004,51 @@ export const MIGRATIONS: readonly Migration[] = [
         show_all INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )`,
-      // Whether a person ever used Build with AK, without reading their other audit records.
-      `CREATE INDEX IF NOT EXISTS audit_events_build_with_ak ON audit_events (subject)
-        WHERE action = 'build_with_ak.tool.call'`,
       ...listingTriggers(),
     ],
   },
 ];
 
-/** Triggers that move an owner's `tools` change counter when what their listing follows changes. */
+/**
+ * Triggers that move an owner's `tools` change counter when what their listing follows changes: every
+ * table the setup facts read (connections already move it in {@link revisionTriggers}). Only the
+ * first row of a kind, and the last one removed, change a list, so only those move the counter.
+ */
 function listingTriggers(): string[] {
   const tables: ReadonlyArray<[table: string, owner: string]> = [
-    ['tool_listing_preferences', 'owner'],
-    ['gateway_workflows', 'owner'],
     ['gateway_functions', 'owner'],
-    ['swarm_channels', 'owner'],
-    ['ssh_runners', 'owner'],
-    ['subscription_accounts', 'owner'],
+    ['approvals', 'owner'],
+    ['attention_incidents', 'owner'],
+    ['diagnostic_shares', 'owner'],
+    ['diagnostic_share_recipients', 'recipient'],
     ['decision_configs', 'owner'],
-    ['api_workspace_members', 'subject'],
+    ['decision_providers', 'owner'],
   ];
-  const trigger = (table: string, event: 'INSERT' | 'UPDATE' | 'DELETE', row: string) =>
+  const first = (table: string, owner: string) =>
+    `(SELECT COUNT(*) FROM (SELECT 1 FROM ${table} WHERE ${owner} = NEW.${owner} LIMIT 2)) = 1`;
+  const last = (table: string, owner: string) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE ${owner} = OLD.${owner})`;
+  const trigger = (table: string, event: 'INSERT' | 'UPDATE' | 'DELETE', body: string, when?: string) =>
     `CREATE TRIGGER IF NOT EXISTS ${table}_listing_${event.toLowerCase()} AFTER ${event} ON ${table}
-      BEGIN ${bump(row, ['tools'])} END`;
+      ${when ? `WHEN ${when} ` : ''}BEGIN ${body} END`;
+  // A shared collection lists tools for every member of the workspace it is shared with, so both a
+  // new member and a new share move their counters.
+  const members = (row: string) => {
+    const who = `SELECT subject FROM api_workspace_members WHERE workspace_id = ${row}.workspace_id`;
+    return `INSERT INTO catalog_revisions (owner)
+          SELECT subject FROM (${who}) WHERE subject NOT IN (SELECT owner FROM catalog_revisions);
+        UPDATE catalog_revisions SET tools = tools + 1 WHERE owner IN (${who});`;
+  };
   return [
     ...tables.flatMap(([table, owner]) => [
-      trigger(table, 'INSERT', `NEW.${owner}`),
-      trigger(table, 'DELETE', `OLD.${owner}`),
+      trigger(table, 'INSERT', bump(`NEW.${owner}`, ['tools']), first(table, owner)),
+      trigger(table, 'DELETE', bump(`OLD.${owner}`, ['tools']), last(table, owner)),
     ]),
-    trigger('tool_listing_preferences', 'UPDATE', 'NEW.owner'),
+    trigger('tool_listing_preferences', 'INSERT', bump('NEW.owner', ['tools'])),
+    trigger('tool_listing_preferences', 'UPDATE', bump('NEW.owner', ['tools'])),
+    trigger('api_workspace_members', 'INSERT', bump('NEW.subject', ['tools'])),
+    trigger('api_workspace_members', 'DELETE', bump('OLD.subject', ['tools'])),
+    trigger('api_workspace_shares', 'INSERT', members('NEW')),
+    trigger('api_workspace_shares', 'DELETE', members('OLD')),
   ];
 }
 

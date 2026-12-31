@@ -12,7 +12,7 @@ import { createSwarmModule } from '../../src/modules/swarm/index.js';
 import { openNodeSqlite } from '../../src/store/node-sqlite.js';
 import type { SqlDatabase } from '../../src/store/sql.js';
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
-import { connectClient, createTestApp, ISSUER } from '../helpers.js';
+import { connectClient, createTestApp } from '../helpers.js';
 import { hostedEnv } from '../hosted-env.js';
 import { APPROVED_PRESET } from '../swarm/swarm-harness.js';
 import { KEYRING, type Payload, payload } from './gateway-harness.js';
@@ -110,31 +110,33 @@ const serverInfo = async (h: Hosted, scope = AGENT) =>
   payload(await (await h.client(scope)).callTool({ name: 'server_info', arguments: {} }));
 
 describe('tool listing: the hosted gateway', () => {
-  it('lists a new owner far fewer tools than the gateway has', async () => {
+  // Estimated tokens (characters / 4) of the `tools/list` answer, measured with the hosted flags:
+  //                       "show all"          a new owner        one API collection
+  //   discover + invoke    34 tools,  5,269   19 tools,  2,480   32 tools,  4,901
+  //   every scope         116 tools, 23,486   77 tools, 13,934  100 tools, 20,069
+  // "Show all" counts `tool_listing` itself.
+  it("keeps a new owner's listing under the 2,000-token target (ADR 0047)", async () => {
+    const h = await hosted();
+    expect(measure(await h.listed()).tokens).toBeLessThan(2_000);
+  });
+
+  it('lists a new owner fewer tools than the gateway has', async () => {
     const h = await hosted();
     const all = await hosted({ GATEWAY_LIST_ALL_TOOLS: 'true' });
-    // Estimated tokens (characters / 4) of the `tools/list` answer, measured with the hosted flags:
-    //                       before ADR 0086 (= "show all")   a new owner after
-    //   discover + invoke    34 tools,  5,269                 15 tools, 1,870
-    //   every scope         116 tools, 23,468                 45 tools, 8,987
-    // "Show all" counts `tool_listing` itself; without it the agent token read 33 tools, 5,177.
     const listed = measure(await h.listed());
-    expect(listed.tokens).toBeLessThan(2_000);
+    expect(listed.tokens).toBeLessThan(2_600);
     expect(measure(await all.listed()).tools).toBeGreaterThanOrEqual(34);
     const everything = measure(await h.listed(EVERYTHING));
-    expect(everything.tokens).toBeLessThan(9_500);
-    expect(everything.tools).toBeLessThan(measure(await all.listed(EVERYTHING)).tools / 2);
+    expect(everything.tokens).toBeLessThan(14_500);
+    expect(everything.tools).toBeLessThan(measure(await all.listed(EVERYTHING)).tools * 0.75);
   });
 
   it('adds only what one API collection brings', async () => {
     const h = await hosted();
     await h.names(); // The first request creates the schema.
     await row(h, 'upstream_connections', { ...CONNECTION, id: 'c1', name: 'one', kind: 'rest' });
-    //                       before (= "show all")            one API collection, nothing else
-    //   discover + invoke    34 tools,  5,269                 26 tools, 4,042
-    //   every scope         116 tools, 23,468                 66 tools, 14,874
-    expect(measure(await h.listed()).tokens).toBeLessThan(4_200);
-    expect(measure(await h.listed(EVERYTHING)).tokens).toBeLessThan(15_500);
+    expect(measure(await h.listed()).tokens).toBeLessThan(5_200);
+    expect(measure(await h.listed(EVERYTHING)).tokens).toBeLessThan(21_000);
   });
 
   it('lists each feature once its owner set it up, and every grouped name is a real tool', async () => {
@@ -158,17 +160,10 @@ describe('tool listing: the hosted gateway', () => {
         { ...CONNECTION, id: 'c2', name: 'two', kind: 'rest' },
         ['api_collections', 'function_management'],
       ],
-      ['gateway_functions', { owner: OWNER }, ['saved_functions']],
-      ['gateway_workflows', { owner: OWNER }, ['workflows']],
-      ['swarm_channels', { owner: OWNER }, ['swarm_channels']],
-      ['ssh_runners', { issuer: ISSUER, owner: OWNER, status: 'active' }, ['ssh']],
-      ['subscription_accounts', { owner: OWNER }, ['subscriptions']],
-      ['audit_events', { subject: OWNER, action: 'build_with_ak.tool.call' }, ['build_with_ak']],
       ['decision_configs', { owner: OWNER }, ['decision_layer']],
       ['approvals', { owner: OWNER }, ['approval_detail']],
       ['attention_incidents', { owner: OWNER }, ['incidents']],
       ['diagnostic_share_recipients', { recipient: OWNER }, ['diagnostic_shares']],
-      ['artifacts', { owner: OWNER }, ['artifacts']],
     ];
     for (const [table, values, groups] of steps) {
       await row(h, table, values);
@@ -190,9 +185,120 @@ describe('tool listing: the hosted gateway', () => {
   it("does not list a feature for another owner's setup", async () => {
     const h = await hosted();
     const before = await h.names(EVERYTHING);
-    await row(h, 'subscription_accounts', { owner: 'someone-else' });
-    await row(h, 'ssh_runners', { issuer: 'https://other.example', owner: OWNER, status: 'active' });
+    await row(h, 'approvals', { owner: 'someone-else' });
+    await row(h, 'upstream_connections', { ...CONNECTION, owner: 'someone-else', id: 'c9', name: 'x', kind: 'rest' });
     expect(await h.names(EVERYTHING)).toEqual(before);
+  });
+
+  it('lists a shared collection only once something is shared with the member', async () => {
+    const h = await hosted();
+    await h.names();
+    const before = await h.names(EVERYTHING);
+    const revision = async () =>
+      (await h.db.prepare('SELECT tools FROM catalog_revisions WHERE owner = ?').bind(OWNER).first<{ tools: number }>())
+        ?.tools ?? 0;
+    await row(h, 'api_workspace_members', { workspace_id: 'w1', subject: OWNER });
+    expect(await h.names(EVERYTHING)).toEqual(before);
+    const joined = await revision();
+    await row(h, 'api_workspace_shares', { id: 's1', workspace_id: 'w1', owner: 'someone-else' });
+    expect(await revision()).toBeGreaterThan(joined);
+    expect(await h.names(EVERYTHING)).toContain('api_history');
+  });
+
+  it('moves the listing revision when a setup fact changes, once', async () => {
+    const h = await hosted();
+    await h.names();
+    const revision = async () =>
+      (await h.db.prepare('SELECT tools FROM catalog_revisions WHERE owner = ?').bind(OWNER).first<{ tools: number }>())
+        ?.tools ?? 0;
+    const facts: ReadonlyArray<[table: string, column: string]> = [
+      ['gateway_functions', 'owner'],
+      ['approvals', 'owner'],
+      ['attention_incidents', 'owner'],
+      ['diagnostic_shares', 'owner'],
+      ['diagnostic_share_recipients', 'recipient'],
+      ['decision_configs', 'owner'],
+      ['decision_providers', 'owner'],
+    ];
+    for (const [table, column] of facts) {
+      const before = await revision();
+      await row(h, table, { [column]: OWNER });
+      const after = await revision();
+      expect(after, table).toBeGreaterThan(before);
+      await h.db.prepare(`DELETE FROM ${table} WHERE ${column} = ?`).bind(OWNER).run();
+      expect(await revision(), table).toBeGreaterThan(after);
+    }
+    // Another approval changes no list.
+    await row(h, 'approvals', { owner: OWNER, id: 'a1' });
+    const first = await revision();
+    await row(h, 'approvals', { owner: OWNER, id: 'a2' });
+    expect(await revision()).toBe(first);
+  });
+
+  it('lists every tool that a listed tool or prompt names', async () => {
+    // Many hosts read the list once per chat and can call nothing else.
+    const env = { SUBSCRIPTION_SCHEDULING_ENABLED: 'true' };
+    const h = await hosted(env);
+    const every = await (await hosted({ ...env, GATEWAY_LIST_ALL_TOOLS: 'true' })).names(EVERYTHING);
+    const named = (text: string) => every.filter((name) => new RegExp(`(?<![a-z_])${name}(?![a-z_])`).test(text));
+    const missing: Record<string, string[]> = {};
+    async function checkState(state: string, scope: string) {
+      const agent = await h.client(scope);
+      const listed = new Set((await agent.listTools()).tools.map((tool) => tool.name));
+      const check = (from: string, text: string) => {
+        const unlisted = named(text).filter((name) => !listed.has(name));
+        if (unlisted.length > 0) missing[`${state}: ${from}`] = unlisted;
+      };
+      for (const name of listed) {
+        const described = await agent.callTool({ name: 'mcp_get_tool', arguments: { tool: name } });
+        expect(described.isError, name).toBeFalsy();
+        check(name, JSON.stringify(described));
+      }
+      check('instructions', agent.getInstructions() ?? '');
+      const { prompts } = await agent.listPrompts();
+      for (const prompt of prompts) {
+        const args = Object.fromEntries((prompt.arguments ?? []).map((argument) => [argument.name, 'x']));
+        const got = await agent.getPrompt({ name: prompt.name, arguments: args }).catch(() => undefined);
+        check(`prompt ${prompt.name}`, JSON.stringify([prompt, got ?? null]));
+      }
+    }
+    await checkState('new owner', EVERYTHING);
+    await checkState('new owner, agent scopes', AGENT);
+    await row(h, 'upstream_connections', { ...CONNECTION, id: 'c1', name: 'one', kind: 'mcp' });
+    await checkState('one server', EVERYTHING);
+    await row(h, 'upstream_connections', { ...CONNECTION, id: 'c2', name: 'two', kind: 'rest' });
+    await checkState('one API collection', EVERYTHING);
+    expect(missing).toEqual({});
+  }, 60_000);
+
+  it('never groups a tool that an answer or a chat setup sends the agent to', () => {
+    const grouped = new Set(TOOL_GROUPS.flatMap((group) => group.tools));
+    const followUps = [
+      // Importing an API or adding a server from chat, and trying it in the same chat.
+      'mcp_search_tools',
+      'mcp_get_tool',
+      'mcp_call_tool',
+      'mcp_get_call_result',
+      'mcp_list_servers',
+      'mcp_diagnose',
+      'api_import',
+      'api_credential_request',
+      // Saving a workflow, a file, a channel, a subscription or an SSH host from chat.
+      'mcp_list_workflows',
+      'mcp_run_workflow',
+      'artifact_list',
+      'artifact_get',
+      'swarm_message_send',
+      'swarm_message_wait',
+      'subscription_usage',
+      'ssh_list_targets',
+      'ssh_run_action',
+      'ssh_get_job',
+      // Error lists and call details point at single records.
+      'observability_get_log',
+      'observability_get_trace',
+    ];
+    expect(followUps.filter((name) => grouped.has(name))).toEqual([]);
   });
 
   it('keeps an unlisted tool callable, under the same checks, and names it in server_info', async () => {
@@ -209,12 +315,20 @@ describe('tool listing: the hosted gateway', () => {
     );
     expect(refused).toBe(true);
 
+    // It is described too, so an agent that reads about it can call it.
+    const described = await agent.callTool({
+      name: 'mcp_get_tool',
+      arguments: { tool: 'capabilities_search' },
+    });
+    expect(described.isError).toBeFalsy();
+
     const info = await serverInfo(h, EVERYTHING);
     expect(info.unlistedTools.listAll).toContain('tool_listing');
-    const ssh = info.unlistedTools.groups.find((group: Payload) => group.group === 'ssh');
-    expect(ssh).toMatchObject({
-      unlockedBy: 'pairing an SSH runner',
-      tools: expect.arrayContaining(['ssh_read_file']),
+    expect(info.unlistedTools.listAll).toContain('reconnect');
+    const history = info.unlistedTools.groups.find((group: Payload) => group.group === 'api_collections');
+    expect(history).toMatchObject({
+      unlockedBy: 'adding an API collection',
+      tools: expect.arrayContaining(['api_history']),
     });
   });
 

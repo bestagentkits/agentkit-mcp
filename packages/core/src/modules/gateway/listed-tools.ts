@@ -19,21 +19,15 @@ import { type ApiEnv, readBody, refuseServicePrincipal } from './rest-helpers.js
  * tool shows up until somebody decides otherwise.
  */
 
-/** Something the owner has set up (or done), read by {@link readListing}. */
+/** Something the owner has set up, read by {@link readListing}. */
 export type SetupFact =
   | 'connections'
   | 'collections'
-  | 'workflows'
   | 'functions'
-  | 'channels'
-  | 'ssh'
-  | 'subscriptions'
   | 'approvals'
   | 'incidents'
   | 'shares'
-  | 'decisions'
-  | 'buildWithAk'
-  | 'artifacts';
+  | 'decisions';
 
 interface ToolGroup {
   group: string;
@@ -47,9 +41,13 @@ interface ToolGroup {
 }
 
 /**
- * The groups. A group keeps together the tools that are useful only once the same thing exists. What
- * stays listed is the core (discovery and calls, skills, server info, permissions) and the tools that
- * start each feature, together with the next step that start leads to.
+ * The groups. A group keeps together the tools that are useful only once the same thing exists.
+ *
+ * Many hosts can only call a tool their list holds, and read that list once per chat. So a tool is
+ * grouped only if nothing a listed tool, answer or prompt says can send the agent to it, and it
+ * follows nothing that is set up from chat in one sitting: workflows, functions awaiting undo, Swarm
+ * channels, SSH hosts, subscriptions, files and Build with AK listings stay listed for any token that
+ * may use them.
  */
 export const TOOL_GROUPS: readonly ToolGroup[] = [
   {
@@ -59,29 +57,19 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     tools: [
       'capabilities_search',
       'decisions_route',
+      // `decisions_route` says which config it follows.
+      'decisions_get_config',
       'mcp_refresh_catalog',
       'mcp_code_types',
       'mcp_run_code',
-      // Proposing a function and running it once approved: one path, listed together, because a
-      // host cannot call a tool its list lacks and the owner approves mid-conversation.
+      // Proposing a function, running it once approved and undoing it: one path, listed together.
       'mcp_list_functions',
       'mcp_describe_function',
       'mcp_call_function',
       'mcp_propose_function',
+      'mcp_rollback_function',
       'observability_get_run_summary',
     ],
-  },
-  {
-    group: 'saved_functions',
-    unlockedBy: 'saving a function',
-    facts: ['functions'],
-    tools: ['mcp_rollback_function'],
-  },
-  {
-    group: 'workflows',
-    unlockedBy: 'saving a workflow',
-    facts: ['workflows'],
-    tools: ['mcp_list_workflows', 'mcp_run_workflow'],
   },
   {
     group: 'api_collections',
@@ -107,66 +95,10 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     tools: ['api_functions'],
   },
   {
-    group: 'swarm_channels',
-    unlockedBy: 'creating a Swarm channel',
-    facts: ['channels'],
-    tools: ['swarm_channel_link', 'swarm_message_send', 'swarm_message_read', 'swarm_message_wait'],
-  },
-  {
-    group: 'ssh',
-    unlockedBy: 'pairing an SSH runner',
-    facts: ['ssh'],
-    tools: [
-      'ssh_get_target',
-      'ssh_list_files',
-      'ssh_read_file',
-      'ssh_download_file',
-      'ssh_upload_file',
-      'ssh_run_action',
-      'ssh_get_job',
-      'ssh_cancel_job',
-    ],
-  },
-  {
-    group: 'subscriptions',
-    unlockedBy: 'connecting a subscription',
-    facts: ['subscriptions'],
-    tools: [
-      'subscription_usage',
-      'subscription_refresh',
-      'subscription_diagnose',
-      'subscription_disconnect',
-      'subscription_schedule',
-    ],
-  },
-  {
-    group: 'build_with_ak',
-    unlockedBy: 'using Build with AK once',
-    facts: ['buildWithAk'],
-    tools: [
-      'build_with_ak_get_analytics',
-      'build_with_ak_apply_template',
-      'build_with_ak_check_slug_availability',
-      'build_with_ak_list_media_assets',
-      'build_with_ak_get_blocks',
-      'build_with_ak_patch_block',
-      'build_with_ak_reorder_blocks',
-      'build_with_ak_create_upload_intent',
-      'build_with_ak_finalize_media',
-    ],
-  },
-  {
     group: 'decision_layer',
     unlockedBy: 'saving a decision config or model provider',
     facts: ['decisions'],
-    tools: ['decisions_test', 'decisions_get_config'],
-  },
-  {
-    group: 'artifacts',
-    unlockedBy: 'creating a file artifact',
-    facts: ['artifacts'],
-    // Uploading one (create and finalize) stays listed: it is how the first one is made.
-    tools: ['artifact_list', 'artifact_get'],
+    tools: ['decisions_test'],
   },
   {
     group: 'artifact_transfer',
@@ -204,12 +136,11 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     group: 'diagnostic_detail',
     unlockedBy: 'showing all tools',
     facts: [],
+    // Single records and traces (`observability_get_log`, `_search_traces`, `_get_trace`) stay
+    // listed: error lists and call details send the agent to them.
     tools: [
-      'observability_get_log',
       'observability_get_telemetry_controls',
       'observability_get_health_snapshot',
-      'observability_search_traces',
-      'observability_get_trace',
       'observability_get_usage',
       'observability_list_usage_tools',
       'observability_export_usage',
@@ -226,24 +157,17 @@ export interface Listing {
 }
 
 /** One existence check per fact, each on an index; `?` count matches `params`. */
-function factQueries(owner: string, issuer: string): ReadonlyArray<[SetupFact, string, string[]]> {
+function factQueries(owner: string): ReadonlyArray<[SetupFact, string, string[]]> {
   const exists = (from: string) => `EXISTS (SELECT 1 FROM ${from})`;
-  // A collection a workspace shares with this person is as good as one of their own.
-  const member = exists('api_workspace_members WHERE subject = ?');
+  // A collection a workspace shares with this person is as good as one of their own. Membership of a
+  // workspace that shares nothing gives them nothing to call.
+  const shared = exists(
+    'api_workspace_members m JOIN api_workspace_shares s ON s.workspace_id = m.workspace_id WHERE m.subject = ?',
+  );
   return [
-    ['connections', `${exists('upstream_connections WHERE owner = ?')} OR ${member}`, [owner, owner]],
-    ['collections', `${exists("upstream_connections WHERE owner = ? AND kind = 'rest'")} OR ${member}`, [owner, owner]],
-    ['workflows', exists('gateway_workflows WHERE owner = ?'), [owner]],
+    ['connections', `${exists('upstream_connections WHERE owner = ?')} OR ${shared}`, [owner, owner]],
+    ['collections', `${exists("upstream_connections WHERE owner = ? AND kind = 'rest'")} OR ${shared}`, [owner, owner]],
     ['functions', exists('gateway_functions WHERE owner = ?'), [owner]],
-    ['channels', exists('swarm_channels WHERE owner = ?'), [owner]],
-    [
-      'ssh',
-      `${exists("ssh_runners WHERE issuer = ? AND owner = ? AND status != 'revoked'")} OR ${exists(
-        'ssh_grants WHERE issuer = ? AND owner = ? AND revoked = 0',
-      )}`,
-      [issuer, owner, issuer, owner],
-    ],
-    ['subscriptions', exists('subscription_accounts WHERE owner = ?'), [owner]],
     ['approvals', exists('approvals WHERE owner = ?'), [owner]],
     ['incidents', exists('attention_incidents WHERE owner = ?'), [owner]],
     [
@@ -256,15 +180,12 @@ function factQueries(owner: string, issuer: string): ReadonlyArray<[SetupFact, s
       `${exists('decision_configs WHERE owner = ?')} OR ${exists('decision_providers WHERE owner = ?')}`,
       [owner, owner],
     ],
-    // The action is written out so that the partial index `audit_events_build_with_ak` serves it.
-    ['buildWithAk', exists("audit_events WHERE subject = ? AND action = 'build_with_ak.tool.call'"), [owner]],
-    ['artifacts', exists('artifacts WHERE owner = ?'), [owner]],
   ];
 }
 
 /** The listing switch and the setup facts of one person, in one query. */
-export async function readListing(db: SqlDatabase, owner: string, issuer: string): Promise<Listing> {
-  const queries = factQueries(owner, issuer);
+export async function readListing(db: SqlDatabase, owner: string): Promise<Listing> {
+  const queries = factQueries(owner);
   const row = await db
     .prepare(
       `SELECT (SELECT show_all FROM tool_listing_preferences WHERE owner = ?) AS show_all, ${queries
@@ -300,7 +221,7 @@ export const listingFollowsSetup = (principal: Principal | undefined): principal
 
 /** The groups this person has not set up yet: nothing when they, or the instance, list everything. */
 export async function unlistedGroups(ctx: GatewayContext, owner: string): Promise<UnlistedGroup[]> {
-  const { showAll, facts } = await readListing(ctx.db, owner, ctx.config.issuer);
+  const { showAll, facts } = await readListing(ctx.db, owner);
   if (showAll ?? ctx.config.gatewayListAllTools) return [];
   return TOOL_GROUPS.filter((group) => !group.facts.some((fact) => facts.has(fact)) && !group.served?.(ctx.config)).map(
     ({ group, unlockedBy, tools }) => ({ group, unlockedBy, tools }),
@@ -309,7 +230,7 @@ export async function unlistedGroups(ctx: GatewayContext, owner: string): Promis
 
 /** The switch as the API and `tool_listing` answer it. */
 async function choiceOf(ctx: GatewayContext, owner: string) {
-  const { showAll } = await readListing(ctx.db, owner, ctx.config.issuer);
+  const { showAll } = await readListing(ctx.db, owner);
   return {
     showAll: showAll ?? ctx.config.gatewayListAllTools,
     source: showAll === null ? ('default' as const) : ('owner' as const),

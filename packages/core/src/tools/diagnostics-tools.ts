@@ -65,7 +65,12 @@ export function registerDiagnosticsTools(
     const groups = (await deps.unlisted?.()) ?? [];
     return groups.length === 0
       ? {}
-      : { unlistedTools: { listAll: 'Call tool_listing with {"showAll": true}, then list tools again.', groups } };
+      : {
+          unlistedTools: {
+            listAll: 'Call tool_listing with {"showAll": true}, then list tools again or reconnect.',
+            groups,
+          },
+        };
   };
   server.registerTool(
     SERVER_INFO,
