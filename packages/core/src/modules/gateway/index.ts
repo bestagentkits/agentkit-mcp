@@ -16,7 +16,6 @@ import {
   type EventPurgeMode,
   eventRetentionCost,
 } from '../../events/index.js';
-import { hasMemory } from '../../memory/model.js';
 import { logFailure } from '../../observability/log-line.js';
 import { KIT_REVOCATION_PAGES, sweepKitLeaseRevocations } from '../../skills/kit-skills.js';
 import { kitLeaseConfigOf } from '../../skillx/kit-lease.js';
@@ -34,6 +33,7 @@ import { runScheduledSync, type SyncRunResult } from './api-sync-schedule.js';
 import { registerApiSyncTools } from './api-sync-tools.js';
 import { registerApiVaultManageTools } from './api-vault-manage-tools.js';
 import { registerApiVaultObservabilityTools } from './api-vault-observability-tools.js';
+import { canAddServer, canListApprovals, canSaveWorkflow, canUseMemory } from './chat-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
 import {
@@ -1058,11 +1058,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       }
       // Setting up from chat (ADR 0088): a person's agent asks for a server, database or SSH host, and the
       // person confirms it on the console page the answer links to; nothing is stored by the call.
-      if (
-        services.config.consoleEnabled &&
-        hasScope(principal, SCOPES.mcpDiscover) &&
-        (principal?.kind === 'user' || principal?.kind === 'delegated')
-      ) {
+      if (principal && canAddServer(services.config, principal)) {
         registerAddServerTool(server, principal, context);
       }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
@@ -1111,7 +1107,7 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         }
       }
       // Memory and skills saved from chat (ADR 0089): for a person or their delegated actor only.
-      if (services.config.memoryEnabled && hasMemory(principal)) registerMemoryTools(server, principal, context);
+      if (principal && canUseMemory(services.config, principal)) registerMemoryTools(server, principal, context);
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
       // Code Mode (ADR 0042): declarations for discoverers, runs for invokers; every SDK call is governed.
@@ -1173,6 +1169,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         callerContext(services, principal),
         services.config.mcpAppsFederationEnabled,
         consoleLink(services.config),
+        {
+          addServer: canAddServer(services.config, principal),
+          memory: canUseMemory(services.config, principal),
+          saveWorkflow: canSaveWorkflow(services.config, principal),
+          listApprovals: canListApprovals(services.config, principal),
+        },
       );
     },
     changeFeed(services, principal) {

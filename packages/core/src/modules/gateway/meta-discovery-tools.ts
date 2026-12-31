@@ -10,6 +10,7 @@ import { evaluatePolicy } from '../../policy/evaluate.js';
 import { DESCRIBE_TOOL, fullToolDefinition } from '../../tools/tool-listing.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { enableOperationsUrl } from './api-vault-next.js';
+import { canAddServer } from './chat-tools.js';
 import type { GatewayContext } from './context.js';
 import { quarantinedTool } from './held-tool.js';
 import {
@@ -67,7 +68,7 @@ export function registerDiscoveryTools(
   // schema stays exactly what it was.
   const SearchInput = z
     .object({
-      query: z.string().min(1).max(200).describe('Keywords'),
+      query: z.string().min(1).max(200),
       server: ServerRef.optional(),
       // Five hits keep the first answer short; a caller that needs more asks for up to 25.
       limit: z.number().int().min(1).max(25).default(5),
@@ -80,15 +81,14 @@ export function registerDiscoveryTools(
           .min(1)
           .max(8)
           .optional()
-          .describe('REST operations with all these tags\n\nA REST collection is a server: filter it with server.'),
-      }).strict()
+                }).strict()
     : SearchInput;
 
   server.registerTool(
     'mcp_list_servers',
     {
       title: 'List connected MCP servers',
-      description: 'List your enabled upstream MCP servers. Search their tools with mcp_search_tools.',
+      description: 'List connected servers.\n\nYour enabled upstream MCP servers. Search their tools with mcp_search_tools.',
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({
         servers: z.array(z.object({ name: z.string(), status: z.string(), lastRefreshedAt: z.number().nullable() })),
@@ -135,8 +135,8 @@ export function registerDiscoveryTools(
     {
       title: 'Search upstream tools',
       description:
-        "Search your connected servers' tools. Top hits carry inputSchema and fingerprint for mcp_call_tool.\n\n" +
-        `BM25 over name and description. The top ${CALLABLE_HITS} hits carry a compact input schema; for another hit, a schema too large to include, or the full definition, use mcp_get_tool. Finding a tool does not grant permission to call it.`,
+        'Search connected tools; top hits carry inputSchema and fingerprint.\n\n' +
+        `Pass them to mcp_call_tool. query is keywords, matched by BM25 over name and description; server is a name from mcp_list_servers${apiVault ? ' (a REST collection is one too); tags keeps the REST operations with all of them' : ''}. The top ${CALLABLE_HITS} hits carry a compact input schema; for another hit, a schema too large to include, or the full definition, use mcp_get_tool. Finding a tool does not grant permission to call it.`,
       inputSchema: searchInput,
       outputSchema: z.object({
         results: z.array(
@@ -209,7 +209,9 @@ export function registerDiscoveryTools(
         return jsonResult({
           results,
           ...(connected || targets.length > 0
-            ? { next: 'No tool matches. Try fewer or other keywords, or see what is connected with mcp_list_servers.' }
+            ? {
+                next: `No tool matches. Try fewer or other keywords, or see what is connected with mcp_list_servers.${canAddServer(ctx.config, principal) ? ' To connect something new, use mcp_add_server.' : ''}`,
+              }
             : noServers(ctx, principal, false, apiVault)),
         });
       }),
@@ -219,7 +221,7 @@ export function registerDiscoveryTools(
     'mcp_list_tools',
     {
       title: 'List one server’s tools',
-      description: 'List the discoverable tools of one connected server, a page at a time.',
+      description: 'List one server’s tools.\n\nThe discoverable tools of a server named by mcp_list_servers, a page at a time.',
       inputSchema: z
         .object({
           server: ServerRef,
@@ -262,12 +264,13 @@ export function registerDiscoveryTools(
     {
       title: 'Inspect a tool',
       description:
-        'Return the full definition of a tool: an upstream one (server and tool), or a gateway tool listed in short (tool alone).\n\n' +
+        'Full definition of an upstream tool (server, tool) or a gateway tool (tool alone).\n\n' +
+        'A gateway tool is listed in short; this returns its whole description and schema. ' +
         'An upstream tool comes with its input/output schema, fingerprint, revision and risk. Pass the fingerprint to mcp_call_tool to make sure you call the definition you inspected.',
       inputSchema: z
         .object({
-          server: ServerRef.optional().describe('Omit for a gateway tool'),
-          tool: ToolRef.describe('Tool name'),
+          server: ServerRef.optional(),
+          tool: ToolRef,
         })
         .strict(),
       outputSchema: z.object({
@@ -332,7 +335,9 @@ function noServers(ctx: GatewayContext, principal: Principal, connected: boolean
   return {
     next: connected
       ? `Servers are connected, but none is enabled and available to this client. Turn one on or add it to the exposure profile ${where}.`
-      : `No server is connected yet. The owner adds one ${where}; then search again.${importing}`,
+      : canAddServer(ctx.config, principal)
+        ? `No server is connected yet. Add one with mcp_add_server (server url, database engine or SSH host): the owner confirms it on the web console link it returns; then search again.${importing}`
+        : `No server is connected yet. The owner adds one ${where}; then search again.${importing}`,
     ...(url ? { consoleUrl: url } : {}),
   };
 }

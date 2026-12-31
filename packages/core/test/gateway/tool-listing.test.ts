@@ -112,22 +112,30 @@ const serverInfo = async (h: Hosted, scope = AGENT) =>
 describe('tool listing: the hosted gateway', () => {
   // Estimated tokens (characters / 4) of the `tools/list` answer, measured with the hosted flags:
   //                       "show all"          a new owner        one API collection
-  //   discover + invoke    34 tools,  5,269   19 tools,  2,480   32 tools,  4,901
-  //   every scope         116 tools, 23,486   77 tools, 13,934  100 tools, 20,069
+  //   discover + invoke    37 tools,  4,833   20 tools,  1,972   34 tools,  4,453
+  //   every scope         119 tools, 23,332   78 tools, 13,621  102 tools, 19,903
   // "Show all" counts `tool_listing` itself.
   it("keeps a new owner's listing under the 2,000-token target (ADR 0047)", async () => {
     const h = await hosted();
     expect(measure(await h.listed()).tokens).toBeLessThan(2_000);
   });
 
+  it('lists running and listing a workflow wherever saving one is listed', async () => {
+    // A workflow saved in a chat is run in the same chat, from the list read at its start.
+    const h = await hosted();
+    expect(await h.names()).toEqual(
+      expect.arrayContaining(['mcp_save_workflow', 'mcp_run_workflow', 'mcp_list_workflows']),
+    );
+  });
+
   it('lists a new owner fewer tools than the gateway has', async () => {
     const h = await hosted();
     const all = await hosted({ GATEWAY_LIST_ALL_TOOLS: 'true' });
     const listed = measure(await h.listed());
-    expect(listed.tokens).toBeLessThan(2_600);
+    expect(listed.tokens).toBeLessThan(2_000);
     expect(measure(await all.listed()).tools).toBeGreaterThanOrEqual(34);
     const everything = measure(await h.listed(EVERYTHING));
-    expect(everything.tokens).toBeLessThan(14_500);
+    expect(everything.tokens).toBeLessThan(14_000);
     expect(everything.tools).toBeLessThan(measure(await all.listed(EVERYTHING)).tools * 0.75);
   });
 
@@ -135,8 +143,8 @@ describe('tool listing: the hosted gateway', () => {
     const h = await hosted();
     await h.names(); // The first request creates the schema.
     await row(h, 'upstream_connections', { ...CONNECTION, id: 'c1', name: 'one', kind: 'rest' });
-    expect(measure(await h.listed()).tokens).toBeLessThan(5_200);
-    expect(measure(await h.listed(EVERYTHING)).tokens).toBeLessThan(21_000);
+    expect(measure(await h.listed()).tokens).toBeLessThan(4_600);
+    expect(measure(await h.listed(EVERYTHING)).tokens).toBeLessThan(20_200);
   });
 
   it('lists each feature once its owner set it up, and every grouped name is a real tool', async () => {

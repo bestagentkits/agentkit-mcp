@@ -59,6 +59,8 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
       'decisions_route',
       // `decisions_route` says which config it follows.
       'decisions_get_config',
+      // Searching reaches every tool; browsing one server needs a server.
+      'mcp_list_tools',
       'mcp_refresh_catalog',
       'mcp_code_types',
       'mcp_run_code',
@@ -139,6 +141,8 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     // Single records and traces (`observability_get_log`, `_search_traces`, `_get_trace`) stay
     // listed: error lists and call details send the agent to them.
     tools: [
+      // An agent that got an answer already knows the gateway is serving.
+      'server_health',
       'observability_get_telemetry_controls',
       'observability_get_health_snapshot',
       'observability_get_usage',
@@ -266,7 +270,7 @@ export function registerToolListingRoutes(api: Hono<ApiEnv>): void {
 
 export const TOOL_LISTING = 'tool_listing';
 export const ToolListingInput = z
-  .object({ showAll: z.boolean().optional().describe('true lists every tool; false only what is set up') })
+  .object({ showAll: z.boolean().optional() })
   .strict();
 
 /** `tool_listing`: the owner's "show all tools" switch, from chat. It changes what is listed, nothing else. */
@@ -280,8 +284,8 @@ export function registerToolListingTool(
     {
       title: 'Listed tools',
       description:
-        'List every tool, or only those for what the user has set up.\n\n' +
-        'With no argument it reads the choice. It changes only the list, never what may be called or approved. ' +
+        'showAll: list every tool, not only what is set up.\n\n' +
+        'With no argument it reads the choice; showAll false lists only what the user has set up. It changes only the list, never what may be called or approved. ' +
         'A tool left out stays callable by name, and server_info names them. After a change, list tools again or reconnect.',
       inputSchema: ToolListingInput,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },

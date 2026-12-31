@@ -90,7 +90,7 @@ describe('API Vault beta: initial MCP discovery size', () => {
     const own = listing.tools.filter((tool) => !tool.name.includes('__'));
     expect(listing.tools.length - own.length).toBe(5);
     expect(estimateTokens(JSON.stringify({ tools: own }))).toBeLessThan(2_000);
-    expect(listingTokens).toBeLessThan(3_000);
+    expect(listingTokens).toBeLessThan(2_600);
     expect(pathTokens + firstAnswers).toBeLessThan(2_000);
   });
 });
