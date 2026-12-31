@@ -11,7 +11,7 @@ import { actionLabel } from './audit-table.js';
 import { IncidentList } from './health.js';
 import { HomeHealth } from './home-health.js';
 import { HomeSessions, StartFromChat } from './home-sessions.js';
-import { SetupChecklist, useOnboarding } from './onboarding.js';
+import { FirstRun, useOnboarding } from './onboarding.js';
 import { RunSummaryPanel } from './run-summary.js';
 import {
   callItems,
@@ -136,13 +136,13 @@ export function OverviewPage() {
           <a href={href('/approvals')}>See all in Needs you</a>
         </p>
       ) : null}
+      <FirstRun onboarding={onboarding} />
       {shell.swarm ? (
         <>
           <HomeSessions runs={outage.quiet(runs)} now={now} />
           <StartFromChat />
         </>
       ) : null}
-      {onboarding.incomplete ? <SetupChecklist onboarding={onboarding} /> : null}
 
       <details class="home-more home-details">
         <summary>
@@ -174,15 +174,9 @@ export function OverviewPage() {
           <WorkspaceSummary
             generation={generation}
             pending={pending}
-            verified={onboarding.complete}
             connected={onboarding.connected}
+            clientSetup={onboarding.card === null}
           />
-        )}
-        {onboarding.incomplete || outage.active ? null : (
-          <details class="setup-guide">
-            <summary>Server setup checklist</summary>
-            <SetupChecklist onboarding={onboarding} />
-          </details>
         )}
         <HomeHealth now={now} reads={{ healthz, health, overview, audit }} outage={outage} />
       </details>
