@@ -722,7 +722,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   New connections start `pending`; check each with `.../test`.
 
 - **Saved workflows** (`GATEWAY_WORKFLOWS_ENABLED=true` with `MODULES=gateway`, off by default): a
-  person with an `mcp:manage` token (without `mcp:invoke`) saves a workflow under `/api/v1/workflows`:
+  person with an `mcp:manage` token (without `mcp:invoke`) saves a workflow under `/api/v1/workflows`, or an
+  agent saves one from the chat with `mcp_save_workflow`:
   declared inputs (a JSON Schema) and up to 20 steps, each naming a connection and one of its
   catalogued tools, with an argument template that reads `{"$ref": "inputs.q"}` or an earlier step's
   result (`steps.fetch.structuredContent.items[0].id`), an optional condition and parallel groups of
@@ -739,7 +740,16 @@ turns them on; anything marked "off by default" does nothing until an operator e
   finished step, and never repeats a step that may have changed something. The same `idempotencyKey` finds
   the same run again ([ADR 0066](adr/0066-workflow-runs-go-on-in-the-background.md)). `GET
 /api/v1/workflows/{id}/skill` exports a workflow as SKILL.md text; run history keeps statuses, codes,
-  digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)).
+  digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)). `mcp_save_workflow`
+  applies the same checks: in Automatic mode the workflow runs at once; with review on, or when a
+  replacement could do more than the current version, it is saved when the owner approves it. The last 20
+  replaced definitions are under `GET /api/v1/workflows/{id}/revisions`
+  ([ADR 0088](adr/0088-set-up-from-chat.md)).
+
+- **Set up from chat** (where the web console is served): `mcp_add_server` takes a server URL, a database
+  engine or `ssh` and answers the console page where the owner confirms; the agent sends no password, key
+  or connection string, and nothing is stored until the owner does it
+  ([ADR 0088](adr/0088-set-up-from-chat.md)).
 
 - **Reusable functions** (`GATEWAY_FUNCTIONS_ENABLED=true` with `MODULES=gateway`, off by default):
   typed JS/TS functions (`async function main(input, tools)`) with an input and an output JSON

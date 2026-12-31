@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import { auditRows, createGatewayHarness, defaultTools, type Payload, payload } from './gateway-harness.js';
+
+const AGENT = 'mcp:discover mcp:invoke';
+
+async function setup(mode: 'review' | 'automatic') {
+  const h = await createGatewayHarness({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+  h.tools.current = [
+    ...defaultTools(),
+    {
+      name: 'hop_meta',
+      description: 'A write tool',
+      inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+    },
+  ];
+  const manager = await h.token('mcp:manage', 'user-1', 'console');
+  expect((await h.addConnection(manager)).status).toBe(201);
+  if (mode === 'automatic') {
+    expect((await h.api('PUT', '/permissions', manager, { mode: 'allow_all' })).status).toBe(200);
+  }
+  const agent = await h.mcp(await h.token(AGENT, 'user-1', 'agent'));
+  const save = async (body: Record<string, unknown>) => {
+    const result = await agent.callTool({ name: 'mcp_save_workflow', arguments: body });
+    return { ...payload(result), isError: result.isError === true, text: JSON.stringify(result) } as Payload;
+  };
+  const listed = async () => payload(await agent.callTool({ name: 'mcp_list_workflows', arguments: {} }));
+  const stored = async () => (await h.api('GET', '/workflows', manager)).json.items as Payload[];
+  const decide = (id: string, decision: 'approved' | 'denied') =>
+    h.api('POST', `/approvals/${id}/decision`, manager, { decision });
+  return { ...h, manager, agent, save, listed, stored, decide };
+}
+
+const step = (id: string, tool: string, args: Record<string, unknown> = {}) => ({
+  id,
+  server: 'upstream',
+  tool,
+  arguments: args,
+});
+const workflow = (steps: unknown[], extra: Record<string, unknown> = {}) => ({ name: 'report', steps, ...extra });
+const say = step('say', 'echo', { text: 'hi' });
+const hop = step('hop', 'hop_meta', { text: 'go' });
+
+describe('mcp_save_workflow with review on', () => {
+  it('waits for the owner, shows the whole definition and is saved by the approval', async () => {
+    const h = await setup('review');
+    const first = await h.save(workflow([say, hop], { description: 'Say, then hop' }));
+    expect(first).toMatchObject({ status: 'waiting_for_owner', reason: 'review_mode' });
+    expect(first.approvalUrl).toContain(first.approvalId);
+    expect(await h.stored()).toEqual([]);
+    expect((await h.listed()).waitingForOwner).toEqual([{ name: 'report', approvalUrl: first.approvalUrl }]);
+    expect((await h.save(workflow([say, hop], { description: 'Say, then hop' }))).approvalId).toBe(first.approvalId);
+
+    const shown = (await h.api('GET', `/approvals/${first.approvalId}`, h.manager)).json.approval;
+    expect(shown.tool).toMatchObject({ title: 'Save workflow "report"', current: true });
+    expect(shown.arguments).toMatchObject({
+      saveWorkflow: 'report',
+      workflow: { description: 'Say, then hop', steps: [{ tool: 'echo' }, { tool: 'hop_meta' }] },
+    });
+    expect(shown.alwaysAllowTarget).toBeNull();
+
+    const decided = await h.decide(first.approvalId, 'approved');
+    expect(decided.status).toBe(200);
+    expect(decided.json.approval.status).toBe('consumed');
+    expect(await h.stored()).toMatchObject([{ name: 'report', revision: 1 }]);
+    expect((await h.listed()).waitingForOwner).toBeUndefined();
+    expect((await auditRows(h, 'gateway.workflow.add')).map((row) => row.detail.proposedBy)).toEqual(['agent']);
+    expect((await auditRows(h, 'gateway.workflow.propose')).map((row) => row.outcome)).toContain('approval_required');
+  });
+
+  it('stores nothing when the owner declines, or when the workflow changed in between', async () => {
+    const h = await setup('review');
+    const declined = await h.save(workflow([say]));
+    expect((await h.decide(declined.approvalId, 'denied')).status).toBe(200);
+    expect(await h.stored()).toEqual([]);
+    expect((await h.listed()).waitingForOwner).toBeUndefined();
+
+    const waiting = await h.save(workflow([say]));
+    expect((await h.api('POST', '/workflows', h.manager, workflow([hop]))).status).toBe(201);
+    expect((await h.decide(waiting.approvalId, 'approved')).status).toBe(200);
+    expect(await h.stored()).toMatchObject([{ revision: 1, steps: [{ tool: 'hop_meta' }] }]);
+    expect((await auditRows(h, 'gateway.workflow.propose')).at(-1)).toMatchObject({
+      outcome: 'denied',
+      detail: { reason: 'conflict' },
+    });
+  });
+
+  it('keeps one waiting change per name', async () => {
+    const h = await setup('review');
+    const older = await h.save(workflow([say]));
+    const newer = await h.save(workflow([hop]));
+    expect(newer.approvalId).not.toBe(older.approvalId);
+    expect((await h.decide(older.approvalId, 'approved')).status).not.toBe(200);
+    expect((await h.decide(newer.approvalId, 'approved')).status).toBe(200);
+    expect(await h.stored()).toMatchObject([{ steps: [{ tool: 'hop_meta' }] }]);
+  });
+
+  it('refuses what the management API refuses', async () => {
+    const h = await setup('review');
+    expect((await h.save(workflow([step('a', 'missing')]))).text).toContain('invalid_target');
+    expect((await h.save(workflow([step('a', 'echo', { text: { $ref: 'steps.b.content' } })]))).text).toContain(
+      'invalid_workflow',
+    );
+    const key = ['sk', 'live', 'a1B2c3D4e5F6g7H8i9J0k1L2'].join('_');
+    const leaked = await h.save(workflow([step('a', 'echo', { text: key })]));
+    expect(leaked.text).toContain('credential_in_definition');
+    expect(leaked.text).not.toContain(key);
+    const large = await h.save(workflow([step('a', 'echo', { text: 'word '.repeat(4000) })]));
+    expect(large.text).toContain('too_large_to_review');
+    expect((await h.api('GET', '/approvals', h.manager)).json.items).toEqual([]);
+  });
+
+  it('is not offered to a service client', async () => {
+    const h = await setup('review');
+    const service = await h.issuer.sign(
+      { sub: 'bot', client_id: 'bot', principal_type: 'service', owner_type: 'user', owner_id: 'user-1', scope: AGENT },
+      { expiresIn: '60s' },
+    );
+    const names = (await (await h.mcp(service)).listTools()).tools.map((tool) => tool.name);
+    expect(names).toContain('mcp_run_workflow');
+    expect(names).not.toContain('mcp_save_workflow');
+  });
+});
+
+describe('mcp_save_workflow in Automatic mode', () => {
+  it('saves at once, runs, and needs no approval to do less', async () => {
+    const h = await setup('automatic');
+    expect(await h.save(workflow([say, hop]))).toMatchObject({ status: 'saved', revision: 1 });
+    const run = payload(await h.agent.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'report' } }));
+    expect(run.status).toBe('completed');
+    expect(await h.save(workflow([say, hop]))).toMatchObject({ status: 'unchanged', revision: 1 });
+    expect(await h.save(workflow([say, hop], { description: 'v2' }))).toMatchObject({ status: 'saved', revision: 2 });
+    expect(await h.save(workflow([say]))).toMatchObject({ status: 'saved', revision: 3 });
+    expect((await h.api('GET', '/approvals', h.manager)).json.items).toEqual([]);
+  });
+
+  it('asks before a replacement does more, keeping the current version until then', async () => {
+    const h = await setup('automatic');
+    await h.save(workflow([say]));
+    const wider = await h.save(workflow([say, hop]));
+    expect(wider).toMatchObject({ status: 'waiting_for_owner', reason: 'does_more', adds: ['upstream.hop_meta'] });
+    expect(await h.stored()).toMatchObject([{ revision: 1, steps: [{ id: 'say' }] }]);
+    await h.decide(wider.approvalId, 'approved');
+    const [current] = await h.stored();
+    expect(current).toMatchObject({ revision: 2, steps: [{ id: 'say' }, { id: 'hop' }] });
+    const history = (await h.api('GET', `/workflows/${current?.id}/revisions`, h.manager)).json;
+    expect(history.items).toMatchObject([{ revision: 1, replacedByClientId: 'agent', steps: [{ id: 'say' }] }]);
+  });
+
+  it('judges what a replacement can do by tools, arguments, order and inputs', async () => {
+    const h = await setup('automatic');
+    await h.save(workflow([say]));
+    // Only reads: other arguments of the same tool apply at once, another tool waits.
+    expect((await h.save(workflow([step('say', 'echo', { text: 'bye' })]))).status).toBe('saved');
+    expect((await h.save(workflow([step('find', 'search_pull_requests')]))).status).toBe('waiting_for_owner');
+    // Saving directly withdraws the change that was waiting.
+    expect((await h.save(workflow([say]))).status).toBe('saved');
+    expect((await h.listed()).waitingForOwner).toBeUndefined();
+
+    const writes = { name: 'writes' };
+    await h.save({ ...workflow([say, hop]), ...writes });
+    for (const steps of [[say, step('hop', 'hop_meta', { text: 'other' })], [hop, say], [hop]]) {
+      expect((await h.save({ ...workflow(steps), ...writes })).status).toBe('waiting_for_owner');
+    }
+    const inputs = { type: 'object', properties: { q: { type: 'string' } } };
+    expect((await h.save({ ...workflow([say, hop], { inputs }), ...writes })).adds).toEqual(['inputs']);
+  });
+});
+
+describe('workflow revisions', () => {
+  it('keeps the last 20 replaced definitions and deletes them with the workflow', async () => {
+    const h = await setup('automatic');
+    await h.save(workflow([say], { description: 'v1' }));
+    for (let version = 2; version <= 22; version++) {
+      expect((await h.save(workflow([say], { description: `v${version}` }))).status).toBe('saved');
+    }
+    const [current] = await h.stored();
+    const history = (await h.api('GET', `/workflows/${current?.id}/revisions?limit=50`, h.manager)).json;
+    expect(history.items).toHaveLength(20);
+    expect(history.items[0]).toMatchObject({ revision: 21, description: 'v21' });
+    expect(history.items.at(-1)).toMatchObject({ revision: 2 });
+    expect((await h.api('DELETE', `/workflows/${current?.id}`, h.manager)).status).toBe(204);
+    expect((await h.api('GET', `/workflows/${current?.id}/revisions`, h.manager)).status).toBe(404);
+    const left = await h.db.prepare('SELECT COUNT(*) AS n FROM gateway_workflow_revisions').first<{ n: number }>();
+    expect(left?.n).toBe(0);
+  });
+});

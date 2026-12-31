@@ -16822,7 +16822,7 @@ paths:
       tags:
         - workflows
       summary: "List the caller's saved workflows, by name"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16887,7 +16887,7 @@ paths:
       tags:
         - workflows
       summary: "Save a workflow: declared inputs and steps over governed tool calls"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. At most 50 workflows per owner. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. At most 50 workflows per owner. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16982,7 +16982,7 @@ paths:
       tags:
         - workflows
       summary: "One saved workflow"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17037,7 +17037,7 @@ paths:
       tags:
         - workflows
       summary: "Replace a saved workflow; a run blocked on the earlier revision can no longer be resumed"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17145,7 +17145,7 @@ paths:
       tags:
         - workflows
       summary: "Delete a saved workflow with its run history"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17215,13 +17215,92 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /workflows/{id}/revisions:
+    get:
+      operationId: listWorkflowRevisions
+      tags:
+        - workflows
+      summary: "Earlier definitions of a workflow, newest first"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). The last 20 definitions a change replaced, each with the client that replaced it; restore one by sending it with `PUT`. Deleted with their workflow."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkflowRevisionList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
   /workflows/{id}/skill:
     get:
       operationId: exportWorkflowSkill
       tags:
         - workflows
       summary: "The workflow as SKILL.md text for agents: inputs, steps and how to run and resume it"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. Written from the saved definition and connection names only, so it never holds a credential, run input or step output."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). Written from the saved definition and connection names only, so it never holds a credential, run input or step output."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17277,7 +17356,7 @@ paths:
       tags:
         - workflows
       summary: "Redacted run history of a workflow, newest first: statuses and error codes, never values"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. Runs are kept 30 days and deleted with their workflow."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). Runs are kept 30 days and deleted with their workflow."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17356,7 +17435,7 @@ paths:
       tags:
         - workflows
       summary: "One run with each step's status, error code, duration, attempts, fingerprint and argument digest"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. A step's invocation id correlates it with its `gateway.tool.invoke` audit rows."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). A step's invocation id correlates it with its `gateway.tool.invoke` audit rows."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -48476,6 +48555,61 @@ components:
           "$ref": "#/components/schemas/WorkflowView"
       required:
         - workflow
+      additionalProperties: false
+    WorkflowRevisionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              revision:
+                type: integer
+              name:
+                type: string
+              description:
+                type: string
+              inputs:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+              steps:
+                type: array
+                items: {}
+              deadlineMs:
+                anyOf:
+                  - type: integer
+                  - type: "null"
+              savedAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              replacedAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              replacedByClientId:
+                type: string
+                description: "The client whose change replaced this definition"
+            required:
+              - revision
+              - name
+              - description
+              - inputs
+              - steps
+              - deadlineMs
+              - savedAt
+              - replacedAt
+              - replacedByClientId
+            additionalProperties: false
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
       additionalProperties: false
     WorkflowSkillExport:
       type: object

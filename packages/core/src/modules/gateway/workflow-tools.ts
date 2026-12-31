@@ -3,12 +3,14 @@ import * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { approvalPageUrl } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { MAX_WORKFLOWS_PER_OWNER } from './workflow-limits.js';
-import { entrySteps, isGroup } from './workflow-model.js';
+import { entrySteps, isGroup, WorkflowBody } from './workflow-model.js';
 import { resumeWorkflow, runWorkflow } from './workflow-runner.js';
-import { listWorkflows } from './workflow-store.js';
+import { saveWorkflowFromChat } from './workflow-save.js';
+import { listWorkflows, waitingProposals } from './workflow-store.js';
 
 const RunInput = z
   .object({
@@ -26,10 +28,11 @@ const RunInput = z
   .strict();
 
 /**
- * The workflow meta-tools (ADR 0030), registered only with `GATEWAY_WORKFLOWS_ENABLED`:
- * `mcp_list_workflows` for a caller holding `mcp:discover` and `mcp_run_workflow` for one holding
- * `mcp:invoke`. Definitions are managed only through the management API (`mcp:manage` without
- * `mcp:invoke`), so an agent can run the workflows a person saved but never write one.
+ * The workflow meta-tools (ADR 0030, ADR 0088), registered only with `GATEWAY_WORKFLOWS_ENABLED`:
+ * `mcp_list_workflows` for a caller holding `mcp:discover`, and `mcp_run_workflow` and
+ * `mcp_save_workflow` for one holding `mcp:invoke`. A service client gets no `mcp_save_workflow`: it
+ * has no person to review what it writes. Deleting a workflow and reading its earlier definitions stay
+ * with the management API.
  */
 export function registerWorkflowTools(
   server: McpServer,
@@ -52,7 +55,16 @@ export function registerWorkflowTools(
         guarded(async () => {
           const ctx = await load();
           const { items } = await listWorkflows(ctx.db, owner, { limit: MAX_WORKFLOWS_PER_OWNER, offset: 0 });
+          const waiting = await waitingProposals(ctx.db, owner, ctx.now());
           return jsonResult({
+            ...(waiting.length > 0
+              ? {
+                  waitingForOwner: waiting.map(({ name, approvalId }) => ({
+                    name,
+                    approvalUrl: approvalPageUrl(ctx, approvalId),
+                  })),
+                }
+              : {}),
             workflows: items.map((workflow) => ({
               name: workflow.name,
               description: workflow.description,
@@ -71,6 +83,23 @@ export function registerWorkflowTools(
             })),
           });
         }),
+    );
+  }
+  if (hasScope(principal, SCOPES.mcpInvoke) && principal.kind !== 'service') {
+    server.registerTool(
+      'mcp_save_workflow',
+      {
+        title: 'Save a workflow',
+        description:
+          'Save a repeatable task under a name (new, or replacing it) for mcp_run_workflow. ' +
+          'steps: [{id, server, tool, arguments}]; an argument may be {"$ref": "inputs.<name>"} or {"$ref": "steps.<id>.structuredContent"}.\n\n' +
+          'status "saved": it can run now. status "waiting_for_owner": give the user approvalUrl; it is saved when they approve. ' +
+          'That happens with review on, and when a replacement could do more than the current version. ' +
+          'Saving runs nothing, and each step passes the normal policy when run. Never put a key or password in a step.',
+        inputSchema: WorkflowBody,
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      (input) => guarded(async () => saveWorkflowFromChat(await load(), principal, input)),
     );
   }
   if (hasScope(principal, SCOPES.mcpInvoke)) {

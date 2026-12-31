@@ -88,7 +88,7 @@ export interface GatewayConfig {
   backgroundCallsEnabled: boolean;
   /**
    * `GATEWAY_WORKFLOWS_ENABLED`: saved gateway workflows (ADR 0030): the `/api/v1/workflows` routes,
-   * the `mcp_list_workflows` and `mcp_run_workflow` meta-tools and their run history. Off by default;
+   * the `mcp_list_workflows`, `mcp_run_workflow` and `mcp_save_workflow` meta-tools (ADR 0088) and their run history. Off by default;
    * needs the `gateway` module. Off means no routes (404), no tools and no run writes.
    */
   gatewayWorkflowsEnabled: boolean;

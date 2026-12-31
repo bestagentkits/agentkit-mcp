@@ -272,6 +272,7 @@ import {
   WORKFLOW_WRITE_FAILURES,
   WorkflowEnvelope,
   WorkflowList,
+  WorkflowRevisionList,
   WorkflowRunDetail,
   WorkflowRunList,
   WorkflowRunStepView,
@@ -301,6 +302,7 @@ import {
 import {
   MAX_PARALLEL_STEPS,
   MAX_WORKFLOW_DEFINITION_BYTES,
+  MAX_WORKFLOW_REVISIONS,
   MAX_WORKFLOW_STEPS,
   MAX_WORKFLOWS_PER_OWNER,
   WORKFLOW_RUN_RETENTION_DAYS,
@@ -857,6 +859,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   WorkflowView,
   WorkflowList,
   WorkflowEnvelope,
+  WorkflowRevisionList,
   WorkflowSkillExport,
   WorkflowRunView,
   WorkflowRunStepView,
@@ -3745,7 +3748,7 @@ const GATEWAY_SOURCE_OPERATIONS: readonly Operation[] = [
 ];
 
 const WORKFLOWS_ONLY =
-  'Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here.';
+  "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088).";
 /** Workflow store refusals by status, restricted to the ones an operation can meet. */
 const workflowFailures = (only: readonly (keyof typeof WORKFLOW_WRITE_FAILURES)[]) =>
   byStatus(Object.fromEntries(Object.entries(WORKFLOW_WRITE_FAILURES).map(([code, [status]]) => [code, status])), only);
@@ -3816,6 +3819,18 @@ const WORKFLOW_OPERATIONS: readonly Operation[] = [
     access: 'manage',
     ok: { 204: null },
     errors: merge({ 404: ['not_found'] }, AUDIT_503),
+  },
+  {
+    method: 'get',
+    path: '/workflows/{id}/revisions',
+    operationId: 'listWorkflowRevisions',
+    tag: 'workflows',
+    summary: 'Earlier definitions of a workflow, newest first',
+    description: `${WORKFLOWS_ONLY} The last ${MAX_WORKFLOW_REVISIONS} definitions a change replaced, each with the client that replaced it; restore one by sending it with \`PUT\`. Deleted with their workflow.`,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'WorkflowRevisionList' },
+    errors: { 404: ['not_found'] },
   },
   {
     method: 'get',

@@ -2994,6 +2994,41 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS signin_secrets_expiry ON signin_secrets (expires_at)',
     ],
   },
+  {
+    id: '0096_gateway_workflow_review',
+    // Workflows agents save from chat (ADR 0088). `gateway_workflow_revisions` keeps the definition
+    // every replacement removed (a bounded number per workflow, deleted with it).
+    // `gateway_workflow_proposals` holds at most one change per workflow name that waits for the
+    // owner, bound to the approval that decides it and to the revision it was written against.
+    // Definitions are stored as the workflows themselves are: refused at save time when a literal
+    // looked like a credential. Additive and idempotent: an older build ignores the tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gateway_workflow_revisions (
+        owner TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        saved_at INTEGER NOT NULL,
+        replaced_at INTEGER NOT NULL,
+        replaced_by_client TEXT NOT NULL,
+        PRIMARY KEY (owner, workflow_id, revision)
+      )`,
+      `CREATE TABLE IF NOT EXISTS gateway_workflow_proposals (
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        base_id TEXT,
+        base_revision INTEGER NOT NULL,
+        client_id TEXT NOT NULL,
+        approval_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, name)
+      )`,
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
