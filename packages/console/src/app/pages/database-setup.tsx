@@ -16,6 +16,7 @@ import {
   presets,
   type Source,
   type ToolGrant,
+  tlsWarning,
 } from './database-setup-model.js';
 
 interface SetupActions {
@@ -32,7 +33,7 @@ function safeFailure(failure: Failure, inspect = false) {
   if (!inspect && outcomeUnknown(failure))
     return 'The gateway did not confirm the change. Check Connections before trying again.';
   if (failure.code === 'invalid_source' || inspect)
-    return 'Could not read this schema. Check the endpoint, credentials, network access and read permissions.';
+    return 'Could not read this schema. Check the endpoint, credentials, network access and read permissions. Only if the server has no TLS or a self-signed certificate, paste its URL with sslmode=disable or sslmode=prefer; the login can then be read on the network.';
   return 'The gateway could not save these settings. Check your connection details and access choices.';
 }
 
@@ -79,7 +80,7 @@ function SourceInputs({
           {input('Account ID', 'account', '32 characters')}
           {input('Database ID', 'database', 'Database UUID')}
         </div>
-        {input('D1 Read token', 'password', '', true)}
+        {input('D1 API token', 'password', '', true)}
       </>
     );
   if (engine === 'runner')
@@ -107,11 +108,13 @@ function SourceInputs({
       {form.byUrl ? (
         <>
           {input('Connection URL', 'url', 'Paste the full connection string', true)}
+          {input('Database (if the URL has none)', 'database', 'reporting', false, true)}
           <p class="meta">
             {engine === 'mongodb'
-              ? 'Use one hostname and include the database name. Only authSource is accepted as an option.'
-              : 'Include the database name. Only sslmode=require is accepted as an option.'}
+              ? 'Use one hostname or an SRV URL. TLS is on unless the URL says tls=false.'
+              : 'Any port and sslmode work. Without sslmode, the certificate is verified.'}
           </p>
+          {tlsWarning(form.url) && <p class="notice">{tlsWarning(form.url)}</p>}
         </>
       ) : (
         <>
@@ -120,11 +123,20 @@ function SourceInputs({
             {ports.length > 0 && (
               <label class="field">
                 Port
-                <select value={form.port} onChange={(e: InputEvent) => change({ port: e.currentTarget.value })}>
+                <input
+                  value={form.port}
+                  inputMode="numeric"
+                  list="db-source-ports"
+                  maxLength={5}
+                  required
+                  autocomplete="off"
+                  onInput={(e: InputEvent) => change({ port: e.currentTarget.value })}
+                />
+                <datalist id="db-source-ports">
                   {ports.map((port) => (
-                    <option key={port}>{port}</option>
+                    <option key={port} value={port} />
                   ))}
-                </select>
+                </datalist>
               </label>
             )}
           </div>
@@ -133,8 +145,8 @@ function SourceInputs({
             {engine === 'mongodb' && input('Authentication database (optional)', 'authSource', 'admin', false, true)}
           </div>
           <div class="db-setup-pair">
-            {input('Username', 'username', 'report_reader')}
-            {input('Password', 'password', '', true)}
+            {input('Username', 'username', 'report_reader', false, engine === 'mongodb')}
+            {input('Password', 'password', '', true, true)}
           </div>
         </>
       )}
@@ -328,7 +340,7 @@ function CredentialStep({
                 <span>
                   {runner
                     ? 'Only the runner grant goes to the gateway. Use a separate grant per tenant.'
-                    : 'The gateway checks your schema now and seals your connection when you save. Use a read-only credential. For a private network, choose Database runner.'}
+                    : 'The gateway checks your schema now and seals your connection when you save. Any login works and reads stay read-only; a read-only login is safest. For a private network, choose Database runner.'}
                 </span>
               </p>
             </>
@@ -490,9 +502,7 @@ export function DatabaseRotate({
       aria-label="Replace database credential"
     >
       <fieldset class="db-setup-fields" disabled={!!save.busy}>
-        <p class="meta">
-          Enter the same {preset.label} target with a new read-only credential. Review the tools again after saving.
-        </p>
+        <p class="meta">Enter the same {preset.label} target with a new login. Review the tools again after saving.</p>
         <SourceInputs
           preset={preset}
           form={form}

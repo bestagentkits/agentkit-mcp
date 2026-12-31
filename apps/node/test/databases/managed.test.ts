@@ -82,11 +82,12 @@ describe('direct database runtime', () => {
         ['sqlite', '../x.db'],
         ['postgres', `postgres://u:${sample}@127.0.0.1/public`],
         ['postgres', `postgres://u:${sample}@local.service.internal/db`],
-        ['postgres', `postgres://u:${sample}@x.invalid:25/db`],
-        ['mysql', `mysql://u:${sample}@x.invalid/db?sslmode=disable`],
-        ['supabase', 'postgres://u@x.invalid/db'],
         ['mongodb', `mongodb+srv://u:${sample}@x.invalid/db`],
-        ['mongodb', `mongodb://u:${sample}@test.mongodb.net/db?tls=false`],
+        ['postgres', `postgres://u:${sample}@10.0.0.8:5432/db?sslmode=disable`],
+        ['postgres', `postgres://u:${sample}@169.254.169.254:80/db`],
+        ['mysql', `mysql://u:${sample}@0177.0.0.1/db`],
+        ['mongodb', `mongodb://u:${sample}@192.168.1.4:27018/db`],
+        ['mysql', `mysql://u:${sample}@[::1]/db`],
         ['d1', 'https://other.invalid/'],
       ] as const) {
         const source = { engine, url, ...(engine === 'd1' ? { token: sample } : {}) };
@@ -98,6 +99,10 @@ describe('direct database runtime', () => {
         ['supabase', `postgresql://u:${sample}@db.invalid:6543/db?sslmode=require`],
         ['mysql', `mysql://u:${sample}@db.invalid:4000/db`],
         ['mongodb', `mongodb+srv://u:${sample}@cluster.mongodb.net/db?authSource=admin`],
+        ['postgres', `postgres://writer:${sample}@db.invalid:25060/db?sslmode=disable&channel_binding=require`],
+        ['mysql', 'mysql://anonymous@203.0.114.10:4497/db?ssl-mode=DISABLED'],
+        ['supabase', 'postgres://u@x.invalid/db'],
+        ['mongodb', 'mongodb://db.invalid:30000/db?tls=false&retryWrites=true'],
       ] as const) {
         const config = binding({ engine, url });
         expect(typeof runtime.create(config, actor)).toBe('function');
