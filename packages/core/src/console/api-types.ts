@@ -60,6 +60,7 @@ export type ToolDetail = z.infer<typeof S.ToolDetail>;
 export type ToolList = z.infer<typeof S.ToolList>;
 export type ToolEnvelope = z.infer<typeof S.ToolEnvelope>;
 export type ToolBulkResult = z.infer<typeof S.ToolBulkResult>;
+export type OperationSendResult = z.infer<typeof S.OperationSendResult>;
 export type ApprovalView = z.infer<typeof S.ApprovalView>;
 export type ApprovalList = z.infer<typeof S.ApprovalList>;
 export type ObservabilityOverviewView = z.infer<typeof ObservabilityOverview>;

@@ -162,6 +162,14 @@ describe('scoped database drivers', () => {
     await expect(readDatabase({ engine: 'postgres', url }, q, AbortSignal.timeout(3000))).rejects.toThrow();
     expect(attempts).toBe(3);
   });
+  it('discovers a large schema up to the gateway limit', () => {
+    const rows = Array.from({ length: 300 }, (_, t) =>
+      Array.from({ length: 20 }, (_, c) => ({ object_name: `t${t}`, name: `c${c}`, type: 'text' })),
+    ).flat();
+    const found = discoveredObjects({ engine: 'postgres', url: 'postgresql://reader@db.example.invalid/shop' }, rows);
+    expect(found).toHaveLength(256);
+    expect(Object.keys(found[255]?.fields ?? {})).toHaveLength(20);
+  });
   it('names why a connection failed without repeating driver text', () => {
     const of = (code: string | undefined, message: string) => failureReason({ code, message });
     expect(of('28P01', 'password authentication failed for user "a"')).toEqual({ reason: 'auth', driverCode: '28P01' });

@@ -109,7 +109,7 @@ async function mongoMetadata(client: MongoClient, signal: AbortSignal) {
   try {
     let seen = 0;
     for await (const { name } of collections) {
-      if (++seen > 32 || rows.length >= 512) break;
+      if (++seen > 32 || rows.length >= 2048) break;
       if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name)) continue;
       const cursor = db
         .collection(name)
