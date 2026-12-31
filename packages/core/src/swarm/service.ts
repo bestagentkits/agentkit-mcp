@@ -2476,7 +2476,7 @@ export type SwarmService = ReturnType<typeof createSwarmService>;
 
 const ok = <T>(value: T): { ok: true; value: T } => ({ ok: true, value });
 const missing = (scope: Scope): { ok: false; error: SwarmFailure } => {
-  const denied = fail('insufficient_scope', `This needs ${scope}`);
+  const denied = fail('insufficient_scope', `This needs ${scope}`, `Sign in again and approve the ${scope} scope.`);
   return { ok: false, error: { ...denied.error, scope } };
 };
 /** Whether `to` allows more than `from`; null is no limit. */
