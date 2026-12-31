@@ -116,8 +116,8 @@ again.
 A link can fill the form: `/console/connections/new?url=…&name=…`. The page then shows the host and
 warns that a link filled the address. Nothing is added until you press **Add**.
 
-A **database runner** is set up under **Databases**. The runner form on this page opens only at
-`/console/connections/new?kind=database-runner`.
+A **database runner** is set up under **Databases** → **Use a database runner**. An older
+`/console/connections/new?kind=database-runner` link lands there.
 
 ### Import a client configuration
 
@@ -130,11 +130,27 @@ interrupted import.
 
 ## Connect a database
 
-Open **Databases** → **Connect a database**. Pick a preset, enter the login over HTTPS (read-only is safest),
-test the source, untick anything agents should not read and select **Save and turn on**. Tenant
-scoping and saved lookups are under **More options**. Use **Published Tools** to review or
-quarantine a tool. **Query Playground** uses an independent MCP credential for this account.
+Open **Databases** → **Connect a database**. Pick a connector, enter the login over HTTPS (read-only is
+safest), test the source, untick anything agents should not read and select **Save and turn on**. Tenant
+scoping and saved lookups are under **More options**. A database on a private network uses **Use a
+database runner**.
+
+Each database has one page with its tools. **Try** gives a request to paste into your AI app, and can
+also run the tool in the browser with a separate access token. **Review**/**Details**, **Disable** and
+**Pin** work on one tool. **Connection** below tests, refreshes, disables or replaces the login.
+**Advanced** holds the schema, permissions, and activity and traces.
+
+A link can fill the form: `/console/databases/new?engine=postgres&name=reporting` (engine `postgres`,
+`supabase`, `mysql`, `mongodb`, `d1` or `sqlite`). Nothing is connected until you press the button.
 Use [the database guide](databases.md) for an end-to-end example and runner options.
+
+## Add an API
+
+Open **API Vault** → **Add an API**. Give its OpenAPI link, upload or paste a document, or choose
+**Base URL only**, and add the key if it has one. The name is read from the document or the address;
+environment, where the key goes and variables sit under **Advanced**. From a document, choose the
+endpoints, then **Test and preview** and **Confirm and save**. The key is sealed after the collection is
+saved and never shown again. See [API Vault operations](api-vault-operations.md).
 
 ## Manage a server and its catalog
 

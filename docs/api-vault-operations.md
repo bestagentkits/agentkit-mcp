@@ -14,12 +14,16 @@ from a public OpenAPI URL. The MCP tool `api_import` takes an inline document.
 
 ## Manage collections in the console
 
-1. In **API Vault**, select **New collection**. Enter a name, environment and public HTTPS base URL.
-   Or choose **Import** and select **OpenAPI URL**, **Upload file** or **Paste text**. Remove
-   secrets first. If a server is missing or relative, supply a base URL in **Environment settings**.
-   Select **Review import**, check hosts and omissions, then choose which environments and operations
-   to include. A conflicting item stays unchecked by default. Check it to replace the saved definition.
-   Select **Test and preview**, review the changes and select **Confirm and save**.
+1. In **API Vault**, select **Add an API**. Choose **OpenAPI URL**, **Upload file** or **Paste
+   text**, or **Base URL only**, and enter the API key if there is one. Remove secrets from documents
+   first. Environment name, where the key is sent, variables and a fallback base URL for a missing or
+   relative server are under **Advanced**. A document is read before anything is named: select
+   **Review import**, check the suggested name, hosts and omissions, then choose which environments
+   and endpoints to include. Select **Test and preview**, review the changes and select **Confirm and
+   save**. The key is sealed on the active environment after the collection is saved; if that fails the
+   page says so and the key is added under **Credentials & secrets**. To add a document to an existing
+   collection, select **Import** on its page; a conflicting item stays unchecked by default. Check it
+   to replace the saved definition.
 2. Open a collection and select **Environments**. Use **New environment** or **Duplicate** to add
    another target. Edit its base URL, non-secret variables, call restrictions and optional API key
    query parameter. Choose **Make active** to switch targets before deleting an active environment.

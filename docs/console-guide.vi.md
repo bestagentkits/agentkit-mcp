@@ -116,8 +116,8 @@ Một đường link có thể điền sẵn form: `/console/connections/new?url
 tên máy chủ và cảnh báo rằng địa chỉ do đường link điền vào. Chưa có gì được thêm cho tới khi bạn
 bấm **Add**.
 
-**Database runner** được thiết lập trong **Databases**. Form runner ở trang này chỉ mở tại
-`/console/connections/new?kind=database-runner`.
+**Database runner** được thiết lập trong **Databases** → **Use a database runner**. Link cũ
+`/console/connections/new?kind=database-runner` sẽ chuyển đến đó.
 
 ### Import cấu hình client
 
@@ -129,11 +129,27 @@ việc import bị gián đoạn, hãy xem lại danh sách máy chủ trước 
 
 ## Kết nối cơ sở dữ liệu
 
-Mở **Databases** → **Connect a database**, chọn nhà cung cấp rồi nhập thông tin đăng nhập chỉ
-đọc qua HTTPS. Kiểm tra kết nối, bỏ chọn những gì agent không được đọc rồi nhấn **Save and turn
-on**. Giới hạn theo tenant và saved lookup nằm trong **More options**. Xem lại hoặc cách ly tool
-trong **Published Tools**. **Query Playground** dùng token MCP riêng của cùng tài khoản.
-Xem [hướng dẫn](databases.md) để thử một truy vấn và tìm hiểu khi nào cần runner riêng.
+Mở **Databases** → **Connect a database**, chọn nhà cung cấp, nhập thông tin đăng nhập qua HTTPS
+(an toàn nhất là tài khoản chỉ đọc), kiểm tra nguồn, bỏ chọn những gì agent không nên đọc rồi chọn
+**Save and turn on**. Lọc theo tenant và câu tra cứu lưu sẵn nằm trong **More options**. Database
+trong mạng riêng thì dùng **Use a database runner**.
+
+Mỗi database có một trang riêng liệt kê các tool. **Try** đưa sẵn câu yêu cầu để dán vào ứng dụng AI,
+và cũng cho chạy tool ngay trên trình duyệt bằng một access token riêng. **Review**/**Details**,
+**Disable** và **Pin** áp dụng cho từng tool. Phần **Connection** bên dưới để kiểm tra, làm mới, tắt
+hoặc thay thông tin đăng nhập. **Advanced** chứa schema, quyền truy cập, hoạt động và trace.
+
+Có thể dùng link để điền sẵn form: `/console/databases/new?engine=postgres&name=reporting` (engine là
+`postgres`, `supabase`, `mysql`, `mongodb`, `d1` hoặc `sqlite`). Chưa có gì được kết nối cho đến khi bạn
+bấm nút. Xem [hướng dẫn database](databases.md) để có ví dụ đầy đủ và các tuỳ chọn runner.
+
+## Thêm một API
+
+Mở **API Vault** → **Add an API**. Đưa link OpenAPI, tải lên hoặc dán tài liệu, hoặc chọn **Base URL
+only**, và thêm key nếu API có. Tên được lấy từ tài liệu hoặc địa chỉ; environment, vị trí gửi key và
+biến nằm trong **Advanced**. Với tài liệu, chọn các endpoint, rồi **Test and preview** và **Confirm and
+save**. Key được khoá lại sau khi lưu collection và không bao giờ hiển thị lại. Xem
+[vận hành API Vault](api-vault-operations.md).
 
 ## Quản lý server và catalog
 
