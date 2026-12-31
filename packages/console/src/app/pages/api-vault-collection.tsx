@@ -17,6 +17,7 @@ import { connectionTone, holds } from '../format.js';
 import { useOutcome } from '../reveal.js';
 import { href, navigate } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
+import { ApproveAll } from './api-vault-approve-all.js';
 import { collectionUrl, connectionLabel, PlusIcon, type Section, sections } from './api-vault-browser.js';
 import { type Pending, PendingChange } from './api-vault-changes.js';
 import { type CredentialTarget, VaultCredentials } from './api-vault-credentials.js';
@@ -311,9 +312,10 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
             Operations
           </h2>
           <p class="vault-intro">
-            A person must review changes from a different client than the one that edited them. In Automatic mode, new
-            collections created by agents can run immediately, including writes.
+            An agent cannot approve what it changed; you can approve here. In Automatic mode, new collections created by
+            agents can run immediately, including writes.
           </p>
+          <ApproveAll client={client} id={id} done={reloadAll} />
           {tools.result && !tools.result.ok ? <FailureNotice failure={tools.result} onRetry={tools.reload} /> : null}
           <Resource state={operations} now={now} label="operations">
             {(data) => (

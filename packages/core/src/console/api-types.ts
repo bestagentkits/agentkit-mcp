@@ -59,6 +59,7 @@ export type RefreshResult = z.infer<typeof S.RefreshResult>;
 export type ToolDetail = z.infer<typeof S.ToolDetail>;
 export type ToolList = z.infer<typeof S.ToolList>;
 export type ToolEnvelope = z.infer<typeof S.ToolEnvelope>;
+export type ToolApprovalsResult = z.infer<typeof S.ToolApprovalsResult>;
 export type ApprovalView = z.infer<typeof S.ApprovalView>;
 export type ApprovalList = z.infer<typeof S.ApprovalList>;
 export type ObservabilityOverviewView = z.infer<typeof ObservabilityOverview>;

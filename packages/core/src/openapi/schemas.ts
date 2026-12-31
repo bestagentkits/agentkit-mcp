@@ -1448,3 +1448,8 @@ export const SubscriptionSnapshotDocument = z
   .describe(
     'A `subscriptions/v1` snapshot, at most 16384 bytes of UTF-8 JSON. The hand-written validator and the fixtures under docs/conformance/subscriptions/v1 are the contract; a refusal answers 400 `invalid_snapshot` with `snapshotError` {code, pointer}',
   );
+
+export const ToolApprovalsResult = z.object({
+  approved: z.array(z.string()),
+  failed: z.array(z.object({ name: z.string(), error: z.string() })),
+});

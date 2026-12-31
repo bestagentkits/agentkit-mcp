@@ -73,6 +73,7 @@ export interface Endpoints {
   'GET /connections/{id}/health': T.HealthEnvelope;
   'GET /connections/{id}/tools': T.ToolList;
   'PATCH /connections/{id}/tools/{name}': T.ToolEnvelope;
+  'POST /connections/{id}/tools/approve': T.ToolApprovalsResult;
   'POST /connections/{id}/test': T.ConnectionTestResult;
   'POST /connections/{id}/refresh': T.RefreshResult;
   'POST /connections/{id}/oauth/start': T.OAuthStartResult;
@@ -242,6 +243,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /connections/{id}/health',
   'GET /connections/{id}/tools',
   'PATCH /connections/{id}/tools/{name}',
+  'POST /connections/{id}/tools/approve',
   'POST /connections/{id}/test',
   'POST /connections/{id}/refresh',
   'POST /connections/{id}/oauth/start',

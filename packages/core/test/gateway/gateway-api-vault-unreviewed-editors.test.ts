@@ -350,13 +350,11 @@ describe('API Vault review: every editor since the last approval', () => {
     expect(await h.approve('agent')).toBe(REFUSED);
     expect(await h.approve(CONSOLE)).toBe('approved');
 
-    // A change made in the console alone still needs another client.
+    // The owner on the console approves their own change too, and lifts their own hold (ADR 0083).
     await h.edit(CONSOLE, 'Changed in the console only');
-    expect(await h.approve(CONSOLE)).toBe(REFUSED);
-    // Nor does a hold open it: no other client has a change waiting.
+    expect(await h.approve(CONSOLE)).toBe('approved');
     expect((await h.api('PATCH', `${h.base}/tools/whoami`, h.owner, { quarantine: true })).status).toBe(200);
-    expect(await h.approve(CONSOLE)).toBe(REFUSED);
-    expect(await h.approve('agent')).toBe('approved');
+    expect(await h.approve(CONSOLE)).toBe('approved');
   });
 
   it('refuses a workspace approver who edited before another member did', async () => {

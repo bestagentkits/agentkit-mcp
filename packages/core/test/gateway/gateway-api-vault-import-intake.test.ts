@@ -67,3 +67,22 @@ describe('API Vault import from a token that can also invoke', () => {
     expect(merge.json.error).toBe('separation_of_duties');
   });
 });
+
+describe('bulk approval of a collection', () => {
+  it('approves the reviewed fingerprints and lists the stale one', async () => {
+    const h = await setup();
+    const source = { format: 'openapi', document: JSON.stringify(spec) };
+    const reviewed = await h.api('POST', '/connections/rest-import/preview', h.mixed, source);
+    await h.api('POST', create, h.mixed, { ...source, digest: reviewed.json.digest, name: 'orders' });
+    const person = await h.token('mcp:manage', 'user-1', 'console', { aud });
+    const [connection] = (await h.api('GET', '/connections', person)).json.items as { id: string }[];
+    const base = `/connections/${connection?.id}/tools`;
+    const [tool] = (await h.api('GET', base, person)).json.items as { name: string; fingerprint: string }[];
+    const pick = { name: tool?.name, fingerprint: tool?.fingerprint };
+    const approve = (token: string, tools: unknown) => h.api('POST', `${base}/approve`, token, { tools });
+    expect((await approve(h.mixed, [pick])).json.error).toBe('separation_of_duties');
+    const stale = await approve(person, [{ ...pick, fingerprint: 'sha256:old' }]);
+    expect(stale.json.failed).toEqual([{ name: tool?.name, error: 'fingerprint_mismatch' }]);
+    expect((await approve(person, [pick])).json.approved).toEqual([tool?.name]);
+  });
+});

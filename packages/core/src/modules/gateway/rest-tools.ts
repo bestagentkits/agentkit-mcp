@@ -77,6 +77,18 @@ async function refuseReview(
   return apiError(c, status, reason, message);
 }
 
+/** The most operations one bulk approval takes, to stay within one request's database budget. */
+export const BULK_APPROVE_MAX = 25;
+
+export const ToolApprovals = z
+  .object({
+    tools: z
+      .array(z.object({ name: z.string().min(1).max(128), fingerprint: z.string().min(1).max(80) }).strict())
+      .min(1)
+      .max(BULK_APPROVE_MAX),
+  })
+  .strict();
+
 /** Catalog routes; mounted behind the `mcp:manage` gate, owner-scoped. */
 export function registerToolRoutes(api: Hono<ApiEnv>): void {
   api.get('/tools', async (c) => {
@@ -99,6 +111,56 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     if (!connection) return notFound(c);
     const { items, nextOffset } = await c.var.gateway.catalog.list(c.var.principal.subject, connection.id, page);
     return c.json({ items: items.map(toolDetail), nextOffset });
+  });
+
+  // The same approval as the PATCH below, for many reviewed REST operations in one `api_mutation`
+  // charge. Each keeps its own fingerprint check, editor check and audit record.
+  api.post('/connections/:id/tools/approve', async (c) => {
+    const { gateway, principal } = c.var;
+    const body = await readBody(c, ToolApprovals);
+    if (body instanceof Response) return body;
+    if (principal.kind === 'service') {
+      return refuseServicePrincipal(
+        c,
+        'gateway.tool.update',
+        'A service principal cannot approve tool definitions; a person must review and approve them',
+        { target: c.req.param('id') },
+      );
+    }
+    const connection = await ownedConnection(c);
+    if (!connection) return notFound(c);
+    if (connection.kind !== 'rest') {
+      return apiError(c, 400, 'invalid_request', 'Bulk approval is for REST collections only');
+    }
+    const approver = {
+      subject: principal.subject,
+      clientId: principal.clientId,
+      ...(gateway.config.consoleOAuthClientId ? { consoleClientId: gateway.config.consoleOAuthClientId } : {}),
+    };
+    const approved: string[] = [];
+    const failed: { name: string; error: string }[] = [];
+    for (const { name, fingerprint } of body.tools) {
+      const review = await reviewOperation(c, connection, name, fingerprint, approver);
+      if (!review.ok) {
+        failed.push({ name, error: review.reason });
+        continue;
+      }
+      const result = await gateway.catalog.update(
+        principal.subject,
+        connection.id,
+        name,
+        { approve: true, expectedFingerprint: fingerprint, ...review.patch },
+        durableCommit(gateway.db, gateway.audit, principal, {
+          action: 'gateway.tool.update',
+          outcome: 'success',
+          target: `${connection.id}/${name}`,
+          detail: { approved: true },
+        }),
+      );
+      if (result.ok) approved.push(name);
+      else failed.push({ name, error: result.reason });
+    }
+    return c.json({ approved, failed });
   });
 
   api.patch('/connections/:id/tools/:name', async (c) => {

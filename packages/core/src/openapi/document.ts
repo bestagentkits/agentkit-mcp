@@ -267,7 +267,7 @@ import {
   OwnerSubscriptionUsage,
   OwnerUnlinkBody,
 } from '../modules/gateway/rest-subscription-owner.js';
-import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
+import { ToolApprovals, ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import {
   WORKFLOW_WRITE_FAILURES,
   WorkflowEnvelope,
@@ -544,6 +544,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OAuthStartRequest: StartBody,
   OAuthCompleteRequest: CompleteBody,
   ToolPatchRequest: ToolPatch,
+  ToolApprovalsRequest: ToolApprovals,
+  ToolApprovalsResult: S.ToolApprovalsResult,
   ResourceApprovalRequest: ResourceApprovalBody,
   PromptApprovalRequest: PromptApprovalBody,
   ApprovalDecisionRequest: DecisionBody,
@@ -1315,6 +1317,18 @@ const OPERATIONS: readonly Operation[] = [
     query: ['limit', 'offset'],
     ok: { 200: 'ToolList' },
     errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/tools/approve',
+    operationId: 'approveConnectionTools',
+    tag: 'tools',
+    summary: 'Approve the reviewed fingerprints of several REST operations at once',
+    description: `The approval of \`PATCH /connections/{id}/tools/{name}\`, for up to 25 operations of one REST collection, charged once. Each keeps its own fingerprint and editor check; one that is refused is listed in \`failed\` and the others still apply. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'ToolApprovalsRequest',
+    ok: { 200: 'ToolApprovalsResult' },
+    errors: { 400: ['invalid_request'], 403: ['principal_not_allowed'], 404: ['not_found'], ...AUDIT_503 },
   },
   {
     method: 'patch',

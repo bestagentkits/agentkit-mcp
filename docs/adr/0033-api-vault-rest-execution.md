@@ -219,7 +219,9 @@ connections are unaffected. Deleting a REST connection removes its operations an
   ([#169](https://github.com/bestagentkits/agentkit-mcp/issues/169)).
 - Separation of duties compares OAuth client ids: a person who holds two clients (for example
   two management tokens issued to the same console) can still edit with one and approve with the
-  other. It stops one token, and so one agent, from defining and approving the same request.
+  other. It stops one token, and so one agent, from defining and approving the same request. The
+  owner on the gateway's own console may approve their own changes
+  ([ADR 0083](0083-import-intake-from-invoking-clients.md)).
 - Partial echoes are caught only for runs of at least half of a credential value of 16 or more
   characters; a shorter fragment, or an encoding outside the listed ones (for example UTF-16 or
   compressed bytes), is not recognised.
