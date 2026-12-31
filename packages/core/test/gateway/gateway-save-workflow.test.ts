@@ -105,6 +105,32 @@ describe('mcp_save_workflow with review on', () => {
     expect(await h.stored()).toEqual([]);
   });
 
+  it('answers success when exactly this change was stored meanwhile', async () => {
+    const h = await setup('review');
+    const waiting = await h.save(workflow([say]));
+    expect((await h.api('POST', '/workflows', h.manager, workflow([say]))).status).toBe(201);
+    const decided = await h.decide(waiting.approvalId, 'approved');
+    expect(decided.json.approval.status).toBe('consumed');
+    expect(await h.stored()).toMatchObject([{ revision: 1 }]);
+    expect((await h.listed()).waitingForOwner).toBeUndefined();
+  });
+
+  it('says so when the name is taken between the decision and the save', async () => {
+    const h = await setup('review');
+    const waiting = await h.save(workflow([say]));
+    await h.db
+      .prepare(
+        `CREATE TRIGGER race AFTER UPDATE OF status ON approvals WHEN NEW.status = 'approved' BEGIN
+           INSERT INTO gateway_workflows (owner, id, name, description, definition, revision, created_at, updated_at)
+           VALUES ('user-1', 'other', 'report', '', '{"inputs":{},"steps":[]}', 1, 0, 0);
+         END`,
+      )
+      .run();
+    const refused = await h.decide(waiting.approvalId, 'approved');
+    expect(refused).toMatchObject({ status: 409, json: { error: 'name_taken' } });
+    expect(await h.stored()).toMatchObject([{ id: 'other', steps: [] }]);
+  });
+
   it('refuses to approve a new workflow over the limit until a slot is free', async () => {
     const h = await setup('review');
     const waiting = await h.save(workflow([say]));

@@ -5,9 +5,11 @@ import { NAV, navListed, navLock, renewLink } from '../src/app/app.js';
 import { parseRoute } from '../src/app/router.js';
 import {
   EMPTY_SETUP,
+  grantEnd,
   jobLabel,
   jobOutcome,
   jobStatus,
+  KEEP_END,
   keepLinkedName,
   readOnlyRights,
   requestedJob,
@@ -73,6 +75,12 @@ describe('SSH console', () => {
     expect(serviceStartsTicked({ ...lookOnly, actions: ['disk.usage'], services: undefined }, 'nginx')).toBe(true);
     expect(sameRights(lookOnly, { ...lookOnly })).toBe(true);
     expect(sameRights(lookOnly, { ...lookOnly, actions: ['service.status', 'service.restart'] })).toBe(false);
+  });
+
+  it('keeps the end time of access being updated unless another is chosen', () => {
+    expect(grantEnd(KEEP_END, 5_000_000, 1_000)).toBe(5_000_000);
+    expect(grantEnd('1', 5_000_000, 1_000)).toBe(3_601_000);
+    expect(grantEnd('8', undefined, 0)).toBe(28_800_000);
   });
 
   it('says in plain words where a decided request stands', () => {

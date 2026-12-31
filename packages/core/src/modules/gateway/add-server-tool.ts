@@ -213,7 +213,8 @@ export function registerAddServerTool(
     'mcp_add_server',
     {
       title: 'Add a server',
-      description: 'Add a server (url), database (engine) or SSH host (type ssh): returns a confirm link. No secrets.',
+      description:
+        'Add an MCP server (url), database (engine) or SSH host (type ssh): returns a confirm link. No secrets.',
       inputSchema: AddServerInput,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },

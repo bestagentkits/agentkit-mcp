@@ -329,6 +329,21 @@ describe('database transport and data handling', () => {
     // A workflow keeps its answers, so a database step is refused before it is saved (ADR 0088).
     expect([saved.status, saved.json.error]).toEqual([400, 'invalid_target']);
     expect(saved.json.message).toContain('only as a direct call');
+    // A workflow saved before that check still may not read while it runs.
+    await h.db
+      .prepare(
+        `INSERT INTO gateway_workflows (owner, id, name, description, definition, revision, created_at, updated_at)
+         VALUES ('user-1', 'old', 'lookup', '', ?, 1, 0, 0)`,
+      )
+      .bind(
+        JSON.stringify({
+          inputs: { type: 'object', properties: {} },
+          steps: [{ id: 'read', server: 'support', tool: 'echo', arguments: { text } }],
+        }),
+      )
+      .run();
+    const run = await agent.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'lookup' } });
+    expect(JSON.stringify(run)).toContain('mcp_call_tool');
     expect(calls).toHaveLength(0);
     await agent.close();
   });

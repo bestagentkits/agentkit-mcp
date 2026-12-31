@@ -1,6 +1,8 @@
 import { useState } from 'preact/hooks';
 import {
   actionLabel,
+  grantEnd,
+  KEEP_END,
   readOnlyRights,
   type SshRights,
   type SshTarget,
@@ -48,6 +50,8 @@ export function GrantForm({
 }) {
   const [error, setError] = useState('');
   const [actions, setActions] = useState<readonly unknown[]>([]);
+  // A service the owner ticked or unticked stays that way while the list redraws around it.
+  const [chosen, setChosen] = useState<Readonly<Record<string, boolean>>>({});
   const services = servicesFor(target, actions);
   const [client, setClient] = useState('');
   const preset = readOnlyRights(target);
@@ -63,6 +67,7 @@ export function GrantForm({
     if (found?.grantId !== existing?.grantId) {
       setCustom(found ? !hasPreset || !sameRights(found, preset) : !hasPreset);
       setActions(found?.actions ?? []);
+      setChosen({});
     }
     setClient(id);
   };
@@ -71,10 +76,14 @@ export function GrantForm({
       class="ssh-grant"
       onChange={(event) => {
         setError('');
-        const { name } = event.target as HTMLInputElement;
+        const { name, value, checked } = event.target as HTMLInputElement;
+        if (name === 'services') setChosen((before) => ({ ...before, [value]: checked }));
         if (name === 'actions') setActions(new FormData(event.currentTarget).getAll('actions'));
         // Choosing a level draws the ticks afresh, from what the app has now.
-        if (name === 'level') setActions(existing?.actions ?? []);
+        if (name === 'level') {
+          setActions(existing?.actions ?? []);
+          setChosen({});
+        }
       }}
       onSubmit={async (event) => {
         event.preventDefault();
@@ -94,11 +103,12 @@ export function GrantForm({
           ...rights,
           targetId: target.targetId,
           clientId: String(data.get('client')).trim(),
-          expiresAt: Date.now() + Number(data.get('hours')) * 3600000,
+          expiresAt: grantEnd(data.get('hours'), existing?.expiresAt, Date.now()),
         });
         if (ok) {
           form.reset();
           setActions([]);
+          setChosen({});
           setClient('');
           setCustom(!hasPreset);
         }
@@ -127,7 +137,8 @@ export function GrantForm({
       </label>
       <label class="field">
         Allow access for
-        <select name="hours" disabled={busy}>
+        <select name="hours" key={start} disabled={busy}>
+          {existing && <option value={KEEP_END}>Until {new Date(existing.expiresAt).toLocaleString()} (as now)</option>}
           <option value="1">1 hour</option>
           <option value="8">8 hours</option>
           <option value="24">1 day</option>
@@ -189,7 +200,7 @@ export function GrantForm({
                     name="services"
                     value={id}
                     disabled={busy}
-                    defaultChecked={serviceStartsTicked(existing, id)}
+                    defaultChecked={chosen[id] ?? serviceStartsTicked(existing, id)}
                   />{' '}
                   {id}
                 </label>

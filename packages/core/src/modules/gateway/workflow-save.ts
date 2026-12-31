@@ -231,6 +231,7 @@ export async function workflowBlock(
   const proposal = await getProposal(ctx.db, owner, name);
   if (proposal?.approvalId !== approval.id) return 'workflow_changed';
   const current = await getWorkflowByName(ctx.db, owner, name);
+  if (current && sameWorkflow(current, proposal)) return null;
   if (proposal.baseId === null) {
     if (current) return 'name_taken';
     const { items } = await listWorkflows(ctx.db, owner, { limit: MAX_WORKFLOWS_PER_OWNER, offset: 0 });
@@ -262,16 +263,20 @@ export async function applyWorkflowApproval(
   if (approval.status === 'denied') await dropProposal(ctx.db, owner, name, approval.id);
   if (approval.status !== 'approved') return null;
   const current = await getWorkflowByName(ctx.db, owner, name);
+  // Another request may have stored exactly this change since the decision: that is success.
+  const stored = current !== null && sameWorkflow(current, proposal);
   const unchanged = (current?.id ?? null) === proposal.baseId && (current?.revision ?? 0) === proposal.baseRevision;
   // What a person wrote stays theirs, so the next change to it waits for them too.
   const agentClientId = current && current.agentClientId === null ? null : proposal.clientId;
-  const result: WorkflowWriteResult = unchanged
-    ? await store(ctx, principal, proposal, current, proposal.clientId, agentClientId, {
-        approvalId: approval.id,
-        proposedBy: proposal.clientId,
-      })
-    : { ok: false, reason: current ? 'conflict' : 'not_found' };
-  if (!result.ok) {
+  const result: WorkflowWriteResult | null = stored
+    ? null
+    : unchanged
+      ? await store(ctx, principal, proposal, current, proposal.clientId, agentClientId, {
+          approvalId: approval.id,
+          proposedBy: proposal.clientId,
+        })
+      : { ok: false, reason: current ? 'conflict' : 'not_found' };
+  if (result && !result.ok) {
     await ctx.audit.record(principal, {
       action: 'gateway.workflow.propose',
       outcome: 'denied',

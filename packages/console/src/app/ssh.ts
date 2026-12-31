@@ -97,6 +97,13 @@ export function selectedRights(target: SshTarget, data: FormData): SshRights {
 export const serviceStartsTicked = (existing: SshRights | undefined, serviceId: string): boolean =>
   !existing?.services?.length || existing.services.includes(serviceId);
 
+/** The choice that keeps the end time an app's access already has. */
+export const KEEP_END = 'keep';
+
+/** When saved access ends: a number of hours from `now`, or as it ends today. */
+export const grantEnd = (choice: unknown, current: number | undefined, now: number): number =>
+  choice === KEEP_END && current ? current : now + Number(choice) * 3600000;
+
 /** Whether two sets of rights allow exactly the same. */
 export function sameRights(a: SshRights, b: SshRights): boolean {
   const all = (rights: SshRights) =>
