@@ -1,6 +1,6 @@
 # Direct database connections
 
-Open **Databases** in the dashboard and choose a connector. A dedicated read-only account is safest; a read-write login also works (see [connection URLs](#connection-urls)). The owner enters connection details in the setup form, inspects the available fields, selects a row scope and chooses which reads to expose. A preset fills in connection defaults. The database provider still controls login, TLS, network access and grants.
+Open **Databases** in the dashboard and choose a connector. A dedicated read-only account is safest; a read-write login also works (see [connection URLs](#connection-urls)). The owner enters connection details in the setup form, and saves. Step 2 is preset: tables are ticked without fields that look like secrets, every row the login can read is in scope, and **Save and turn on** approves the read tools. Check the list, because the name filter cannot know every sensitive column. The database provider still controls login, TLS, network access and grants.
 
 A direct connection runs the [database runner](databases.md) protocol inside the gateway. The gateway stores the source and its credentials in the encrypted credential record. Use the [isolated runner](database-adapters.md) when the credentials must stay outside the gateway, the source is private, or the gateway restricts destinations to an explicit list of hosts. Keep secrets out of MCP tool arguments, agent sessions, screenshots and logs.
 
@@ -43,11 +43,11 @@ For a provider that requires private networking, special driver options, client 
 
 A failed test says which step failed (host name, connection, TLS, login, database, permission or time limit) from a fixed list. The audit trail keeps that word and the driver's short error code, never its message.
 
-Inspection returns object names, field names and scalar types to the owner. SQL inspection reads the schema. MongoDB computes field names and BSON types on the server from up to eight documents in each of up to 32 collections, considering the first 64 keys per document. It omits ambiguous, unsupported and all-null fields. Empty collections or fields absent from this sample may be missing. Document values stay at the source during inspection.
+Inspection returns object names, field names and scalar types to the owner. SQL inspection reads the schema. MongoDB computes field names and BSON types on the server from up to eight documents in each of up to 32 collections, considering the first 64 keys per document, up to 2,048 fields in all. It omits ambiguous, unsupported and all-null fields. Empty collections or fields absent from this sample may be missing. Document values stay at the source during inspection.
 
-Discovery considers up to 512 metadata rows and returns up to 64 objects with 32 fields each. The owner can select up to 32 objects per connection. Use ASCII names of up to 63 characters starting with a letter or underscore. Avoid reserved JavaScript property names and case collisions. Supported types are string, number and boolean. Use a reporting view to expose nested data, ObjectIds or large integers as text. SQL fixed decimals in PostgreSQL and MySQL stay as text.
+SQL discovery considers up to 8,192 columns and returns up to 256 objects with 32 fields each. The owner can select up to 32 objects per connection. Use ASCII names of up to 63 characters starting with a letter or underscore. Avoid reserved JavaScript property names and case collisions. Supported types are string, number and boolean. Use a reporting view to expose nested data, ObjectIds or large integers as text. SQL fixed decimals in PostgreSQL and MySQL stay as text.
 
-Choose a row scope before publishing reads.
+Every connection has a row scope. The console presets **All rows this login can see** (the database role only); change it under **More options**.
 
 - **Tenant field** applies an exact, fixed text match to every read. The field must exist on every selected object. It cannot be returned or overridden by a caller.
 - **Database role only** exposes every row that the configured login can read in the selected objects. Use this only after checking grants, view ownership and row-level policies. All callers use the same database identity. A Supabase connection does not impersonate a signed-in Supabase user. This option is available only for a direct connection with one grant.

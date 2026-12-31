@@ -44,6 +44,7 @@ import { credentialSecrets, type UpstreamCredential } from '../../upstream/crede
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import { isOutcomeUnknown, UpstreamError } from '../../upstream/upstream-error.js';
 import { type CallHistoryFacts, recordCallHistory, resultPayload, resultStatus } from './api-history-record.js';
+import { enableOperationsUrl } from './api-vault-next.js';
 import {
   approvalAnswer,
   approvalInputRequired,
@@ -190,6 +191,12 @@ export interface InvokeVia {
   workflowStep?: string;
   /** Never the caller coming back for an earlier identical call: another of its calls already took that one. */
   newCall?: boolean;
+  /**
+   * The owner pressed Send on the console (ADR 0085): a person is looking at these exact arguments, so
+   * a rule that asks for approval is answered by that, a Deny and a stop still refuse, the response
+   * carries every header, and nothing is read from or kept in the response cache.
+   */
+  byPerson?: true;
   /** The Code Mode run this call is an SDK call of (ADR 0042), recorded on its audit rows. */
   codeRun?: string;
   /**
@@ -377,6 +384,7 @@ async function governedInvoke(
     ...(via.functionCall === undefined ? {} : { functionCall: via.functionCall }),
     ...(via.continued ? { continued: 'true' } : {}),
     ...(via.detached ? { background: 'true' } : {}),
+    ...(via.byPerson ? { sentBy: 'person' } : {}),
     ...(via.unattended ? { runId: via.unattended.runId, assignmentId: via.unattended.assignmentId } : {}),
   };
   // A REST call's history row (ADR 0036) is written with each of its audited outcomes once the
@@ -491,7 +499,13 @@ async function governedInvoke(
       detail: { connectionId: connection.id, reason: hidden ?? 'tool_not_found' },
     });
     // The caller could find this tool but for its definition, so it learns why it cannot go on with it.
-    if (tool && hidden === SCHEMA_DRIFT) return quarantinedTool(tool);
+    if (tool && hidden === SCHEMA_DRIFT) {
+      const linked = connection.kind === 'rest' && !shared && ctx.config.consoleEnabled;
+      return quarantinedTool(
+        tool,
+        linked ? enableOperationsUrl(ctx.config.resourceUrl, connection.id, [tool.name]) : undefined,
+      );
+    }
     return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
   }
   if (database && (!onlyReads(tool) || !tool.description || tool.approvedFingerprint !== tool.fingerprint)) {
@@ -600,6 +614,9 @@ async function governedInvoke(
       !via.unattended && ownCall && callsAutomatically(principal, choice, ctx.config.permissionPreset, ctx.now());
     return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
+  const asPerson = (ruled: Decision): Decision =>
+    via.byPerson && ruled.effect === 'approval_required' ? { ...ruled, effect: 'allow' } : ruled;
+  decision = asPerson(decision);
   // Before the rules' own answer, so an agent hears that everything stopped, not that one tool is denied.
   const refuseAsStopped = async () => {
     trace?.setOutcome('policy_denied');
@@ -768,6 +785,7 @@ async function governedInvoke(
         share: shareScope,
         argsDigest: digest,
         noArtifacts: via.unattended !== undefined,
+        allHeaders: via.byPerson,
       }),
     );
     if (!prepared.ok) {
@@ -794,6 +812,7 @@ async function governedInvoke(
       },
       rules,
     );
+    decision = asPerson(decision);
     if (decision.effect === 'deny') {
       trace?.setOutcome('policy_denied');
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
@@ -1275,6 +1294,7 @@ async function governedInvoke(
     !database &&
     ctx.config.gatewayResponseCacheEnabled &&
     !via.unattended &&
+    !via.byPerson &&
     !shared &&
     decision.effect === 'allow' &&
     approvalId === undefined &&
