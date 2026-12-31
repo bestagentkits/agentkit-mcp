@@ -156,7 +156,7 @@ describe('a large answer of a call that went on', () => {
     h.hold();
     const { callId } = await h.call('echo', { arguments: { text: rows }, background: true });
     await h.release();
-    const collected = text(await h.resultRaw(callId));
+    const collected = text(await h.resultRaw(callId)) ?? '';
     expect(collected).toContain('RESULT CUT');
     expect(collected.length).toBeLessThan(1_000);
     expect(await kept(h)).toBeGreaterThan(rows.length);
