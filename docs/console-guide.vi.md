@@ -35,7 +35,7 @@ scope đầy đủ nằm trong
 
 Thanh bên gồm **Home**, **Needs you**, **Sessions** (khi bật Swarm), **Skills**, **Servers**, **Databases**,
 **API Vault**, **Activity** và **Settings**; các mục con của mỗi khu vực là tab ở đầu trang, và
-**Ctrl/⌘ K** để tìm nhanh. Trên điện thoại, mục chính nằm ở thanh dưới, **More** mở phần còn lại.
+**Ctrl/⌘ K** để tìm nhanh. Các màn hình kỹ thuật nằm trong **Advanced** cạnh các tab đó. Trên điện thoại, mục chính nằm ở thanh dưới, **More** mở phần còn lại.
 
 Gateway niêm phong access token (và refresh token nếu đăng nhập SSO) trong HttpOnly cookie. CSRF
 value chỉ nằm trong bộ nhớ của trang; bearer token không nằm trong browser storage. Phiên SSO có
@@ -45,26 +45,19 @@ thể, nhưng access token đã bị sao chép vẫn có hiệu lực đến lú
 
 ## Onboarding lần đầu
 
-Trong **Home**, mở **Connect your AI client**, chọn ứng dụng và sao chép cấu hình.
-Đăng nhập ứng dụng bằng cùng tài khoản. Chọn **Browse Skills** để cài bản phát hành công khai
-đã xác minh và **Connect MCP Server** để thêm máy chủ từ xa. Làm mới ứng dụng rồi yêu cầu liệt
-kê skill và máy chủ. Gateway không thể xác nhận một ứng dụng cụ thể đã đăng nhập thành công.
-Bộ lọc danh mục và sắp xếp áp dụng cho kết quả tìm kiếm SkillX hiện tại. Trong **Skills**,
-bạn chỉ có thể thay đổi các bản cài cá nhân. Danh sách dùng chung chỉ cho phép xem.
+**Home** mới hiện mục **Get started** gồm ba bước:
 
-Trang **Home** có checklist **Server setup**. Đây là trạng thái đọc từ gateway, không phải lời
-hứa: request lỗi hiện là unknown. Thứ tự thông thường:
+1. **Connect your AI app.** Chọn ứng dụng, sao chép địa chỉ hoặc cấu hình rồi đăng nhập trong ứng
+   dụng đó bằng cùng tài khoản. Bước này được đánh dấu xong khi ứng dụng gọi lần đầu.
+2. **Add a source.** **Add a server** chỉ cần địa chỉ của máy chủ.
+3. **Try it.** Sao chép câu gợi ý và dán vào ứng dụng AI của bạn.
 
-1. **Sign in** bằng `mcp:manage`.
-2. **Add a server** bằng URL Streamable HTTP hoặc import cấu hình client.
-3. **Test it** và xem health của connection.
-4. **Authenticate it** nếu upstream yêu cầu OAuth.
-5. **Discover tools** bằng cách refresh catalog upstream.
-6. Tuỳ chọn **pin tools** và chọn **exposure profile**.
-
-Checklist hoàn tất khi connection được quản trị đã test/refresh thành công và có ít nhất một tool
-trong catalog. Pin và exposure mode chỉ là bước tinh chỉnh. Cài đặt AI host không nằm trong
-checklist; dùng giao diện cấu hình MCP của host đó.
+Thẻ này còn đó cho tới khi có lệnh gọi đầu tiên, sau đó hiện **First result received**. **Check
+again** đọc lại trạng thái ngay, còn **Hide** ẩn thẻ trên trình duyệt này. Về sau, **Connect an AI
+app** vẫn nằm trong **Gateway details** ở Home. Mỗi bước lấy từ câu trả lời hiện tại của gateway;
+lần đọc bị lỗi sẽ hiện là chưa rõ. Lệnh gọi đầu tiên được tìm trong các lệnh gọi của bảy ngày gần
+nhất, nên cần `observability:read`; nếu không có quyền này, hoặc observability đang tắt, hãy bấm
+**Hide**.
 
 ## Xem agent đã làm gì
 
@@ -83,11 +76,16 @@ hoặc một lần chạy Swarm kết thúc hay đang chờ bạn, hãy đăng k
 Khi vài issue của một lần chạy Swarm chờ bạn trong lúc các issue khác vẫn làm tiếp, cả trang này lẫn webhook
 đều nêu số của những issue đang chờ.
 
+**Activity → All activity** liệt kê mọi hành động bằng lời dễ hiểu, kèm tên máy chủ, ai yêu cầu và
+kết quả. Mở một dòng để xem các mã định danh. **Health** cho biết điều gì cần chú ý; ngưỡng cảnh báo
+và kiểm tra hệ thống được gấp trong mục **Advanced** trên trang đó. **Traces**, **Telemetry** và
+**Export and share** nằm trong **Advanced** cạnh các tab.
+
 ## Tìm và thêm MCP server
 
 ### Tìm trong registry
 
-Mở **MCP Servers → Discover**. Tìm kiếm dùng official MCP Registry và nhận tên server dài
+Mở **Servers → Discover**. Tìm kiếm dùng official MCP Registry và nhận tên server dài
 3–100 ký tự. Console hiển thị các listing active của publisher và phân trang.
 Listing là metadata do publisher cung cấp: hãy tự kiểm tra publisher, endpoint và credential.
 
@@ -103,21 +101,31 @@ development).
 
 ### Thêm một server
 
-Từ **Servers → Add server**, nhập tên lowercase duy nhất và endpoint. Có thể không dùng
-credential hoặc thêm một header API key/token. Với OAuth, thêm server không có header rồi mở
-OAuth panel ở trang connection. Nếu cần nhiều header, import cấu hình client.
+Từ **Servers → Add server**, dán địa chỉ máy chủ rồi bấm **Add**. Nếu thiếu `https://`, trang tự
+thêm vào. Tên được lấy từ tên miền và không trùng với tên đã có; bạn có thể đổi. Trang cho biết sẽ
+kết nối tới máy chủ nào. Thêm xong, bạn được đưa tới trang của máy chủ, kèm danh sách công cụ và một
+câu gợi ý để thử.
 
-Console chỉ hiện endpoint và tên header trong bước review, không hiện giá trị. Sau khi xác nhận,
-credential được gửi một lần; gateway seal và không trả lại. Lần add đầu cũng test server và đọc
-catalog. Nếu check đầu thất bại nhưng connection đã được lưu, mở trang chi tiết để test hoặc
-refresh.
+Nếu dịch vụ cần khoá, mở **It needs a key or token** và nhập vào; header mặc định là
+`Authorization` nếu bạn không đổi. Khoá được gửi một lần; gateway niêm phong và không bao giờ trả
+lại. Nếu dịch vụ yêu cầu đăng nhập, trang của máy chủ sẽ đề nghị đăng nhập. Nếu cần nhiều header,
+hãy dán cấu hình client. Khi lần kiểm tra đầu bị lỗi, máy chủ vẫn có thể đã được lưu; mở trang của nó
+để kiểm tra lại.
+
+Một đường link có thể điền sẵn form: `/console/connections/new?url=…&name=…`. Khi đó trang hiện rõ
+tên máy chủ và cảnh báo rằng địa chỉ do đường link điền vào. Chưa có gì được thêm cho tới khi bạn
+bấm **Add**.
+
+**Database runner** được thiết lập trong **Databases**. Form runner ở trang này chỉ mở tại
+`/console/connections/new?kind=database-runner`.
 
 ### Import cấu hình client
 
-Form import nhận JSON `mcpServers` của các MCP client phổ biến và dạng `servers` của VS Code.
-Preview trước, chọn entry cần tạo rồi apply. Preview chỉ hiện tên header. Entry local command/stdio
-bị từ chối vì gateway không chạy command. Nội dung cấu hình được xoá sau apply; nếu import bị
-gián đoạn, xem lại danh sách connection trước khi retry.
+Mở **Or paste the configuration of an AI app you already use** trên cùng trang đó. Form nhận JSON
+`mcpServers` của các MCP client phổ biến và dạng `servers` của VS Code. Xem trước, chọn những mục
+cần tạo rồi áp dụng. Bản xem trước chỉ hiện tên header, không hiện giá trị. Mục chạy lệnh trên máy
+(stdio) bị từ chối vì gateway không bao giờ chạy lệnh. Nội dung đã dán được xoá sau khi áp dụng; nếu
+việc import bị gián đoạn, hãy xem lại danh sách máy chủ trước khi làm lại.
 
 ## Kết nối cơ sở dữ liệu
 
@@ -128,40 +136,47 @@ Xem [hướng dẫn](databases.md) để thử một truy vấn và tìm hiểu 
 
 ## Quản lý server và catalog
 
-Mở **Servers** rồi chọn server. Đây là control plane của owner:
+Mở **Servers** rồi chọn máy chủ. Một câu duy nhất cho biết agent được làm gì ở đó: bao nhiêu công cụ
+chạy không cần hỏi, hỏi bạn trước hoặc bị chặn, và bao nhiêu công cụ đang chờ bạn xem lại.
 
-- **Test** kiểm tra connection; **Refresh catalog** đọc lại tools, resources và prompts.
-  **Enable/Disable** có thể đảo ngược. OAuth có thể start, hoàn tất bằng one-time code hoặc renew
-  khi grant có refresh token.
-- **Replace credential** gửi header API key/token mới, thử revoke OAuth grant cũ và test server.
-  Giá trị cũ không hiện lại. **Disconnect** xoá vĩnh viễn connection, credential, catalog và các
-  bản ghi access liên quan; chỉ Disable nếu muốn dừng tạm thời.
-- **Quarantine connection** giữ lại mọi tool, resource và prompt hiện có, đồng thời tắt
-  auto-approval nội dung mới. Không có dữ liệu bị xoá. Phải review và approve từng definition hiện
-  tại để release; không có bulk release.
-- Bảng **Tools** hiện enabled state, risk, revision và approval. Tool đổi fingerprint hoặc đổi
-  metadata view phải được review và approve fingerprint hiện tại trước khi agent discover/call.
-  Console chỉ giữ definition hiện tại; hãy so sánh với tài liệu upstream hoặc schema mong đợi.
-- Ở chế độ **Automatic**, thay đổi tương thích không làm tool dừng. Bảng hiện **newer version
-  available**, agent vẫn dùng phiên bản bạn đã approve, và nút **Use the newer version** ở trang của
-  tool chuyển sang bản mới khi bạn muốn.
-- Resources và prompts được review riêng. **MCP Apps** federation là capability riêng của instance
-  và connection; bật nó có thể đổi fingerprint và yêu cầu review lại.
+- **Test connection** kiểm tra máy chủ; **Refresh catalog** đọc lại công cụ, tài nguyên và prompt.
+  **Disable** có thể bật lại được. Máy chủ cần đăng nhập sẽ hiện nút **Sign in** trên trang của nó.
+- **Replace credential** gửi khoá API hoặc token mới, thử thu hồi grant OAuth cũ và kiểm tra máy chủ.
+  Giá trị cũ không hiện lại. **Disconnect** xoá vĩnh viễn máy chủ, thông tin đăng nhập, catalog và các
+  bản ghi quyền liên quan; nếu chỉ muốn dừng tạm thời, hãy dùng **Disable**.
+- **Quarantine this server** giữ lại mọi công cụ, tài nguyên và prompt hiện có, đồng thời tắt tự động
+  duyệt nội dung mới. Không có gì bị xoá. Muốn mở lại, phải xem và duyệt từng định nghĩa hiện tại;
+  không có cách mở hàng loạt.
+- Danh sách công cụ cho biết chuyện gì xảy ra khi agent gọi từng công cụ. Công cụ đổi fingerprint
+  hoặc đổi metadata của view phải được xem và duyệt đúng fingerprint hiện tại thì agent mới tìm và
+  gọi được. Console chỉ giữ định nghĩa hiện tại, nên hãy tự so sánh với tài liệu của dịch vụ.
+- Ở chế độ **Automatic**, thay đổi tương thích không làm công cụ dừng. Danh sách hiện **newer version
+  available**, agent vẫn dùng phiên bản bạn đã duyệt, và nút **Use the newer version** trên trang của
+  công cụ chuyển sang bản mới khi bạn muốn.
+- Tài nguyên và prompt được duyệt riêng.
 
-Dùng **Servers → All tools** để xem toàn bộ server và preview schema/example. Example chỉ là hình dạng
-tham khảo; nó không gọi tool và có thể thiếu field optional hoặc nested.
+Mục **Advanced** trên cùng trang chứa những thứ hầu như không ai cần đổi: phạm vi hiển thị và quy
+tắc (**Exposure and rules**), đăng nhập cho máy chủ không yêu cầu đăng nhập, chi tiết kỹ thuật (phiên
+bản giao thức, có tin annotation hay không) và **Server views in chat** (MCP Apps). Console chỉ có
+thể tắt server views, không bật được; tính năng này đang thử nghiệm.
+
+Dùng **Servers → All tools** để xem công cụ của mọi máy chủ kèm schema và ví dụ. Ví dụ chỉ cho thấy
+hình dạng dữ liệu: nó không chạy công cụ và có thể thiếu trường tuỳ chọn hoặc lồng nhau.
 
 ## Kiểm soát quyền truy cập của agent
 
-Khi chưa có profile lưu, profile mặc định là `hybrid`. Trong **Exposure** của server/tool, pin
+Khi chưa có profile lưu, profile mặc định là `hybrid`. Trong **Advanced → Exposure and rules** của
+máy chủ, hoặc **Exposure** của công cụ, pin
 tool cần luôn hiện trực tiếp, unpin, hoặc chọn `on_demand`, `hybrid`, `direct`. Hybrid limit giới
 hạn tập pin/direct. Mỗi thay đổi profile gửi kèm revision đã đọc; nếu người khác sửa trước, gateway
 từ chối conflict và cần đọc lại.
 
-Console chỉ preview policy khớp với owner. Đây không phải quyết định cuối: instance rules,
-scope của token, trạng thái connection/tool và approval vẫn được kiểm tra trên từng MCP request.
-Console không thêm/xoá policy, không trust annotation upstream, không sửa tool allow list và không
-cấp `mcp:invoke` cho browser session.
+**Ask me before every tool here** và **Block every tool here** siết quyền cho một máy chủ ngay lập
+tức. Muốn cho chạy lại mà không hỏi, hoặc muốn xoá quy tắc, hãy làm trên trang tài khoản; console có
+link tới đó. Các quy tắc đang hiển thị chỉ là bản xem trước, không phải quyết định cuối: quy tắc của
+instance, scope của token, trạng thái máy chủ và công cụ, cùng bước phê duyệt vẫn được kiểm tra trên
+từng yêu cầu MCP. Console không bao giờ tin annotation của upstream, không sửa danh sách công cụ được
+phép và không cấp `mcp:invoke` cho phiên trình duyệt.
 
 **Stop all agents** là nút **Stop all** ở chân thanh bên (trên điện thoại là nút dừng ở đầu trang). Sau một lần xác
 nhận, mọi lệnh gọi mới của agent bị từ chối, các tác vụ nền và Swarm run kết thúc. Lệnh đã gửi tới
@@ -217,8 +232,10 @@ không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn v�
    hiện giới hạn đó cùng lượng đã dùng. Các agent trong run dùng chung. Khi dùng hết, công việc kết thúc và
    phần đã lưu được giữ lại; muốn làm tiếp, hãy yêu cầu một run mới với giới hạn cao hơn.
 3. Agent chỉ hỏi bạn trước khi run sẽ vượt giới hạn bạn đặt, hoặc khi hạn mức trong ngày còn lại ít. Yêu cầu
-   hiện ở **Waiting for your approval** kèm repository, issue, giới hạn chi phí, giới hạn thời gian và mức
-   riêng tư. Chọn **Approve** hoặc **Decline**, rồi bảo agent tiếp tục. Bạn chỉ duyệt đúng những điều khoản
+   hiện ở **Waiting for your approval** kèm mục tiêu, repository và issue, giới hạn chi phí và những việc
+   agent được làm. Phần còn lại nằm trong **Plan, limits and other details**: giới hạn thời gian, mức riêng
+   tư, model, **Base commit** (điểm xuất phát chính xác) và **Checks requested** (những gì mỗi agent phải
+   kiểm tra). Chọn **Approve** hoặc **Decline**, rồi bảo agent tiếp tục. Bạn chỉ duyệt đúng những điều khoản
    đang hiển thị, và việc duyệt không đổi giới hạn nào. Phê duyệt hết hiệu lực khi bạn hạ giới hạn.
 4. Mở run để xem hoạt động của từng agent, timeline và kết quả. **Metered** là chi phí theo mức sử dụng
    đã ghi nhận. **Simulated charge** là số tiền mô phỏng, tối đa bằng hạn mức dù chi phí đo được cao hơn.
@@ -247,7 +264,8 @@ không trừ tiền. Lần chạy bằng gói OpenCode Go của chính bạn v�
    dấu run là **Preview open**. Ứng dụng do agent tạo, chưa được kiểm duyệt, và có thể gửi ra ngoài những gì
    nó hiển thị: đừng nhập mật khẩu vào đó. Nó tự đóng khi agent làm xong hoặc đang chờ. Chỉ bạn mở được.
 5. **Pause**, **Resume** và tăng giới hạn của run có hiệu lực ngay. **Stop this run**, **Stop this app** và
-   **Stop everything** hỏi lại một lần vì run đã dừng không thể chạy tiếp. Dừng một ứng dụng sẽ dừng các run
+   **Stop all** hỏi lại một lần vì run đã dừng không thể chạy tiếp. Phiên không có `mcp:manage` sẽ thấy
+   **Stop everything** trên các trang Swarm thay cho **Stop all**. Dừng một ứng dụng sẽ dừng các run
    của nó và không cho nó bắt đầu run mới, kể cả khi nó vẫn còn đăng nhập, cho đến khi bạn chọn **Allow
    again** ở **Stopped apps**. Ứng dụng đó cũng không còn xem được kết quả các run cũ của nó; bạn thì vẫn xem
    được. Dừng tất cả còn thu hồi các phê duyệt chưa agent nào dùng, và không run nào bắt đầu được cho đến
@@ -288,8 +306,11 @@ hiện đúng như vậy, kèm thời điểm nó tự hết hạn.
 
 ## Khi tính năng không khả dụng
 
-- **Trang bị khoá:** đăng nhập bằng scope được nêu. Không thêm `mcp:invoke` vào token browser;
-  console cố ý từ chối token có agent authority đó.
+- **Trang bị khoá:** bấm **Sign in with AgentKit to manage this**. Nếu đăng nhập bằng token dán tay,
+  hãy đăng xuất rồi đăng nhập bằng token có scope ghi trong **Details**. Không thêm `mcp:invoke` vào
+  token browser; console cố ý từ chối token có agent authority đó.
+- **Thao tác bị lỗi:** thông báo nói chuyện gì đã xảy ra và nên làm gì tiếp theo; mã trạng thái và mã
+  lỗi nằm trong **Details**.
 - **Feature unavailable:** operator phải bật module/flag tương ứng và cấp scope được quảng cáo.
   UI không tự suy diễn trạng thái khi feature tắt.
 - **Dữ liệu unknown/offline/stale:** retry hoặc xem health và thời điểm đọc cuối. Console không
