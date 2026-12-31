@@ -9,6 +9,9 @@ import {
   type InspectedObject,
   initialAccess,
   MAX_OBJECTS,
+  type SelectedObject,
+  scopedSelection,
+  selectAll,
   type ToolGrant,
   toggleField,
   toggleShared,
@@ -30,6 +33,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
   const [access, setAccess] = useState(() => ({ ...initialAccess(), objects: defaultSelection(objects, '') }));
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState('');
+  const [structured, setStructured] = useState<SelectedObject[]>([]);
   const update = (patch: Partial<Access>) => setAccess({ ...access, ...patch });
   const tenantOptions = [
     ...new Set(
@@ -48,11 +52,14 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
       roleOnly: !field,
       tenantField: field,
       tenant: '',
-      objects: access.lookup ? [] : defaultSelection(objects, field),
+      objects: scopedSelection(access.objects, objects, field),
     });
+    setStructured(scopedSelection(structured, objects, field));
   };
   const changeMode = (lookup: boolean) => {
-    if (lookup !== access.lookup) update({ lookup, objects: lookup ? [] : defaultSelection(objects, tenant) });
+    if (lookup === access.lookup) return;
+    if (lookup) setStructured(access.objects);
+    update({ lookup, objects: lookup ? [] : structured });
   };
   const toggleObject = (item: InspectedObject, on: boolean) => {
     const rest = access.objects.filter((x) => x.name !== item.name);
@@ -64,6 +71,10 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
     <Panel id="db-setup-access" title="What agents can read" actions={<Status tone="ok">Step 2 of 2</Status>}>
       <form
         aria-label="Database access"
+        // Enter in the search box or on a checkbox must not save: only the button does.
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && e.target instanceof HTMLInputElement) e.preventDefault();
+        }}
         onSubmit={(e) => {
           e.preventDefault();
           if (grant.value && !busy) onSave(grant.value);
@@ -76,7 +87,9 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
               Connected to <strong>{name}</strong>.{' '}
               {access.lookup
                 ? `Pick one of the ${noun}, the fields to return and the fields to search by.`
-                : `Your ${noun} are already selected, without password or token fields. Just save, or untick what to keep private.`}{' '}
+                : access.objects.length
+                  ? `Your ${noun} are ticked, except fields that look like passwords, tokens or keys. Check the list, then save.`
+                  : `Tick the ${noun} agents may read.`}{' '}
               {tenant ? 'Only rows for your tenant are read.' : 'Agents can read every row this login can see.'} Saving
               turns these read tools on.
             </span>
@@ -87,7 +100,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
             </strong>
             {!access.lookup && (
               <>
-                <button type="button" onClick={() => update({ objects: defaultSelection(available, tenant) })}>
+                <button type="button" onClick={() => update({ objects: selectAll(access.objects, available, tenant) })}>
                   Select all
                 </button>
                 <button type="button" onClick={() => update({ objects: [] })}>

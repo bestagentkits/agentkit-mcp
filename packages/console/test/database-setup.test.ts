@@ -6,6 +6,8 @@ import {
   initialAccess,
   type Preset,
   presets,
+  scopedSelection,
+  selectAll,
   tlsWarning,
   toggleField,
   toggleShared,
@@ -157,6 +159,37 @@ describe('database setup', () => {
     const one = toggleShared([], object, 'status');
     expect(one).toEqual([{ name: 'orders', fields: { status: 'string' }, filters: { status: 'string' } }]);
     expect(toggleShared(one, object, 'status')).toEqual([]);
+  });
+  it('leaves secret-looking names off and never re-ticks what the owner unticked', () => {
+    const hidden = [
+      'key',
+      'user_pwd',
+      'access_key',
+      'sessionId',
+      'sid',
+      'cookie',
+      'jwt',
+      'otpCode',
+      'userSsn',
+      'refresh_tokens',
+      'recovery_codes',
+      'card_number',
+      'iban',
+      'connection_string',
+      'webhookUrl',
+    ];
+    const shown = ['id', 'email', 'input_tokens', 'max_tokens', 'monkey', 'passed', 'design'];
+    const fields = Object.fromEntries([...hidden, ...shown].map((f) => [f, 'string' as const]));
+    const [all] = defaultSelection([{ name: 't', fields }], '');
+    expect(Object.keys(all?.fields ?? {})).toEqual(shown);
+    const other = { name: 'salaries', fields: { id: 'string' } as const };
+    const chosen = toggleShared([], object, 'status');
+    expect(scopedSelection(chosen, [object, other], 'tenant_id')).toEqual(chosen);
+    expect(scopedSelection(chosen, [object, other], 'status')).toEqual([]);
+    expect(selectAll(chosen, [object, other], '').map((o) => [o.name, Object.keys(o.fields)])).toEqual([
+      ['orders', ['status']],
+      ['salaries', ['id']],
+    ]);
   });
   it('keeps the tenant scope complete and excludes the tenant key from results and filters', () => {
     expect(toolGrant('postgres', { ...scoped, roleOnly: false, tenant: '' }).value).toBeUndefined();

@@ -271,8 +271,18 @@ export type ToolGrant = {
   }[];
 } & ({ roleOnly: true } | { tenantField: string; tenant: string });
 
-const sensitive =
-  /pass(word|wd|phrase)|secret|token(?!s)|hash|salt|credential|private_?key|api_?key|(^|_)(otp|cvv|cvc|ssn|pin)(_|$)/i;
+// Matched against the name in snake_case. A convenience for the preset, not a boundary.
+const sensitive = new RegExp(
+  [
+    'pass(word|wd|phrase|code|port)|(^|_)pass(_|$)|pwd|secret|credential|hash|salt',
+    'token(?!s)|^tokens$|(api|access|refresh|auth|session|bearer|reset|push|device)_?tokens',
+    '(api|access|auth|signing|encryption|session|master|license|private)_?key|private_?pem|session_?id',
+    '(^|_)(key|otp|totp|mfa|cvv|cvc|ssn|pin|sid|jwt|dsn|iban|pem|cookie|bearer|authorization)(_|$)',
+    '(recovery|backup|reset|verification|invite)_?codes?|magic_?link|card_?number|national_?id',
+    'connection_?(string|url|uri)|database_?url|webhook_?url',
+  ].join('|'),
+);
+const isSensitive = (name: string) => sensitive.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase());
 const leftover = /^_|(^|_)(bak|backup|tmp|temp|old)(_|\d|$)/i;
 export const MAX_OBJECTS = 32;
 /** The gateway reads at most 64 KiB per request; leave room for the login and the tools. */
@@ -281,7 +291,7 @@ const MAX_SELECTION_BYTES = 48_000;
 /** Fields offered for a table. The tenant field is private; password-like fields start off. */
 export function fieldsOf(object: InspectedObject, tenantField: string) {
   const names = Object.keys(object.fields).filter((f) => f.toLowerCase() !== tenantField.toLowerCase());
-  return { all: names, safe: names.filter((f) => !sensitive.test(f)) };
+  return { all: names, safe: names.filter((f) => !isSensitive(f)) };
 }
 
 /** A whole table: every field that is not password-like, returned and usable as an exact filter. */
@@ -296,6 +306,24 @@ export function defaultSelection(objects: InspectedObject[], tenantField: string
     .filter((o) => !leftover.test(o.name) && (!tenantField || o.fields[tenantField] === 'string'))
     .flatMap((o) => wholeObject(o, tenantField) ?? [])
     .slice(0, MAX_OBJECTS);
+}
+
+/** A change of row scope keeps what the owner unticked: it only ever removes from the selection. */
+export function scopedSelection(selected: SelectedObject[], objects: InspectedObject[], tenantField: string) {
+  if (!tenantField) return selected;
+  const without = (fields: Fields) =>
+    Object.fromEntries(Object.entries(fields).filter(([f]) => f.toLowerCase() !== tenantField.toLowerCase())) as Fields;
+  return selected.flatMap((s) => {
+    if (objects.find((o) => o.name === s.name)?.fields[tenantField] !== 'string') return [];
+    const fields = without(s.fields);
+    return Object.keys(fields).length ? [{ ...s, fields, filters: without(s.filters) }] : [];
+  });
+}
+
+/** Adds the preset's other tables and leaves the fields already chosen as they are. */
+export function selectAll(selected: SelectedObject[], objects: InspectedObject[], tenantField: string) {
+  const rest = objects.filter((o) => !selected.some((s) => s.name === o.name));
+  return [...selected, ...defaultSelection(rest, tenantField)].slice(0, MAX_OBJECTS);
 }
 
 /** One checkbox per field: what agents can read they can also filter on. */

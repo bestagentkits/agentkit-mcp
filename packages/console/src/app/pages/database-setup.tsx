@@ -372,6 +372,7 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
   // Keep the source off screen for the field-selection step. Drop it after the one save attempt.
   const [tested, setTested] = useState<{ source: Source; objects: InspectedObject[] }>();
   const [error, setError] = useState('');
+  const [stillOff, setStillOff] = useState('');
   const save = useChange<{ connection: { id: string } }>();
   const panel = useRef<HTMLDivElement>(null);
   const previous = useRef(false);
@@ -389,25 +390,45 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
   // Anything that fails here stays off and waits under Published Tools.
   async function turnOn(id: string) {
     const listed = await client.get('GET /connections/{id}/tools', { id }, { limit: 100 });
-    if (!listed.ok) return;
+    if (!listed.ok || !listed.data.items.length) return false;
+    let allOn = true;
     for (const { name: tool, fingerprint, state } of listed.data.items) {
       if (state !== 'quarantined') continue;
-      await client.patch('PATCH /connections/{id}/tools/{name}', { id, name: tool }, { approve: true, fingerprint });
+      const approved = await client.patch(
+        'PATCH /connections/{id}/tools/{name}',
+        { id, name: tool },
+        { approve: true, fingerprint },
+      );
+      allOn &&= approved.ok;
     }
+    return allOn;
   }
   async function submit(grant: ToolGrant) {
     if (!tested || save.busy) return;
     const body = { name, source: tested.source, ...grant };
+    let allOn = true;
     const response = await save.run('Saving…', async () => {
       const created = await client.post('POST /databases', {}, body);
-      if (created.ok) await turnOn(created.data.connection.id);
+      if (created.ok) allOn = await turnOn(created.data.connection.id);
       return created;
     });
     if (!response) return;
     setTested(undefined);
-    if (response.ok) onCreated(response.data.connection.id);
-    else setError(safeFailure(response));
+    if (!response.ok) setError(safeFailure(response));
+    else if (allOn) onCreated(response.data.connection.id);
+    else setStillOff(response.data.connection.id);
   }
+  if (stillOff)
+    return (
+      <div class="db-setup">
+        <p role="alert" class="notice">
+          The connection is saved, but some tools are still off. Approve them under Published Tools.
+        </p>
+        <button type="button" class="primary" onClick={() => onCreated(stillOff)}>
+          Open Published Tools
+        </button>
+      </div>
+    );
   return (
     <div ref={panel} class="db-setup">
       {error && (
