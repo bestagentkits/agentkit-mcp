@@ -43,6 +43,9 @@ export class DatabaseError extends Error {
       | 'result_too_large'
       | 'query_failed'
       | 'source_busy',
+    /** Fixed words for the owner's setup form and audit trail, never driver text. */
+    readonly reason?: string,
+    readonly driverCode?: string,
   ) {
     super(code);
   }

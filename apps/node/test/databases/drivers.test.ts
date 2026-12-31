@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { type DatabaseRead, type DatabaseSource, inspectMetadata, readDatabase } from '../../src/databases/driver.js';
+import { failureReason } from '../../src/databases/failure.js';
 import { discoveredObjects } from '../../src/databases/managed.js';
 import { mongoPlan, mongoTarget } from '../../src/databases/mongo.js';
 import { checkSchema, finish, sqlPlan } from '../../src/databases/plan.js';
@@ -148,6 +149,28 @@ describe('scoped database drivers', () => {
       await expect(readDatabase({ engine: 'postgres', url }, q, AbortSignal.timeout(100))).rejects.toMatchObject({
         code: 'cancelled',
       });
+  });
+  it('tries unverified and then verified TLS before plain text under prefer', async () => {
+    let attempts = 0;
+    const server = createServer((socket) => {
+      attempts++;
+      socket.once('data', () => socket.destroy());
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void server.close());
+    const url = `postgresql://reader@127.0.0.1:${(server.address() as AddressInfo).port}/shop?sslmode=prefer`;
+    await expect(readDatabase({ engine: 'postgres', url }, q, AbortSignal.timeout(3000))).rejects.toThrow();
+    expect(attempts).toBe(3);
+  });
+  it('names why a connection failed without repeating driver text', () => {
+    const of = (code: string | undefined, message: string) => failureReason({ code, message });
+    expect(of('28P01', 'password authentication failed for user "a"')).toEqual({ reason: 'auth', driverCode: '28P01' });
+    expect(of(undefined, 'The server does not support SSL connections')).toEqual({ reason: 'tls' });
+    expect(of(undefined, 'internal error; reference = abc')).toEqual({ reason: 'tls' });
+    expect(of(undefined, 'proxy request failed, cannot connect to the specified address')).toEqual({
+      reason: 'network',
+    });
+    expect(of('secret value', 'anything else')).toEqual({});
   });
   it('drops MongoDB options that could redirect the connection or read local files', () => {
     const target = mongoTarget(
