@@ -7,7 +7,7 @@ import { approvalPageUrl } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { MAX_WORKFLOWS_PER_OWNER } from './workflow-limits.js';
-import { entrySteps, isGroup, WorkflowBody } from './workflow-model.js';
+import { entrySteps, isGroup } from './workflow-model.js';
 import { resumeWorkflow, runWorkflow } from './workflow-runner.js';
 import { saveWorkflowFromChat } from './workflow-save.js';
 import { listWorkflows, waitingProposals } from './workflow-store.js';
@@ -28,10 +28,24 @@ const RunInput = z
   .strict();
 
 /**
+ * The listed shape of `mcp_save_workflow`, kept small for the tool list (ADR 0047). The handler checks
+ * the whole management API body (`WorkflowBody`).
+ */
+const SaveWorkflowInput = z
+  .object({
+    name: z.string().max(128),
+    description: z.string().optional(),
+    inputs: z.record(z.string(), z.unknown()).optional(),
+    steps: z.array(z.record(z.string(), z.unknown())),
+    deadlineMs: z.number().int().optional(),
+  })
+  .strict();
+
+/**
  * The workflow meta-tools (ADR 0030, ADR 0088), registered only with `GATEWAY_WORKFLOWS_ENABLED`:
  * `mcp_list_workflows` for a caller holding `mcp:discover`, and `mcp_run_workflow` and
- * `mcp_save_workflow` for one holding `mcp:invoke`. A service client gets no `mcp_save_workflow`: it
- * has no person to review what it writes. Deleting a workflow and reading its earlier definitions stay
+ * `mcp_save_workflow` for one holding `mcp:invoke`. A service or organization client gets no
+ * `mcp_save_workflow`: what it writes is never runnable. Deleting a workflow and reading its earlier definitions stay
  * with the management API.
  */
 export function registerWorkflowTools(
@@ -85,18 +99,13 @@ export function registerWorkflowTools(
         }),
     );
   }
-  if (hasScope(principal, SCOPES.mcpInvoke) && principal.kind !== 'service') {
+  if (hasScope(principal, SCOPES.mcpInvoke) && (principal.kind === 'user' || principal.kind === 'delegated')) {
     server.registerTool(
       'mcp_save_workflow',
       {
         title: 'Save a workflow',
-        description:
-          'Save a repeatable task under a name (new, or replacing it) for mcp_run_workflow. ' +
-          'steps: [{id, server, tool, arguments}]; an argument may be {"$ref": "inputs.<name>"} or {"$ref": "steps.<id>.structuredContent"}.\n\n' +
-          'status "saved": it can run now. status "waiting_for_owner": give the user approvalUrl; it is saved when they approve. ' +
-          'That happens with review on, and when a replacement could do more than the current version. ' +
-          'Saving runs nothing, and each step passes the normal policy when run. Never put a key or password in a step.',
-        inputSchema: WorkflowBody,
+        description: 'Save steps [{id,server,tool,arguments}] to rerun; values may be {"$ref":"inputs.q"}.',
+        inputSchema: SaveWorkflowInput,
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       },
       (input) => guarded(async () => saveWorkflowFromChat(await load(), principal, input)),

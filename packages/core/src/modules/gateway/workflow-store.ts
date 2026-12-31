@@ -19,7 +19,7 @@ import type { WorkflowDefinition } from './workflow-model.js';
 /**
  * Storage of saved workflows, their runs and their redacted step history (migration
  * `0038_gateway_workflows`), and of their earlier definitions and the changes that wait for the owner
- * (migration `0096_gateway_workflow_review`). Every query filters on the owner, except the scheduled retention purge,
+ * (migration `0099_gateway_workflow_review`). Every query filters on the owner, except the scheduled retention purge,
  * which removes expired rows of every owner and reads none of their values.
  */
 
@@ -31,6 +31,8 @@ export interface StoredWorkflow {
   revision: number;
   createdAt: number;
   updatedAt: number;
+  /** The client whose agent wrote this definition; null when a person owns it (ADR 0088). */
+  agentClientId: string | null;
 }
 
 interface WorkflowRow {
@@ -41,6 +43,7 @@ interface WorkflowRow {
   revision: number;
   created_at: number;
   updated_at: number;
+  agent_client: string | null;
 }
 
 function workflowOf(row: WorkflowRow): StoredWorkflow {
@@ -52,10 +55,11 @@ function workflowOf(row: WorkflowRow): StoredWorkflow {
     revision: row.revision,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    agentClientId: row.agent_client ?? null,
   };
 }
 
-const WORKFLOW_COLUMNS = 'id, name, description, definition, revision, created_at, updated_at';
+const WORKFLOW_COLUMNS = 'id, name, description, definition, revision, created_at, updated_at, agent_client';
 
 export async function listWorkflows(
   db: SqlDatabase,
@@ -117,14 +121,16 @@ export async function createWorkflow(
   fields: WorkflowFields,
   now: number,
   commit: ChangeCommit,
+  agentClientId: string | null = null,
 ): Promise<WorkflowWriteResult> {
   const id = crypto.randomUUID();
   await commit(
     [
       db
         .prepare(
-          `INSERT INTO gateway_workflows (owner, id, name, description, definition, revision, created_at, updated_at)
-           SELECT ?, ?, ?, ?, ?, 1, ?, ?
+          `INSERT INTO gateway_workflows
+             (owner, id, name, description, definition, revision, created_at, updated_at, agent_client)
+           SELECT ?, ?, ?, ?, ?, 1, ?, ?, ?
            WHERE NOT EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND name = ?)
              AND (SELECT COUNT(*) FROM gateway_workflows WHERE owner = ?) < ?`,
         )
@@ -136,6 +142,7 @@ export async function createWorkflow(
           JSON.stringify(fields.definition),
           now,
           now,
+          agentClientId,
           owner,
           fields.name,
           owner,
@@ -168,6 +175,7 @@ export async function replaceWorkflow(
   now: number,
   by: string,
   commit: ChangeCommit,
+  agentClientId: string | null = null,
 ): Promise<WorkflowWriteResult> {
   const current = await getWorkflow(db, owner, id);
   if (!current) return { ok: false, reason: 'not_found' };
@@ -188,7 +196,8 @@ export async function replaceWorkflow(
         .bind(now, by, owner, id, current.revision, owner, fields.name, id),
       db
         .prepare(
-          `UPDATE gateway_workflows SET name = ?, description = ?, definition = ?, revision = ?, updated_at = ?
+          `UPDATE gateway_workflows
+           SET name = ?, description = ?, definition = ?, revision = ?, updated_at = ?, agent_client = ?
            WHERE owner = ? AND id = ? AND revision = ?
              AND NOT EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND name = ? AND id <> ?)`,
         )
@@ -198,6 +207,7 @@ export async function replaceWorkflow(
           JSON.stringify(fields.definition),
           next,
           now,
+          agentClientId,
           owner,
           id,
           current.revision,

@@ -18,32 +18,41 @@ part only a person should.
    It answers `already_connected`, or `confirm_in_console` with a link to the console page that adds
    that kind (`/console/connections/new?url=&name=`, `/console/databases/new?engine=&name=`,
    `/console/ssh?name=`) and how to check afterwards. The person signs in, confirms and types any key
-   there, so the add itself keeps its checks, its separation of duties and its audit record.
+   there, so the add itself keeps its checks, its separation of duties and its audit record. A signed-out
+   owner is brought back to the filled form after signing in: of the three pages' queries the gateway
+   carries only `url`, `name` and `engine`, each validated. No link can choose a trust setting, an SSH
+   write right or a pre-approval.
 2. **What a URL may hold.** It passes the same destination checks as adding a connection (https, no
    private or reserved address, DNS included), and is refused with userinfo, a fragment, a query
    parameter whose name looks sensitive, or a credential-shaped value. A database takes an engine and
    a plain name only, never a connection string. Refusals never repeat the value. The tool is listed
    only where the console is served, and only to a person or an agent acting for one.
-3. **An agent can save a workflow.** `mcp_save_workflow` (`mcp:invoke`) applies the management API's
-   checks and limits, and only to connections and tools the client's exposure profile shows.
+3. **An agent can save a workflow.** `mcp_save_workflow` (`mcp:invoke`) checks the same body as the
+   management API, with its limits, and only accepts connections and tools the client's exposure
+   profile shows. A step on a database connection is refused at save, from either side, since a run
+   would refuse it.
 4. **When it applies at once.** In Automatic mode a new workflow is stored and can run. So is a
-   replacement that can do no more than the current version:
+   replacement of a workflow **an agent wrote** that can do no more than the current version:
    - every step only reads, and calls only tools the current version already calls; or
    - the inputs and steps are unchanged, or steps were only dropped from the end (descriptions,
      timeouts, retries and the deadline may change).
-5. **Otherwise a person decides.** With review on, for an organization's client, or for a
-   replacement that could do more, the change waits as an ordinary approval holding the whole
+5. **Otherwise a person decides.** With review on, for any change to a workflow a person owns, or for
+   a replacement that could do more, the change waits as an ordinary approval holding the whole
    definition, shown on the approval page. Approving stores it, and only while the workflow is still
    the revision it was written against; denying drops it. One change waits per name; a newer one
    withdraws the older request. A definition too large to show (16 KB) is refused, never approved
    unseen.
+   A workflow saved through the management API belongs to a person, and stays theirs after they
+   approve an agent's change to it.
 6. **Nothing about a run changes.** Saving calls no tool. Each step of a run passes the policy,
    approvals, the owner's stop and the connection's state as before.
 7. **Revisions are kept.** Every replacement, from chat or the management API, keeps the definition it
    replaced and the client that replaced it (last 20 per workflow, migration
-   `0096_gateway_workflow_review`), read with `GET /api/v1/workflows/{id}/revisions` and restored with
+   `0099_gateway_workflow_review`), read with `GET /api/v1/workflows/{id}/revisions` and restored with
    `PUT`. Every save, proposal and decision is audited.
-8. **Service clients cannot save.** They have no person to review what they write.
+8. **Service and organization clients cannot save.** A service client has no person to review what it
+   writes. An organization's client reaches fewer servers than the account, so nothing it writes
+   becomes runnable.
 
 ## Consequences
 

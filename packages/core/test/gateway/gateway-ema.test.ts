@@ -651,6 +651,24 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
     expect(calls).toHaveLength(3);
   });
 
+  it('offers an organization client no way to save a workflow', async () => {
+    const t = await emaHarness({ env: { GATEWAY_WORKFLOWS_ENABLED: 'true' } });
+    const { h, idps } = t;
+    const org = await setUpOrg(t, idps.a, {
+      admin: 'admin-a',
+      name: 'acme',
+      clientId: 'acme-agent',
+      enterpriseSubject: 'alice',
+      user: 'user-1',
+    });
+    await addConnections(t, 'user-1');
+    const names = async (token: string) => (await (await h.mcp(token)).listTools()).tools.map((tool) => tool.name);
+    expect(await names(await h.token(AGENT, 'user-1'))).toContain('mcp_save_workflow');
+    const listed = await names(await accessToken(t, idps.a, org, 'alice'));
+    expect(listed).toContain('mcp_run_workflow');
+    expect(listed).not.toContain('mcp_save_workflow');
+  });
+
   it("does not find a run of the person's own sign-in by its key, nor the other way round", async () => {
     const t = await emaHarness({
       env: { GATEWAY_WORKFLOWS_ENABLED: 'true' },

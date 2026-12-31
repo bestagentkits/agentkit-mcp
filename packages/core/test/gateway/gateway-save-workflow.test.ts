@@ -47,6 +47,8 @@ describe('mcp_save_workflow with review on', () => {
     expect(first).toMatchObject({ status: 'waiting_for_owner', reason: 'review_mode' });
     expect(first.approvalUrl).toContain(first.approvalId);
     expect(await h.stored()).toEqual([]);
+    const early = await h.agent.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'report' } });
+    expect(early.isError).toBe(true);
     expect((await h.listed()).waitingForOwner).toEqual([{ name: 'report', approvalUrl: first.approvalUrl }]);
     expect((await h.save(workflow([say, hop], { description: 'Say, then hop' }))).approvalId).toBe(first.approvalId);
 
@@ -57,6 +59,7 @@ describe('mcp_save_workflow with review on', () => {
       workflow: { description: 'Say, then hop', steps: [{ tool: 'echo' }, { tool: 'hop_meta' }] },
     });
     expect(shown.alwaysAllowTarget).toBeNull();
+    expect(shown.connectionName).toBe('your saved workflows');
 
     const decided = await h.decide(first.approvalId, 'approved');
     expect(decided.status).toBe(200);
@@ -163,6 +166,32 @@ describe('mcp_save_workflow in Automatic mode', () => {
     }
     const inputs = { type: 'object', properties: { q: { type: 'string' } } };
     expect((await h.save({ ...workflow([say, hop], { inputs }), ...writes })).adds).toEqual(['inputs']);
+  });
+});
+
+describe('a workflow a person wrote', () => {
+  it('is never overwritten by an agent without the owner, even to do less', async () => {
+    const h = await setup('automatic');
+    expect((await h.api('POST', '/workflows', h.manager, workflow([say, hop]))).status).toBe(201);
+    for (const change of [workflow([say]), workflow([say, hop], { description: 'new' })]) {
+      const answer = await h.save(change);
+      expect(answer).toMatchObject({ status: 'waiting_for_owner', reason: 'written_by_person' });
+      expect(await h.stored()).toMatchObject([{ revision: 1, description: '' }]);
+    }
+    const narrowed = await h.save(workflow([say]));
+    await h.decide(narrowed.approvalId, 'approved');
+    expect(await h.stored()).toMatchObject([{ revision: 2, steps: [{ id: 'say' }] }]);
+    // It stays the person's: the next change waits too.
+    expect((await h.save(workflow([say], { description: 'again' }))).reason).toBe('written_by_person');
+  });
+
+  it('includes one the person replaced after an agent wrote it', async () => {
+    const h = await setup('automatic');
+    await h.save(workflow([say]));
+    const [mine] = await h.stored();
+    const body = workflow([say], { description: 'checked by me' });
+    expect((await h.api('PUT', `/workflows/${mine?.id}`, h.manager, body)).status).toBe(200);
+    expect((await h.save(workflow([say]))).reason).toBe('written_by_person');
   });
 });
 

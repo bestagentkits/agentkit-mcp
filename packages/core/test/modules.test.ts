@@ -576,7 +576,7 @@ describe('schema migrations', () => {
       '0093_swarm_client_pause',
       '0094_ssh',
       '0095_community_signin',
-      '0096_gateway_workflow_review',
+      '0099_gateway_workflow_review',
     ]);
     await db.prepare('DROP INDEX subscription_grants_session_active').run();
     // Indexes on columns this test drops would block the drop; the migration recreates them.

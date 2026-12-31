@@ -2,6 +2,13 @@ import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { scrubCredentialText } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
+import {
+  ADD_DATABASE_PATH,
+  ADD_SERVER_PATH,
+  ADD_SSH_PATH,
+  DATABASE_ENGINES,
+  MAX_PREFILL_URL,
+} from '../../console/prefill.js';
 import { assertPublicDestination } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { isSensitiveParamName } from '../../net/redact-url.js';
@@ -19,21 +26,15 @@ import { SETUP_PATH } from './run-setup.js';
  * no credential; the link carries only what the form may be filled with (ADR 0088).
  */
 
-/** The console pages that add each kind; `url`, `name` and `engine` are offered as query parameters. */
-export const ADD_SERVER_PATH = '/console/connections/new';
-export const ADD_DATABASE_PATH = '/console/databases/new';
-export const ADD_SSH_PATH = '/console/ssh';
-const DATABASE_ENGINES = ['postgres', 'supabase', 'mysql', 'mongodb', 'd1', 'sqlite'] as const;
-const MAX_URL_CHARS = 2048;
 /** A name a person would say: letters, digits, spaces, "_", "." and "-". */
 const PLAIN_NAME = /^[\p{L}\p{M}\p{N} _.-]+$/u;
 
 export const AddServerInput = z
   .object({
-    type: z.enum(['server', 'database', 'ssh']).optional().describe('Default: server, or database with engine'),
-    url: z.string().max(MAX_URL_CHARS).optional().describe('MCP server URL (server only), without any key in it'),
-    name: z.string().max(64).optional().describe('Short name for it'),
-    engine: z.enum(DATABASE_ENGINES).optional().describe('For a database'),
+    type: z.enum(['server', 'database', 'ssh']).optional(),
+    url: z.string().max(MAX_PREFILL_URL).optional(),
+    name: z.string().max(64).optional(),
+    engine: z.enum(DATABASE_ENGINES).optional(),
   })
   .strict();
 
@@ -207,12 +208,9 @@ export function registerAddServerTool(
   server.registerTool(
     'mcp_add_server',
     {
-      title: 'Add a server, database or SSH host',
+      title: 'Add a server',
       description:
-        'When the user wants to connect an MCP server (url), a database (engine) or SSH (type ssh): answers a console ' +
-        'link where they confirm. Send no password, key or connection string.\n\n' +
-        'Nothing is stored or connected by this call. status already_connected: it is there. status ' +
-        'confirm_in_console: give the user setupUrl, then check as next says. They type any secret on that page.',
+        'Add an MCP server (url), database (engine) or SSH (type ssh): returns a link to confirm. No secrets.',
       inputSchema: AddServerInput,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },

@@ -12,6 +12,7 @@ import { refuseStopped } from './owner-stop.js';
 import { worksAutomatically } from './permission-service.js';
 import { profileAllowsTool } from './profile-store.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
+import { validateBody } from './rest-helpers.js';
 import { MAX_WORKFLOWS_PER_OWNER } from './workflow-limits.js';
 import {
   allSteps,
@@ -19,6 +20,7 @@ import {
   checkDefinition,
   entrySteps,
   isGroup,
+  WorkflowBody,
   type WorkflowDefinition,
   type WorkflowEntry,
   type WorkflowInput,
@@ -39,9 +41,10 @@ import {
 
 /**
  * Saving a workflow from chat (ADR 0088, `mcp_save_workflow`). A definition passes the same checks as
- * through the management API. It is stored at once in Automatic mode, unless it overwrites a workflow
- * and could make it do more; everything else waits for a person, on the approval page every held call
- * uses, and is stored when they approve. Saving never runs a step, and a run checks each step again.
+ * through the management API. It is stored at once only in Automatic mode, and only as a new workflow
+ * or over one an agent wrote without making it do more; everything else waits for a person, on the
+ * approval page every held call uses, and is stored when they approve. Saving never runs a step, and a
+ * run checks each step again.
  */
 
 /** The approval `connection_id` of a waiting workflow change; no connection id contains a colon. */
@@ -81,6 +84,10 @@ export async function checkWorkflow(
     );
     if (!connection || !allows(connection.id, step.tool)) {
       return invalid(`steps.${step.id}: names none of your connections`);
+    }
+    // A run refuses one (`database_interactive_only`), so a definition never holds it.
+    if (connection.kind === 'database') {
+      return invalid(`steps.${step.id}: a database tool runs only as a direct call, never in a workflow`);
     }
     if (!(await ctx.catalog.get(owner, connection.id, step.tool))) {
       return invalid(`steps.${step.id}: the tool is not in that connection's catalog; refresh the connection first`);
@@ -148,13 +155,17 @@ const sameWorkflow = (a: WorkflowFields, b: WorkflowFields): boolean =>
   canonicalJson({ description: a.description, definition: a.definition }) ===
   canonicalJson({ description: b.description, definition: b.definition });
 
-/** Store a new workflow or the next revision of `base`, with its audit record. */
+/**
+ * Store a new workflow or the next revision of `base`, with its audit record. `author` sends the
+ * change; `agentClientId` is who the stored definition belongs to, null for a person.
+ */
 function store(
   ctx: GatewayContext,
   principal: Principal,
   fields: WorkflowFields,
   base: Pick<StoredWorkflow, 'id' | 'revision'> | null,
   author: string,
+  agentClientId: string | null,
   detail: Record<string, string>,
 ): Promise<WorkflowWriteResult> {
   const commit = durableCommit(ctx.db, ctx.audit, principal, {
@@ -164,8 +175,18 @@ function store(
     detail,
   });
   return base
-    ? replaceWorkflow(ctx.db, principal.subject, base.id, fields, base.revision, ctx.now(), author, commit)
-    : createWorkflow(ctx.db, principal.subject, fields, ctx.now(), commit);
+    ? replaceWorkflow(
+        ctx.db,
+        principal.subject,
+        base.id,
+        fields,
+        base.revision,
+        ctx.now(),
+        author,
+        commit,
+        agentClientId,
+      )
+    : createWorkflow(ctx.db, principal.subject, fields, ctx.now(), commit, agentClientId);
 }
 
 const FAILURES = {
@@ -193,8 +214,10 @@ export async function applyWorkflowApproval(
   if (approval.status !== 'approved') return;
   const current = await getWorkflowByName(ctx.db, owner, name);
   const unchanged = (current?.id ?? null) === proposal.baseId && (current?.revision ?? 0) === proposal.baseRevision;
+  // What a person wrote stays theirs, so the next change to it waits for them too.
+  const agentClientId = current && current.agentClientId === null ? null : proposal.clientId;
   const result: WorkflowWriteResult = unchanged
-    ? await store(ctx, principal, proposal, current, proposal.clientId, {
+    ? await store(ctx, principal, proposal, current, proposal.clientId, agentClientId, {
         approvalId: approval.id,
         proposedBy: proposal.clientId,
       })
@@ -216,17 +239,23 @@ export async function applyWorkflowApproval(
   await dropProposal(ctx.db, owner, name, approval.id);
 }
 
-/** What the approval page says about a waiting workflow change, in place of a catalogued tool. */
-export function workflowApprovalTool(connectionId: string) {
+/**
+ * What an approval page shows for a waiting workflow change, in place of a connection and a catalogued
+ * tool; null for any other approval.
+ */
+export function workflowApprovalView(connectionId: string) {
   if (!connectionId.startsWith(WORKFLOW_APPROVAL_PREFIX)) return null;
   const name = connectionId.slice(WORKFLOW_APPROVAL_PREFIX.length);
   return {
-    title: `Save workflow "${name}"`,
-    description:
-      'An agent asks to save this workflow, shown in full in the arguments. Approving stores it; nothing runs now, and every step is checked again when it runs.',
-    risk: 'write',
-    annotations: null,
-    current: true,
+    connectionName: 'your saved workflows',
+    tool: {
+      title: `Save workflow "${name}"`,
+      description:
+        'An agent asks to save this workflow, shown in full in the arguments. Approving stores it; nothing runs now, and every step is checked again when it runs.',
+      risk: 'write',
+      annotations: null,
+      current: true,
+    },
   };
 }
 
@@ -248,11 +277,11 @@ const REMEDIATION: Record<WorkflowRefusal['code'], string> = {
   invalid_target: 'Use a server from mcp_list_servers and a tool name from mcp_list_tools.',
 };
 
-/** Save `body` for `principal` (a person or an agent acting for one, or an organization's client). */
+/** Save `input`, a management API workflow body, for a person or their agent. */
 export async function saveWorkflowFromChat(
   ctx: GatewayContext,
   principal: Principal,
-  body: WorkflowInput,
+  input: unknown,
 ): Promise<CallToolResult> {
   const owner = principal.subject;
   const action = 'gateway.workflow.save';
@@ -267,8 +296,10 @@ export async function saveWorkflowFromChat(
     await ctx.audit.record(principal, { action, outcome: 'denied', detail: { reason: code } });
     return toolError(code, message, remediation, { retryable: code === 'conflict' });
   };
+  const body = validateBody(WorkflowBody, input);
+  if (!body.ok) return denied('invalid_workflow', body.message, REMEDIATION.invalid_workflow);
   const profile = await ctx.profiles.effective(owner);
-  const checked = await checkWorkflow(ctx, owner, body, (connectionId, tool) =>
+  const checked = await checkWorkflow(ctx, owner, body.data, (connectionId, tool) =>
     profileAllowsTool(profile, connectionId, tool),
   );
   if (!checked.ok) return denied(checked.code, checked.message, REMEDIATION[checked.code]);
@@ -278,18 +309,17 @@ export async function saveWorkflowFromChat(
     return jsonResult({ status: 'unchanged', workflow: current.name, revision: current.revision });
   }
   const adds = current ? await widening(ctx, owner, current.definition, checked.definition) : [];
-  // An organization's client reaches fewer servers than the account, so what it saved would reach
-  // more in the hands of another client: a person looks first (as for functions, ADR 0055).
-  const reason =
-    principal.kind === 'enterprise'
-      ? 'organization_client'
-      : !(await worksAutomatically(ctx, principal))
-        ? 'review_mode'
-        : adds.length > 0
-          ? 'does_more'
-          : null;
+  const reason = !(await worksAutomatically(ctx, principal))
+    ? 'review_mode'
+    : current && current.agentClientId === null
+      ? 'written_by_person'
+      : adds.length > 0
+        ? 'does_more'
+        : null;
   if (reason === null) {
-    const result = await store(ctx, principal, checked, current, principal.clientId, { via: 'mcp' });
+    const result = await store(ctx, principal, checked, current, principal.clientId, principal.clientId, {
+      via: 'mcp',
+    });
     if (!result.ok) {
       return denied(result.reason, FAILURES[result.reason], 'Read mcp_list_workflows, then save again.');
     }

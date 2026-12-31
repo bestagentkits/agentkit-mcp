@@ -18,7 +18,7 @@ import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } f
 import { keepAlive } from './rest-jobs.js';
 import { budgetScope, capHolder } from './service-tenants.js';
 import { approvalView } from './views.js';
-import { applyWorkflowApproval, WORKFLOW_APPROVAL_PREFIX, workflowApprovalTool } from './workflow-save.js';
+import { applyWorkflowApproval, WORKFLOW_APPROVAL_PREFIX, workflowApprovalView } from './workflow-save.js';
 
 export const APPROVAL_STATUSES: readonly ApprovalStatus[] = ['pending', 'approved', 'denied', 'consumed', 'expired'];
 export const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
@@ -111,10 +111,11 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         detail: { argsDigest: approval.argsDigest },
       });
     }
+    const workflow = workflowApprovalView(approval.connectionId);
     return c.json({
       approval: {
         ...approvalView(approval),
-        connectionName: connection?.name ?? null,
+        connectionName: connection?.name ?? workflow?.connectionName ?? null,
         tool: tool
           ? {
               title: tool.title,
@@ -124,7 +125,7 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
               // Whether the tool still has the definition the approval is bound to.
               current: tool.fingerprint === approval.fingerprint,
             }
-          : workflowApprovalTool(approval.connectionId),
+          : (workflow?.tool ?? null),
         ...(draftTest ? { draftTest } : {}),
         arguments: args?.arguments ?? null,
         // Whether any credential value was hidden from `arguments`.

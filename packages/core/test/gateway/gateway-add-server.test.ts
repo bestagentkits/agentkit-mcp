@@ -97,7 +97,10 @@ describe('mcp_add_server', () => {
       expect(answer.isError).toBe(true);
       expect(answer.text).not.toContain(KEY);
     }
-    expect((await h.add({ engine: 'postgres', password: KEY })).isError).toBe(true);
+    // No argument chooses a trust setting, a write right or a pre-approval (ADR 0088).
+    for (const extra of [{ password: KEY }, { trustAnnotations: true }, { write: true }, { preapprove: true }]) {
+      expect((await h.add({ engine: 'postgres', ...extra })).isError).toBe(true);
+    }
   });
 
   it('links the SSH page where the ssh module is on, and says so where it is not', async () => {

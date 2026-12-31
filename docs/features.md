@@ -741,8 +741,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   the same run again ([ADR 0066](adr/0066-workflow-runs-go-on-in-the-background.md)). `GET
 /api/v1/workflows/{id}/skill` exports a workflow as SKILL.md text; run history keeps statuses, codes,
   digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)). `mcp_save_workflow`
-  applies the same checks: in Automatic mode the workflow runs at once; with review on, or when a
-  replacement could do more than the current version, it is saved when the owner approves it. The last 20
+  applies the same checks: in Automatic mode the workflow runs at once; with review on, for a workflow a
+  person owns, or when a replacement could do more, it is saved when the owner approves it. The last 20
   replaced definitions are under `GET /api/v1/workflows/{id}/revisions`
   ([ADR 0088](adr/0088-set-up-from-chat.md)).
 

@@ -2995,8 +2995,10 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    id: '0096_gateway_workflow_review',
-    // Workflows agents save from chat (ADR 0088). `gateway_workflow_revisions` keeps the definition
+    id: '0099_gateway_workflow_review',
+    // Workflows agents save from chat (ADR 0088). `gateway_workflows.agent_client` names the client
+    // whose agent wrote the current definition; NULL, as on every earlier row, means a person owns it
+    // and an agent's change waits for them. `gateway_workflow_revisions` keeps the definition
     // every replacement removed (a bounded number per workflow, deleted with it).
     // `gateway_workflow_proposals` holds at most one change per workflow name that waits for the
     // owner, bound to the approval that decides it and to the revision it was written against.
@@ -3028,6 +3030,7 @@ export const MIGRATIONS: readonly Migration[] = [
         PRIMARY KEY (owner, name)
       )`,
     ],
+    columns: [{ table: 'gateway_workflows', column: 'agent_client', definition: 'TEXT' }],
   },
 ];
 
