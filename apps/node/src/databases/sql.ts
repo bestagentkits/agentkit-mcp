@@ -173,8 +173,7 @@ async function mysqlClient(source: DatabaseSource, signal: AbortSignal) {
       supportBigNumbers: true,
       bigNumberStrings: true,
     });
-  const final = (error: unknown) =>
-    signal.aborted || (error as { code?: unknown }).code === 'ER_ACCESS_DENIED_ERROR';
+  const final = (error: unknown) => signal.aborted || (error as { code?: unknown }).code === 'ER_ACCESS_DENIED_ERROR';
   try {
     return await open(options.ssl);
   } catch (error) {
