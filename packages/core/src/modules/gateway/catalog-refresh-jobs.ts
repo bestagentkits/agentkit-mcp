@@ -19,7 +19,7 @@ import {
 import { clientDeclaresTasks, createTaskResult, runInBackground, type TaskAccess } from '../../tasks/mcp-tasks.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
-import { approvedCallKind, openCallResult, resumeCall, toolCallKind } from './background-calls.js';
+import { approvedCallKind, collected, openCallResult, resumeCall, toolCallKind } from './background-calls.js';
 import { codeRunKind } from './background-code.js';
 import { workflowRunKind } from './background-runs.js';
 import { stoppedTask } from './code-run-record.js';
@@ -387,7 +387,8 @@ export function gatewayTaskAccess(load: () => Promise<GatewayContext>, startGrac
         return stoppedTask(gateway, polled);
       }
       if (polled.status !== 'completed' || !hasCallResult(polled.kind)) return polled;
-      const { result } = (await openCallResult(gateway, polled)) ?? { result: lostResult() };
+      const kept = await openCallResult(gateway, polled);
+      const result = kept ? await collected(gateway, polled, kept) : lostResult();
       return { ...polled, result: result as unknown as Record<string, unknown> };
     },
     async cancel(taskId, ctx) {

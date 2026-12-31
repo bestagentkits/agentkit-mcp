@@ -6,8 +6,9 @@ import { MCP_RESULT_MAX_BYTES, MCP_RESULT_PREVIEW_BYTES } from './limits.js';
 
 /**
  * What an MCP tool's answer looks like on its way to a model: filtered by the caller's `projection`,
- * and cut when it is very large. Both work on the answer in memory and change nothing upstream; a
- * cut says so, how much is missing and how to ask for less, so no data goes missing unnoticed.
+ * and cut when it is very large. Both happen as the answer is handed over, never to what the response
+ * cache, a kept answer or a background job holds, and change nothing upstream; a cut says so, how
+ * much is missing and how to ask for less, so no data goes missing unnoticed.
  */
 
 type Block = CallToolResult['content'][number];
@@ -32,6 +33,18 @@ function jsonOf(result: CallToolResult): { value: unknown } | null {
   } catch {
     return null;
   }
+}
+
+/** What is done to one answer as a model is handed it. */
+export interface Delivery {
+  projection?: CompiledProjection | undefined;
+  /** Set when a very large answer is cut; `repeatable` says whether asking again is known safe. */
+  cut?: { repeatable: boolean } | undefined;
+}
+
+export function deliver(result: CallToolResult, { projection, cut }: Delivery): CallToolResult {
+  const selected = projection ? projectResult(result, projection) : result;
+  return cut ? cutResult(selected, cut.repeatable) : selected;
 }
 
 /**
@@ -97,11 +110,12 @@ function head(text: string, limit: number): string {
 }
 
 /**
- * `result` unchanged when its text fits {@link MCP_RESULT_MAX_BYTES}; else the start of it with a
- * marker saying it was cut and how to get the rest. `repeatable` says whether asking again is known
- * to be safe.
+ * `result` unchanged when its text fits {@link MCP_RESULT_MAX_BYTES} or it is an error; else the start
+ * of it with a marker saying it was cut and how to get the rest. `repeatable` says whether asking
+ * again is known to be safe.
  */
 export function cutResult(result: CallToolResult, repeatable: boolean): CallToolResult {
+  if (result.isError) return result;
   const texts = result.content.map(textOf).filter((text) => text !== undefined);
   const structured = result.structuredContent === undefined ? undefined : JSON.stringify(result.structuredContent);
   const textBytes = texts.reduce((sum, text) => sum + bytes(text), 0);

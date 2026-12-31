@@ -16,7 +16,9 @@ A database read runs wherever the answer only passes through the request that as
 (`foreground_required`, naming the `mcp_call_tool` call) wherever its arguments or answer would have
 to be written down: workflows, saved functions, background runs and calls, replays and a call the
 gateway finishes after an approval. A `mcp_run_code` run with an `idempotencyKey` or a long
-`timeoutMs` may go to the background, so it is refused there too.
+`timeoutMs` may go to the background, so it is refused there too. The ways of calling that may read
+a database are an allow-list in code: a new way is refused until it is classified as storing nothing.
+A database read takes no `idempotencyKey`, since a key keeps the answer.
 
 A code run can pass what it read into later calls, so after its first database call the rest of the
 run keeps nothing: no arguments or answers in the audit trail or call history, no cached response,

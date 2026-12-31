@@ -146,6 +146,47 @@ describe('a call that takes long', () => {
   });
 });
 
+describe('a large answer of a call that went on', () => {
+  const rows = JSON.stringify({ items: [{ id: 1, body: 'x'.repeat(200_000) }] });
+  const kept = (h: Parameters<typeof countRows>[0]) =>
+    countRows(h, "SELECT MAX(length(result)) AS n FROM jobs WHERE kind = 'tool_call'");
+
+  it('is stored whole and cut only as it is collected', async () => {
+    const h = await setup();
+    h.hold();
+    const { callId } = await h.call('echo', { arguments: { text: rows }, background: true });
+    await h.release();
+    const collected = text(await h.resultRaw(callId));
+    expect(collected).toContain('RESULT CUT');
+    expect(collected.length).toBeLessThan(1_000);
+    expect(await kept(h)).toBeGreaterThan(rows.length);
+  });
+
+  it('gets its projection as it is collected, with mcp_get_call_result or as a task', async () => {
+    const h = await setup({ MCP_TASKS_ENABLED: 'true' });
+    const projection = { syntax: 'jmespath', expression: 'items[].id' };
+    const args = {
+      server: 'upstream',
+      tool: 'echo',
+      arguments: { text: rows },
+      projection,
+      background: true,
+    };
+    h.hold();
+    const { callId } = await h.call('echo', { arguments: { text: rows }, projection, background: true });
+    await h.release();
+    expect(payload(await h.resultRaw(callId))).toEqual({ projected: [1] });
+    expect(await kept(h)).toBeGreaterThan(rows.length);
+    h.hold();
+    const token = await h.token(AGENT, 'user-1', 'agent');
+    const made = await modern(h.fetchApp, token, 'tools/call', { name: 'mcp_call_tool', arguments: args });
+    const { taskId } = made.body.result;
+    await h.release();
+    const got = await modern(h.fetchApp, token, 'tasks/get', { taskId });
+    expect(got.body.result.result.structuredContent).toEqual({ projected: [1] });
+  });
+});
+
 describe('coming back for a call', () => {
   it('shows a call only to the client that made it', async () => {
     const h = await setup();

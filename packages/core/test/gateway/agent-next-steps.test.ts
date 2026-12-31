@@ -4,7 +4,7 @@ import { MCP_RESULT_MAX_BYTES } from '../../src/modules/gateway/limits.js';
 import { cutResult } from '../../src/modules/gateway/mcp-result.js';
 import { compactSearchSchema, MAX_COMPACT_SCHEMA_CHARS } from '../../src/modules/gateway/views.js';
 import { envelopeOf, structuredErrorBody } from '../../src/tools/error-envelope.js';
-import { createGatewayHarness, defaultTools, payload, type ToolDef } from './gateway-harness.js';
+import { auditRows, countRows, createGatewayHarness, defaultTools, payload, type ToolDef } from './gateway-harness.js';
 
 const OBJECT = { type: 'object' as const, properties: { text: { type: 'string' } } };
 const AGENT = 'mcp:discover mcp:invoke';
@@ -164,6 +164,44 @@ describe('MCP tool answers can be narrowed and are cut visibly', () => {
     const answer = { content: [{ type: 'text' as const, text: 'x'.repeat(MCP_RESULT_MAX_BYTES + 1) }] };
     expect(JSON.stringify(cutResult(answer, false))).toContain('only if running it again is safe');
     expect(JSON.stringify(cutResult(answer, true))).not.toContain('only if running it again is safe');
+  });
+
+  it('leaves an error answer as it is', () => {
+    const answer = { isError: true, content: [{ type: 'text' as const, text: 'x'.repeat(MCP_RESULT_MAX_BYTES + 1) }] };
+    expect(cutResult(answer, true)).toBe(answer);
+  });
+
+  it('keeps the whole answer in the response cache and projects each hit', async () => {
+    const { h, agent, manager, connect } = await setup({ GATEWAY_RESPONSE_CACHE_ENABLED: 'true' }, tools);
+    const id = await connect();
+    const listed = (await h.api('GET', `/connections/${id}/tools`, manager)).json.items;
+    const { fingerprint } = listed.find((item: { name: string }) => item.name === 'echo');
+    const rule = { fingerprint, ttlSeconds: 60 };
+    expect((await h.api('PUT', `/connections/${id}/tools/echo/cache`, manager, rule)).status).toBe(200);
+    const text = JSON.stringify({ items: [{ id: 1, body: 'x'.repeat(20_000) }] });
+    const projection = { syntax: 'jmespath', expression: 'items[].id' };
+    for (let time = 0; time < 2; time += 1) {
+      expect(payload(await call(agent, { tool: 'echo', arguments: { text }, projection }))).toEqual({ projected: [1] });
+    }
+    expect(await countRows(h, 'SELECT MAX(size_bytes) AS n FROM gateway_response_cache')).toBeGreaterThan(text.length);
+    expect(await auditRows(h, 'gateway.tool.cache_hit')).toHaveLength(1);
+    await agent.close();
+  });
+
+  it('hands code the whole answer, and refuses a projection there instead of ignoring it', async () => {
+    const { agent, connect } = await setup({ GATEWAY_CODE_MODE_ENABLED: 'true' }, tools);
+    await connect();
+    const code = `
+      const whole = await tools.upstream.big({ bytes: ${MCP_RESULT_MAX_BYTES * 2} });
+      let refusal;
+      try {
+        await tools.upstream.echo({ text: '{"a":1}' }, { projection: { syntax: 'jmespath', expression: 'a' } });
+      } catch (error) { refusal = error.code; }
+      return { length: whole.content[0].text.length, refusal };
+    `;
+    const run = payload(await agent.callTool({ name: 'mcp_run_code', arguments: { code } }));
+    expect(run.result, JSON.stringify(run)).toEqual({ length: MCP_RESULT_MAX_BYTES * 2, refusal: 'invalid_arguments' });
+    await agent.close();
   });
 
   it('never cuts the answer of a declared change', async () => {

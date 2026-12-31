@@ -161,11 +161,14 @@ turns them on; anything marked "off by default" does nothing until an operator e
     - `projection` (`{syntax: jsonpath|jmespath, expression}`) narrows an answer. For an MCP server's
       tool it reads the structured content, or a single JSON text block, and answers `{projected}`;
       when it cannot be applied, the whole answer comes back with a note, never an error that would
-      invite repeating a call that ran.
+      invite repeating a call that ran. Code, functions and workflows filter an MCP answer themselves,
+      so an MCP `projection` there is refused; an error answer is never filtered or cut.
     - An MCP answer over 64 KiB that goes to a model is cut: it starts with `RESULT CUT`, the full
       size, the top-level fields and how to narrow with `projection`, then the first 24 KiB. Nothing is
       dropped silently. Code (a Code Mode run, a function or a workflow) reads the whole answer, and a
-      tool declared to change things is never cut, since asking again would repeat the change.
+      tool declared to change things is never cut, since asking again would repeat the change. The
+      projection and the cut apply as the answer is handed over: the response cache, a kept answer and
+      a background job hold it whole, within their own size limits.
     - The outcome can be unknown when a call breaks after its request was sent. This covers a
       transport failure, a timeout, a cancellation, or an oversized or malformed answer. The error
       then carries `outcome: "unknown"`, and `retryable: true` only for a read tool. For any other

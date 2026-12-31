@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { databaseOutcome } from '../../src/modules/gateway/database.js';
+import { storesNothing } from '../../src/modules/gateway/invoke-tool.js';
 import { BATCH_DATABASE_APPROVED_ITEM_QUERIES, BATCH_DATABASE_ITEM_QUERIES } from '../../src/modules/gateway/limits.js';
 import { allowsDirectSource } from '../../src/modules/gateway/managed-runner.js';
 import { sha256Hex } from '../../src/skillx/skill-tree.js';
@@ -274,6 +275,36 @@ describe('database transport and data handling', () => {
     const audit = JSON.stringify([await auditRows(h, 'gateway.tool.invoke'), await auditRows(h, 'gateway.code.run')]);
     expect(audit).not.toContain(text);
     await agent.close();
+  });
+
+  it('takes no idempotency key, so no answer of a read is kept', async () => {
+    const { h, agent, review, calls, invoke, text } = await setup({ API_VAULT_ENABLED: 'true' });
+    await review();
+    for (let time = 0; time < 2; time += 1) {
+      expect(JSON.stringify(await invoke({ idempotencyKey: 'same-read' }))).toContain(text);
+    }
+    expect(calls).toHaveLength(2);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM call_keys')).toBe(0);
+    await agent.close();
+  });
+
+  it('allows only the ways of calling that store nothing', () => {
+    expect(storesNothing({})).toBe(true);
+    expect(storesNothing({ batchItem: true, detachable: true, codeRun: 'run', holdsDatabaseValues: true })).toBe(true);
+    for (const way of [
+      { detached: true },
+      { continued: true },
+      { replayOf: 'entry' },
+      { workflowStep: 'run/step' },
+      { functionCall: 'call' },
+      { view: 'digest' },
+      { byPerson: true },
+      { codeRun: 'run', detached: true },
+      // A way added without being classified is refused.
+      { later: true },
+    ]) {
+      expect(storesNothing(way as Parameters<typeof storesNothing>[0]), JSON.stringify(way)).toBe(false);
+    }
   });
 
   it('stays refused where the answer would be stored, and names what to do instead', async () => {

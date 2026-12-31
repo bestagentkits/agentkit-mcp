@@ -82,7 +82,7 @@ import { databaseDispatch, databaseOutcome } from './database.js';
 import { keptAnswer, SENT_AT_KEY, sealHeldCall } from './held-call.js';
 import { quarantinedTool } from './held-tool.js';
 import { BACKGROUND_CALL_TIMEOUT_MS, pendingApprovalsFull, REQUEST_CALL_TIMEOUT_MS } from './limits.js';
-import { cutResult, projectResult } from './mcp-result.js';
+import { type Delivery, deliver } from './mcp-result.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
 import { stoppedResult } from './owner-stop.js';
 import { switchNotice } from './permission-notice.js';
@@ -241,6 +241,37 @@ export interface InvokeVia {
   };
 }
 
+/**
+ * The ways of calling that may read a database: the caller waits, and nothing read is stored. An
+ * allow-list: a way not marked here is refused, and a new field of {@link InvokeVia} does not compile
+ * until it is marked one way or the other.
+ */
+const DATABASE_WAYS: Record<keyof InvokeVia, boolean> = {
+  profile: true,
+  alias: true,
+  limitConsumed: true,
+  invocationId: true,
+  batchItem: true,
+  codeRun: true,
+  onDatabase: true,
+  databaseRoom: true,
+  holdsDatabaseValues: true,
+  detachable: true,
+  newCall: true,
+  sharedResumes: true,
+  view: false,
+  replayOf: false,
+  continued: false,
+  workflowStep: false,
+  byPerson: false,
+  functionCall: false,
+  detached: false,
+  unattended: false,
+};
+
+export const storesNothing = (via: InvokeVia): boolean =>
+  Object.entries(via).every(([way, set]) => set === undefined || DATABASE_WAYS[way as keyof InvokeVia] === true);
+
 /** Whether the tool only reads, by the owner's classification and by the server's own hint. */
 export const onlyReads = (tool: CatalogTool): boolean =>
   toolRisk(policyRow(tool)).risk === 'read' && toolEffect(tool.annotations, tool.risk) === 'read';
@@ -337,8 +368,11 @@ export async function invokeTool(
       requestTrace && callSpan ? traceUnder(requestTrace, callSpan) : requestTrace,
       ids,
     );
-    // Cut here, on the way out, so a cached answer stays whole for code that reads it.
-    const result = ids.cut && isUpstreamAnswer(answer) ? upstreamAnswer(cutResult(answer, ids.cut.repeatable)) : answer;
+    // Projected and cut here, on the way out, so the response cache and kept answers hold it whole. A
+    // call the gateway makes by itself only stores its answer: that is delivered when it is collected.
+    const stored = via.detached || via.continued;
+    const result =
+      ids.deliver && !stored && isUpstreamAnswer(answer) ? upstreamAnswer(deliver(answer, ids.deliver)) : answer;
     callSpan?.setAttribute('gateway.outcome', result.isError ? 'error' : 'success');
     callSpan?.end(result.isError ? 'error' : 'ok');
     return result;
@@ -359,8 +393,8 @@ interface CallIds {
   spanId: string | undefined;
   /** The chain's span, or null for a top-level call. */
   parentSpanId: string | null;
-  /** Set when a very large answer of this call is cut: it goes to a model, not to code. */
-  cut?: { repeatable: boolean };
+  /** Set for an MCP answer that goes to a model rather than to code. */
+  deliver?: Delivery;
 }
 
 async function governedInvoke(
@@ -498,17 +532,7 @@ async function governedInvoke(
   }
   // Database values are never stored (ADR 0078, ADR 0090): a batch and a Code Mode run the caller
   // waits for keep nothing, while a workflow, function, background run or replay would have to.
-  if (
-    database &&
-    (via.unattended ||
-      via.continued ||
-      via.replayOf ||
-      via.detached ||
-      via.workflowStep ||
-      via.functionCall ||
-      via.view ||
-      input.background)
-  ) {
+  if (database && (input.background || !storesNothing(via))) {
     await audit({
       outcome: 'denied',
       target,
@@ -665,8 +689,9 @@ async function governedInvoke(
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'device_route' } });
     return toolError('policy_denied', 'A run cannot use a device');
   }
-  // A read is safe to repeat, so it needs no key. An upstream that takes one is given its own.
-  const idempotencyKey = tool.risk === 'read' ? undefined : input.idempotencyKey;
+  // A read is safe to repeat, so it needs no key. An upstream that takes one is given its own. A key
+  // keeps the answer, so a database call and code that has read one never have one (ADR 0090).
+  const idempotencyKey = database || tainted || tool.risk === 'read' ? undefined : input.idempotencyKey;
   const keyProperty = idempotencyKey === undefined ? undefined : upstreamKeyProperty(tool.inputSchema);
   const callerArguments = input.arguments;
   let upstreamKey = keyProperty !== undefined && !isBlankKey(input.arguments[keyProperty]);
@@ -724,8 +749,18 @@ async function governedInvoke(
       'Repeat the call without them; projection works here.',
     );
   }
-  // An MCP answer is filtered by the gateway (a REST one by its adapter). A wrong expression is
-  // refused before anything is asked or sent.
+  // An MCP answer is filtered by the gateway (a REST one by its adapter), and only for a caller that
+  // reads it: code, a function or a workflow gets it whole and selects for itself. A wrong expression
+  // is refused before anything is asked or sent.
+  const scripted = !!(via.codeRun || via.functionCall || via.workflowStep || via.unattended);
+  if (connection.kind !== 'rest' && controls?.projection && scripted) {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'rest_controls_unsupported' } });
+    return toolError(
+      'invalid_arguments',
+      'In code, a function or a workflow, projection applies only to REST operations',
+      'Repeat the call without it and select the fields from the answer yourself.',
+    );
+  }
   let projection: CompiledProjection | undefined;
   if (connection.kind !== 'rest' && controls?.projection) {
     try {
@@ -740,18 +775,10 @@ async function governedInvoke(
       );
     }
   }
-  // A very large answer goes to a model cut; code (a run, function or workflow) gets it whole, and a
-  // declared write's answer is never cut, since asking again would repeat the write.
-  if (
-    connection.kind !== 'rest' &&
-    !via.codeRun &&
-    !via.functionCall &&
-    !via.workflowStep &&
-    !via.unattended &&
-    via.view === undefined &&
-    (detail.effect === 'read' || detail.effect === 'unknown')
-  ) {
-    ids.cut = { repeatable: detail.effect === 'read' };
+  if (connection.kind !== 'rest' && !scripted) {
+    // A declared write's answer is never cut, since asking again would repeat the write.
+    const cuttable = via.view === undefined && (detail.effect === 'read' || detail.effect === 'unknown');
+    ids.deliver = { projection, ...(cuttable ? { cut: { repeatable: detail.effect === 'read' } } : {}) };
   }
   // The controls change where the call goes and what comes back, so they join the digest: an
   // approval or a cached result for one environment, page or filter never serves another.
@@ -1092,6 +1119,7 @@ async function governedInvoke(
         ...(callKey === undefined ? {} : { key: callKey }),
         invocationId,
         alias: via.alias,
+        cut: ids.deliver?.cut,
       },
     );
     if (answer) {
@@ -1591,7 +1619,6 @@ async function governedInvoke(
     via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
     // Read from the answer as the runner gave it, before a projection narrows it.
     const databaseFacts = database ? databaseOutcome(result) : {};
-    if (projection) result = projectResult(result, projection);
     if (database) {
       result = {
         ...result,
