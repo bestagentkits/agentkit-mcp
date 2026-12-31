@@ -127,6 +127,10 @@ describe('database setup', () => {
     expect(directSource(mongo, { ...filled(mongo), byUrl: true, database: 'shop', url: srv }).value?.url).toContain(
       '.mongodb.net/shop?retryWrites=true',
     );
+    const bare = 'mongodb://root:pw@db.example.test:27018';
+    const plain = preset('MongoDB');
+    const source = directSource(plain, { ...filled(plain), byUrl: true, database: 'shop', url: bare });
+    expect(source.value?.url).toBe(`${bare}/shop?authSource=admin`);
     expect(tlsWarning(`${base}/shop?sslmode=disable`)).toMatch(/plain text/);
     expect(tlsWarning(`${base}/shop?sslmode=prefer`)).toMatch(/verified certificate/);
     expect(tlsWarning(`${base}/shop?sslmode=require`)).toBe('');

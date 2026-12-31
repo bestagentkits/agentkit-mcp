@@ -197,7 +197,12 @@ export function directSource(preset: Preset, form: Credentials): Check<Source> {
     }
     const url = new URL(input);
     // Copied strings often end at the host. Take the name from the database field then.
-    if (database && (url.pathname === '' || url.pathname === '/')) url.pathname = `/${encodeURIComponent(database)}`;
+    if (database && (url.pathname === '' || url.pathname === '/')) {
+      url.pathname = `/${encodeURIComponent(database)}`;
+      // Without a path MongoDB signs in against `admin`. Keep that when adding one.
+      if (mongo && url.username && !url.searchParams.has('authSource'))
+        url.searchParams.set('authSource', form.authSource.trim() || 'admin');
+    }
     if (
       !schemeList.includes(url.protocol) ||
       (!url.username && (!mongo || url.password)) ||

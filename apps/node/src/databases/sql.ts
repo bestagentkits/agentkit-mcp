@@ -41,6 +41,7 @@ async function checkedRead(
 
 const sslOptions: Record<Exclude<TlsMode, 'disable'>, object> = {
   prefer: { rejectUnauthorized: false, verifyIdentity: false },
+  unverified: { rejectUnauthorized: false, verifyIdentity: false },
   // node-postgres reads `checkServerIdentity`, mysql2 reads `verifyIdentity`.
   'verify-ca': { rejectUnauthorized: true, verifyIdentity: false, checkServerIdentity: () => undefined },
   'verify-full': { rejectUnauthorized: true, verifyIdentity: true },
@@ -96,10 +97,20 @@ async function postgresClient(source: DatabaseSource, signal: AbortSignal) {
       signal.removeEventListener('abort', close);
       close();
     };
+    // Ending a client that is still connecting never settles `connect()`, so also watch the
+    // deadline: a silent server must not keep the source's slot forever.
+    let stop = () => {};
+    const aborted = new Promise<never>((_, reject) => {
+      stop = () => reject(new DatabaseError('cancelled'));
+      signal.addEventListener('abort', stop, { once: true });
+    });
     try {
-      await client.connect();
+      signal.throwIfAborted();
+      await Promise.race([client.connect(), aborted]);
+      signal.removeEventListener('abort', stop);
       signal.throwIfAborted();
     } catch (error) {
+      signal.removeEventListener('abort', stop);
       release();
       throw error;
     }
@@ -142,6 +153,9 @@ async function mysqlClient(source: DatabaseSource, signal: AbortSignal) {
     createConnection({
       ...options,
       ssl,
+      // Without TLS, MySQL 8 accounts need the server's RSA key to send the password at all.
+      // Only a URL that turned encryption off, or allowed a plain retry, gets here.
+      ...(ssl ? {} : { allowPublicKeyRetrieval: true }),
       stream: source.access?.mysqlStream?.(options.host, options.port),
       connectTimeout: TIMEOUT,
       multipleStatements: false,

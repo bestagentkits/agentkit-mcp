@@ -1,9 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { type AddressInfo, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { type DatabaseRead, type DatabaseSource, inspectMetadata, readDatabase } from '../../src/databases/driver.js';
 import { discoveredObjects } from '../../src/databases/managed.js';
 import { mongoPlan, mongoTarget } from '../../src/databases/mongo.js';
@@ -125,12 +126,28 @@ describe('scoped database drivers', () => {
     });
     for (const off of ['sslmode=disable', 'ssl-mode=DISABLED', 'ssl=false'])
       expect(ssl('supabase', `${url}?${off}&channel_binding=require`)).toBeUndefined();
-    for (const lax of ['sslmode=prefer', 'sslmode=allow', 'sslmode=no-verify', 'sslaccept=accept_invalid_certs']) {
+    for (const unverified of ['sslmode=no-verify', 'sslaccept=accept_invalid_certs']) {
+      const connection = sqlConnection({ engine: 'mysql', url: `${remote}?${unverified}` });
+      expect(connection.options.ssl).toMatchObject({ rejectUnauthorized: false });
+      expect(connection.plaintextFallback).toBe(false);
+    }
+    for (const lax of ['sslmode=prefer', 'sslmode=allow']) {
       const connection = sqlConnection({ engine: 'mysql', url: `${remote}?${lax}` });
       expect(connection.options.ssl).toMatchObject({ rejectUnauthorized: false });
       expect(connection.plaintextFallback).toBe(true);
     }
     expect(() => ssl('postgres', `${url}?sslmode=off-ish`)).toThrow('invalid_source');
+  });
+  it('frees the source after a server that never answers', async () => {
+    const server = createServer(() => {});
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => void server.close());
+    const url = `postgresql://reader@127.0.0.1:${(server.address() as AddressInfo).port}/shop?sslmode=prefer`;
+    // A held slot would answer `source_busy` on the third attempt.
+    for (let attempt = 0; attempt < 3; attempt++)
+      await expect(readDatabase({ engine: 'postgres', url }, q, AbortSignal.timeout(100))).rejects.toMatchObject({
+        code: 'cancelled',
+      });
   });
   it('drops MongoDB options that could redirect the connection or read local files', () => {
     const target = mongoTarget(

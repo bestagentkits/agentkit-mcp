@@ -21,16 +21,19 @@ SQL needs a username and database name; a password is optional for servers that 
 
 Percent-encode reserved characters such as `#`, `/` and `?` in the username and password. Options the gateway does not use (`channel_binding`, `pgbouncer`, `retryWrites`, `appName` and so on) are accepted and never passed to a driver.
 
-| SQL URL says                                                             | Transport                                                           |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------- |
-| nothing, `sslmode=require`, `verify-full`                                | TLS with a verified certificate and host name                       |
-| `sslmode=verify-ca`                                                      | TLS with a verified certificate chain                               |
-| `sslmode=prefer`, `allow`, `no-verify`, `sslaccept=accept_invalid_certs` | TLS without a certificate check, then no TLS if that cannot connect |
-| `sslmode=disable`, `ssl-mode=DISABLED`, `ssl=false`                      | No TLS                                                              |
+| SQL URL says                                          | Transport                                                           |
+| ----------------------------------------------------- | ------------------------------------------------------------------- |
+| nothing, `sslmode=require`, `verify-full`             | TLS with a verified certificate and host name                       |
+| `sslmode=verify-ca`                                   | TLS with a verified certificate chain                               |
+| `sslmode=no-verify`, `sslaccept=accept_invalid_certs` | TLS without a certificate check                                     |
+| `sslmode=prefer`, `allow`                             | TLS without a certificate check, then no TLS if that cannot connect |
+| `sslmode=disable`, `ssl-mode=DISABLED`, `ssl=false`   | No TLS                                                              |
+
+Without TLS, MySQL accounts using `caching_sha2_password` receive the password encrypted with a key the server sends. A MySQL server addressed by IP cannot pass `require` or `verify-full`: use its host name or `verify-ca`.
 
 `require` stays verified, as node-postgres reads it, so saved connections keep their protection. For MongoDB, TLS is on unless the URL says `tls=false` or `ssl=false`; `tlsInsecure` and `tlsAllowInvalidCertificates` are honored. Only `authSource`, `authMechanism` (SCRAM), `replicaSet`, `directConnection` and the TLS flags reach the MongoDB driver. A seed list with several hosts is not supported: use one host or an SRV URL.
 
-Workers cannot skip certificate checks on an outbound socket. On the hosted gateway a self-signed server therefore works only with `sslmode=disable` or `prefer` against a server that also accepts plain connections. Use a self-hosted Node gateway or a runner otherwise.
+Workers cannot skip certificate checks on an outbound socket. `sslmode=no-verify` always fails there, and `prefer` means a verified certificate or else no TLS. On the hosted gateway a self-signed server therefore works only with `sslmode=disable` or `prefer` against a server that also accepts plain connections. Use a self-hosted Node gateway or a runner otherwise.
 
 Every read runs in a read-only transaction (PostgreSQL, MySQL) or as a fixed read operation (MongoDB, D1, SQLite), whatever the login may do. The gateway has no write tool.
 
