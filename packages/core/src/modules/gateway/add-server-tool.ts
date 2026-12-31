@@ -9,7 +9,7 @@ import {
   DATABASE_ENGINES,
   MAX_PREFILL_URL,
 } from '../../console/prefill.js';
-import { assertPublicDestination } from '../../net/destination-policy.js';
+import { assertPublicUrl } from '../../net/destination-policy.js';
 import { SafeFetchError } from '../../net/errors.js';
 import { isSensitiveParamName } from '../../net/redact-url.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
@@ -123,7 +123,9 @@ async function addServer(ctx: GatewayContext, input: AddInput, visible: Upstream
   const bad = (message: string) =>
     refused('invalid_url', message, `Use the server's plain https URL, or let the user add it at ${form}.`, 'url');
   if (input.url === undefined) return bad('url is required to add a server');
-  const url = URL.parse(input.url.trim());
+  // As on the console form: an address written without a scheme means https.
+  const text = input.url.trim();
+  const url = URL.parse(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
   if (!url) return bad('url is not a valid URL');
   if (url.username || url.password) return bad('url must not contain a user name or password');
   if (url.hash) return bad('url must not contain a "#" part');
@@ -135,8 +137,10 @@ async function addServer(ctx: GatewayContext, input: AddInput, visible: Upstream
   if (secret || [...url.searchParams.keys()].some(isSensitiveParamName)) {
     return bad('url looks like it carries a key or token; the key is entered in the console, not sent by you');
   }
+  // Syntax and IP literals only, never DNS: the tool declares no effect outside the gateway, and a
+  // lookup of a name the agent chose would carry data out. The console add checks DNS.
   try {
-    await assertPublicDestination(url, ctx.destinationPolicy);
+    assertPublicUrl(url, ctx.destinationPolicy);
   } catch (error) {
     if (!(error instanceof SafeFetchError)) throw error;
     return refused(error.code, error.message, 'Use a public https URL of an MCP server.', 'url');
@@ -216,7 +220,6 @@ export function registerAddServerTool(
     (input, request) =>
       guarded(async () => {
         const ctx = await load();
-        // Each call may look a host name up.
         const limited = await consumeToolCall(ctx, principal, {
           action: 'gateway.connection.propose',
           signal: request.mcpReq.signal,
