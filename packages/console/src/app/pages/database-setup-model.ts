@@ -306,7 +306,13 @@ export function defaultSelection(objects: InspectedObject[], tenantField: string
   return objects
     .filter((o) => !leftover.test(o.name) && (!tenantField || o.fields[tenantField] === 'string'))
     .flatMap((o) => wholeObject(o, tenantField) ?? [])
-    .slice(0, MAX_OBJECTS);
+    .reduce<SelectedObject[]>(addWithin, []);
+}
+
+/** Adds a table only while the connection still has room for it. */
+function addWithin(picked: SelectedObject[], next: SelectedObject) {
+  const all = [...picked, next];
+  return all.length <= MAX_OBJECTS && JSON.stringify(all).length <= MAX_SELECTION_BYTES ? all : picked;
 }
 
 /** A change of row scope keeps what the owner unticked: it only ever removes from the selection. */
@@ -324,7 +330,7 @@ export function scopedSelection(selected: SelectedObject[], objects: InspectedOb
 /** Adds the preset's other tables and leaves the fields already chosen as they are. */
 export function selectAll(selected: SelectedObject[], objects: InspectedObject[], tenantField: string) {
   const rest = objects.filter((o) => !selected.some((s) => s.name === o.name));
-  return [...selected, ...defaultSelection(rest, tenantField)].slice(0, MAX_OBJECTS);
+  return defaultSelection(rest, tenantField).reduce<SelectedObject[]>(addWithin, selected);
 }
 
 /** One checkbox per field: what agents can read they can also filter on. */
