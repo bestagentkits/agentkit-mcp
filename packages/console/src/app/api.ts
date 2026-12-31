@@ -63,6 +63,11 @@ export interface Endpoints {
   'GET /decisions/provider': T.DecisionProviderView;
   'PUT /decisions/provider': T.DecisionProviderView;
   'DELETE /decisions/provider': null;
+  'GET /memory/facts': T.MemoryFactList;
+  'DELETE /memory/facts/{factId}': null;
+  'GET /memory/skills': T.SavedSkillList;
+  'POST /memory/skills/{name}/approve': T.SavedSkillEnvelope;
+  'DELETE /memory/skills/{name}': T.SavedSkillEnvelope | null;
   'GET /capabilities': T.Capabilities;
   'GET /connections': T.ConnectionList;
   'POST /connections': T.ConnectionSetupResult;
@@ -227,6 +232,11 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /decisions/provider',
   'PUT /decisions/provider',
   'DELETE /decisions/provider',
+  'GET /memory/facts',
+  'DELETE /memory/facts/{factId}',
+  'GET /memory/skills',
+  'POST /memory/skills/{name}/approve',
+  'DELETE /memory/skills/{name}',
   'GET /capabilities',
   'GET /ssh',
   'POST /ssh/pair',

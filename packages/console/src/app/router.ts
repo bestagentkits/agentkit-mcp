@@ -7,6 +7,7 @@ export type Route =
   | { page: 'discover' }
   | { page: 'store' }
   | { page: 'library' }
+  | { page: 'memory' }
   | { page: 'overview' }
   | { page: 'audit' }
   | { page: 'traces' }
@@ -63,6 +64,7 @@ export function parseRoute(pathname: string): Route {
   if (path === `${BASE}/discover`) return { page: 'discover' };
   if (path === `${BASE}/skills/store`) return { page: 'store' };
   if (path === `${BASE}/skills/library`) return { page: 'library' };
+  if (path === `${BASE}/memory`) return { page: 'memory' };
   if (path === BASE) return { page: 'overview' };
   if (!path.startsWith(`${BASE}/`)) return { page: 'not_found' };
   const parts = path

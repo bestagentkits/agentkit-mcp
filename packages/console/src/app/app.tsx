@@ -17,6 +17,7 @@ import { DatabaseNewPage, DatabasesPage } from './pages/databases.js';
 import { DiagnosticsPage } from './pages/diagnostics.js';
 import { DiscoverPage } from './pages/discover.js';
 import { HealthPage } from './pages/health.js';
+import { MemoryPage } from './pages/memory.js';
 import { OverviewPage } from './pages/overview.js';
 import { PermissionPage } from './pages/permission.js';
 import { SetupPage } from './pages/setup.js';
@@ -95,6 +96,7 @@ export const NAV: readonly { area: NavArea; label: string; icon: IconName; items
     items: [
       { label: 'Your skills', path: '/skills/library', pages: ['library'], scope: MANAGE, icon: 'library' },
       { label: 'Skill Store', path: '/skills/store', pages: ['store'], scope: MANAGE, icon: 'store' },
+      { label: 'Memory', path: '/memory', pages: ['memory'], scope: MANAGE, icon: 'library' },
     ],
   },
   {
@@ -224,6 +226,7 @@ export const TITLES: Record<Route['page'], string> = {
   discover: 'Discover',
   store: 'Skill Store',
   library: 'Skills',
+  memory: 'Memory',
   overview: 'Home',
   audit: 'Audit',
   traces: 'Traces',
@@ -573,6 +576,8 @@ function Page({ route, query }: { route: Route; query: URLSearchParams }): Compo
       return <SkillStorePage query={query} />;
     case 'library':
       return <MySkillsPage query={query} />;
+    case 'memory':
+      return <MemoryPage query={query} />;
     case 'overview':
       return <OverviewPage />;
     case 'audit':
