@@ -131,10 +131,10 @@ describe('tool listing: the hosted gateway', () => {
     await h.names(); // The first request creates the schema.
     await row(h, 'upstream_connections', { ...CONNECTION, id: 'c1', name: 'one', kind: 'rest' });
     //                       before (= "show all")            one API collection, nothing else
-    //   discover + invoke    34 tools,  5,269                 23 tools, 3,432
-    //   every scope         116 tools, 23,468                 63 tools, 14,264
-    expect(measure(await h.listed()).tokens).toBeLessThan(3_600);
-    expect(measure(await h.listed(EVERYTHING)).tokens).toBeLessThan(15_000);
+    //   discover + invoke    34 tools,  5,269                 26 tools, 4,042
+    //   every scope         116 tools, 23,468                 66 tools, 14,874
+    expect(measure(await h.listed()).tokens).toBeLessThan(4_200);
+    expect(measure(await h.listed(EVERYTHING)).tokens).toBeLessThan(15_500);
   });
 
   it('lists each feature once its owner set it up, and every grouped name is a real tool', async () => {

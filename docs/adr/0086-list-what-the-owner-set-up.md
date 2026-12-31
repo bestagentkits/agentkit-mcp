@@ -27,6 +27,9 @@ and its budget test ran with one hosted feature on.
    Swarm channel, an SSH runner, a subscription, a file artifact, a first held call, incident or
    diagnostic share, and so on. Rarely needed diagnostic reads are listed only by the switch below;
    the everyday ones (overview, log search, one invocation, errors, approvals) stay.
+   A start and its next step stay together even at a cost in size (proposing a function and calling
+   it, about 600 tokens), because a host cannot call a tool its list lacks and the approval between
+   them happens mid-conversation.
 4. **One cheap query, failing open.** The switch and every setup fact are read by one query of
    indexed `EXISTS` checks, once per request that lists or reports. When it fails, everything is
    listed.
@@ -56,8 +59,8 @@ Estimated tokens (characters / 4) of `tools/list` with the hosted flags of
 | ------------------ | ------------------- | -------------------------- | ---------------- |
 | New                | discover and invoke | 34 tools, 5,269            | 15 tools, 1,870  |
 | New                | every scope         | 116 tools, 23,468          | 45 tools, 8,987  |
-| One API collection | discover and invoke | 34 tools, 5,269            | 23 tools, 3,432  |
-| One API collection | every scope         | 116 tools, 23,468          | 63 tools, 14,264 |
+| One API collection | discover and invoke | 34 tools, 5,269            | 26 tools, 4,042  |
+| One API collection | every scope         | 116 tools, 23,468          | 66 tools, 14,874 |
 
 "Everything listed" includes `tool_listing` itself; without it the first row was 33 tools, 5,177.
 

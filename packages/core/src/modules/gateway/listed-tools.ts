@@ -62,7 +62,11 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
       'mcp_refresh_catalog',
       'mcp_code_types',
       'mcp_run_code',
-      // Saving the first function; the tools that find and run saved ones follow it.
+      // Proposing a function and running it once approved: one path, listed together, because a
+      // host cannot call a tool its list lacks and the owner approves mid-conversation.
+      'mcp_list_functions',
+      'mcp_describe_function',
+      'mcp_call_function',
       'mcp_propose_function',
       'observability_get_run_summary',
     ],
@@ -71,7 +75,7 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     group: 'saved_functions',
     unlockedBy: 'saving a function',
     facts: ['functions'],
-    tools: ['mcp_list_functions', 'mcp_describe_function', 'mcp_call_function', 'mcp_rollback_function'],
+    tools: ['mcp_rollback_function'],
   },
   {
     group: 'workflows',
