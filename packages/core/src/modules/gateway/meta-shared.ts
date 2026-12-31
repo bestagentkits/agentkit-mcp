@@ -7,8 +7,8 @@ import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
 import { type ExposureProfile, profileAllowsConnection } from './profile-store.js';
 
-export const ServerRef = z.string().min(1).max(32).describe('Name from mcp_list_servers');
-export const ToolRef = z.string().min(1).max(128).describe('Upstream tool name');
+export const ServerRef = z.string().min(1).max(32);
+export const ToolRef = z.string().min(1).max(128);
 export const DISCOVERY_ANNOTATIONS = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
 /** A console page of this instance, or null when it serves no console. */

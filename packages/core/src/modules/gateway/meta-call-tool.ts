@@ -10,26 +10,21 @@ const CallInput = z
   .object({
     server: ServerRef,
     tool: ToolRef,
-    arguments: z.record(z.string(), z.unknown()).default({}).describe('Per the tool input schema'),
-    fingerprint: z.string().max(80).optional().describe('From search or mcp_get_tool'),
-    approvalId: z.string().max(64).optional().describe('From an approval_required answer'),
-    idempotencyKey: z.string().min(1).max(200).optional().describe('Names a write, so a repeat runs once'),
+    arguments: z.record(z.string(), z.unknown()).default({}),
+    fingerprint: z.string().max(80).optional(),
+    approvalId: z.string().max(64).optional(),
+    idempotencyKey: z.string().min(1).max(200).optional().describe('Repeat a write safely'),
   })
   .strict();
 
 /** Listed only where a call can go on without its caller (ADR 0064). */
 const BACKGROUND = {
-  background: z.boolean().optional().describe('You expect it to take minutes: get a callId at once'),
+  background: z.boolean().optional().describe('Takes minutes'),
 };
 
 /** {@link CallInput} with the response cache's fresh-read switch, listed only while the cache is on. */
 const CachedCallInput = CallInput.extend({
-  fresh: z
-    .boolean()
-    .optional()
-    .describe(
-      'Read fresh from the upstream instead of a cached result, and refresh the cache (only matters for tools the owner enabled caching for)',
-    ),
+  fresh: z.boolean().optional().describe('Skip the cache'),
 }).strict();
 
 /**
@@ -70,13 +65,16 @@ export function registerCallTool(
     {
       title: 'Call an upstream tool',
       description:
-        'Call one upstream tool, after policy checks. If it answers status approval_required, ask a human to ' +
-        'approve it at approvalUrl, then repeat the exact same call with that approvalId.\n\n' +
-        'The approval answer is {status:"approval_required", approvalId, approvalUrl}. Take the input schema and fingerprint from mcp_search_tools, or from mcp_get_tool for a hit without them. ' +
+        'Call an upstream tool. On status approval_required, give the user approvalUrl, then repeat the call with approvalId.\n\n' +
+        'Policy checks run first. Only a human approves, and the repeat must be exactly the same call. The approval answer is {status:"approval_required", approvalId, approvalUrl}. ' +
+        'server and tool are the names mcp_search_tools returns; arguments follow the tool’s input schema. Take that schema and the fingerprint from mcp_search_tools, or from mcp_get_tool for a hit without them. ' +
         `projection (jsonpath or jmespath) returns only the part of the answer you need; a very large answer of an MCP read is cut, says so, and can be narrowed with it. ` +
         'An idempotencyKey (any unique name you choose) makes a write safe to repeat for 24 hours; after an error, follow its remediation before you use a new one.' +
+        (responseCache
+          ? ' fresh reads from the upstream instead of a cached result and refreshes the cache (only for tools the owner enabled caching for).'
+          : '') +
         (background
-          ? ' A call that takes long answers {status:"running", callId} and goes on: get its result with mcp_get_call_result.'
+          ? ' Set background when you expect minutes. A call that takes long answers {status:"running", callId} and goes on: get its result with mcp_get_call_result.'
           : '') +
         (apiVault
           ? ' For a REST operation, environment selects where it is sent and page reads a page of a paginated read.'

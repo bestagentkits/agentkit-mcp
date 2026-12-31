@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { SERVER_INSTRUCTIONS } from '../../src/mcp-server.js';
 import { MCP_RESULT_MAX_BYTES } from '../../src/modules/gateway/limits.js';
 import { cutResult } from '../../src/modules/gateway/mcp-result.js';
 import { compactSearchSchema, MAX_COMPACT_SCHEMA_CHARS } from '../../src/modules/gateway/views.js';
@@ -93,11 +92,31 @@ describe('empty answers and instructions say what to do next', () => {
     await agent.close();
   });
 
-  it('tells a new session where to start', () => {
-    expect(SERVER_INSTRUCTIONS).toContain('mcp_search_tools');
-    expect(SERVER_INSTRUCTIONS).toContain('mcp_call_tool');
-    expect(SERVER_INSTRUCTIONS).not.toContain('server_info first');
-    expect(SERVER_INSTRUCTIONS.length).toBeLessThan(700);
+  it('tells a new session where to start, naming only tools the caller has', async () => {
+    const { h, agent } = await setup({ CONSOLE_ENABLED: 'true', GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const instructions = agent.getInstructions() ?? '';
+    for (const tool of ['mcp_search_tools', 'mcp_call_tool', 'mcp_add_server', 'mcp_save_workflow', 'memory']) {
+      expect(instructions, tool).toContain(tool);
+    }
+    expect(instructions).not.toContain('server_info first');
+    expect(instructions.length).toBeLessThan(700);
+    const reader = await h.mcp(await h.token('mcp:discover', 'user-1', 'reader'));
+    expect(reader.getInstructions()).toContain('mcp_add_server');
+    expect(reader.getInstructions()).not.toMatch(/mcp_call_tool|mcp_save_workflow|memory/);
+    await Promise.all([agent.close(), reader.close()]);
+  });
+
+  it('points at the chat setup tools from empty answers and prompts', async () => {
+    const { agent } = await setup({ CONSOLE_ENABLED: 'true', GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    const answer = async (name: string, args: Record<string, unknown>) =>
+      payload(await agent.callTool({ name, arguments: args }));
+    expect((await answer('mcp_list_servers', {})).next).toContain('mcp_add_server');
+    expect((await answer('mcp_list_workflows', {})).next).toContain('mcp_save_workflow');
+    const found = await agent.getPrompt({ name: 'gateway_find_tool', arguments: { task: 'x' } });
+    for (const tool of ['memory', 'mcp_add_server', 'mcp_save_workflow']) {
+      expect(JSON.stringify(found.messages), tool).toContain(tool);
+    }
+    await agent.close();
   });
 
   it('sends a person to console pages from the first-party prompts, never to a REST call', async () => {

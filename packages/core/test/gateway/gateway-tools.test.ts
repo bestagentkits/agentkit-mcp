@@ -18,7 +18,8 @@ const names = async (client: Awaited<ReturnType<Awaited<ReturnType<typeof setup>
 
 describe('gateway meta-tools: scope gating', () => {
   it('shows gateway tools only for the scopes a token holds; anonymous callers get none', async () => {
-    const h = await createGatewayHarness({ AUTH_MODE: 'optional' });
+    // Everything listed: this is about scopes, not about what the owner has set up.
+    const h = await createGatewayHarness({ AUTH_MODE: 'optional', GATEWAY_LIST_ALL_TOOLS: 'true' });
     const anonymous = await h.mcp();
     expect((await names(anonymous)).filter((n) => n.startsWith('mcp_'))).toEqual([]);
     const discover = await h.mcp(await h.token('mcp:discover'));

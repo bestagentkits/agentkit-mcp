@@ -4,6 +4,7 @@ import { SCOPES } from '../../auth/scopes.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
 import { sha256Hex } from '../../skillx/skill-tree.js';
 import type { SqlValue } from '../../store/sql.js';
+import { canAddServer } from '../gateway/chat-tools.js';
 import { loadFile } from './files.js';
 import { expire } from './maintenance.js';
 import {
@@ -311,7 +312,11 @@ export async function invoke(ctx: Ctx, p: Principal, tool: Tool, raw: unknown, t
       return {
         targets: [],
         clientId: p.clientId,
-        nextStep: `No server is granted to this app. Ask the owner to open ${consoleUrl(ctx)} and give client ID ${p.clientId} access to a server.`,
+        nextStep: `No server is granted to this app. Ask the owner to open ${consoleUrl(ctx)} and give client ID ${p.clientId} access to a server.${
+          ctx.config.enabledModules.includes('gateway') && canAddServer(ctx.config, p)
+            ? ' A host that is not added yet can be proposed with mcp_add_server {"type":"ssh"}.'
+            : ''
+        }`,
       };
     const query = ('query' in parsed ? parsed.query : '')?.toLowerCase() ?? '';
     return {

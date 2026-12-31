@@ -274,7 +274,7 @@ const REMEDIATION: Record<WorkflowRefusal['code'], string> = {
   invalid_name: 'Use a short name such as "weekly-report".',
   invalid_workflow: 'Correct the step or input the message names, then save again.',
   credential_in_definition: 'Leave the secret out: the connection authenticates itself.',
-  invalid_target: 'Use a server from mcp_list_servers and a tool name from mcp_list_tools.',
+  invalid_target: 'Use a server from mcp_list_servers and a tool name from mcp_search_tools.',
 };
 
 /** Save `input`, a management API workflow body, for a person or their agent. */

@@ -50,6 +50,7 @@ import {
   FIRST_PARTY_PROMPT_NAMES,
   firstPartyPrompts,
   getFirstPartyPrompt,
+  type PromptTools,
 } from './first-party-prompts.js';
 import {
   DIAGNOSTICS_URI_TEMPLATE,
@@ -286,6 +287,7 @@ export function gatewayContentSource(
   appsFederation = false,
   /** The web console, for the links first-party prompts give a person; null without one. */
   consoleUrl: string | null = null,
+  promptTools: PromptTools = {},
 ): DynamicContentSource {
   const discover = hasScope(principal, SCOPES.mcpDiscover);
   const federates = discover && hasScope(principal, SCOPES.mcpInvoke);
@@ -380,7 +382,7 @@ export function gatewayContentSource(
       const caller = requireScopes(principal, scopes, () => promptNotFound(name));
       return guardedContent(async () => {
         if (FIRST_PARTY_PROMPT_NAMES.has(name)) {
-          const result = getFirstPartyPrompt(name, args ?? {}, consoleUrl);
+          const result = getFirstPartyPrompt(name, args ?? {}, consoleUrl, promptTools);
           if (!result) throw promptNotFound(name);
           return result;
         }

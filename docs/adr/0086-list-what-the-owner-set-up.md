@@ -30,7 +30,9 @@ and its budget test ran with one hosted feature on.
    artifacts, Build with AK and single log and trace records are therefore listed to any token that
    may use them, although that costs size. The groups left are the tools of a connected server or API
    collection, the decision layer, the first held call, incidents, diagnostic shares and rarely needed
-   diagnostic reports. A collection shared through a workspace counts once something is shared, not on
+   diagnostic reports, plus browsing one server's tools (listed once something is connected; search
+   reaches every tool) and `server_health` (listed only with all tools: an agent that got an answer
+   knows the gateway is serving). A collection shared through a workspace counts once something is shared, not on
    membership alone.
 4. **One cheap query, failing open.** The switch and every setup fact are read by one query of
    indexed `EXISTS` checks, once per request that lists or reports. When it fails, everything is
@@ -59,19 +61,19 @@ Estimated tokens (characters / 4) of `tools/list` with the hosted flags of
 
 | Owner              | Token               | Everything listed | What this ADR lists |
 | ------------------ | ------------------- | ----------------- | ------------------- |
-| New                | discover and invoke | 34 tools, 5,269   | 19 tools, 2,480     |
-| New                | every scope         | 116 tools, 23,486 | 77 tools, 13,934    |
-| One API collection | discover and invoke | 34 tools, 5,269   | 32 tools, 4,901     |
-| One API collection | every scope         | 116 tools, 23,486 | 100 tools, 20,069   |
+| New                | discover and invoke | 37 tools, 4,833   | 20 tools, 1,972     |
+| New                | every scope         | 119 tools, 23,332 | 78 tools, 13,621    |
+| One API collection | discover and invoke | 37 tools, 4,833   | 34 tools, 4,453     |
+| One API collection | every scope         | 119 tools, 23,332 | 102 tools, 19,903   |
 
 "Everything listed" includes `tool_listing` itself.
 
 ## Consequences
 
-- **The 2,000-token target of ADR 0047 is not met**: a new owner's agent is listed 2,480. The four
-  workflow and file tools a new owner can reach from chat account for about 610 of it. Shortening the
-  compact summaries across the gateway's tools is open work; its test stays red until then or until
-  the owner changes the target.
+- **The 2,000-token target of ADR 0047 holds for a new owner's agent** (discover and invoke), with
+  28 tokens to spare. To make room, listed descriptions and property hints were cut to what a call
+  needs and the detail moved into each tool's full definition, which `mcp_get_tool` returns. A new or
+  longer listed text has to take its room from another.
 - A host that cached `tools/list` sees a newly unlocked group when it next lists or reconnects. On the
   2026-07-28 era a `subscriptions/listen` stream is notified; a 2025-era client reconnects, which
   `server_info` and `tool_listing` say. The tool stays callable meanwhile.

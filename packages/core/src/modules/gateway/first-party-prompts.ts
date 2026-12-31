@@ -14,7 +14,15 @@ interface FirstPartyPrompt {
   /** Argument names whose value completes from the caller's connection names. */
   serverArguments: readonly string[];
   /** `consoleUrl` is null on an instance without the web console. */
-  render(args: Readonly<Record<string, string>>, consoleUrl: string | null): string;
+  render(args: Readonly<Record<string, string>>, consoleUrl: string | null, has: PromptTools): string;
+}
+
+/** The tools a prompt may name only when the caller is registered them (see `chat-tools.ts`). */
+export interface PromptTools {
+  addServer?: boolean;
+  memory?: boolean;
+  saveWorkflow?: boolean;
+  listApprovals?: boolean;
 }
 
 /** Longest value a first-party prompt argument accepts. */
@@ -38,12 +46,14 @@ const PROMPTS: readonly FirstPartyPrompt[] = [
       ],
     },
     serverArguments: [],
-    render: (args, consoleUrl) =>
+    render: (args, consoleUrl, has) =>
       [
         `Help me connect the MCP server ${quoted(args.url, 'I name')} to the AgentKit gateway as ${quoted(args.name, 'a connection I name')}.`,
         '',
-        'I add it myself: connecting a server and entering its credential happen outside this chat, and you never ask for a key or password. Guide me:',
-        `1. Open ${page(consoleUrl, '/connections/new', 'the page that adds a server')}. Enter the name and address, then sign in or paste the key there.`,
+        'Connecting a server and entering its credential are confirmed by me outside this chat, and you never ask for a key or password. Guide me:',
+        has.addServer
+          ? `1. Call mcp_add_server with its url and name, and give me the setupUrl it returns: I confirm there, then sign in or paste the key. I can also open ${page(consoleUrl, '/connections/new', 'the page that adds a server')} myself.`
+          : `1. Open ${page(consoleUrl, '/connections/new', 'the page that adds a server')}. Enter the name and address, then sign in or paste the key there.`,
         '2. Finish on the server’s page: sign in where it asks, test it and read its tools.',
         `3. Back here: call mcp_list_servers and mcp_search_tools to confirm the server and its tools appear, and read ${EFFECTIVE_PROFILE_URI} to check that your exposure profile includes it.`,
         'If a step fails, call mcp_diagnose with the connection name and follow its hint.',
@@ -78,13 +88,13 @@ const PROMPTS: readonly FirstPartyPrompt[] = [
       arguments: [],
     },
     serverArguments: [],
-    render: (_args, consoleUrl) =>
+    render: (_args, consoleUrl, has) =>
       [
         'Help me review the tool calls waiting for my approval in the AgentKit gateway.',
         '',
         'Only I decide approvals, signed in to the gateway myself; an agent can never approve its own call, and a "yes" in this chat is not an approval. Guide me:',
         `1. Open ${page(consoleUrl, '/approvals', 'the approvals page')}. Each request shows the server, the tool and the exact arguments.`,
-        '2. If you have observability_list_approvals, say what is waiting first; use mcp_get_tool to explain what a tool does.',
+        `2. ${has.listApprovals ? 'Say what is waiting first (observability_list_approvals). ' : ''}Use mcp_get_tool to explain what a tool does.`,
         '3. I approve or deny each one there. An approval is single use: after I approve, repeat the exact call that asked.',
         `4. If I keep approving the same kind of call, suggest a rule change for me to make; ${POLICY_SUMMARY_URI} shows the current rules.`,
       ].join('\n'),
@@ -97,15 +107,21 @@ const PROMPTS: readonly FirstPartyPrompt[] = [
       arguments: [{ name: 'task', description: 'What you want to get done', required: true }],
     },
     serverArguments: [],
-    render: (args) =>
+    render: (args, _consoleUrl, has) =>
       [
         `Task: ${args.task}`,
         '',
+        ...(has.memory ? ['First recall what you know about it with memory (action recall).'] : []),
         'Use the AgentKit gateway to find a tool for this task:',
         '1. Call mcp_search_tools with a few keywords from the task (mcp_list_servers lists your servers).',
         '2. The best hits carry inputSchema and fingerprint; check the risk. Use mcp_get_tool only when you need more.',
         '3. Call it with mcp_call_tool, passing that fingerprint. If it answers approval_required, give me its approvalUrl, then repeat the exact call with the approvalId.',
         'Finding a tool does not grant permission to call it; do not try another route around a refusal.',
+        ...(has.addServer ? ['If what I need is not connected, propose it with mcp_add_server.'] : []),
+        ...(has.memory ? ['Remember a durable fact I tell you with memory (action remember).'] : []),
+        ...(has.saveWorkflow
+          ? ['If it took several steps I will want again, offer to save them with mcp_save_workflow.']
+          : []),
       ].join('\n'),
   },
 ];
@@ -164,6 +180,7 @@ export function getFirstPartyPrompt(
   name: string,
   args: Readonly<Record<string, string>>,
   consoleUrl: string | null = null,
+  has: PromptTools = {},
 ): GetPromptResult | null {
   const prompt = BY_NAME.get(name);
   if (!prompt) return null;
@@ -174,7 +191,7 @@ export function getFirstPartyPrompt(
   const clean = Object.fromEntries(Object.entries(args).map(([key, value]) => [key, scrubUpstreamText(value, [])]));
   return {
     ...(prompt.definition.description ? { description: prompt.definition.description } : {}),
-    messages: [{ role: 'user', content: { type: 'text', text: prompt.render(clean, consoleUrl) } }],
+    messages: [{ role: 'user', content: { type: 'text', text: prompt.render(clean, consoleUrl, has) } }],
   };
 }
 

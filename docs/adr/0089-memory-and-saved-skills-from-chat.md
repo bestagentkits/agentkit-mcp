@@ -66,10 +66,9 @@ was kept, without new setup or a new sign-in.
 - The secret screen is a filter, not a guarantee.
 - One tool has one set of annotations: `memory` is neither read-only nor free of deletion, so a host
   that asks before such calls asks before a `recall` too.
-- The tool adds about 170 estimated tokens to the compact tool listing of an agent with
-  `mcp:invoke`. That is past what the 2,000-token target of
-  [ADR 0047](0047-compact-tool-listing.md), which only the owner can change, leaves free, so other
-  listed text has to make room for it.
+- The tool adds about 130 estimated tokens to the compact tool listing of an agent with
+  `mcp:invoke`. Other listed text was shortened to keep the 2,000-token target of
+  [ADR 0047](0047-compact-tool-listing.md).
 
 ## Rejected
 

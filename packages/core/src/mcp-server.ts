@@ -35,13 +35,29 @@ import {
 
 export const SERVER_NAME = 'agentkit-mcp';
 
-export const SERVER_INSTRUCTIONS = [
-  'AgentKit MCP lets an owner use their connected MCP servers, REST APIs and agent skills from chat, where those modules are on.',
-  'For a task, start with mcp_search_tools and call the hit with mcp_call_tool; mcp_list_servers shows what is connected, and mcp_diagnose why something fails.',
-  'Secrets and approval decisions are never typed into chat: when a result carries a console link, give it to the owner.',
-  'server_info shows the enabled modules and your scopes.',
-  'Hosts with native skills support use skills/list and resources/read; other hosts use skills_search and skills_read.',
-].join(' ');
+/**
+ * What a client is told on connect. A tool is named only when this caller is registered it, so
+ * nobody is sent to a tool they do not have.
+ */
+export function serverInstructions(registered: ReadonlySet<string>): string {
+  const has = (name: string) => registered.has(name);
+  const setUp = [
+    ...(has('mcp_add_server') ? ['mcp_add_server adds a server, database or SSH host'] : []),
+    ...(has('mcp_save_workflow') ? ['mcp_save_workflow saves steps to rerun'] : []),
+  ];
+  return [
+    'AgentKit MCP lets an owner use connected MCP servers, APIs and skills from chat.',
+    ...(has('memory') ? ['Use memory: recall at the start of a task, remember durable facts.'] : []),
+    ...(has('mcp_search_tools') && has('mcp_call_tool')
+      ? ['For a task, mcp_search_tools then mcp_call_tool; mcp_list_servers shows what is connected.']
+      : []),
+    ...(has('mcp_diagnose') ? ['mcp_diagnose says why something fails.'] : []),
+    ...(setUp.length > 0 ? [`${setUp.join('; ')}.`] : []),
+    'Never ask for secrets or approvals in chat: give the owner the console link a result carries.',
+    'server_info shows the enabled modules and your scopes.',
+    'Without native skills (skills/list, resources/read), use skills_search and skills_read.',
+  ].join(' ');
+}
 
 export interface ServerDeps {
   config: GatewayConfig;
@@ -149,7 +165,6 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   const server = new McpServer(
     { name: SERVER_NAME, title: 'AgentKit MCP', version: deps.config.version },
     {
-      instructions: SERVER_INSTRUCTIONS,
       capabilities: { tools: { listChanged }, resources: { listChanged } },
       cacheHints: PRIVATE_NO_STORE_HINTS,
     },
@@ -204,6 +219,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // The SDK's listing of the registered tools, before dynamic sources wrap it: mcp_get_tool describes
   // a gateway tool from it, without reading any stored upstream tool.
   const listOwnTools = currentToolsList(server);
+  setInstructions(server, serverInstructions(staticTools));
   if (dynamic.length > 0) serveDynamicTools(server, staticTools, dynamic, deps.trackWork);
   // With upstream Apps federation on, a call a view marked never reaches a gateway or meta-tool.
   if (deps.config.mcpAppsFederationEnabled) refuseViewCallsToGatewayTools(server, staticTools);
@@ -273,6 +289,15 @@ function serveListedTools(server: McpServer, unlisted: () => Promise<readonly Un
     });
     return { ...listed, tools };
   });
+}
+
+/**
+ * Sets what `initialize` and `server/discover` answer as instructions, once the caller's tools are
+ * registered. The SDK takes them only in its constructor (SDK internals, pinned with the version).
+ */
+function setInstructions(server: McpServer, instructions: string): void {
+  // Justified cast: the field is `private` on the SDK's Server class and has no public setter.
+  (server.server as unknown as { _instructions: string })._instructions = instructions;
 }
 
 /** Collects the name of every tool registered on `server` from now on. */

@@ -1,7 +1,7 @@
 /**
  * A link such as `/console/connections/new?url=…` or `/console/databases/new?engine=…&name=…` fills
- * an add form and never submits it. Sign-in returns to the page without its query, so the query
- * waits in this tab's storage for a few minutes and is read once.
+ * an add form and never submits it. The gateway brings the query back after sign-in (`loginHref`);
+ * this tab also keeps it for a few minutes, read once, for a sign-in that ends somewhere else first.
  */
 const KEY = 'akmcp-console-prefill';
 const KEEP_MS = 15 * 60_000;

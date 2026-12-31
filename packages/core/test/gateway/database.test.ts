@@ -326,9 +326,9 @@ describe('database transport and data handling', () => {
       name: 'lookup',
       steps: [{ id: 'read', server: 'support', tool: 'echo', arguments: { text } }],
     });
-    expect(saved.status, JSON.stringify(saved.json)).toBe(201);
-    const run = await agent.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'lookup' } });
-    expect(JSON.stringify(run)).toContain('mcp_call_tool');
+    // A workflow keeps its answers, so a database step is refused before it is saved (ADR 0088).
+    expect([saved.status, saved.json.error]).toEqual([400, 'invalid_target']);
+    expect(saved.json.message).toContain('only as a direct call');
     expect(calls).toHaveLength(0);
     await agent.close();
   });

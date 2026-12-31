@@ -78,10 +78,10 @@ export function registerDiagnosticsTools(
     {
       title: 'Server info',
       description:
-        'Show this gateway: version, enabled modules and your scopes.\n\n' +
+        'Gateway version, modules and your scopes.\n\n' +
         'A short summary with its environment, protocol versions and OAuth authorization server; pass ' +
         'full:true only when you need the whole capability registry.',
-      inputSchema: z.object({ full: z.boolean().optional().describe('Add the capability registry') }).strict(),
+      inputSchema: z.object({ full: z.boolean().optional() }).strict(),
       outputSchema: ServerInfoOutput,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
