@@ -1449,6 +1449,14 @@ export const SubscriptionSnapshotDocument = z
     'A `subscriptions/v1` snapshot, at most 16384 bytes of UTF-8 JSON. The hand-written validator and the fixtures under docs/conformance/subscriptions/v1 are the contract; a refusal answers 400 `invalid_snapshot` with `snapshotError` {code, pointer}',
   );
 
+export const OperationSendResult = z.object({
+  /** False when the call was refused or the API answered with an error. */
+  ok: z.boolean(),
+  durationMs: z.number(),
+  /** The upstream answer (\`status\`, \`headers\`, \`body\`, ...), or why nothing was sent. */
+  result: z.record(z.string(), z.unknown()),
+});
+
 export const ToolBulkResult = z.object({
   changed: z.array(z.string()),
   failed: z.array(z.object({ name: z.string(), error: z.string() })),

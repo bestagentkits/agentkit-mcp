@@ -272,7 +272,7 @@ describe('OpenAPI contract', () => {
     const vault = documentedOperations().filter((op) =>
       /\/connections\/(\{id\}\/(operations|environments|export|import|versions)|rest-import)/.test(op),
     );
-    expect(vault.length).toBe(21);
+    expect(vault.length).toBe(22);
     expect(vault.filter((op) => mounted.has(op))).toEqual([]);
   });
 

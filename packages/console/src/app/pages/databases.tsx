@@ -105,7 +105,7 @@ export function DatabasesPage({ query }: { query: URLSearchParams }) {
                       <Icon name="database" />
                     </span>
                     <h2>Connect your first database</h2>
-                    <p>Choose a source, select the fields agents can read, then approve the tools you want to share.</p>
+                    <p>Paste a connection URL, check what agents can read, then save.</p>
                     <p class="meta">PostgreSQL · MySQL · MongoDB · SQLite · Supabase · Cloudflare D1</p>
                     <a class="button" href={href('/databases/new')}>
                       Choose a connector
