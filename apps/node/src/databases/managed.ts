@@ -3,7 +3,14 @@ import { assertPublicUrl, type DatabaseObject, type DatabaseRuntime } from '@age
 import { check, parseConfig } from '../database-runner/config.js';
 import { serveRunner } from '../database-runner/index.js';
 import { inspectMetadata } from './driver.js';
-import { columnType, DatabaseError, type DatabaseSource, type ManagedAccess } from './plan.js';
+import {
+  columnType,
+  DatabaseError,
+  type DatabaseSource,
+  MAX_DISCOVERED_OBJECTS,
+  MAX_METADATA_ROWS,
+  type ManagedAccess,
+} from './plan.js';
 import { checkD1, sqlConnection } from './sql.js';
 
 const validName = (s: unknown): s is string =>
@@ -28,14 +35,14 @@ export function discoveredObjects(source: DatabaseSource, rows: Record<string, u
         ? 'postgres'
         : 'sqlite';
   const objects = new Map<string, DatabaseObject>();
-  for (const { object_name: object, name, type } of rows.slice(0, 512)) {
+  for (const { object_name: object, name, type } of rows.slice(0, MAX_METADATA_ROWS)) {
     if (!validName(object) || !validName(name) || typeof type !== 'string') continue;
     const column = source.engine === 'mongodb' ? mongoType(type) : columnType(type.toLowerCase().trim(), dialect);
     if (!column) continue;
     const key = object.toLowerCase();
     let entry = objects.get(key);
     if (!entry) {
-      if (objects.size === 64) break;
+      if (objects.size === MAX_DISCOVERED_OBJECTS) break;
       entry = { name: object, fields: {} };
       objects.set(key, entry);
     }

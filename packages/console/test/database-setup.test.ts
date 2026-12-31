@@ -160,6 +160,16 @@ describe('database setup', () => {
     expect(one).toEqual([{ name: 'orders', fields: { status: 'string' }, filters: { status: 'string' } }]);
     expect(toggleShared(one, object, 'status')).toEqual([]);
   });
+  it('keeps the preset within the size one connection can save', () => {
+    const fields = Object.fromEntries(
+      Array.from({ length: 32 }, (_, i) => [`long_column_name_${i}`, 'string' as const]),
+    );
+    const wide = Array.from({ length: 40 }, (_, i) => ({ name: `table_${i}`, fields }));
+    for (const objects of [defaultSelection(wide, ''), selectAll([], wide, '')]) {
+      expect(objects.length).toBeGreaterThan(0);
+      expect(toolGrant('postgres', { ...initialAccess(), objects }).value).toBeDefined();
+    }
+  });
   it('leaves secret-looking names off and never re-ticks what the owner unticked', () => {
     const hidden = [
       'key',
