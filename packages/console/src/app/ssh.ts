@@ -115,6 +115,45 @@ export function jobLabel({ tool, actionId, plan }: SshView['jobs'][number]): str
 /** The request an approval link names, from `/console/ssh/requests/{jobId}`. */
 export const requestedJob = (pathname: string) => /^\/console\/ssh\/requests\/([\w-]{1,64})\/?$/.exec(pathname)?.[1];
 
+const LINKED_NAME = 'akmcp-console-ssh-name';
+const KEEP_NAME_MS = 15 * 60_000;
+const plainName = (name: string) =>
+  name
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .trim()
+    .slice(0, 64);
+
+/**
+ * A link from chat, `/console/ssh?name=web`, fills in the server name and nothing else. Sign-in
+ * returns to the page without its query, so the name waits in this tab for a few minutes.
+ */
+export function keepLinkedName(pathname: string, search: string, now = Date.now()): void {
+  const name = plainName(new URLSearchParams(search).get('name') ?? '');
+  if (pathname !== '/console/ssh' || !name) return;
+  try {
+    sessionStorage.setItem(LINKED_NAME, JSON.stringify({ name, at: now }));
+  } catch {
+    // Storage may be unavailable; the person types the name instead.
+  }
+}
+
+/** The name to start the setup with, read once: the address's own, else the one kept through sign-in. */
+export function takeLinkedName(search: string, now = Date.now()): string {
+  let kept: { name: string; at: number } | undefined;
+  try {
+    const stored = sessionStorage.getItem(LINKED_NAME);
+    sessionStorage.removeItem(LINKED_NAME);
+    kept = stored ? JSON.parse(stored) : undefined;
+  } catch {
+    // Nothing usable was kept.
+  }
+  const own = new URLSearchParams(search).get('name');
+  if (own !== null) return plainName(own);
+  return kept && now - kept.at < KEEP_NAME_MS ? plainName(String(kept.name)) : '';
+}
+// This runs when the console loads, before any sign-in screen leaves the page.
+if (typeof location !== 'undefined') keepLinkedName(location.pathname, location.search);
+
 /** The preset: everything the server offers that only looks. No change, export or task. */
 export function readOnlyRights(target: SshTarget): SshRights {
   const looks = ['system.summary', 'disk.usage', 'service.status'];

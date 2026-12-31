@@ -1,17 +1,19 @@
 import { consoleChange } from '@agentkit-mcp/core';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { consoleOAuthScopes, createConsoleAuthorizationClient } from '../../core/src/console/authorization-server.js';
 import { NAV, navListed, navLock, renewLink } from '../src/app/app.js';
 import { parseRoute } from '../src/app/router.js';
 import {
   EMPTY_SETUP,
   jobLabel,
+  keepLinkedName,
   readOnlyRights,
   requestedJob,
   type SshTarget,
   selectedRights,
   setupFiles,
   setupProblems,
+  takeLinkedName,
 } from '../src/app/ssh.js';
 
 describe('SSH console', () => {
@@ -259,5 +261,35 @@ describe('SSH setup and approval links', () => {
       'Create logs/a.txt',
     );
     expect(jobLabel({ ...job, tool: 'ssh_read_file' })).toBe('Read a file');
+  });
+});
+
+describe('a server name from a chat link', () => {
+  const tab = () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('sessionStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+      removeItem: (key: string) => stored.delete(key),
+    });
+    return stored;
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('fills the name from the address, or keeps it through sign-in and reads it once', () => {
+    tab();
+    expect(takeLinkedName('?name=web%00%E2%80%AE-1')).toBe('web-1');
+    keepLinkedName('/console/ssh', '?name=shop', 1000);
+    expect(takeLinkedName('', 2000)).toBe('shop');
+    expect(takeLinkedName('', 3000)).toBe('');
+  });
+
+  it('keeps nothing from another page, without a name, or for longer than a quarter hour', () => {
+    const stored = tab();
+    keepLinkedName('/console/databases/new', '?name=shop');
+    keepLinkedName('/console/ssh', '?tab=x');
+    expect(stored.size).toBe(0);
+    keepLinkedName('/console/ssh', '?name=shop', 0);
+    expect(takeLinkedName('', 16 * 60_000)).toBe('');
   });
 });

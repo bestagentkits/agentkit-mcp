@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome } from '../components.js';
 import { EMPTY_SETUP, type SetupInput, type SshView, setupFiles, setupProblems } from '../ssh.js';
 import { useChange, useConsole } from '../state.js';
@@ -132,16 +132,23 @@ export function AddServer({
   submit,
   reload,
   now,
+  linkedName = '',
 }: {
   view: SshView;
   busy: boolean;
   submit: Submit;
   reload: () => void;
   now: number;
+  /** A server name a chat link carried. It only fills the field; the person still does every step. */
+  linkedName?: string;
 }) {
   const { session } = useConsole();
-  const [open, setOpen] = useState(view.grants.length === 0);
-  const [input, setInput] = useState(EMPTY_SETUP);
+  const [open, setOpen] = useState(view.grants.length === 0 || !!linkedName);
+  const [input, setInput] = useState(() => ({ ...EMPTY_SETUP, name: linkedName }));
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (linkedName) section.current?.querySelector('input')?.focus();
+  }, [linkedName]);
   const gateway = new URL(session.resourceUrl).origin;
   const problems = setupProblems(input);
   const files = problems.length ? undefined : setupFiles(gateway, input);
@@ -152,7 +159,7 @@ export function AddServer({
     .filter((t) => !view.grants.some((g) => g.targetId === t.targetId && g.expiresAt > now));
   const windows = input.os === 'Windows';
   return (
-    <section class="panel">
+    <section class="panel" ref={section}>
       <details class="ssh-setup" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary>
           <h2>Add a server</h2>

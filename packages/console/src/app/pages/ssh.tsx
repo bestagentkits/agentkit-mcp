@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, Locked, Panel, RefreshButton, Resource, Status, Time, useNow } from '../components.js';
 import { href } from '../router.js';
-import { actionLabel, jobLabel, requestedJob, type SshView } from '../ssh.js';
+import { actionLabel, jobLabel, requestedJob, type SshView, takeLinkedName } from '../ssh.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import type { Submit } from './ssh-grant.js';
 import { Runner } from './ssh-runners.js';
@@ -46,7 +46,7 @@ function Request({
       <p class="meta">
         <Time value={job.createdAt} now={now} /> · App <code>{job.clientId}</code> · Job <code>{job.jobId}</code>
         {pending && ` · Expires at ${new Date(job.deadline).toLocaleTimeString()}`}
-        {job.preApprovalId && ' · Ran without asking (pre-approved)'}
+        {job.preApprovalId && ' · Pre-approved, so you were not asked'}
       </p>
       {job.code === 'version_conflict' && (
         <p class="notice notice-warn">
@@ -138,26 +138,25 @@ function Unattended({ grant, server, busy, submit }: { grant: Grant; server: str
             <Status tone={choice.approved ? 'warn' : 'ok'}>
               {choice.approved ? 'runs without asking' : 'asks you each time'}
             </Status>
-            {choice.approved ? (
-              <button
-                type="button"
-                disabled={busy}
-                aria-label={`Ask me every time: ${what}`}
-                onClick={() => set(false)}
-              >
-                Ask me every time
-              </button>
-            ) : (
-              approve && (
+            {approve &&
+              (choice.approved ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-label={`Ask me every time: ${what}`}
+                  onClick={() => set(false)}
+                >
+                  Ask me every time
+                </button>
+              ) : (
                 <ConfirmButton
                   busy={busy}
                   label={`Run without asking: ${what}`}
                   keepLabel="Keep asking"
-                  consequences={`${grant.clientId} may do this on ${server} whenever it chooses, without you, until this access ends or you turn it back. You are still asked while another run is open, after a run with an unknown outcome, and when the version changes.`}
+                  consequences={`${grant.clientId} may do this on ${server} without you, until this access ends or you turn it back. You are still asked while another run is open, within 5 minutes of the last run, after a run with an unknown outcome, and when the version changes.`}
                   onConfirm={() => set(true)}
                 />
-              )
-            )}
+              ))}
           </li>
         );
       })}
@@ -174,6 +173,7 @@ export function SshPage() {
   const change = useChange<{ ok: true }>();
   const busy = change.busy !== null || state.loading || !state.result?.ok;
   const [linked] = useState(() => (typeof location === 'undefined' ? undefined : requestedJob(location.pathname)));
+  const [linkedName] = useState(() => (typeof location === 'undefined' ? '' : takeLinkedName(location.search)));
   const submit: Submit = async (label, path, body) => {
     const answer = await change.run(label, () => client.post(path, {}, body));
     if (answer?.ok) state.reload();
@@ -233,7 +233,14 @@ export function SshPage() {
                   {waiting.map(request)}
                 </Panel>
               )}
-              <AddServer view={view} busy={busy} submit={submit} reload={state.reload} now={now} />
+              <AddServer
+                view={view}
+                busy={busy}
+                submit={submit}
+                reload={state.reload}
+                now={now}
+                linkedName={linkedName}
+              />
               {paired.length > 0 && (
                 <Panel title="Runners" actions={refresh}>
                   {paired.map((r) => (
