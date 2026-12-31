@@ -124,6 +124,12 @@ export interface GatewayConfig {
    */
   gatewayCodeModeEnabled: boolean;
   /**
+   * `GATEWAY_MEMORY_ENABLED`: remembered facts and skills saved from chat (ADR 0089): the `memory_*`
+   * and `skills_save` tools, the saved skills each owner's agents read, and the `/memory` management
+   * routes. On by default; set `false` only to switch it off. Served only with the `gateway` module.
+   */
+  memoryEnabled: boolean;
+  /**
    * `GATEWAY_SANDBOX_RUNS_PER_OWNER`: Code Mode and function runs one owner may hold at once on one
    * gateway instance (1 to 16, default 1), so no owner can take the instance's sandbox capacity from
    * others. A run past it is refused as `runtime_busy` (retryable) and its call-limit charge given back.
@@ -649,6 +655,7 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
     gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
     gatewayCodeModeEnabled: parseBoolean(env, 'GATEWAY_CODE_MODE_ENABLED'),
+    memoryEnabled: parseBoolean(env, 'GATEWAY_MEMORY_ENABLED', true),
     gatewaySandboxRunsPerOwner: parseBoundedInteger(env, 'GATEWAY_SANDBOX_RUNS_PER_OWNER', 1, 16, 'runs'),
     apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
     apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),

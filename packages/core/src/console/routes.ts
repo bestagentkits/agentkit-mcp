@@ -184,6 +184,9 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+\/rollback$/, fields: ['revision'] },
   { method: 'DELETE', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+$/, fields: [] },
+  // Memory: delete a fact or a saved skill, and approve the version of a skill that waits.
+  { method: 'DELETE', path: /^\/api\/v1\/memory\/(?:facts|skills)\/[^/]+$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/memory\/skills\/[^/]+\/approve$/, fields: ['revision'] },
   // Owner-managed sources. No query or generic invocation endpoint on the session.
   { method: 'POST', path: /^\/api\/v1\/databases\/inspect$/, fields: ['source'] },
   {

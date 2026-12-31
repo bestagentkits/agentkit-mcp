@@ -200,6 +200,7 @@ import { EVENT_ROUTE_FAILURES, NewSubscriptionBody } from '../modules/gateway/re
 import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
 import { NewJobBody } from '../modules/gateway/rest-jobs.js';
+import { ApproveSavedSkillBody } from '../modules/gateway/rest-memory.js';
 import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
 import {
   NoFields,
@@ -569,6 +570,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SkillPatchRequest: SkillPatchBody,
   SkillUpdateRequest: SkillUpdateBody,
   SkillRollbackRequest: SkillRollbackBody,
+  ApproveSavedSkillRequest: ApproveSavedSkillBody,
   NewEmaOrgRequest: NewEmaOrgBody,
   EmaOrgPatchRequest: EmaOrgPatch,
   NewEmaIssuerRequest: NewEmaIssuerBody,
@@ -734,6 +736,11 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SkillInstallationView: S.SkillInstallationView,
   SkillInstallationList: S.SkillInstallationList,
   SkillInstallationEnvelope: S.SkillInstallationEnvelope,
+  MemoryFactView: S.MemoryFactView,
+  MemoryFactList: S.MemoryFactList,
+  SavedSkillView: S.SavedSkillView,
+  SavedSkillList: S.SavedSkillList,
+  SavedSkillEnvelope: S.SavedSkillEnvelope,
   KitSyncList: S.KitSyncList,
   KitCatalog: S.KitCatalog,
   ArtifactView: S.ArtifactView,
@@ -1789,6 +1796,71 @@ const OPERATIONS: readonly Operation[] = [
       404: ['not_found', 'skill_library_unavailable'],
       409: ['conflict'],
     },
+  },
+  {
+    method: 'get',
+    path: '/memory/facts',
+    operationId: 'listMemoryFacts',
+    tag: 'memory',
+    summary: "List what the caller's agents remember, newest first",
+    description:
+      'Facts saved from chat with `memory_remember`, each with the client that saved it. Every memory operation answers 404 `memory_unavailable` while GATEWAY_MEMORY_ENABLED is off.',
+    access: 'manage',
+    query: ['factSearch', 'limit', 'offset'],
+    ok: { 200: 'MemoryFactList' },
+    errors: { 404: ['memory_unavailable'] },
+  },
+  {
+    method: 'delete',
+    path: '/memory/facts/{factId}',
+    operationId: 'deleteMemoryFact',
+    tag: 'memory',
+    summary: 'Delete one remembered fact',
+    access: 'manage',
+    ok: { 204: null },
+    errors: { 404: ['not_found', 'memory_unavailable'] },
+  },
+  {
+    method: 'get',
+    path: '/memory/skills',
+    operationId: 'listSavedSkills',
+    tag: 'memory',
+    summary: 'List the skills saved from chat, with their text',
+    description:
+      "Saved with `skills_save` and served to the owner's own agents as `skill://saved/<name>/SKILL.md`. A version that waits for approval (review mode, or text that reads like an attempt to lift rules) is not served.",
+    access: 'manage',
+    ok: { 200: 'SavedSkillList' },
+    errors: { 404: ['memory_unavailable'] },
+  },
+  {
+    method: 'post',
+    path: '/memory/skills/{name}/approve',
+    operationId: 'approveSavedSkill',
+    tag: 'memory',
+    summary: 'Approve the waiting version of a saved skill',
+    description: 'Only the owner signed in directly, from another client than the one that wrote the version.',
+    access: 'manage',
+    body: 'ApproveSavedSkillRequest',
+    ok: { 200: 'SavedSkillEnvelope' },
+    errors: {
+      400: ['invalid_request'],
+      403: ['principal_not_allowed', 'self_approval'],
+      404: ['not_found', 'memory_unavailable'],
+      409: ['conflict'],
+    },
+  },
+  {
+    method: 'delete',
+    path: '/memory/skills/{name}',
+    operationId: 'deleteSavedSkill',
+    tag: 'memory',
+    summary: 'Delete a saved skill, or discard its waiting version',
+    description:
+      'Answers 200 with the skill when `waiting=true` leaves an approved version in use, else 204. Pass `revision` to refuse the change when the skill changed since it was read.',
+    access: 'manage',
+    query: ['waitingOnly', 'revision'],
+    ok: { 200: 'SavedSkillEnvelope', 204: null },
+    errors: { 400: ['invalid_request'], 404: ['not_found', 'memory_unavailable'], 409: ['conflict'] },
   },
   {
     method: 'get',
@@ -5947,6 +6019,20 @@ const QUERY_PARAMETERS: Record<string, object> = {
     description: 'Zero-based position of the Workers AI provider to remove. Requires revision.',
     schema: { type: 'integer', minimum: 0, maximum: MAX_RERANK_PROVIDERS - 1 },
   },
+  factSearch: {
+    name: 'q',
+    in: 'query',
+    required: false,
+    description: 'Only facts containing this text, ignoring case and diacritics',
+    schema: { type: 'string', maxLength: 200 },
+  },
+  waitingOnly: {
+    name: 'waiting',
+    in: 'query',
+    required: false,
+    description: '`true` discards only the version waiting for approval',
+    schema: { type: 'boolean' },
+  },
   revision: {
     name: 'revision',
     in: 'query',
@@ -6635,6 +6721,7 @@ export function buildOpenApiDocument() {
       { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
       { name: 'jobs', description: 'Durable background jobs (also served as MCP tasks)' },
       { name: 'skill-library', description: "Each owner's installed SkillX skills, pinned to verified releases" },
+      { name: 'memory', description: "What an owner's agents remember: facts and skills saved from chat" },
       {
         name: 'decisions',
         description:

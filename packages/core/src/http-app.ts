@@ -46,6 +46,7 @@ import {
   type ResolvedRuntime,
   type ServerDeps,
 } from './mcp-server.js';
+import { createSavedSkillProvider } from './memory/skills.js';
 import {
   enforcedScopes,
   type GatewayModule,
@@ -198,12 +199,15 @@ export function resolveRuntime(
     }
   }
   // The instance's own skills win URI collisions, then each person's kit skills, then their
-  // installed library skills. One provider for the MCP server and the modules, so both see the same
-  // skills and source state.
+  // installed library skills, then the skills saved from their chats. One provider for the MCP server
+  // and the modules, so both see the same skills and source state.
   const providers = [
     deps.skills,
     ...(services.kitSkills ? [services.kitSkills.provider] : []),
     ...(services.skillLibrary ? [services.skillLibrary.provider] : []),
+    ...(config.memoryEnabled && deps.db && config.enabledModules.includes('gateway')
+      ? [createSavedSkillProvider(deps.db)]
+      : []),
   ];
   services.skills = requireSkillsRead(providers.length > 1 ? createCompositeSkillProvider({ providers }) : deps.skills);
   // OTLP export, one exporter per app: its queues and health are shared by every request.

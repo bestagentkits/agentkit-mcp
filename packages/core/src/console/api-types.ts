@@ -157,6 +157,11 @@ export type { ServerCatalog } from './server-catalog.js';
 export type SkillInstallationView = z.infer<typeof S.SkillInstallationView>;
 export type SkillInstallationList = z.infer<typeof S.SkillInstallationList>;
 export type SkillInstallationEnvelope = z.infer<typeof S.SkillInstallationEnvelope>;
+export type MemoryFactView = z.infer<typeof S.MemoryFactView>;
+export type MemoryFactList = z.infer<typeof S.MemoryFactList>;
+export type SavedSkillView = z.infer<typeof S.SavedSkillView>;
+export type SavedSkillList = z.infer<typeof S.SavedSkillList>;
+export type SavedSkillEnvelope = z.infer<typeof S.SavedSkillEnvelope>;
 export type KitCatalog = z.infer<typeof S.KitCatalog>;
 export type {
   RunMessage as SwarmMessageView,

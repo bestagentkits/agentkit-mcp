@@ -2994,6 +2994,36 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS signin_secrets_expiry ON signin_secrets (expires_at)',
     ],
   },
+  {
+    id: '0097_memory',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS memory_facts (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id),
+        UNIQUE (owner, text)
+      )`,
+      // The served version is in the first columns; a version waiting for the owner in the pending ones.
+      `CREATE TABLE IF NOT EXISTS memory_skills (
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        instructions TEXT,
+        client_id TEXT,
+        saved_at INTEGER,
+        pending_description TEXT,
+        pending_instructions TEXT,
+        pending_client_id TEXT,
+        pending_at INTEGER,
+        revision INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, name)
+      )`,
+    ],
+  },
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
