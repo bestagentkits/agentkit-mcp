@@ -347,7 +347,8 @@ describe('a held call after its approval', () => {
     counter.executed = 0;
     const decided = await h.api('POST', `/approvals/${held.approvalId}/decision`, manager, { decision: 'approved' });
     expect(decided.json.approval).toMatchObject({ status: 'consumed', continuation: { status: 'success' } });
-    expect({ calls: counter.calls, executed: counter.executed }).toEqual({ calls: 22, executed: 26 });
+    // One read checks that an approved workflow change can still be stored before deciding it.
+    expect({ calls: counter.calls, executed: counter.executed }).toEqual({ calls: 23, executed: 27 });
     expect(counter.executed).toBeLessThan(FREE_D1_QUERIES_PER_INVOCATION);
     expect(rest.count()).toBe(1);
     expect((await call(held.approvalId)).isError).toBeFalsy();

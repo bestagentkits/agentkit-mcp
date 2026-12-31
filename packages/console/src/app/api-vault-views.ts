@@ -253,18 +253,19 @@ export function readHistory(value: unknown): Page<HistoryRow> {
 
 /** What each dry-run effect means, for the preview a person confirms. */
 export const EFFECT_TEXT: Record<string, string> = {
-  connection_created: 'creates the collection',
+  connection_created: 'adds the collection',
   connection_updated: 'changes the collection settings',
-  connection_removed: 'deletes the collection with its operations, environments and policies',
-  operations_quarantined: 'quarantines the operations it writes until a person approves them',
-  operations_stale: 'makes removed operations uncallable',
-  approvals_voided: 'voids every approval of this collection still usable',
-  credential_sealed: 'seals a credential (never shown again)',
-  credential_removed: 'empties a credential slot; calls then answer auth_required',
-  environment_activated: 'changes the active environment',
-  version_recorded: 'records a new version',
-  catalog_rebuilt: 'rebuilds the tool catalog',
-  policy_changed: 'changes Auto/Ask/Deny rules',
+  connection_removed: 'deletes the collection with its endpoints, environments and rules',
+  operations_quarantined: 'keeps endpoints that need your review off until you turn them on',
+  reads_enabled: 'switches on the new read (GET) endpoints straight away',
+  operations_stale: 'stops removed endpoints from being used',
+  approvals_voided: 'cancels approvals still waiting for this API',
+  credential_sealed: 'locks away a key (never shown again)',
+  credential_removed: 'removes a stored key; calls then ask for one',
+  environment_activated: 'changes which environment calls use',
+  version_recorded: 'keeps a version you can go back to',
+  catalog_rebuilt: 'updates what your agents see',
+  policy_changed: 'changes when calls run, ask first or are blocked',
   history_settings_changed: 'changes what call history keeps',
   webhook_receiver_created: 'adds an inbound webhook receiver',
   webhook_receiver_deleted: 'removes an inbound webhook receiver',
@@ -280,7 +281,7 @@ export type CredentialType = (typeof CREDENTIAL_TYPES)[number];
 export const PROTOCOL_CREDENTIAL_TYPES = ['oauth2_client_credentials', 'login', 'cookie', 'hmac', 'aws_sigv4'] as const;
 
 export const credentialTypeLabel = (type: CredentialType) =>
-  type === 'protocol' ? 'Protocol credential (JSON)' : requestCredentialLabel(type);
+  type === 'protocol' ? 'Advanced sign-in (JSON)' : requestCredentialLabel(type);
 
 /**
  * The body that sets an environment's own credential from the form, or the problem with the form.

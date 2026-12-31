@@ -106,11 +106,11 @@ export function registerSkillCompatTools(
       // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
       scopeChallenge: requireSkillsReadChallenge,
       description:
-        'Search the skills available to you by keywords; read one with skills_read.\n\n' +
-        'Returns skill URIs. Hosts with native skills support can use skills/list instead.',
+        'Find skills; read one with skills_read.\n\n' +
+        'Searches the skills available to you by keywords and returns their URIs. Hosts with native skills support can use skills/list instead.',
       inputSchema: z
         .object({
-          query: z.string().min(1).max(200).describe('Keywords'),
+          query: z.string().min(1).max(200),
           limit: z.number().int().min(1).max(25).default(10),
         })
         .strict(),
@@ -139,7 +139,7 @@ export function registerSkillCompatTools(
       title: 'List available skills',
       // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
       scopeChallenge: requireSkillsReadChallenge,
-      description: 'List every skill you may use, with its URI.',
+      description: 'List your skills.\n\nEvery skill you may use, with its URI.',
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({ skills: z.array(SkillSummary), notices: Notices }),
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
@@ -158,7 +158,8 @@ export function registerSkillCompatTools(
       // A token without skills:read gets the HTTP 403 scope challenge before the handler runs.
       scopeChallenge: requireSkillsReadChallenge,
       description:
-        'Read one file of a skill, with its sha256 digest.\n\n' +
+        'Read one skill file.\n\n' +
+        'Returns its text and sha256 digest. ' +
         'Start with the SKILL.md URI from skills_search. Scripts are returned as data and are never executed by the gateway.',
       inputSchema: z
         .object({ uri: z.string().startsWith('skill://').max(1024).describe('skill:// URI of the file') })

@@ -51,6 +51,7 @@ export async function runCode(
   { runId, code, limits, longest }: CodeRun,
   background?: BackgroundTurn,
 ): Promise<CallToolResult> {
+  const data = { database: false };
   // Every SDK call of the run shares one trace id and nests under the run's span (ADR 0046).
   const chain = openChain(request, 'code_run', runId);
   let outcome: SandboxOutcome;
@@ -59,7 +60,7 @@ export async function runCode(
       outcome = await codeRuntime().run({
         source: code,
         limits: codeRunLimits(limits),
-        broker: gatewayBroker(ctx, principal, chain.request, runId, background),
+        broker: gatewayBroker(ctx, principal, chain.request, runId, data, background),
         signal: request.mcpReq.signal,
         owner: sandboxOwner(ctx, principal, background !== undefined),
       });
@@ -99,7 +100,8 @@ export async function runCode(
       outcome.status === 'ok' ? 'success' : outcome.error.code === 'approval_required' ? 'approval_required' : 'error',
     target: runId,
     detail,
-    payload: { code },
+    // The source of a run that called a database may name what it read or looked up.
+    ...(data.database ? {} : { payload: { code } }),
   });
   if (outcome.status === 'error') {
     const { error } = outcome;

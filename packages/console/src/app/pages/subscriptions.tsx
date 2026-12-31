@@ -112,11 +112,12 @@ export function SubscriptionsPage({ query, devicesOnly = false }: { query: URLSe
       <>
         <div class="panel-head">{title}</div>
         <div class="notice notice-warn" role="status">
-          <strong>Subscriptions are off on this gateway.</strong>
-          <span>
-            An operator turns them on with <code>SUBSCRIPTIONS_ENABLED=true</code>. Accounts, devices and client access
-            are unavailable until then.
-          </span>
+          <strong>Subscriptions are not turned on for this gateway.</strong>
+          <span>Accounts, devices and client access appear here once they are.</span>
+          <details class="meta">
+            <summary>Details</summary>
+            Setting: <code>SUBSCRIPTIONS_ENABLED=true</code>
+          </details>
         </div>
       </>
     );

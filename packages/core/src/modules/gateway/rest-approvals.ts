@@ -4,6 +4,7 @@ import { CAPPED_POLICY_SQL } from '../../apivault/policy.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
+import { logFailure } from '../../observability/log-line.js';
 import type { ApprovalStatus } from '../../policy/approvals.js';
 import { loadPolicies } from '../../policy/evaluate.js';
 import { chosenStatement } from '../../policy/permission-choice.js';
@@ -17,6 +18,13 @@ import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } f
 import { keepAlive } from './rest-jobs.js';
 import { budgetScope, capHolder } from './service-tenants.js';
 import { approvalView } from './views.js';
+import {
+  applyWorkflowApproval,
+  WORKFLOW_APPROVAL_PREFIX,
+  WORKFLOW_BLOCKS,
+  workflowApprovalView,
+  workflowBlock,
+} from './workflow-save.js';
 
 export const APPROVAL_STATUSES: readonly ApprovalStatus[] = ['pending', 'approved', 'denied', 'consumed', 'expired'];
 export const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
@@ -109,10 +117,11 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         detail: { argsDigest: approval.argsDigest },
       });
     }
+    const workflow = await workflowApprovalView(gateway, owner, approval);
     return c.json({
       approval: {
         ...approvalView(approval),
-        connectionName: connection?.name ?? null,
+        connectionName: connection?.name ?? workflow?.connectionName ?? null,
         tool: tool
           ? {
               title: tool.title,
@@ -122,7 +131,9 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
               // Whether the tool still has the definition the approval is bound to.
               current: tool.fingerprint === approval.fingerprint,
             }
-          : null,
+          : (workflow?.tool ?? null),
+        // Why approving a waiting change would store nothing, in words; null otherwise.
+        blocked: workflow?.blocked ?? null,
         ...(draftTest ? { draftTest } : {}),
         arguments: args?.arguments ?? null,
         // Whether any credential value was hidden from `arguments`.
@@ -142,6 +153,23 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
     const body = await readBody(c, DecisionBody);
     if (body instanceof Response) return body;
     const id = c.req.param('id');
+    // A workflow change that can no longer be stored is refused before it is decided: it stays
+    // waiting, so the person can deny it (or free a slot and approve it).
+    if (body.decision === 'approved' && canDecideApprovals(principal)) {
+      const asked = await gateway.approvals.get(principal.subject, id);
+      if (asked?.status === 'pending' && asked.requesterClientId !== principal.clientId) {
+        const block = await workflowBlock(gateway, principal.subject, asked);
+        if (block) {
+          await gateway.audit.record(principal, {
+            action: 'gateway.approval.decide',
+            outcome: 'denied',
+            target: id,
+            detail: { decision: body.decision, reason: block, approvalId: id },
+          });
+          return apiError(c, 409, block, WORKFLOW_BLOCKS[block]);
+        }
+      }
+    }
     // A decision commits only with its audit record; a refused one is recorded best effort.
     const result = await gateway.approvals.decideApproval(id, principal, body.decision, {
       sink: gateway.audit,
@@ -161,6 +189,18 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
       });
     }
     if (result.ok) {
+      // A workflow an agent saved is stored (or dropped) by the decision itself (ADR 0088).
+      if (result.approval.connectionId.startsWith(WORKFLOW_APPROVAL_PREFIX)) {
+        // The decision stands either way; a change that could not be stored now is stored by the next save.
+        const block = await applyWorkflowApproval(gateway, principal, result.approval).catch((error: unknown) => {
+          logFailure('gateway.approval', 'workflow_not_saved', error, { approvalId: id });
+          return null;
+        });
+        // It changed between the check and the save: never answer as if it were stored.
+        if (block) return apiError(c, 409, block, WORKFLOW_BLOCKS[block]);
+        const approval = (await gateway.approvals.get(principal.subject, id)) ?? result.approval;
+        return c.json({ approval: approvalView(approval) });
+      }
       if (body.decision === 'denied') return c.json({ approval: approvalView(result.approval) });
       // The gateway sends the approved call itself (ADR 0053), past this answer when it takes longer.
       const background = await runApprovedInBackground(gateway, principal, result.approval);

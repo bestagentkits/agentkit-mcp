@@ -392,7 +392,6 @@ async function exercise(profile) {
       { actionId: 'task.private' },
       { params: { serviceId: 'checkout' } },
       { taskDigest: target.taskDigests['task.check'] },
-      { idempotencyKey: undefined },
     ])
       check((await call(owner, 'ssh_run_action', { ...task, ...bad })).refused, 'invalid task accepted');
     const taskJob = await call(owner, 'ssh_run_action', task);

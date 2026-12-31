@@ -1,4 +1,10 @@
-import type { ApprovalView, ConnectionView, SwarmApprovalView, SwarmRunView } from '@agentkit-mcp/core/console-api';
+import type {
+  ApprovalView,
+  ConnectionView,
+  SavedSkillView,
+  SwarmApprovalView,
+  SwarmRunView,
+} from '@agentkit-mcp/core/console-api';
 import type { IconName } from '../icons.js';
 import { href, segment } from '../router.js';
 import { type AgentsState, needsSignIn } from '../shell/data.js';
@@ -12,11 +18,12 @@ import {
   splitRequests,
   titleOf,
 } from '../swarm.js';
+import { savedBy } from './memory.js';
 
 /** One thing that waits for the person, as Home and Needs you both list it. */
 export interface WaitingItem {
   key: string;
-  kind: 'budget' | 'answer' | 'sign_in' | 'start' | 'call';
+  kind: 'budget' | 'answer' | 'sign_in' | 'start' | 'call' | 'skill';
   /** The id the Needs you page selects it by; runs open their own page instead. */
   id: string;
   icon: IconName;
@@ -49,11 +56,14 @@ export function homeHeadline(
 /** The line under the Home heading. It says agents go on only when nothing is unread or stopping them. */
 export function homeLead({
   items,
+  savedOnly = false,
   reads,
   settled,
   agents,
 }: {
   items: number;
+  /** Every one of them is a saved skill: agents go on meanwhile. */
+  savedOnly?: boolean;
   /** Whether this session can read anything that waits. */
   reads: boolean;
   /** Every source answered, and none holds anything. */
@@ -65,6 +75,7 @@ export function homeLead({
     if (items > 0) return 'Stop all is in effect: they go on only after you let your agents work again.';
     return settled ? 'No decision is waiting.' : '';
   }
+  if (items > 0 && savedOnly) return 'Your agents use what they saved once you approve it.';
   if (items > 0) return 'Your agents wait for your answer before they go on.';
   if (!reads) return 'This session cannot see what waits for a person.';
   if (!settled) return '';
@@ -117,6 +128,28 @@ export function signInItems(connections: readonly ConnectionView[]): WaitingItem
   }));
 }
 
+/** Skills an agent saved that wait for the owner, who reads and approves them on the Memory page. */
+export function skillItems(skills: readonly SavedSkillView[]): WaitingItem[] {
+  return skills.flatMap(({ name, waiting }) =>
+    waiting
+      ? [
+          {
+            key: `skill ${name}`,
+            kind: 'skill' as const,
+            id: name,
+            icon: 'library' as const,
+            title: `The skill ${name} waits for your approval`,
+            sub: `Saved by ${savedBy(waiting.savedBy)}. Your agents do not use this version until you approve it.`,
+            href: href('/memory'),
+            action: 'Review',
+            at: waiting.savedAt,
+            decide: false,
+          },
+        ]
+      : [],
+  );
+}
+
 export function startItems(requests: readonly SwarmApprovalView[], now: number): WaitingItem[] {
   return splitRequests(requests).waiting.map((request) => ({
     key: `start ${request.approvalId}`,
@@ -132,24 +165,36 @@ export function startItems(requests: readonly SwarmApprovalView[], now: number):
   }));
 }
 
+/** The workflow a held change saves (ADR 0088), or null for a tool call. */
+export function savedWorkflow({ connectionId }: { connectionId: string }): string | null {
+  return connectionId.startsWith('workflow:') ? connectionId.slice('workflow:'.length) : null;
+}
+
 export function callItems(
   approvals: readonly ApprovalView[],
   connections: readonly ConnectionView[],
   now: number,
 ): WaitingItem[] {
   const names = new Map(connections.map(({ id, name }) => [id, name] as const));
-  return approvals.map((approval) => ({
-    key: `call ${approval.id}`,
-    kind: 'call',
-    id: approval.id,
-    icon: 'approvals',
-    title: `${approval.requesterClientId} wants to run ${approval.toolName}`,
-    sub: `On ${names.get(approval.connectionId) ?? approval.connectionId} · ${endsIn(new Date(approval.expiresAt).getTime(), now)}`,
-    href: href('/approvals', { approval: approval.id }),
-    action: 'Review',
-    at: new Date(approval.createdAt).getTime(),
-    decide: approval.status === 'pending' && new Date(approval.expiresAt).getTime() > now,
-  }));
+  return approvals.map((approval) => {
+    const workflow = savedWorkflow(approval);
+    const where = workflow === null ? `On ${names.get(approval.connectionId) ?? approval.connectionId}` : 'Workflow';
+    return {
+      key: `call ${approval.id}`,
+      kind: 'call',
+      id: approval.id,
+      icon: 'approvals',
+      title:
+        workflow === null
+          ? `${approval.requesterClientId} wants to run ${approval.toolName}`
+          : `${approval.requesterClientId} wants to save the workflow ${workflow}`,
+      sub: `${where} · ${endsIn(new Date(approval.expiresAt).getTime(), now)}`,
+      href: href('/approvals', { approval: approval.id }),
+      action: 'Review',
+      at: new Date(approval.createdAt).getTime(),
+      decide: approval.status === 'pending' && new Date(approval.expiresAt).getTime() > now,
+    };
+  });
 }
 
 /** Calls that were already decided or ran out, named by what they asked for. */
@@ -161,8 +206,15 @@ const APPROVAL_LABELS: Readonly<Record<string, string>> = {
   expired: 'Expired',
 };
 
-/** Where an approval stands, in words. */
-export const approvalLabel = (status: string): string => APPROVAL_LABELS[status] ?? status;
+/** A saved workflow's approval is used only when the change was stored. */
+const WORKFLOW_LABELS: Readonly<Record<string, string>> = {
+  approved: 'Approved, not saved',
+  consumed: 'Approved and saved',
+};
+
+/** Where an approval stands, in words; an approved workflow change is saved, not run. */
+export const approvalLabel = (status: string, workflow = false): string =>
+  (workflow ? WORKFLOW_LABELS[status] : undefined) ?? APPROVAL_LABELS[status] ?? status;
 
 export function historyItems(
   approvals: readonly ApprovalView[],
@@ -172,10 +224,17 @@ export function historyItems(
   const names = new Map(connections.map(({ id, name }) => [id, name] as const));
   return callItems(approvals, connections, now).map((item, index) => {
     const approval = approvals[index] as ApprovalView;
+    const workflow = savedWorkflow(approval);
     return {
       ...item,
-      title: `${approval.requesterClientId} asked to run ${approval.toolName}`,
-      sub: `${approvalLabel(approval.status)} · on ${names.get(approval.connectionId) ?? approval.connectionId}`,
+      title:
+        workflow === null
+          ? `${approval.requesterClientId} asked to run ${approval.toolName}`
+          : `${approval.requesterClientId} asked to save the workflow ${workflow}`,
+      sub:
+        workflow === null
+          ? `${approvalLabel(approval.status)} · on ${names.get(approval.connectionId) ?? approval.connectionId}`
+          : approvalLabel(approval.status, true),
       decide: false,
     };
   });
@@ -211,7 +270,12 @@ export function settledToday(
     return {
       ...item,
       icon: 'check-circle',
-      sub: `${SETTLED[approval.status] ?? approval.status} · on ${names.get(approval.connectionId) ?? approval.connectionId}`,
+      sub:
+        savedWorkflow(approval) === null
+          ? `${SETTLED[approval.status] ?? approval.status} · on ${names.get(approval.connectionId) ?? approval.connectionId}`
+          : approval.status === 'consumed' || approval.status === 'approved'
+            ? approvalLabel(approval.status, true)
+            : (SETTLED[approval.status] ?? approval.status),
       at,
     };
   });

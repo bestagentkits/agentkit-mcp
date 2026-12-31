@@ -7,9 +7,9 @@ import { PROJECTION_SYNTAXES } from './projection.js';
  * Per-call controls of a REST operation call (ADR 0034): which environment it is sent in, how its
  * answer is filtered, and which page it reads. They are never part of a tool's generated input
  * schema, so an operation's arguments stay exactly its parameters. `mcp_call_tool` takes them as
- * optional top-level fields (`environment`, `projection`, `page`), listed only while
- * `API_VAULT_ENABLED` is on; a directly listed tool takes them in the request's `_meta` under the
- * keys below. A control on a call of an MCP tool is refused, and every control joins the digest an
+ * optional top-level fields; `environment` and `page` are listed only while `API_VAULT_ENABLED` is
+ * on. A directly listed tool takes them in the request's `_meta` under the keys below. An MCP tool
+ * takes `projection` only (the gateway filters its answer). Every control joins the digest an
  * approval and a cached result are bound to, so a decision about one environment, page or filter is
  * never reused for another.
  */
@@ -26,14 +26,14 @@ export const MAX_FOLLOW_PAGES = 3;
 
 export const ProjectionControl = z
   .object({
-    syntax: z.enum(PROJECTION_SYNTAXES).describe('`jsonpath` (a subset) or `jmespath` (a subset)'),
+    syntax: z.enum(PROJECTION_SYNTAXES),
     // Longer than the compiler's own limit, so an over-long expression is refused by it as
     // `projection_too_complex` with the same message as an over-deep one.
-    expression: z.string().min(1).max(2048).describe('Applied to the response body before it is returned'),
+    expression: z.string().min(1).max(2048),
   })
   .strict()
   .describe(
-    'REST only: {syntax: jsonpath|jmespath, expression} filtering the response body\n\nThe projected value replaces `body`.',
+    'Return only part of the answer\n\nsyntax picks a subset of JSONPath or JMESPath. A REST operation: the projected value replaces `body`. An MCP tool: the answer is {projected}.',
   );
 
 export const PageControl = z

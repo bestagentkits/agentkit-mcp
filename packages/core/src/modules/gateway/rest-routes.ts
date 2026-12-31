@@ -6,6 +6,7 @@ import { stoppedAt } from '../../policy/owner-stop.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
+import { registerToolListingRoutes } from './listed-tools.js';
 import type { RetentionWindows } from './observability-tools.js';
 import { mayStop } from './owner-stop.js';
 import { registerCredentialRequestRoutes } from './rest-api-credential-requests.js';
@@ -33,6 +34,7 @@ import { registerFunctionRoutes } from './rest-functions.js';
 import { type ApiEnv, apiError, auditUnavailable, refuseIfInvoker, refuseIfMutationLimited } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
 import { registerJobRoutes } from './rest-jobs.js';
+import { registerMemoryRoutes } from './rest-memory.js';
 import { registerMonitoringRoutes } from './rest-monitoring.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerObservabilityRoutes } from './rest-observability.js';
@@ -159,9 +161,11 @@ export function registerGatewayRoutes(
   registerPermissionRoutes(api);
   registerSetupRoutes(api);
   registerProfileRoutes(api);
+  registerToolListingRoutes(api);
   registerJobRoutes(api);
   registerArtifactRoutes(api);
   registerSkillLibraryRoutes(api, services);
+  registerMemoryRoutes(api, services);
   registerDecisionRoutes(api, services);
   if (services.config.ema) registerEmaRoutes(api, services.config.ema);
   // MCP Events stay unmounted (404) unless the operator turns them on.

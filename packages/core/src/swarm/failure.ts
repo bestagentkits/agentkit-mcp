@@ -4,7 +4,10 @@ import type { LimitName } from './spend-limits.js';
 
 /** Refusals of the gateway itself, with their HTTP status and what to do next. */
 const GATEWAY_FAILURES = {
-  insufficient_scope: { status: 403, remediation: 'Sign in again and grant the missing scope.' },
+  insufficient_scope: {
+    status: 403,
+    remediation: 'Sign in again, approve the scope the message names, then repeat this call.',
+  },
   principal_not_allowed: { status: 403, remediation: 'Only a person, or an agent acting for one, can use Swarm.' },
   separation_of_duties: {
     status: 403,

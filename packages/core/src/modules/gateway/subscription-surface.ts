@@ -137,7 +137,7 @@ export const SUBSCRIPTION_ERRORS: Readonly<Record<SurfaceErrorCode, ErrorInfo>> 
   insufficient_scope: {
     status: 403,
     message: 'The access token lacks a scope this call needs',
-    remediation: 'Sign in again asking for the scopes named in the error.',
+    remediation: 'Sign in again from this client, approve the scopes the message names, then repeat the call.',
   },
   separation_of_duties: {
     status: 403,
@@ -246,6 +246,14 @@ export function failureMessage(failed: SurfaceFailure): string {
     return failed.code === 'separation_of_duties' ? `${base}: this token holds ${joined}` : `${base}: ${joined}`;
   }
   return failed.field ? `${base}: ${failed.field}` : base;
+}
+
+/** The next step of a refusal, naming the scopes to approve where the service named them. */
+export function failureRemediation(failed: SurfaceFailure): string {
+  if (failed.code === 'insufficient_scope' && failed.scopes?.length) {
+    return `Sign in again from this client, approve ${failed.scopes.join(' ')}, then repeat the call.`;
+  }
+  return SUBSCRIPTION_ERRORS[failed.code].remediation;
 }
 
 /**

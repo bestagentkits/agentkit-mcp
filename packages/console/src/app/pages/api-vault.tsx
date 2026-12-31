@@ -57,11 +57,8 @@ export function ApiVaultPage({ query }: { query: URLSearchParams }) {
         />
         {!off && probe.result?.ok ? (
           <div class="actions">
-            <button type="button" onClick={() => setDraft({ kind: 'import' })}>
-              Import
-            </button>
             <button class="primary" type="button" onClick={() => setDraft({ kind: 'create' })}>
-              <PlusIcon /> New collection
+              <PlusIcon /> Add an API
             </button>
           </div>
         ) : null}

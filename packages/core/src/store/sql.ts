@@ -1,4 +1,4 @@
-import { sshMigration } from '../modules/ssh/schema.js';
+import { sshMigration, sshPreapprovalMigration } from '../modules/ssh/schema.js';
 /**
  * Minimal SQL surface shared by every runtime. It is the subset of Cloudflare D1's API the gateway
  * uses, so a Worker passes its D1 binding directly and the Node adapter wraps `node:sqlite`.
@@ -116,9 +116,8 @@ export interface Migration {
 /**
  * True for a catalog row whose annotations do not declare `readOnlyHint: true`, the only way a
  * stored `read` risk can rest on the upstream's own claim (see `toolRisk`). Malformed annotations
- * count as no claim, as `parseAnnotations` reads them. Shared by the `catalog_tools_used_verified`
- * index and the hybrid query over untrusted connections, which must repeat the predicate verbatim
- * for SQLite to use that partial index.
+ * count as no claim, as `parseAnnotations` reads them. The predicate of the
+ * `catalog_tools_used_verified` indexes, which no query reads since ADR 0086.
  */
 export const NOT_READ_ONLY_HINTED =
   "(CASE WHEN json_valid(annotations) THEN json_type(annotations, '$.readOnlyHint') END) IS NOT 'true'";
@@ -2994,7 +2993,133 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS signin_secrets_expiry ON signin_secrets (expires_at)',
     ],
   },
+  sshPreapprovalMigration,
+  {
+    id: '0097_memory',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS memory_facts (
+        owner TEXT NOT NULL,
+        id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, id),
+        UNIQUE (owner, text)
+      )`,
+      // The served version is in the first columns; a version waiting for the owner in the pending ones.
+      `CREATE TABLE IF NOT EXISTS memory_skills (
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT,
+        instructions TEXT,
+        client_id TEXT,
+        saved_at INTEGER,
+        pending_description TEXT,
+        pending_instructions TEXT,
+        pending_client_id TEXT,
+        pending_at INTEGER,
+        revision INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, name)
+      )`,
+    ],
+  },
+  {
+    id: '0098_tool_listing',
+    // What a person's `tools/list` holds (ADR 0086): their "show all tools" choice, and what tells
+    // the listing that they set a feature up. The triggers bump the change counter of `tools`, so a
+    // `subscriptions/listen` stream learns that the list may differ now.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS tool_listing_preferences (
+        owner TEXT PRIMARY KEY,
+        show_all INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      ...listingTriggers(),
+    ],
+  },
+  {
+    id: '0099_gateway_workflow_review',
+    // Workflows agents save from chat (ADR 0088). `gateway_workflows.agent_client` names the client
+    // whose agent wrote the current definition; NULL, as on every earlier row, means a person owns it
+    // and an agent's change waits for them. `gateway_workflow_revisions` keeps the definition
+    // every replacement removed (a bounded number per workflow, deleted with it).
+    // `gateway_workflow_proposals` holds at most one change per workflow name that waits for the
+    // owner, bound to the approval that decides it and to the revision it was written against.
+    // Definitions are stored as the workflows themselves are: refused at save time when a literal
+    // looked like a credential. Additive and idempotent: an older build ignores the tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gateway_workflow_revisions (
+        owner TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        saved_at INTEGER NOT NULL,
+        replaced_at INTEGER NOT NULL,
+        replaced_by_client TEXT NOT NULL,
+        PRIMARY KEY (owner, workflow_id, revision)
+      )`,
+      `CREATE TABLE IF NOT EXISTS gateway_workflow_proposals (
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        base_id TEXT,
+        base_revision INTEGER NOT NULL,
+        client_id TEXT NOT NULL,
+        approval_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, name)
+      )`,
+    ],
+    columns: [{ table: 'gateway_workflows', column: 'agent_client', definition: 'TEXT' }],
+  },
 ];
+
+/**
+ * Triggers that move an owner's `tools` change counter when what their listing follows changes: every
+ * table the setup facts read (connections already move it in {@link revisionTriggers}). Only the
+ * first row of a kind, and the last one removed, change a list, so only those move the counter.
+ */
+function listingTriggers(): string[] {
+  const tables: ReadonlyArray<[table: string, owner: string]> = [
+    ['gateway_functions', 'owner'],
+    ['approvals', 'owner'],
+    ['attention_incidents', 'owner'],
+    ['diagnostic_shares', 'owner'],
+    ['diagnostic_share_recipients', 'recipient'],
+    ['decision_configs', 'owner'],
+    ['decision_providers', 'owner'],
+  ];
+  const first = (table: string, owner: string) =>
+    `(SELECT COUNT(*) FROM (SELECT 1 FROM ${table} WHERE ${owner} = NEW.${owner} LIMIT 2)) = 1`;
+  const last = (table: string, owner: string) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE ${owner} = OLD.${owner})`;
+  const trigger = (table: string, event: 'INSERT' | 'UPDATE' | 'DELETE', body: string, when?: string) =>
+    `CREATE TRIGGER IF NOT EXISTS ${table}_listing_${event.toLowerCase()} AFTER ${event} ON ${table}
+      ${when ? `WHEN ${when} ` : ''}BEGIN ${body} END`;
+  // A shared collection lists tools for every member of the workspace it is shared with, so both a
+  // new member and a new share move their counters.
+  const members = (row: string) => {
+    const who = `SELECT subject FROM api_workspace_members WHERE workspace_id = ${row}.workspace_id`;
+    return `INSERT INTO catalog_revisions (owner)
+          SELECT subject FROM (${who}) WHERE subject NOT IN (SELECT owner FROM catalog_revisions);
+        UPDATE catalog_revisions SET tools = tools + 1 WHERE owner IN (${who});`;
+  };
+  return [
+    ...tables.flatMap(([table, owner]) => [
+      trigger(table, 'INSERT', bump(`NEW.${owner}`, ['tools']), first(table, owner)),
+      trigger(table, 'DELETE', bump(`OLD.${owner}`, ['tools']), last(table, owner)),
+    ]),
+    trigger('tool_listing_preferences', 'INSERT', bump('NEW.owner', ['tools'])),
+    trigger('tool_listing_preferences', 'UPDATE', bump('NEW.owner', ['tools'])),
+    trigger('api_workspace_members', 'INSERT', bump('NEW.subject', ['tools'])),
+    trigger('api_workspace_members', 'DELETE', bump('OLD.subject', ['tools'])),
+    trigger('api_workspace_shares', 'INSERT', members('NEW')),
+    trigger('api_workspace_shares', 'DELETE', members('OLD')),
+  ];
+}
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
 function originSql(column: string): string {

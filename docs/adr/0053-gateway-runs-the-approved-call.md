@@ -61,7 +61,7 @@ found an expired request, or approved one whose agent had stopped waiting.
 - A decision answers within about 4 seconds. A slower call goes on in the background for up to 12
   minutes ([ADR 0064](0064-long-calls-go-on-in-the-background.md)).
 - A function's continuation lives as long as the request it waits for.
-- Measured in tests, a decision that sends a REST call makes 22 D1 calls (26 statements), and one that
+- Measured in tests, a decision that sends a REST call makes 23 D1 calls (27 statements), and one that
   waits for a device stays under the 50 of a Workers Free request.
 - Migrations `0065` and `0066` add columns and indexes only. An older build ignores them, and the agent
   repeats the call as before.

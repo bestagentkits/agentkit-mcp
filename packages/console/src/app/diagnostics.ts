@@ -134,13 +134,16 @@ export const MAX_EXPORT_POLLS = 60;
 export const MIN_POLL_MS = 2000;
 
 /**
- * Whether the console may fetch an artifact download target itself: only from this origin, which
- * the page's `connect-src 'self'` allows. Anything else is left to the management API.
+ * Where the console fetches an artifact download from: the target when it is on this origin, which
+ * the page's `connect-src 'self'` allows. A gateway reached at another of its addresses names the
+ * configured one, so its own transfer path is asked on the address in use. Anything else is null.
  */
-export function sameOriginTarget(url: string, origin: string): boolean {
+export function downloadTarget(url: string, origin: string): string | null {
   try {
-    return new URL(url).origin === origin;
+    const target = new URL(url);
+    if (target.origin === origin) return target.href;
+    return target.pathname.startsWith('/api/v1/artifact-transfers/') ? origin + target.pathname + target.search : null;
   } catch {
-    return false;
+    return null;
   }
 }

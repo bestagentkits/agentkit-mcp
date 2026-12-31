@@ -7,7 +7,12 @@ import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { openChain } from './call-chain.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool, isUpstreamAnswer } from './invoke-tool.js';
-import { BATCH_ITEM_QUERIES, CALL_WAIT_MS } from './limits.js';
+import {
+  BATCH_DATABASE_APPROVED_ITEM_QUERIES,
+  BATCH_DATABASE_ITEM_QUERIES,
+  BATCH_ITEM_QUERIES,
+  CALL_WAIT_MS,
+} from './limits.js';
 import { guarded, ServerRef, ToolRef } from './meta-shared.js';
 import { stepRequest } from './workflow-runner.js';
 
@@ -153,7 +158,7 @@ export function registerCallBatchTool(
       title: 'Call several tools in one request',
       description:
         `Run up to ${limit} mcp_call_tool calls in order; each is checked, approved and answered on its own.\n\n` +
-        'Each item is a REST operation or MCP tool call exactly like its own mcp_call_tool: each is rate limited, checked against policy and approved on its own, and each answers its own result or error {code, message, remediation, retryable}. ' +
+        'A database read works here and is stored nowhere. Each item is a REST operation or MCP tool call exactly like its own mcp_call_tool: each is rate limited, checked against policy and approved on its own, and each answers its own result or error {code, message, remediation, retryable}. ' +
         'An item that needs approval answers status approval_required with its own approvalId and approvalUrl: ask a person to approve it, then send that item again (alone or in a later batch) with its approvalId. ' +
         'An approval never covers another item. stopOnError skips the rest after the first item that does not succeed; a skipped item is not retryable as part of the same batch, since sending the batch again re-runs the items before it: send only the skipped items again. ' +
         `Each item costs this gateway up to ${BATCH_ITEM_QUERIES} database queries (${BATCH_APPROVED_ITEM_QUERIES} with an approvalId) out of ${queryBudget} per request; a batch that could cost more is refused before any item runs, so split it.`,
@@ -179,6 +184,8 @@ export function registerCallBatchTool(
           );
         }
         const ctx = await load();
+        // A database read costs a few queries more than the other items are charged for.
+        let spare = queryBudget - cost;
         // The items share one wait for the rate limit, and wait only when the queries that adds still fit.
         const waits = cost + input.calls.length * BATCH_WAIT_QUERIES <= queryBudget;
         const patienceEnds = ctx.now() + (waits ? (ctx.callWaitMs ?? CALL_WAIT_MS) : 0);
@@ -220,7 +227,18 @@ export function registerCallBatchTool(
               principal,
               { ...invoke, rest: { environment, projection, page } },
               stepRequest(chain.request, request.mcpReq.signal),
-              { batchItem: true },
+              {
+                batchItem: true,
+                databaseRoom: () => {
+                  const extra =
+                    call.approvalId === undefined
+                      ? BATCH_DATABASE_ITEM_QUERIES - BATCH_ITEM_QUERIES
+                      : BATCH_DATABASE_APPROVED_ITEM_QUERIES - BATCH_APPROVED_ITEM_QUERIES;
+                  if (extra > spare) return false;
+                  spare -= extra;
+                  return true;
+                },
+              },
             );
             const item = itemOf(index, call, result);
             items.push(item);

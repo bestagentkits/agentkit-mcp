@@ -40,9 +40,13 @@ function Skills({ query, store }: Props & { store: boolean }) {
   const skillx = (
     <>
       {library.result && !library.result.ok && library.result.code === 'skill_library_unavailable' ? (
-        <p class="notice">
-          The skill library is turned off on this gateway. The operator can enable SKILL_LIBRARY_ENABLED.
-        </p>
+        <div class="notice">
+          <span>The skill library is not turned on for this gateway.</span>
+          <details class="meta">
+            <summary>Details</summary>
+            Setting: <code>SKILL_LIBRARY_ENABLED</code>
+          </details>
+        </div>
       ) : (
         <Section outage={outage} state={library} now={now} label="your skill library">
           {(skills) => {

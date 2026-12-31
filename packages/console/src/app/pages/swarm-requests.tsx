@@ -14,34 +14,28 @@ import {
 } from '../swarm.js';
 import { Ago, Plan, StopApp } from './swarm-parts.js';
 
-/** Everything a yes allows, and nothing the person has to look up. */
+/**
+ * Everything a yes allows. What decides it comes first (goal, repository, cost, permissions and who
+ * will see the result); the rest is one disclosure away.
+ */
 function Terms({ approval, now }: { approval: SwarmApprovalView; now: number }) {
   const { terms } = approval;
   const { repository } = terms;
+  const issue = repository && !terms.tasks && repository.issue !== null ? `, issue #${repository.issue}` : '';
   return (
     <>
       {titleOf(terms.goal) === terms.goal ? null : <p class="swarm-text">{terms.goal}</p>}
-      {approval.plan ? <Plan lines={approval.plan} /> : null}
       <KeyValues
         items={[
           [
             'Repository',
-            repository ? `${repository.repository}, from ${repository.baseBranch}` : 'None: it only researches',
+            repository ? `${repository.repository}, from ${repository.baseBranch}${issue}` : 'None: it only researches',
           ],
-          ...(repository && !terms.tasks
-            ? [['Issue', repository.issue === null ? 'None' : `#${repository.issue}`] as [string, string]]
-            : []),
-          ...(repository ? [['Base commit', repository.baseSha] as [string, string]] : []),
           [
-            'Limit',
+            'Cost limit',
             `${limitAmount(terms.capMicros)}${approval.simulated ? ' (test prices, AgentKit charges nothing)' : ''}`,
           ],
-          ...countLimits(terms),
-          ['Time limit', limitLabel(terms.maxDurationMs)],
-          ['Privacy', privacyLabel(terms.privacy)],
           ['It may', abilitiesLabel(terms.capabilities)],
-          ['Model', modelLabel(terms.model)],
-          ['Asked by', approval.clientId],
         ]}
       />
       {terms.reviewFeedback ? (
@@ -49,25 +43,6 @@ function Terms({ approval, now }: { approval: SwarmApprovalView; now: number }) 
           A reviewer with push access may request changes on the current draft. The agent can send that review to the
           model and push fixes within the same two attempts and spending limit.
         </p>
-      ) : null}
-      {terms.acceptanceChecks ? (
-        <p class="meta">
-          <strong>Checks requested</strong> {terms.acceptanceChecks}
-        </p>
-      ) : null}
-      {terms.tasks?.map(({ id, title, instructions }) =>
-        instructions ? (
-          <details key={id} class="swarm-more">
-            <summary>What the agent gets: {titleOf(title)}</summary>
-            <p class="swarm-text">{instructions}</p>
-          </details>
-        ) : null,
-      )}
-      {terms.instructions && terms.instructions !== terms.goal && !terms.tasks ? (
-        <details class="swarm-more">
-          <summary>Full instructions</summary>
-          <p class="swarm-text">{terms.instructions}</p>
-        </details>
       ) : null}
       {repository && terms.capabilities.includes('repo.publish_draft') ? (
         <p class="meta">
@@ -82,11 +57,44 @@ function Terms({ approval, now }: { approval: SwarmApprovalView; now: number }) 
             : ''}
         </p>
       ) : null}
-      <p class="meta">{limitCovers(terms.capabilities.includes('sandbox.exec'))}</p>
       <p class="meta">
         Asked <Ago value={approval.createdAt} now={now} />. The request ends{' '}
         {approval.expiresAt > now ? `in ${limitLabel(approval.expiresAt - now)}` : 'now; ask your agent to try again'}.
       </p>
+      <details class="swarm-more">
+        <summary>Plan, limits and other details</summary>
+        {approval.plan ? <Plan lines={approval.plan} /> : null}
+        <KeyValues
+          items={[
+            ...(repository ? [['Base commit', repository.baseSha] as [string, string]] : []),
+            ...countLimits(terms),
+            ['Time limit', limitLabel(terms.maxDurationMs)],
+            ['Privacy', privacyLabel(terms.privacy)],
+            ['Model', modelLabel(terms.model)],
+            ['Asked by', approval.clientId],
+          ]}
+        />
+        {terms.acceptanceChecks ? (
+          <p class="meta">
+            <strong>Checks requested</strong> {terms.acceptanceChecks}
+          </p>
+        ) : null}
+        {terms.tasks?.map(({ id, title, instructions }) =>
+          instructions ? (
+            <details key={id} class="swarm-more">
+              <summary>What the agent gets: {titleOf(title)}</summary>
+              <p class="swarm-text">{instructions}</p>
+            </details>
+          ) : null,
+        )}
+        {terms.instructions && terms.instructions !== terms.goal && !terms.tasks ? (
+          <details class="swarm-more">
+            <summary>Full instructions</summary>
+            <p class="swarm-text">{terms.instructions}</p>
+          </details>
+        ) : null}
+        <p class="meta">{limitCovers(terms.capabilities.includes('sandbox.exec'))}</p>
+      </details>
     </>
   );
 }

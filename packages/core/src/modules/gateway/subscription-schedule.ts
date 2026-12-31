@@ -14,7 +14,7 @@ import { consumeToolCall } from './rate-limit.js';
 import {
   failure,
   failureMessage,
-  SUBSCRIPTION_ERRORS,
+  failureRemediation,
   type SurfaceResult,
   subscriptionAccessFor,
 } from './subscription-surface.js';
@@ -198,7 +198,7 @@ export function registerSchedulingTool(
         if (limited) return limited;
         const result = await scheduleSubscriptions(ctx, principal, input);
         if (result.ok) return jsonResult(result.value);
-        return toolError(result.code, failureMessage(result), SUBSCRIPTION_ERRORS[result.code].remediation, {
+        return toolError(result.code, failureMessage(result), failureRemediation(result), {
           ...(result.scopes ? { scopes: result.scopes.join(' ') } : {}),
           ...(result.field ? { field: result.field } : {}),
         });

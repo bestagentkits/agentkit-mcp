@@ -195,7 +195,8 @@ export function registerCodeModeTools(
         (options.background
           ? 'If the result has status "running", the run goes on without you: get its result with mcp_get_call_result. '
           : '') +
-        'No network, timers or modules; console.log output is returned in logs. Limits: time, computation, memory and result size.',
+        'No network, timers or modules; console.log output is returned in logs. Limits: time, computation, memory and result size. ' +
+        'A database can be read in a run you wait for (no idempotencyKey or long timeoutMs): nothing it returns is stored, and after it a call that needs approval is not held but made with mcp_call_tool.',
       inputSchema: runInput(options.background),
       annotations: { readOnlyHint: false, openWorldHint: true },
     },

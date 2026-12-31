@@ -38,16 +38,23 @@ subsequent operations reserve each nonce for 125 seconds. A retry signs a fresh 
    The [scope registry](../auth-contract.md#ssh-authorization) describes the second layer.
    Tool inputs accept only aliases and typed parameters. Search returns granted intersections,
    including last contact and the 90-second online indicator.
-3. A proposal contains the effect, exact target and parameters. A write requires a caller
-   idempotency key. Its request hash includes issuer, subject, client, OAuth grant, grant row,
+3. A proposal contains the effect, exact target and parameters. A preview needs no key. Without
+   one, an approval-gated request that matches a job still open is that job, and after it finishes
+   the gateway derives a new key; a pre-approved run requires the caller's own. The request hash includes issuer, subject, client, OAuth grant, grant row,
    runner, target, tool, arguments and version. The dispatch digest additionally binds job ID,
    creation instant and sealed plan contents, including host pin and any source digest.
    Reusing the same key with the same request returns that job. A changed request conflicts.
    Deduplication lasts through receipt retention. Never reuse a key for a different intent.
-4. Diagnostics queue immediately. Exports, uploads, tasks and restarts always wait for a different,
-   console-bound client to approve the immutable job, even in automatic mode. A conditional
-   transition consumes the decision once. Approval and queue time together are bounded by
-   ten minutes and the grant expiry. The owner can deny or revoke at any stage.
+4. Diagnostics queue immediately. Exports, uploads, tasks and restarts wait for a different,
+   console-bound client to approve the immutable job, even in automatic mode. The one exception is
+   a task or restart the owner pre-approved ([ADR 0087](0087-ssh-preapproved-actions.md)), which
+   still waits while a run of it is open and for a while after one, longer after an unknown outcome.
+   A conditional transition consumes the decision once. Approval and queue time together are bounded
+   by ten minutes and the grant expiry. The owner can deny or revoke at any stage. A pending job
+   answers with `approvalUrl` and `expiresAt`, and `ssh_get_job` can wait up to 25 seconds.
+   An app holds one grant per server. Granting again revokes it and creates the new one in one
+   transaction, with exactly the rights chosen then: its unfinished jobs and standing approvals end
+   as on a revoke, both changes are audited, and a refused replacement leaves the old grant.
 5. `poll` offers just a job ID and digest. `confirm` rechecks state, grant, stop, deadline,
    decision and source, then commits dispatch and audit atomically before returning any plan.
    The runner also persists a local one-use marker before touching the target. Duplicate

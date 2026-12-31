@@ -66,7 +66,8 @@ export function registerApiHistoryTools(
       {
         title: 'Replay a recorded REST call',
         description:
-          'Send a recorded REST call again under the current policy.\n\n' +
+          'Resend a recorded REST call.\n\n' +
+          'It runs under the current policy. acceptCurrentDefinition replays even if the operation changed since; a new idempotencyKey replays again. ' +
           'The call keeps its recorded arguments and runs under the current approvals and operation definition. Needs payload history for its collection (the recorded arguments). A replay is ' +
           'approved like the call itself; if the result is approval_required, repeat this replay with approvalId. ' +
           'Refused when the operation changed since the call, unless acceptCurrentDefinition is true.',

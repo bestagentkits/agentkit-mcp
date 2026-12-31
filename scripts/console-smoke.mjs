@@ -212,7 +212,7 @@ try {
   };
   // Each area is one sidebar link; its sections are tabs above the page.
   for (const [area, section, heading] of [
-    ['Activity', 'Audit', 'Audit'],
+    ['Activity', 'All activity', 'Activity'],
     ['Activity', 'Traces', 'Traces'],
     ['Activity', 'Telemetry', 'Telemetry'],
     ['Activity', 'Health', 'Health'],
@@ -231,6 +231,13 @@ try {
     const current = section
       ? page.getByRole('navigation', { name: `${area} sections` }).getByRole('link', { name: section })
       : nav.getByRole('link', { name: area });
+    // The technical sections wait behind "Advanced".
+    if (section && !(await current.isVisible())) {
+      await page
+        .getByRole('navigation', { name: `${area} sections` })
+        .getByText('Advanced', { exact: true })
+        .click();
+    }
     if (section) await current.click();
     await page.getByRole('heading', { name: heading, level: 1, exact: typeof heading === 'string' }).waitFor();
     check(
@@ -256,6 +263,7 @@ try {
   // Management changes go through the proxy with the CSRF header; each answer is shown, never resent.
   await page.goto(`${origin}/console/connections/new`);
   await page.getByRole('heading', { name: 'Add a server', level: 1 }).waitFor();
+  await page.locator('#import-config > summary').click();
   await page
     .getByLabel('Configuration JSON')
     .fill(JSON.stringify({ mcpServers: { local: { command: 'npx', args: ['server'] } } }));
@@ -270,15 +278,13 @@ try {
     'an import preview refuses a local command and stores no connection',
   );
 
-  await page.getByRole('combobox', { name: /^Credential/ }).selectOption('database');
-  await page.getByLabel('Name', { exact: true }).fill('orders');
-  await page.getByLabel('Database runner HTTPS URL').fill('https://runner.test/mcp');
+  // The database runner is a connector of the database form; the older link lands there.
+  await page.goto(`${origin}/console/connections/new?kind=database-runner`);
+  await page.getByRole('heading', { name: 'Connect a database', level: 1 }).waitFor();
+  await page.getByLabel('Runner HTTPS URL').fill('https://runner.test/mcp');
   const runnerGrant = randomUUID();
   await page.getByLabel('Runner grant', { exact: true }).fill(runnerGrant);
-  await page.getByRole('button', { name: 'Review', exact: true }).press('Enter');
-  const dbReview = page.getByRole('region', { name: 'Review the new server' });
-  await dbReview.waitFor();
-  check(!(await dbReview.textContent())?.includes(runnerGrant), 'the database review hides the grant');
+  check(!(await page.locator('main').textContent())?.includes(runnerGrant), 'the runner form never shows the grant');
   for (const theme of ['Light', 'Dark']) {
     await chooseTheme(theme);
     for (const width of [390, 768, 1024, 1440]) {
@@ -290,19 +296,36 @@ try {
     }
   }
   await chooseTheme('System');
-  await page.reload();
-  await page.getByLabel('Name', { exact: true }).fill('smoke');
-  await page.getByLabel('Streamable HTTP URL', { exact: true }).fill('https://127.0.0.1/mcp');
-  await page.getByRole('combobox', { name: /^Credential/ }).selectOption('api_key');
-  await page.getByLabel('Header value', { exact: true }).fill('smoke-secret-value');
-  await page.getByRole('button', { name: 'Review', exact: true }).click();
-  const review = page.getByRole('region', { name: 'Review the new server' });
-  await review.waitFor();
-  check(!(await review.textContent())?.includes('smoke-secret-value'), 'the review never shows the credential value');
-  await review.getByRole('button', { name: 'Add server' }).click();
-  await page.getByText('blocked_destination', { exact: false }).first().waitFor();
+
+  // A chat link picks the connector and name; nothing is connected until the form is submitted.
+  await page.goto(`${origin}/console/databases/new?engine=mysql&name=reporting`);
+  await page.getByText('A link filled in this form', { exact: false }).waitFor();
   check(
-    (await page.getByLabel('Header value', { exact: true }).inputValue()) === '',
+    (await page.getByLabel('Connection name', { exact: true }).inputValue()) === 'reporting',
+    'a database link fills the name',
+  );
+
+  // A link fills the form and names the host; nothing is added until Add is pressed.
+  await page.goto(`${origin}/console/connections/new?url=mcp.example.test%2Fmcp&name=notes`);
+  await page.getByText('A link filled in this address', { exact: false }).waitFor();
+  check(
+    (await page.getByLabel('Server address', { exact: true }).inputValue()) === 'mcp.example.test/mcp' &&
+      (await page.getByLabel('Name', { exact: true }).inputValue()) === 'notes' &&
+      (await page.locator('.connects-to').textContent())?.includes('mcp.example.test') &&
+      (await gatewayRead('/connections'))?.total === 0,
+    'a link fills the form without adding anything',
+  );
+
+  await page.goto(`${origin}/console/connections/new`);
+  await page.getByLabel('Server address', { exact: true }).fill('127.0.0.1/mcp');
+  check((await page.getByLabel('Name', { exact: true }).inputValue()) === 'server', 'the name follows the address');
+  await page.getByLabel('Name', { exact: true }).fill('smoke');
+  await page.getByText('It needs a key or token', { exact: true }).click();
+  await page.getByLabel('Key or token', { exact: true }).fill('smoke-secret-value');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.getByText('That address is not allowed', { exact: false }).first().waitFor();
+  check(
+    (await page.getByLabel('Key or token', { exact: true }).inputValue()) === '',
     'the credential field is cleared once sent',
   );
 
@@ -320,6 +343,7 @@ try {
   );
 
   await page.goto(`${origin}/console/observability/health`);
+  await page.locator('details.health-advanced > summary').click();
   await page.getByRole('button', { name: 'Edit Approval waiting' }).click();
   await page.getByLabel(/^Threshold/).fill('15');
   await page.getByRole('button', { name: 'Save rule' }).click();
@@ -484,7 +508,7 @@ try {
   await nav.waitFor({ state: 'visible', timeout: 5000 });
   check((await menu.getAttribute('aria-expanded')) === 'true', 'the menu toggle reports its state');
   await nav.getByRole('link', { name: 'Skills' }).click();
-  await page.getByText('The skill library is turned off', { exact: false }).waitFor();
+  await page.getByText('The skill library is not turned on', { exact: false }).waitFor();
   await page.reload();
   await page.getByRole('heading', { name: 'Skills', level: 1, exact: true }).waitFor();
   check(
@@ -544,9 +568,64 @@ try {
       );
     }
   };
+  // Adding an API takes its document and a key; the name is read from the document.
   await page.goto(`${origin}/console/api-vault`);
-  const newCollection = page.getByRole('button', { name: 'New collection' });
-  await overlays('the new collection dialog', () => newCollection.press('Enter'), page.locator('dialog[open]'));
+  const addApi = page.getByRole('button', { name: 'Add an API' });
+  const dialog = page.locator('dialog[open]');
+  const fits = async (what) => {
+    for (const theme of ['Dark', 'Light']) {
+      await page.emulateMedia({ colorScheme: theme.toLowerCase() });
+      for (const width of [390, 768, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        check(
+          await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth),
+          `${what} fits ${width} px (${theme})`,
+        );
+        if (process.env.CONSOLE_SMOKE_SHOTS && (width === 390 || width === 1440)) {
+          const file = `api-${what.split(' ').at(-1)}-${theme}-${width}.png`;
+          await page.screenshot({ path: `${process.env.CONSOLE_SMOKE_SHOTS}/${file}` });
+        }
+      }
+    }
+    await page.emulateMedia({ colorScheme: null });
+  };
+  await addApi.press('Enter');
+  await dialog.getByRole('button', { name: 'Base URL' }).press('Enter');
+  await dialog.locator('summary').press('Enter');
+  await fits('the base URL form');
+  await dialog.getByRole('button', { name: 'Paste text' }).press('Enter');
+  const spec = {
+    openapi: '3.0.3',
+    info: { title: 'Order Desk', version: '1' },
+    // A public address, so the check needs no name lookup; nothing is ever sent to it.
+    servers: [{ url: 'https://93.184.216.34/v1' }],
+    components: { securitySchemes: { token: { type: 'http', scheme: 'bearer' } } },
+    security: [{ token: [] }],
+    paths: { '/orders': { get: { operationId: 'list_orders', responses: { 200: { description: 'ok' } } } } },
+  };
+  await dialog.getByLabel('Import document').fill(JSON.stringify(spec));
+  const apiKey = randomUUID();
+  await dialog.getByLabel('API key (optional)').fill(apiKey);
+  check((await dialog.getByLabel('Name', { exact: true }).count()) === 0, 'no name is asked before the document');
+  await dialog.getByRole('button', { name: 'Review import' }).press('Enter');
+  await dialog.getByLabel('Name', { exact: true }).waitFor();
+  check((await dialog.getByLabel('Name', { exact: true }).inputValue()) === 'order-desk', 'the document names the API');
+  await fits('the import review');
+  await dialog.getByRole('button', { name: 'Test and preview' }).press('Enter');
+  await dialog.getByRole('button', { name: 'Confirm and save' }).press('Enter');
+  await page.waitForURL(/\/console\/api-vault\/[^/]+$/);
+  const added = (await gatewayRead('/connections?kind=rest'))?.items?.find((item) => item.name === 'order-desk');
+  const sealed = added ? (await gatewayRead(`/connections/${added.id}/environments`))?.items : [];
+  check(sealed?.some((environment) => environment.hasCredential) === true, 'the typed key is sealed after the import');
+  const tools = added ? (await gatewayRead(`/connections/${added.id}/tools`))?.items : [];
+  check(
+    tools?.some((tool) => tool.name === 'list_orders' && tool.state === 'active') === true,
+    'the read endpoint stays on after the key is sealed',
+  );
+  check(!(await page.locator('body').innerText()).includes(apiKey), 'the key is never shown');
+
+  await page.goto(`${origin}/console/api-vault`);
+  await overlays('the add API dialog', () => addApi.press('Enter'), dialog);
   await overlays('search', () => page.keyboard.press('Control+k'), page.locator('dialog[open]'));
   await overlays(
     'the account menu',
@@ -661,6 +740,9 @@ try {
   );
   await page.unroute('**/console/api/**');
 
+  // The pages above spent this minute's observability queries (the limit is per owner, per clock
+  // minute), so the database walk, which reads activity, starts in a fresh one.
+  await page.waitForTimeout(60_000 - (Date.now() % 60_000) + 1000);
   await smokeDatabases({ page, chooseTheme, check, mint });
   await page.locator('.account summary').click();
   await page.getByRole('button', { name: 'Sign out' }).click();

@@ -51,10 +51,10 @@ const MAX_LISTED = 50;
 
 export const PermissionModeInput = z
   .object({
-    mode: z.enum(['review', 'automatic', 'stop']).optional().describe('For every tool'),
+    mode: z.enum(['review', 'automatic', 'stop']).optional(),
     server: ServerRef.optional(),
     tool: z.string().min(1).max(128).optional(),
-    override: z.enum(OVERRIDE_MODES).optional().describe('For that server or tool'),
+    override: z.enum(OVERRIDE_MODES).optional(),
   })
   .strict();
 type Input = z.infer<typeof PermissionModeInput>;
@@ -302,7 +302,7 @@ export function registerPermissionModeTool(
     {
       title: 'Approval settings',
       description:
-        'Read or change which calls wait for the user to approve; change it only when they ask.\n\n' +
+        'Read or change what needs approval, only when the user asks. mode: all tools; override: a server or tool.\n\n' +
         'With no argument it reads the mode and its overrides. Mode `review`: reads run, any other call waits for ' +
         'the user; `automatic`: tools run without asking; `stop`: ends the background tasks and Swarm runs of all ' +
         "the user's agents and refuses every new call, until the user resumes in the console. Override, for a " +

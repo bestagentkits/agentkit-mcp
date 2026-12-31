@@ -1,17 +1,17 @@
 import type { DiagnosticRecord } from '@agentkit-mcp/core/console-api';
 import { useEffect, useState } from 'preact/hooks';
-import { DataTable, FailureNotice, Locked, Panel, Status, Time, useNow } from '../components.js';
-import { codeLabel, holds, outcomeTone } from '../format.js';
+import { FailureNotice, Locked, Panel, useNow } from '../components.js';
+import { holds } from '../format.js';
 import { Icon } from '../icons.js';
 import { outageOf, Section } from '../outage.js';
 import { href } from '../router.js';
 import { useShellData } from '../shell/data.js';
 import { useConsole, useResource } from '../state.js';
-import { actionLabel } from './audit-table.js';
+import { AuditRecords, useServerNames } from './audit-table.js';
 import { IncidentList } from './health.js';
 import { HomeHealth } from './home-health.js';
 import { HomeSessions, StartFromChat } from './home-sessions.js';
-import { SetupChecklist, useOnboarding } from './onboarding.js';
+import { FirstRun, useOnboarding } from './onboarding.js';
 import { RunSummaryPanel } from './run-summary.js';
 import {
   callItems,
@@ -19,6 +19,7 @@ import {
   homeLead,
   runItems,
   signInItems,
+  skillItems,
   startItems,
   type WaitingItem,
 } from './waiting-items.js';
@@ -72,7 +73,7 @@ export function OverviewPage() {
     REFRESH_MS,
   );
   const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read], REFRESH_MS);
-  const { approvals, swarmApprovals, runs, connections } = shell;
+  const { approvals, swarmApprovals, runs, connections, savedSkills } = shell;
 
   // Coming back to the tab reads the summaries of this page again; the shell re-reads what waits.
   const [generation, setGeneration] = useState(0);
@@ -85,7 +86,10 @@ export function OverviewPage() {
   }, []);
   const onboarding = useOnboarding(generation);
 
-  const sources = [...(shell.manage ? [approvals, connections] : []), ...(shell.swarm ? [swarmApprovals, runs] : [])];
+  const sources = [
+    ...(shell.manage ? [approvals, connections, savedSkills] : []),
+    ...(shell.swarm ? [swarmApprovals, runs] : []),
+  ];
   // What waits has no section of its own here, so a source that fails alone still gets a notice.
   const outage = outageOf([...sources, healthz, overview, health, audit, incidents], () => setGeneration((n) => n + 1));
   const failures = sources.flatMap((state, source) =>
@@ -99,6 +103,7 @@ export function OverviewPage() {
     ...signInItems(connections.last?.data.items ?? []),
     ...startItems(swarmApprovals.last?.data.approvals ?? [], now),
     ...callItems(approvals.last?.data.items ?? [], connections.last?.data.items ?? [], now),
+    ...skillItems(savedSkills.last?.data.items ?? []),
   ];
   const headline = homeHeadline(shell.waiting, { loading: shell.checking, failed: shell.unchecked });
   const pending = overview.result?.ok
@@ -119,6 +124,7 @@ export function OverviewPage() {
         <p>
           {homeLead({
             items: items.length,
+            savedOnly: items.every((item) => item.kind === 'skill'),
             reads: shell.manage || shell.swarm,
             settled: !shell.checking && !shell.unchecked && shell.waiting?.count === 0 && !shell.waiting.more,
             agents: shell.agents,
@@ -136,13 +142,13 @@ export function OverviewPage() {
           <a href={href('/approvals')}>See all in Needs you</a>
         </p>
       ) : null}
+      <FirstRun onboarding={onboarding} />
       {shell.swarm ? (
         <>
           <HomeSessions runs={outage.quiet(runs)} now={now} />
           <StartFromChat />
         </>
       ) : null}
-      {onboarding.incomplete ? <SetupChecklist onboarding={onboarding} /> : null}
 
       <details class="home-more home-details">
         <summary>
@@ -174,15 +180,9 @@ export function OverviewPage() {
           <WorkspaceSummary
             generation={generation}
             pending={pending}
-            verified={onboarding.complete}
             connected={onboarding.connected}
+            clientSetup={onboarding.card === null}
           />
-        )}
-        {onboarding.incomplete || outage.active ? null : (
-          <details class="setup-guide">
-            <summary>Server setup checklist</summary>
-            <SetupChecklist onboarding={onboarding} />
-          </details>
         )}
         <HomeHealth now={now} reads={{ healthz, health, overview, audit }} outage={outage} />
       </details>
@@ -190,6 +190,7 @@ export function OverviewPage() {
   );
 }
 
+/** A few records as the Activity page lists them, each opening there. */
 export function AuditTable({
   rows,
   now,
@@ -199,41 +200,14 @@ export function AuditTable({
   now: number;
   caption: string;
 }) {
+  const names = useServerNames();
   return (
-    <DataTable
-      caption={caption}
+    <AuditRecords
       rows={rows}
-      rowKey={(row) => row.id}
-      empty="No audit records in this window."
-      columns={[
-        { header: 'Time', render: (row) => <Time value={row.eventTime} now={now} /> },
-        {
-          header: 'Action',
-          render: (row) => (
-            <a href={href('/observability/audit', { record: row.id })} title={row.action}>
-              {actionLabel(row.action)}
-            </a>
-          ),
-        },
-        {
-          header: 'Outcome',
-          render: (row) => <Status tone={outcomeTone(row.outcome)}>{codeLabel(row.outcome)}</Status>,
-        },
-        {
-          header: 'Error',
-          render: (row) =>
-            row.errorCode ? (
-              <span title={row.errorCode}>{codeLabel(row.errorCode)}</span>
-            ) : (
-              <span class="meta">none</span>
-            ),
-        },
-        {
-          header: 'Target',
-          render: (row) => (row.target ? <code>{row.target}</code> : <span class="meta">none</span>),
-        },
-        { header: 'Client', render: (row) => row.principal.clientId ?? <span class="meta">unknown</span> },
-      ]}
+      names={names}
+      now={now}
+      caption={caption}
+      open={(record) => href('/observability/audit', { record })}
     />
   );
 }

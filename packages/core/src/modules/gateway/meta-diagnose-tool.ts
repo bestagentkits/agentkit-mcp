@@ -83,7 +83,7 @@ export function registerDiagnoseTool(
     {
       title: 'Check a run',
       description:
-        'Before a run, find everything it still needs, with one link for the owner. With server: its health.\n\n' +
+        'What a run still needs, with one link for the owner; with server, its health.\n\n' +
         'Pass the tools the run will call, or a workflow; with neither, every enabled server is checked. If `ready` is false, ask the owner once to open `setupUrl`, then check again. Expired sign-ins, missing keys, changed tools and used-up calls are found here instead of in the middle of the run; sign-ins that end soon are renewed.\n\n' +
         'With `server` it answers its status, last success and last error code, and does not contact it. A person makes the fixes (sign in, replace a key, test).',
       inputSchema: z

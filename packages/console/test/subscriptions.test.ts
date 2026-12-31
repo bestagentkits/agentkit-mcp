@@ -119,6 +119,11 @@ describe('subscription routes', () => {
       '/console/login?return_to=%2Fconsole%2Fsubscriptions%2Fintents%2Fsi_1',
     );
     expect(loginHref('/elsewhere')).toBe('/console/login');
+    // A page a link filled in keeps its query through sign-in; other pages do not (ADR 0088).
+    for (const page of ['/console/connections/new', '/console/databases/new', '/console/ssh']) {
+      expect(loginHref(page, '?name=shop')).toBe(`/console/login?return_to=${encodeURIComponent(`${page}?name=shop`)}`);
+    }
+    expect(loginHref('/console/connections', '?name=shop')).toBe('/console/login?return_to=%2Fconsole%2Fconnections');
     expect(loginHref('/console/swarm/github')).toBe('/console/login?return_to=%2Fconsole%2Fswarm%2Fgithub');
     expect(loginHref('/console')).toBe('/console/login');
     expect(loginHref(`/console/${'a'.repeat(600)}`)).toBe('/console/login');

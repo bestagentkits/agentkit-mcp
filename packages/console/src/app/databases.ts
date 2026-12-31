@@ -2,20 +2,20 @@ import type { ConnectionView, ToolDetail } from '@agentkit-mcp/core/console-api'
 import type { DatabaseDetails } from './api.js';
 import { href } from './router.js';
 
-export const SECTIONS = {
-  connections: 'Connections',
-  schema: 'Schema Explorer',
-  playground: 'Query Playground',
-  tools: 'Published Tools',
-  permissions: 'Permissions',
-  activity: 'Activity & Traces',
-} as const;
+/** The views the Advanced part of a database page holds. */
+export const ADVANCED = { schema: 'Schema', permissions: 'Permissions', activity: 'Activity & traces' } as const;
 
-export type Section = keyof typeof SECTIONS;
+export type Advanced = keyof typeof ADVANCED;
+/** What a database link opens: the tools (the default), trying one of them, or an Advanced view. */
+export type Section = 'connections' | 'tools' | 'playground' | Advanced;
+
+const SECTIONS: readonly string[] = ['connections', 'tools', 'playground', ...Object.keys(ADVANCED)];
 
 export function databaseSection(value: string | null): Section {
-  return value && Object.hasOwn(SECTIONS, value) ? (value as Section) : 'connections';
+  return value && SECTIONS.includes(value) ? (value as Section) : 'connections';
 }
+
+export const isAdvanced = (section: Section): section is Advanced => Object.hasOwn(ADVANCED, section);
 
 export function databaseLink(database?: string, tab: Section = 'connections', tool?: string) {
   return href('/databases', { database, tab, tool });
