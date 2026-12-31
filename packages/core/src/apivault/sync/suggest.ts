@@ -579,7 +579,7 @@ export function suggest(
       kind: 'operation_undeclared',
       operation: name,
       at: `${entry.method} ${entry.template}`,
-      message: `Calls reached ${entry.method} ${entry.template}, which no operation declares; add it (it starts quarantined)`,
+      message: `Calls reached ${entry.method} ${entry.template}, which no operation declares; add it (a write starts quarantined; a read runs at once)`,
       evidence: { count: entry.samples.length, of: samples.length, from },
       fix: true,
     });

@@ -96,9 +96,9 @@ export async function managementGate(c: Context<ApiEnv>, next: Next): Promise<Re
 
 /**
  * The one change a token with `mcp:invoke` may make (ADR 0083): bring a document in as a new
- * collection. It widens nothing the token can call: every operation starts quarantined until a
- * person approves it from another client, and the create route refuses credentials from such a
- * token. Importing into an existing collection is still refused.
+ * collection. Its writes start quarantined until a person approves them from another client; its
+ * reads run at once, so such a token can call them (an accepted risk, ADR 0084). The create route
+ * refuses credentials from such a token. Importing into an existing collection is still refused.
  */
 function isImportIntake(c: Context<ApiEnv>): boolean {
   return (

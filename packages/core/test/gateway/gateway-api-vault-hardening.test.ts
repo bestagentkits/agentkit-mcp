@@ -392,6 +392,26 @@ describe('API Vault: edit and approve rights are separate', () => {
     expect((await h.toolsOf(id)).map((tool) => tool.state)).not.toContain('quarantined');
   });
 
+  it('keeps a new read waiting when it repeats an endpoint, overrides the method or something is held', async () => {
+    const h = await setup();
+    const { id } = await h.create();
+    const add = async (operation: Record<string, unknown>) => {
+      const added = await h.api('POST', `/connections/${id}/operations`, h.manager, {
+        method: 'GET',
+        risk: 'read',
+        ...operation,
+      });
+      expect(added.status).toBe(201);
+      return (await h.toolsOf(id)).find((tool) => tool.name === operation.name)?.state;
+    };
+    const param = [{ name: 'userId', in: 'path' }];
+    expect(await add({ name: 'fresh', path: '/fresh' })).toBe('active');
+    expect(await add({ name: 'get_user_again', path: '/users/{userId}', parameters: param })).toBe('quarantined');
+    expect(await add({ name: 'sneaky', path: '/sneaky', query: { _method: 'DELETE' } })).toBe('quarantined');
+    expect((await h.api('POST', `/connections/${id}/quarantine`, h.manager)).status).toBe(200);
+    expect(await add({ name: 'after_hold', path: '/after-hold' })).toBe('quarantined');
+  });
+
   it('refuses an approval from the client that made the edit, and accepts one from another client', async () => {
     const h = await setup();
     const { id } = await h.create({}, false);

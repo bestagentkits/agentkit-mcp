@@ -454,7 +454,7 @@ export function registerApiVaultManageTools(
         'Preview, then apply, an OpenAPI, Postman, cURL or dotenv document (inline, or a public OpenAPI URL in openapiUrl) as a new collection or into an existing one. ' +
         'preview writes nothing and returns the diff, conflicts, omissions and a digest; apply needs that digest (and name for a new collection). ' +
         'New read operations run at once; new writes and changed operations start quarantined. dryRun on apply checks everything without writing. Credentials are never accepted here. ' +
-        'A token that also holds mcp:invoke may only preview and create a new collection; the user then approves it in the console.',
+        'A token that also holds mcp:invoke may only preview and create a new collection; the user then switches on its writes in the console.',
       inputSchema: ImportInput,
       annotations: MANAGE,
     },

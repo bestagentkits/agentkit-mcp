@@ -684,7 +684,7 @@
       "expect": {
         "outcome": "allow",
         "dryRun": true,
-        "effects": ["connection_created", "version_recorded", "catalog_rebuilt", "operations_quarantined"]
+        "effects": ["connection_created", "version_recorded", "catalog_rebuilt"]
       },
       "unchanged": "collections"
     },
@@ -1001,7 +1001,7 @@
       "expect": {
         "outcome": "allow",
         "dryRun": true,
-        "effects": ["operations_quarantined", "version_recorded", "catalog_rebuilt"]
+        "effects": ["version_recorded", "catalog_rebuilt"]
       },
       "unchanged": "operations"
     },
@@ -1990,7 +1990,7 @@
       "expect": {
         "outcome": "allow",
         "dryRun": true,
-        "effects": ["operations_quarantined", "policy_changed", "version_recorded", "catalog_rebuilt"]
+        "effects": ["policy_changed", "version_recorded", "catalog_rebuilt"]
       },
       "unchanged": "operations"
     },

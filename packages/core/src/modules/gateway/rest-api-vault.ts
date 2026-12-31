@@ -52,7 +52,7 @@ import { batchChanges, type SqlStatement } from '../../store/sql.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError, type UpstreamCredential } from '../../upstream/credential.js';
-import { approvedWithFirstCredential, lowRiskApprovals } from './api-automatic.js';
+import { approvedWithFirstCredential, lowRiskApprovals, lowRiskOf, newCollectionApprovals } from './api-automatic.js';
 import {
   collectionSnapshot,
   dryRunAnswer,
@@ -388,7 +388,7 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
         ...(credential.type === 'none' ? [] : (['credential_sealed'] as const)),
         'version_recorded',
         'catalog_rebuilt',
-        ...(operations.length > 0 ? (['operations_quarantined'] as const) : []),
+        ...(lowRiskOf(principal, operations).length < operations.length ? (['operations_quarantined'] as const) : []),
       ],
       preview: {
         name: body.data.name,
@@ -433,7 +433,12 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
         action,
         outcome: 'success',
         target: created.id,
-        detail: { kind: 'rest', operations: operations.length, authType: credential.type },
+        detail: {
+          kind: 'rest',
+          operations: operations.length,
+          approvedReads: lowRiskOf(principal, operations).length,
+          authType: credential.type,
+        },
       },
     });
   } catch (error) {
@@ -441,7 +446,7 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
     await gateway.connections.remove(owner, created.id).catch(() => undefined);
     throw error;
   }
-  const approves = await lowRiskApprovals(gateway, principal, store, created, operations);
+  const approves = await newCollectionApprovals(gateway, principal, store, created, operations);
   return c.json(await rebuild(c, created, approves), 201);
 }
 
@@ -672,13 +677,19 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
         connection.id,
       );
     }
+    const approves = await lowRiskApprovals(c.var.gateway, c.var.principal, storeOf(c), connection, operations);
+    const approvedReads = approves?.size ?? 0;
     if (dryRun) {
       const before = snapshotOf(existing, environments);
       return dryRunAnswer(c, {
         action,
         before,
         after: withOperations(before, operations),
-        effects: ['operations_quarantined', 'version_recorded', 'catalog_rebuilt'],
+        effects: [
+          ...(approvedReads < operations.length ? (['operations_quarantined'] as const) : []),
+          'version_recorded',
+          'catalog_rebuilt',
+        ],
         preview: { added: operations.length, operations: operations.map(operationView) },
       });
     }
@@ -690,13 +701,12 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
       [...forget, ...store.insertOperations(connection.owner, connection.id, operations, editorOf(c.var.principal))],
       {
         action,
-        detail: { operations: operations.length },
+        detail: { operations: operations.length, approvedReads },
       },
     );
     const added = results
       .slice(forget.length, forget.length + operations.length)
       .filter((result) => batchChanges(result) > 0).length;
-    const approves = await lowRiskApprovals(c.var.gateway, c.var.principal, store, connection, operations);
     const rebuilt = await rebuild(c, connection, approves);
     return c.json({ added, operations: operations.map(operationView), ...rebuilt }, 201);
   });

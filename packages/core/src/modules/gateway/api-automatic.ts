@@ -6,6 +6,7 @@ import { type CredentialPlacement, operationFingerprint } from '../../apivault/r
 import { activePlacement } from '../../apivault/rest-connection-ops.js';
 import { type createApiVaultStore, environmentSecretRef } from '../../apivault/store.js';
 import type { Principal } from '../../auth/principal.js';
+import { holdOf } from '../../catalog/catalog-model.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import type { GatewayContext } from './context.js';
 import { worksAutomatically } from './permission-service.js';
@@ -28,20 +29,50 @@ export async function draftRunsAtOnce(ctx: GatewayContext, principal: Principal,
   );
 }
 
+/** Ways a server lets a GET act as another method; such an operation is not a plain read. */
+const METHOD_OVERRIDES = new Set(['x-http-method-override', 'x-http-method', 'x-method-override', '_method']);
+
+const overridesMethod = (operation: RestOperation): boolean =>
+  [
+    ...Object.keys(operation.headers),
+    ...Object.keys(operation.query),
+    ...operation.parameters.map((parameter) => parameter.name),
+  ].some((name) => METHOD_OVERRIDES.has(name.toLowerCase()));
+
+/** One endpoint, whatever its operation and placeholders are called. */
+const endpointOf = (operation: RestOperation): string =>
+  `${operation.method} ${operation.path.replace(/\{[^}]*\}/g, '{}').toLowerCase()}`;
+
 /**
  * The operations of `operations`, just added, that run without a review: the reads (ADR 0084). None
  * for a service or organization client, which acts with less than the account's own rights.
  */
 export function lowRiskOf(principal: Principal, operations: readonly RestOperation[]): RestOperation[] {
   if (principal.kind !== 'user' && principal.kind !== 'delegated') return [];
-  return operations.filter((operation) => operation.risk === 'read');
+  return operations.filter((operation) => operation.risk === 'read' && !overridesMethod(operation));
+}
+
+/** {@link lowRiskOf} of a collection just created, in its active environment. */
+export async function newCollectionApprovals(
+  ctx: GatewayContext,
+  principal: Principal,
+  store: ReturnType<typeof createApiVaultStore>,
+  connection: UpstreamConnection,
+  operations: readonly RestOperation[],
+): Promise<Map<string, string> | undefined> {
+  const reads = lowRiskOf(principal, operations);
+  if (reads.length === 0) return undefined;
+  const environment = await store.activeEnvironment(connection.owner, connection.id);
+  if (!environment) return undefined;
+  return fingerprintsOf(reads, environment, await activePlacement(ctx, store, connection, environment));
 }
 
 /**
- * What a refresh is to approve after `operations` were added to a collection: the fingerprints of the
- * {@link lowRiskOf} ones in its active environment. Only names the catalog never held, so one deleted
- * and added back still waits. None for a collection shared with a workspace (its approvers decide) or
- * one routed to a device. Call it before the catalog is rebuilt.
+ * What a refresh is to approve once `operations` are added to an existing collection. Call it before
+ * the commit, so it reads what was there and an environment changed meanwhile gives other
+ * fingerprints, which wait. Only names the catalog never held and endpoints no operation had, so
+ * nothing switched off, held or deleted comes back under a new name. None while anything is held by a
+ * manager, or for a collection shared with a workspace (its approvers decide) or routed to a device.
  */
 export async function lowRiskApprovals(
   ctx: GatewayContext,
@@ -53,19 +84,22 @@ export async function lowRiskApprovals(
   const reads = lowRiskOf(principal, operations);
   if (reads.length === 0) return undefined;
   const { owner, id } = connection;
-  const [known, environment, shared, route] = await Promise.all([
+  const [catalog, existing, environment, shared, route] = await Promise.all([
     ctx.db
-      .prepare('SELECT name FROM catalog_tools WHERE owner = ? AND connection_id = ?')
+      .prepare('SELECT name, approved_fingerprint FROM catalog_tools WHERE owner = ? AND connection_id = ?')
       .bind(owner, id)
-      .all<{ name: string }>(),
+      .all<{ name: string; approved_fingerprint: string | null }>(),
+    store.listOperations(owner, id),
     store.activeEnvironment(owner, id),
     ctx.db.prepare('SELECT 1 AS x FROM api_workspace_shares WHERE connection_id = ? LIMIT 1').bind(id).first(),
     createDeviceStore(ctx.db).getRoute(owner, id),
   ]);
   if (!environment || shared || route) return undefined;
-  const held = new Set(known.results.map((tool) => tool.name));
+  if (catalog.results.some((tool) => holdOf(tool.approved_fingerprint) !== null)) return undefined;
+  const names = new Set(catalog.results.map((tool) => tool.name));
+  const endpoints = new Set(existing.map(endpointOf));
   return fingerprintsOf(
-    reads.filter((operation) => !held.has(operation.name)),
+    reads.filter((operation) => !names.has(operation.name) && !endpoints.has(endpointOf(operation))),
     environment,
     await activePlacement(ctx, store, connection, environment),
   );
