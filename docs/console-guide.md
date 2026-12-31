@@ -220,8 +220,8 @@ invoices on the 5th" or "save how I like the weekly report as a skill" to any co
 other agents can then use it.
 
 - **Skills saved from chat** shows each skill, which agent saved it and what it tells your agents.
-  A skill marked as waiting is not used until you choose **Approve**. That happens in review mode, or
-  when the text asks agents to ignore rules or approvals. **Discard new version** keeps the version
+  A skill marked as waiting is not used until you choose **Approve**; **Home** and **Needs you** list
+  it too. That happens in review mode, or when the text asks agents to ignore rules or approvals. **Discard new version** keeps the version
   already in use.
 - **Remembered facts** lists every fact with who saved it and when. Search by any word; accents are
   not needed.

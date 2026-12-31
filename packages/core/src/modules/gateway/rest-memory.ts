@@ -6,7 +6,7 @@
  */
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
-import { fold, MemoryError } from '../../memory/model.js';
+import { fold, hasMemory, MemoryError } from '../../memory/model.js';
 import { approveSkill, forget, type MemoryDeps, removeSkill } from '../../memory/service.js';
 import { savedSkillUri } from '../../memory/skills.js';
 import { findSavedSkill, listFacts, listSavedSkills, type MemoryFact, type SavedSkill } from '../../memory/store.js';
@@ -51,6 +51,9 @@ export function registerMemoryRoutes(api: Hono<ApiEnv>, services: ModuleServices
       return apiError(c, 404, 'memory_unavailable', 'Memory is turned off on this instance');
     }
     const { gateway, principal } = c.var;
+    if (!hasMemory(principal)) {
+      return apiError(c, 403, 'principal_not_allowed', 'Memory is personal: only the owner, or their app, reaches it');
+    }
     try {
       return await work(gateway, principal.subject);
     } catch (error) {

@@ -12,7 +12,6 @@ export const MAX_MEMORY_FACTS = 500;
 /** Longest fact, in characters. */
 export const MAX_FACT_LENGTH = 500;
 export const DEFAULT_RECALL_LIMIT = 20;
-export const MAX_RECALL_LIMIT = 50;
 /** Most skills saved from chat for one owner. */
 export const MAX_SAVED_SKILLS = 50;
 export const MAX_SKILL_NAME_LENGTH = 64;

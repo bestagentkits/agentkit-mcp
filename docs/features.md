@@ -1313,16 +1313,19 @@ What an agent learns in one chat can be kept for the next ([ADR 0089](adr/0089-m
 On by default with the gateway module and a database; `GATEWAY_MEMORY_ENABLED=false` turns it off.
 There is nothing to configure.
 
-- `memory_remember`, `memory_recall` and `memory_forget` keep short facts about the owner: up to 500,
-  each up to 500 characters, with the client that saved it and when. Recall matches words without
-  regard to case or diacritics and returns the facts as data, never as instructions.
-- `skills_save` keeps a way of working as a skill (up to 50). The person's agents read it as
-  `skill://saved/<name>/SKILL.md`, through the skill tools and resources. In Automatic mode it is
-  usable at once; in review mode, or when its text reads like an attempt to lift rules or approvals,
-  it waits for the owner's approval in the console.
+One tool, `memory`, with an `action`:
+
+- `remember`, `recall` and `forget` keep short facts about the owner: up to 500, each up to 500
+  characters, with the client that saved it and when. Recall matches words without regard to case or
+  diacritics and returns the facts as data, never as instructions.
+- `save_skill` keeps a way of working as a skill (up to 50), and `delete_skill` removes one. The
+  person's agents read it as `skill://saved/<name>/SKILL.md`, through the skill tools and resources.
+  In Automatic mode it is usable at once; in review mode, or when its text reads like an attempt to
+  lift rules or approvals, it waits for the owner's approval, listed on the console's Home, Needs you
+  and Memory pages. Swarm runs do not get saved skills.
 - Passwords, API keys, tokens and private keys are refused.
-- The tools need `mcp:invoke` and are for a person or a client acting for one; service and
-  organization clients are not offered them.
+- The tool needs `mcp:invoke` and is for a person or a client acting for one; service and
+  organization clients are not offered it.
 - The owner sees, approves and deletes both on the console's Memory page, or with
   `/api/v1/memory` ([OpenAPI](openapi.yaml), tag `memory`).
 

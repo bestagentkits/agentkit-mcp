@@ -24,7 +24,7 @@ export function savedSkillDocument(name: string, text: SkillText): Uint8Array {
     [
       '---',
       `name: ${quoted(name)}`,
-      `description: ${quoted(`${text.description} (Saved from a chat.)`)}`,
+      `description: ${quoted(`Saved from a chat: ${text.description}`)}`,
       'metadata:',
       '  saved-by: "agent"',
       `  saved-client: ${quoted(text.client)}`,

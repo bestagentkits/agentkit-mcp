@@ -1824,11 +1824,11 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'memory',
     summary: "List what the caller's agents remember, newest first",
     description:
-      'Facts saved from chat with `memory_remember`, each with the client that saved it. Every memory operation answers 404 `memory_unavailable` while GATEWAY_MEMORY_ENABLED is off.',
+      'Facts saved from chat with the `memory` tool, each with the client that saved it. Every memory operation answers 404 `memory_unavailable` while GATEWAY_MEMORY_ENABLED is off.',
     access: 'manage',
     query: ['factSearch', 'limit', 'offset'],
     ok: { 200: 'MemoryFactList' },
-    errors: { 404: ['memory_unavailable'] },
+    errors: { 403: ['principal_not_allowed'], 404: ['memory_unavailable'] },
   },
   {
     method: 'delete',
@@ -1838,7 +1838,7 @@ const OPERATIONS: readonly Operation[] = [
     summary: 'Delete one remembered fact',
     access: 'manage',
     ok: { 204: null },
-    errors: { 404: ['not_found', 'memory_unavailable'] },
+    errors: { 403: ['principal_not_allowed'], 404: ['not_found', 'memory_unavailable'] },
   },
   {
     method: 'get',
@@ -1847,10 +1847,10 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'memory',
     summary: 'List the skills saved from chat, with their text',
     description:
-      "Saved with `skills_save` and served to the owner's own agents as `skill://saved/<name>/SKILL.md`. A version that waits for approval (review mode, or text that reads like an attempt to lift rules) is not served.",
+      "Saved with the `memory` tool and served to the owner's own agents as `skill://saved/<name>/SKILL.md`. A version that waits for approval (review mode, or text that reads like an attempt to lift rules) is not served.",
     access: 'manage',
     ok: { 200: 'SavedSkillList' },
-    errors: { 404: ['memory_unavailable'] },
+    errors: { 403: ['principal_not_allowed'], 404: ['memory_unavailable'] },
   },
   {
     method: 'post',
@@ -1880,7 +1880,12 @@ const OPERATIONS: readonly Operation[] = [
     access: 'manage',
     query: ['waitingOnly', 'revision'],
     ok: { 200: 'SavedSkillEnvelope', 204: null },
-    errors: { 400: ['invalid_request'], 404: ['not_found', 'memory_unavailable'], 409: ['conflict'] },
+    errors: {
+      400: ['invalid_request'],
+      403: ['principal_not_allowed'],
+      404: ['not_found', 'memory_unavailable'],
+      409: ['conflict'],
+    },
   },
   {
     method: 'get',

@@ -10,6 +10,7 @@ import { Dismissable } from '../dismiss.js';
 import { holds } from '../format.js';
 import { outageOf, Section } from '../outage.js';
 import { href, navigate } from '../router.js';
+import { useShellData } from '../shell/data.js';
 import { useChange, useConsole, useResource } from '../state.js';
 
 export const MEMORY = '/memory';
@@ -45,6 +46,7 @@ export function MemoryPage({ query }: { query: URLSearchParams }) {
   const now = useNow();
   const skills = useResource(manage ? () => client.get('GET /memory/skills') : null, [manage]);
   const facts = useResource(manage ? () => readFacts(client, q) : null, [manage, q]);
+  const shell = useShellData();
   const change = useChange();
   if (!manage)
     return (
@@ -56,6 +58,8 @@ export function MemoryPage({ query }: { query: URLSearchParams }) {
   const reload = () => {
     skills.reload();
     facts.reload();
+    // Home and the sidebar count what waits from their own read.
+    shell.savedSkills.reload();
   };
   const off = [skills.result, facts.result].some((r) => r && !r.ok && r.code === 'memory_unavailable');
   const outage = outageOf([skills, facts]);

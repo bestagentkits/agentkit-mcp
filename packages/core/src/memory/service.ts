@@ -5,6 +5,7 @@
  */
 import type { AuditSink } from '../audit/audit.js';
 import type { Principal } from '../auth/principal.js';
+import { builtinSkillFiles } from '../skills/builtin-skills.js';
 import type { SqlDatabase } from '../store/sql.js';
 import {
   cleanBlock,
@@ -41,7 +42,11 @@ export interface MemoryDeps {
   now: () => number;
 }
 
-export const FACT_ACTIONS = { remember: 'gateway.memory.remember', forget: 'gateway.memory.forget' } as const;
+export const FACT_ACTIONS = {
+  remember: 'gateway.memory.remember',
+  recall: 'gateway.memory.recall',
+  forget: 'gateway.memory.forget',
+} as const;
 /** Under `gateway.skill.`, so saved skills count as library changes in usage views. */
 export const SKILL_ACTIONS = {
   save: 'gateway.skill.save',
@@ -49,6 +54,13 @@ export const SKILL_ACTIONS = {
   remove: 'gateway.skill.delete',
   discard: 'gateway.skill.discard',
 } as const;
+
+/** Names of the skills the gateway itself ships, with every module on: a saved skill never takes one. */
+const BUILTIN_NAMES = new Set(
+  Object.keys(builtinSkillFiles({ swarmEnabled: true, enabledModules: ['gateway', 'ssh'] })).map((path) =>
+    path.slice(0, path.indexOf('/')),
+  ),
+);
 
 function bounded(value: string, what: string, max: number): string {
   if (!value) throw new MemoryError('invalid_request', `The ${what} is empty`, 400);
@@ -83,7 +95,7 @@ export async function remember(
     'limit_reached',
     `Memory holds at most ${MAX_MEMORY_FACTS} facts`,
     409,
-    'Forget facts that are out of date (memory_recall, then memory_forget), then save this one.',
+    'Forget facts that are out of date (memory: recall, then forget), then save this one.',
   );
 }
 
@@ -116,7 +128,12 @@ export async function recall(
 
 export async function forget(deps: MemoryDeps, principal: Principal, id: string): Promise<void> {
   if (!(await deleteFact(deps.db, principal.subject, id))) {
-    throw new MemoryError('not_found', 'No remembered fact has this id', 404, 'Find the id with memory_recall.');
+    throw new MemoryError(
+      'not_found',
+      'No remembered fact has this id',
+      404,
+      'Find the id with the recall action of memory.',
+    );
   }
   await deps.audit.record(principal, { action: FACT_ACTIONS.forget, outcome: 'success', target: id });
 }
@@ -157,6 +174,9 @@ export async function saveSkill(
   const description = bounded(cleanLine(input.description), 'description', MAX_SKILL_DESCRIPTION_LENGTH);
   const instructions = bounded(cleanBlock(input.instructions), 'instructions', MAX_SKILL_INSTRUCTIONS_LENGTH);
   refuseSecret(input.name, description, instructions);
+  if (BUILTIN_NAMES.has(name)) {
+    throw new MemoryError('conflict', `"${name}" is the name of a built-in skill`, 409, 'Save it under another name.');
+  }
 
   const owner = principal.subject;
   const text: SkillText = { description, instructions, client: principal.clientId, savedAt: deps.now() };
@@ -227,14 +247,18 @@ export async function approveSkill(
   return { ...next, revision: revision + 1 };
 }
 
-/** Delete a saved skill, or with `waitingOnly` only the version that waits for approval. */
+/**
+ * Delete a saved skill, or with `waitingOnly` only the version that waits for approval. `title` is the
+ * saved name or any title that gives it; answers the saved name.
+ */
 export async function removeSkill(
   deps: MemoryDeps,
   principal: Principal,
-  name: string,
+  title: string,
   options: { revision?: number | undefined; waitingOnly?: boolean } = {},
-): Promise<void> {
+): Promise<string> {
   const owner = principal.subject;
+  const name = skillName(title);
   const skill = await current(deps, owner, name, options.revision);
   if (options.waitingOnly && !skill.waiting) {
     throw new MemoryError('conflict', 'No version of this skill waits for approval', 409);
@@ -249,4 +273,5 @@ export async function removeSkill(
     outcome: 'success',
     target: name,
   });
+  return name;
 }

@@ -208,8 +208,9 @@ agent nào đã kết nối “hãy nhớ rằng chúng tôi gửi hóa đơn v�
 báo cáo tuần thành một skill”; các agent khác của bạn sẽ dùng được.
 
 - **Skills saved from chat** hiện từng skill, agent nào đã lưu và nội dung skill dặn agent làm gì.
-  Skill đang chờ sẽ chưa được dùng cho đến khi bạn chọn **Approve**. Việc này xảy ra ở chế độ xét
-  duyệt, hoặc khi nội dung yêu cầu agent bỏ qua quy tắc hay bước phê duyệt. **Discard new version**
+  Skill đang chờ sẽ chưa được dùng cho đến khi bạn chọn **Approve**; **Home** và **Needs you** cũng
+  liệt kê nó. Việc này xảy ra ở chế độ xét duyệt, hoặc khi nội dung yêu cầu agent bỏ qua quy tắc hay
+  bước phê duyệt. **Discard new version**
   giữ lại phiên bản đang dùng.
 - **Remembered facts** liệt kê mọi ghi nhớ, kèm ai lưu và lưu lúc nào. Tìm bằng bất kỳ từ nào, không
   cần gõ dấu.

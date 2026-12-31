@@ -5433,7 +5433,7 @@ paths:
       tags:
         - memory
       summary: "List what the caller's agents remember, newest first"
-      description: "Facts saved from chat with `memory_remember`, each with the client that saved it. Every memory operation answers 404 `memory_unavailable` while GATEWAY_MEMORY_ENABLED is off."
+      description: "Facts saved from chat with the `memory` tool, each with the client that saved it. Every memory operation answers 404 `memory_unavailable` while GATEWAY_MEMORY_ENABLED is off."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -5478,7 +5478,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -5494,6 +5494,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
         "404":
           description: "Not found: `memory_unavailable`"
           content:
@@ -5529,7 +5530,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -5545,6 +5546,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `memory_unavailable`, `not_found`"
@@ -5573,7 +5575,7 @@ paths:
       tags:
         - memory
       summary: "List the skills saved from chat, with their text"
-      description: "Saved with `skills_save` and served to the owner's own agents as `skill://saved/<name>/SKILL.md`. A version that waits for approval (review mode, or text that reads like an attempt to lift rules) is not served."
+      description: "Saved with the `memory` tool and served to the owner's own agents as `skill://saved/<name>/SKILL.md`. A version that waits for approval (review mode, or text that reads like an attempt to lift rules) is not served."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -5587,7 +5589,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -5603,6 +5605,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
         "404":
           description: "Not found: `memory_unavailable`"
           content:
@@ -5756,7 +5759,7 @@ paths:
         "401":
           "$ref": "#/components/responses/Unauthorized"
         "403":
-          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
           headers:
             WWW-Authenticate:
               description: "Bearer challenge naming the protected resource metadata or the missing scope"
@@ -5772,6 +5775,7 @@ paths:
             - forbidden_host
             - forbidden_origin
             - insufficient_scope
+            - principal_not_allowed
             - separation_of_duties
         "404":
           description: "Not found: `memory_unavailable`, `not_found`"

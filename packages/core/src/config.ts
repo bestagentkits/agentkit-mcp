@@ -124,9 +124,8 @@ export interface GatewayConfig {
    */
   gatewayCodeModeEnabled: boolean;
   /**
-   * `GATEWAY_MEMORY_ENABLED`: remembered facts and skills saved from chat (ADR 0089): the `memory_*`
-   * and `skills_save` tools, the saved skills each owner's agents read, and the `/memory` management
-   * routes. On by default; set `false` only to switch it off. Served only with the `gateway` module.
+   * `GATEWAY_MEMORY_ENABLED`: remembered facts and skills saved from chat (ADR 0089): the `memory` tool,
+   * the saved skills each owner's agents read, and the `/memory` management routes. On by default; set `false` only to switch it off. Served only with the `gateway` module.
    */
   memoryEnabled: boolean;
   /**

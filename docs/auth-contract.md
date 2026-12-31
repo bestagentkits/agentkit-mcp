@@ -456,9 +456,10 @@ management API to read only ([ADR 0005](adr/0005-separation-of-duties.md)), exce
 preview and create a new, quarantined collection by import
 ([ADR 0083](adr/0083-import-intake-from-invoking-clients.md)).
 
-With `GATEWAY_MEMORY_ENABLED` (the default), `mcp:invoke` also lets a person's agent keep and read
-that person's own facts and saved skills. This is an exception to the versioning rule that a scope
-never gains a capability, made so that nobody has to sign in again
+With `GATEWAY_MEMORY_ENABLED` (the default), `mcp:invoke` also lets a person's agent keep, read and
+delete that person's own facts and saved skills. This is an exception to the versioning rule that a
+scope never gains a capability: every token already issued with `mcp:invoke` gains memory with no new
+consent, so that nobody has to sign in again
 ([ADR 0089](adr/0089-memory-and-saved-skills-from-chat.md)).
 
 ## Operation matrix
@@ -483,7 +484,7 @@ never gains a capability, made so that nobody has to sign in again
 | `observability_list_shares`, `observability_get_share` | `observability:read` | Read-only: the shares the caller created or that name them, and one share's frozen snapshot; a recipient's read is counted and audited in the owner's trail (`audit_unavailable` when that record cannot be stored). Exporting, sharing and revoking are REST management changes ([ADR 0019](adr/0019-hybrid-observability-diagnostics.md#addendum-diagnostics-export-and-sharing)) |
 | `observability_tenant_get_overview`, `observability_tenant_search_audit` | `observability:tenant` | Read-only tenant view of one organization the caller registered (`orgId`), for an admin named in `EMA_ADMIN_SUBJECTS` (`principal_not_allowed`, audited, otherwise; another admin's organization is `not_found`); each call counts against `observability_query` ([ADR 0019](adr/0019-hybrid-observability-diagnostics.md#addendum-tenant-and-operator-views)) |
 | `observability_operator_get_overview`, `observability_operator_get_health` | `observability:operator` | Read-only instance-wide aggregates and exact per-process health, for an operator named in `OBSERVABILITY_OPERATOR_SUBJECTS` (`principal_not_allowed`, audited, otherwise); never one owner's records or ids; each call counts against `observability_query` ([ADR 0019](adr/0019-hybrid-observability-diagnostics.md#addendum-tenant-and-operator-views)) |
-| `memory_remember`, `memory_recall`, `memory_forget`, `skills_save` | `mcp:invoke` (with `GATEWAY_MEMORY_ENABLED`, on by default) | A person or their delegated actor only, on that person's own rows ([ADR 0089](adr/0089-memory-and-saved-skills-from-chat.md)). Writes are refused under the owner's stop, charged to `tool_call` and audited without the text. A saved skill is read under `skills:read` |
+| `memory` | `mcp:invoke` (with `GATEWAY_MEMORY_ENABLED`, on by default) | A person or their delegated actor only, on that person's own rows ([ADR 0089](adr/0089-memory-and-saved-skills-from-chat.md)). Every action is refused under the owner's stop and charged to `tool_call`; changes are audited without the text. A saved skill is read under `skills:read` |
 | `mcp_call_tool` | `mcp:invoke` | Plus policy, fingerprint and single-use approval checks |
 | `mcp_get_call_result` | `mcp:invoke` (with `GATEWAY_BACKGROUND_CALLS_ENABLED`, on by default) | The answer of a call that went on in the background, or its cancellation: only for the subject, client and grant that made the call, and while its connection exists; anything else reads as `not_found`. Workflow, code and function runs count as calls; repeating one with its `idempotencyKey` gives its answer to the same subject and client after a new sign-in too, except across the bounds of an organization's sign-in ([ADR 0067](adr/0067-code-and-functions-go-on-in-the-background.md)) |
 | `api_call_batch` | `mcp:invoke` (with `API_VAULT_ENABLED`) | Up to 10 calls in order, each through the `mcp_call_tool` path as its own call: its own `tool_call` limit charge, discover policy, fingerprint, `invoke` decision, argument check, audit and history row. An approval binds one exact call and is used once, so an item's `approvalId` never covers another, and two items naming one approval are refused (`invalid_request`) before anything runs; a held item answers `approval_required` with its own approval and the batch never waits. Each item answers its own result or error envelope ([`api-call-batch-tool.ts`](../packages/core/src/modules/gateway/api-call-batch-tool.ts), [ADR 0038](adr/0038-api-vault-interface-parity.md)) |
