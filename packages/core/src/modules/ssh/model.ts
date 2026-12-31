@@ -2,9 +2,12 @@ import * as z from 'zod/v4';
 import { randomId } from '../../apivault/device/device-crypto.js';
 import type { AuditEvent } from '../../audit/audit.js';
 import type { Principal } from '../../auth/principal.js';
+import { canonicalJson } from '../../policy/canonical-json.js';
+import { sha256Hex } from '../../skillx/skill-tree.js';
 import { batchChanges, type SqlStatement } from '../../store/sql.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import type { ModuleServices } from '../module.js';
+import type { SshErrorCode } from './errors.js';
 
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 const label = z
@@ -107,6 +110,29 @@ export interface Job {
   finished: number | null;
   answer: string | null;
   code: string | null;
+  /** The owner's standing approval this job was queued under, if any. */
+  preapproval: string | null;
+}
+export interface Preapproval {
+  id: string;
+  grant_id: string;
+  action_id: string;
+  service: string;
+  definition: string;
+  client: string;
+}
+/** Only an action the runner fully fixes can run without asking. Files never can. */
+export const preapprovableAction = z.union([z.literal('service.restart'), taskId]);
+export const preapprovable = (actionId: string) => preapprovableAction.safeParse(actionId).success;
+/**
+ * What a standing approval was given to. It covers the runner, the server, its pinned host key, the
+ * action, the service and, for a task, the digest of its programs; any difference asks again.
+ */
+export function definitionOf(runner: string, t: Target, actionId: string, service: string) {
+  const version = t.taskDigests?.[actionId] ?? '';
+  return sha256Hex(
+    canonicalJson(['ak-ssh-definition-v1', 1, runner, t.targetId, t.os, t.hostKey, actionId, service, version]),
+  );
 }
 export const targets = (r: { targets: string }): Target[] => JSON.parse(r.targets);
 export const actor = (owner: string, clientId: string): Principal => ({
@@ -118,13 +144,13 @@ export const actor = (owner: string, clientId: string): Principal => ({
 });
 export class SshError extends Error {
   constructor(
-    readonly code: string,
+    readonly code: SshErrorCode,
     readonly status: 400 | 403 | 404 | 409 | 413 | 503 = 400,
   ) {
     super(code);
   }
 }
-export function check(v: unknown, code = 'policy_denied', status: SshError['status'] = 403): asserts v {
+export function check(v: unknown, code: SshErrorCode = 'policy_denied', status: SshError['status'] = 403): asserts v {
   if (!v) throw new SshError(code, status);
 }
 export const activeGrant = `EXISTS (SELECT 1 FROM ssh_grants g JOIN ssh_runners r ON g.runner=r.id
@@ -209,12 +235,13 @@ export function receipt(j: Job) {
     clientId: j.client,
     tool: j.tool,
     ...(j.action_id ? { actionId: j.action_id } : {}),
-    decision: j.decision ? (j.status === 'denied' ? 'denied' : 'approved') : null,
+    decision: j.decision ? (j.preapproval ? 'preapproved' : j.status === 'denied' ? 'denied' : 'approved') : null,
     effect: j.effect,
     status: j.status,
     createdAt: j.created,
     decidedBy: j.decision,
     decidedAt: j.decided,
+    ...(j.preapproval ? { preApprovalId: j.preapproval } : {}),
     dispatchedAt: j.sent,
     finishedAt: j.finished,
     code: j.code,

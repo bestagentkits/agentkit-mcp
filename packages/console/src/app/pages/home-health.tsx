@@ -127,7 +127,7 @@ export function HomeHealth({ now, reads, outage }: { now: number; reads: HealthR
               <>
                 <KeyValues
                   items={[
-                    ['Audit records', String(data.outcomes.total)],
+                    ['Actions', String(data.outcomes.total)],
                     ['Succeeded or allowed', String(data.outcomes.success + data.outcomes.allowed)],
                     ['Held for approval', String(data.outcomes.approval_required)],
                     ['Denied', String(data.outcomes.denied)],
@@ -192,12 +192,16 @@ export function HomeHealth({ now, reads, outage }: { now: number; reads: HealthR
           ) : null}
         </Panel>
       </div>
-      <Panel title="Recent audit" id="recent-audit" actions={<a href={href('/observability/audit')}>Open Audit</a>}>
+      <Panel
+        title="Recent activity"
+        id="recent-audit"
+        actions={<a href={href('/observability/audit')}>All activity</a>}
+      >
         {!read ? (
           <Locked scope={READ} what="Recent activity" />
         ) : (
-          <Section outage={outage} state={audit} now={now} label="recent audit records">
-            {(data) => <AuditTable rows={data.items} now={now} caption="The 10 most recent audit records" />}
+          <Section outage={outage} state={audit} now={now} label="recent activity">
+            {(data) => <AuditTable rows={data.items} now={now} caption="The 10 most recent actions" />}
           </Section>
         )}
       </Panel>

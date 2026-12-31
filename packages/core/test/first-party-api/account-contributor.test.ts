@@ -184,6 +184,12 @@ describe('account and contributor modules: error mapping', () => {
       { code: 'insufficient_scope', scope: 'account:financial:read' },
     ],
     [403, { code: 'principal_not_supported', error: 'no' }, { code: 'forbidden', apiCode: 'principal_not_supported' }],
+    // A refusal that names no scope is answered with the ones the tool needs.
+    [
+      403,
+      { code: 'insufficient_scope', error: 'needs scope' },
+      { code: 'insufficient_scope', scope: 'account:read', remediation: 'Sign in again and approve account:read.' },
+    ],
     [404, { code: 'not_found', error: 'missing' }, { code: 'not_found' }],
     [404, { code: 'feature_disabled', error: 'pilot off' }, { code: 'feature_disabled' }],
     [409, { code: 'conflict', error: 'state changed' }, { code: 'conflict' }],

@@ -1,4 +1,5 @@
 import { FailureNotice } from '../components.js';
+import { holds } from '../format.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { canStopAll, stoppingLabel } from '../swarm.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
@@ -52,8 +53,17 @@ export function StoppedNotice({ swarm, now }: { swarm: Controls; now: number }) 
   );
 }
 
+/**
+ * Whether the shell's "Stop all" is offered to this session: it stops every agent, Swarm runs and
+ * their unused approvals included, so Swarm pages show no second stop beside it.
+ */
+function useStopAll(): boolean {
+  return holds(useConsole().session.scopes, 'mcp:manage');
+}
+
 export function ControlsUnread({ swarm, now }: { swarm: Controls; now: number }) {
   const { controls } = swarm;
+  const stopAll = useStopAll();
   if (!controls.result || controls.result.ok) return null;
   return (
     <>
@@ -65,16 +75,17 @@ export function ControlsUnread({ swarm, now }: { swarm: Controls; now: number })
             It was stopped when last checked, <Ago value={controls.last.receivedAt} now={now} />.
           </>
         ) : null}{' '}
-        You can still stop everything.
+        You can still {stopAll ? 'use Stop all' : 'stop everything'}.
       </p>
       <FailureNotice failure={controls.result} onRetry={controls.reload} />
     </>
   );
 }
 
-/** Belongs in the page header. */
+/** Belongs in the page header: the stop of a session that may manage Swarm but has no "Stop all". */
 export function StopEverything({ swarm }: { swarm: Controls }) {
-  if (!canStopAll(swarm.known)) return null;
+  const stopAll = useStopAll();
+  if (stopAll || !canStopAll(swarm.known)) return null;
   return (
     <ConfirmButton
       label="Stop everything"

@@ -8,14 +8,17 @@ No AgentKit CLI, cloud vault, inbound runner port or model API key is needed.
 ## Connect a target
 
 1. Build with Go 1.26 from this directory. Run `go mod verify` and
-   `CGO_ENABLED=0 go build -trimpath -o ssh-runner .`. Use the current patched Go toolchain.
+   `CGO_ENABLED=0 go build -trimpath -o ssh-runner .`. Use the current patched Go toolchain. The console's SSH page walks through these steps and writes a
+   starting `runner.json`.
 2. In an owner-only persistent directory, copy [example.json](testdata/example.json) to
    `runner.json`. Remove unused roots, actions and credentials. Set the gateway HTTPS origin without
    a trailing slash (`https://mcp.agentkit.best` for the hosted gateway). HTTP is accepted only on a literal loopback gateway for local testing.
    Set `os` to `Linux` (including Ubuntu, Debian and CentOS) or `Windows`. For Windows files
    and approved file replacement use [managed directories](managed-files.md).
    For each target use a locally approved unicast **literal IP and port**, no DNS, and the
-   OpenSSH SHA256 fingerprint obtained from an independent trusted console. Use network firewall
+   OpenSSH SHA256 fingerprint obtained from an independent trusted console. The runner negotiates
+   the server's ECDSA host key when it has one, then RSA, then Ed25519, so pin that key
+   (`ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub` on the server). Use network firewall
    rules restricting runner egress to approved hosts and the gateway. Put the local key files and
    configuration under mode `0600`. Never provide secrets to a tool or chat.
 3. Configure separate SSH identities for each SFTP jail and the helper. Provision noninteractive

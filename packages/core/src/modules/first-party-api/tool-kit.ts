@@ -323,7 +323,16 @@ export function registerFirstPartyTools(
           );
           return okResult(value);
         } catch (error) {
-          const failure = describeDelegationFailure(error, ctx.target.label);
+          const described = describeDelegationFailure(error, ctx.target.label);
+          // The API does not always say which scope it wanted; the tool knows what it needs.
+          const failure =
+            described.code === 'insufficient_scope' && !described.extra.scope
+              ? {
+                  ...described,
+                  remediation: `Sign in again and approve ${scopes.join(' ')}.`,
+                  extra: { ...described.extra, scope: scopes.join(' ') },
+                }
+              : described;
           return failureResult(failure, withoutConflictingKey(failure, attached));
         }
       },

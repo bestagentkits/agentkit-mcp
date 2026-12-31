@@ -1,5 +1,6 @@
 import { useShellData } from '../shell/data.js';
 import { PermissionModePanel } from './permission-mode.js';
+import { ToolListingPanel } from './tool-listing-switch.js';
 
 /** Settings › Permission mode: the same panel Needs you shows, on its own page. */
 export function PermissionPage() {
@@ -12,6 +13,7 @@ export function PermissionPage() {
       </div>
       <div class="settings-column flat titled-by-page">
         <PermissionModePanel connections={names} />
+        <ToolListingPanel />
       </div>
     </>
   );

@@ -15,6 +15,7 @@ import {
   portsFor,
   presets,
   type Source,
+  startingPreset,
   type ToolGrant,
   tlsWarning,
 } from './database-setup-model.js';
@@ -24,14 +25,21 @@ interface SetupActions {
   onCreated: (id: string) => void;
 }
 
+/** What a link put in the form. */
+interface Prefill {
+  engine?: string | null;
+  name?: string;
+  linked?: boolean;
+}
+
 function safeFailure(failure: Failure, inspect = false) {
   // Database and proxy errors can contain a DSN. Only display fixed recovery instructions.
   if (failure.kind === 'rate_limited') return 'Too many requests. Wait a minute and try again.';
   if (failure.kind === 'denied') return 'Your account cannot make this change. Check your management permissions.';
   if (failure.status === 409)
-    return 'The name is taken or the connection changed. Refresh Connections and check before trying again.';
+    return 'The name is taken or the connection changed. Refresh Databases and check before trying again.';
   if (!inspect && outcomeUnknown(failure))
-    return 'The gateway did not confirm the change. Check Connections before trying again.';
+    return 'The gateway did not confirm the change. Check Databases before trying again.';
   // The gateway words this one itself from a fixed list, so it is safe to show.
   if (failure.code === 'source_unavailable') return failure.message;
   if (failure.code === 'invalid_source' || inspect)
@@ -363,12 +371,18 @@ function CredentialStep({
   );
 }
 
-function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines: string[] }) {
+function SetupWizard({
+  engines,
+  engine = null,
+  name: given = '',
+  linked = false,
+  onCreated,
+  onCancel,
+}: SetupActions & Prefill & { engines: string[] }) {
   const { client } = useConsole();
-  const [selected, setSelected] = useState(
-    () => presets.find((p) => engines.includes(p.engine) || p.engine === 'runner') as Preset,
-  );
-  const [name, setName] = useState('');
+  const [start] = useState(() => startingPreset(engines, engine));
+  const [selected, setSelected] = useState(start.preset);
+  const [name, setName] = useState(given);
   // Keep the source off screen for the field-selection step. Drop it after the one save attempt.
   const [tested, setTested] = useState<{ source: Source; objects: InspectedObject[] }>();
   const [error, setError] = useState('');
@@ -387,7 +401,7 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
     previous.current = !!tested;
   }, [tested]);
   // The owner just chose what these tools read, so approve them instead of asking again for each one.
-  // Anything that fails here stays off and waits under Published Tools.
+  // Anything that fails here stays off and waits in the database's tool list.
   async function turnOn(id: string) {
     const listed = await client.get('GET /connections/{id}/tools', { id }, { limit: 100 });
     if (!listed.ok) return 'off';
@@ -425,11 +439,11 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
       <div class="db-setup">
         <p role="alert" class="notice">
           {stillOff.empty
-            ? 'The connection is saved, but its tools could not be loaded. Refresh the catalog on the connection page.'
-            : 'The connection is saved, but some tools are still off. Approve them under Published Tools.'}
+            ? 'The connection is saved, but its tools could not be loaded. Refresh the catalog on the database page.'
+            : 'The connection is saved, but some tools are still off. Approve them in its tool list.'}
         </p>
         <button type="button" class="primary" onClick={() => onCreated(stillOff.id)}>
-          Open Published Tools
+          Open the database
         </button>
       </div>
     );
@@ -439,6 +453,15 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
         <p role="alert" class="notice">
           {error}
         </p>
+      )}
+      {!tested && linked && (
+        <p class="notice notice-warn" role="note">
+          A link filled in this form. Nothing is connected until you press{' '}
+          {selected.engine === 'runner' ? 'Review runner' : 'Test connection'}.
+        </p>
+      )}
+      {!tested && start.unavailable && engines.length > 0 && selected.engine === 'runner' && (
+        <p class="notice">This gateway cannot connect to {start.unavailable} directly. A database runner can.</p>
       )}
       {tested ? (
         <FieldAccess
@@ -477,7 +500,7 @@ function InsecureContext() {
   );
 }
 
-export function DatabaseSetup(actions: SetupActions) {
+export function DatabaseSetup(actions: SetupActions & Prefill) {
   const { client } = useConsole();
   const capabilities = useResource(() => client.get('GET /databases/capabilities'), [client]);
   if (window.isSecureContext === false) return <InsecureContext />;

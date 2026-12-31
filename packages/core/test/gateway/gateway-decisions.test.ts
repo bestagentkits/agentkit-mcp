@@ -35,8 +35,8 @@ type Harness = Awaited<ReturnType<typeof createGatewayHarness>>;
 
 afterEach(() => vi.restoreAllMocks());
 
-async function setup(module: GatewayModuleOptions = {}) {
-  const h = await createGatewayHarness({}, module, { content: { calls: [] } });
+async function setup(module: GatewayModuleOptions = {}, env: Record<string, string> = {}) {
+  const h = await createGatewayHarness(env, module, { content: { calls: [] } });
   const manager = await h.token(MANAGE, OWNER, 'console');
   const added = await h.addConnection(manager);
   expect(added.status).toBe(201);
@@ -59,7 +59,8 @@ const SEARCH_PR = 'tool:upstream/search_pull_requests';
 
 describe('decision tools', () => {
   it('are listed for mcp:discover only', async () => {
-    const h = await setup();
+    // Listing everything: the test and config reads are otherwise listed once a config is saved.
+    const h = await setup({}, { GATEWAY_LIST_ALL_TOOLS: 'true' });
     const names = async (scope: string) =>
       (await (await h.mcp(await h.token(scope, OWNER, 'agent'))).listTools()).tools.map((tool) => tool.name);
     for (const name of ['capabilities_search', 'decisions_route', 'decisions_test', 'decisions_get_config']) {

@@ -1,6 +1,7 @@
 import type { JobEnvelope } from '@agentkit-mcp/core/console-api';
 import { describe, expect, it } from 'vitest';
 import {
+  downloadTarget,
   exportBody,
   exportJobState,
   isInlineExport,
@@ -8,7 +9,6 @@ import {
   parseRecipients,
   readDiagnosticsFilters,
   requestFilters,
-  sameOriginTarget,
   shareBody,
 } from '../src/app/diagnostics.js';
 import { sinceFor } from '../src/app/format.js';
@@ -110,8 +110,14 @@ describe('export answers', () => {
 
   it('fetches a download target only from its own origin', () => {
     const origin = 'https://gateway.example';
-    expect(sameOriginTarget('https://gateway.example/api/v1/artifact-transfers/t1', origin)).toBe(true);
-    expect(sameOriginTarget('https://storage.example/t1', origin)).toBe(false);
-    expect(sameOriginTarget('/relative', origin)).toBe(false);
+    expect(downloadTarget('https://gateway.example/api/v1/artifact-transfers/t1', origin)).toBe(
+      'https://gateway.example/api/v1/artifact-transfers/t1',
+    );
+    // The configured address while the console is open at another of the gateway's addresses.
+    expect(downloadTarget('https://public.example/api/v1/artifact-transfers/t1', origin)).toBe(
+      'https://gateway.example/api/v1/artifact-transfers/t1',
+    );
+    expect(downloadTarget('https://storage.example/t1', origin)).toBeNull();
+    expect(downloadTarget('/relative', origin)).toBeNull();
   });
 });

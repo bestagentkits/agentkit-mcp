@@ -547,7 +547,11 @@ export function checkDefinition(body: WorkflowInput): CheckedDefinition | Defini
   }
 
   const inputs = body.inputs;
-  if (inputs.type !== 'object') return refuse('inputs: must be an object schema ("type": "object")');
+  if (inputs.type !== 'object') {
+    return refuse(
+      'inputs: must be an object schema, such as {"type":"object","properties":{"city":{"type":"string"}}}',
+    );
+  }
   const properties = inputs.properties ?? {};
   if (properties === null || typeof properties !== 'object' || Array.isArray(properties)) {
     return refuse('inputs.properties: must be an object');

@@ -16,6 +16,7 @@ import {
   runItems,
   settledToday,
   signInItems,
+  skillItems,
   startItems,
   type WaitingItem,
 } from './waiting-items.js';
@@ -144,11 +145,13 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
   const start = request ?? (auto?.kind === 'start' ? auto.id : null);
   const chosen = call ?? start;
   const signIns = offset === 0 ? signInItems(connections) : [];
+  const skills = offset === 0 ? skillItems(shell.savedSkills.last?.data.items ?? []) : [];
   const settled = today ? settledToday(recent.last?.data.items ?? [], connections, now) : [];
   const reload = () => {
     list.reload();
     shell.approvals.reload();
     shell.connections.reload();
+    shell.savedSkills.reload();
     if (today) recent.reload();
     if (shell.swarm) {
       shell.runs.reload();
@@ -171,7 +174,7 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
       </nav>
     );
 
-  const outage = outageOf([shell.runs, shell.swarmApprovals, list, recent, shell.connections]);
+  const outage = outageOf([shell.runs, shell.swarmApprovals, list, recent, shell.connections, shell.savedSkills]);
   return (
     <>
       <div class="panel-head">
@@ -199,14 +202,14 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
       {outage.notices}
       <div class={explicit ? 'inbox with-list has-selection' : 'inbox with-list'}>
         <section class="inbox-list" aria-label="Waiting and earlier requests">
-          {[shell.runs, shell.swarmApprovals].map((source, index) =>
+          {[shell.runs, shell.swarmApprovals, shell.savedSkills].map((source, index) =>
             source.result && !source.result.ok && !outage.covers(source) ? (
               <FailureNotice key={index} failure={source.result} onRetry={source.reload} />
             ) : null,
           )}
           {status === 'pending' ? (
             <>
-              <Items items={[...swarmItems, ...signIns]} now={now} selected={chosen} />
+              <Items items={[...swarmItems, ...signIns, ...skills]} now={now} selected={chosen} />
               <Section outage={outage} state={list} now={now} label="approvals">
                 {(data) => (
                   <>

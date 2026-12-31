@@ -7,6 +7,7 @@ import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import type { GatewayContext } from './context.js';
 import { REFUSAL_AUDIT_WINDOW_MS } from './limits.js';
+import { consoleLink } from './meta-shared.js';
 import { auditRateLimited, rateLimitMessage } from './rate-limit.js';
 
 /** Hono environment of the management API: the authenticated principal and the gateway context. */
@@ -31,8 +32,14 @@ export function dryRunMarker(c: Context): { dryRun?: true } {
   return raw === 'true' || raw === '1' ? { dryRun: true } : {};
 }
 
-export function apiError(c: Context, status: ContentfulStatusCode, error: string, message: string): Response {
-  return c.json({ error, message }, status);
+export function apiError(
+  c: Context,
+  status: ContentfulStatusCode,
+  error: string,
+  message: string,
+  extra: { remediation?: string; details?: Record<string, unknown> } = {},
+): Response {
+  return c.json({ error, message, ...extra }, status);
 }
 
 /** A refused request body, before it is turned into a Response. */
@@ -156,11 +163,20 @@ export async function refuseIfInvoker<E extends ApiEnv>(
       detail: { reason: 'separation_of_duties', ...dryRunMarker(c) },
     });
   }
+  const consoleUrl = consoleLink(gateway.config);
+  // Asking more of an agent is the one change its own token may make, with `permission_mode`.
+  const stricter = /\/(permissions|policies)(\/|$)/.test(new URL(c.req.url).pathname)
+    ? ' To only ask for more approvals, or deny, call permission_mode.'
+    : '';
   return apiError(
     c,
     403,
     'separation_of_duties',
     `A token that holds ${SCOPES.mcpInvoke} cannot change gateway settings; use a management client whose token has ${SCOPES.mcpManage} without ${SCOPES.mcpInvoke}`,
+    {
+      remediation: `Ask the user to make this change ${consoleUrl ? `in the web console: ${consoleUrl}` : `with a management client whose token lacks ${SCOPES.mcpInvoke}`}.${stricter}`,
+      details: { requiredScope: SCOPES.mcpManage, excludedScope: SCOPES.mcpInvoke },
+    },
   );
 }
 

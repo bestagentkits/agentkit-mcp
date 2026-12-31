@@ -59,10 +59,10 @@ export function CollectionList({ items, now, total }: { items: ConnectionView[];
     return (
       <div class="vault-empty">
         <Icon name="library" />
-        <h3>{total ? 'No collections on this page' : 'Create your first API collection'}</h3>
+        <h3>{total ? 'No collections on this page' : 'Add your first API'}</h3>
         <p class="meta">
-          Import a public OpenAPI URL, a Postman file or cURL, or start from a base URL. Then add environment
-          credentials and review the endpoints your agents can use.
+          Add an API from its OpenAPI link, a file or only its base URL, with its key if it has one. Then check the
+          endpoints your agents can use.
         </p>
       </div>
     );

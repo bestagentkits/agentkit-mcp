@@ -40,7 +40,7 @@ export function connectionMessage(label: string, data: unknown): ComponentChildr
           ? `${catalog.quarantined ?? 0} tools now wait for approval because their MCP Apps view link ${on ? 'joined' : 'left'} their fingerprint; review and approve them below.`
           : body.error
             ? `The setting is saved, but the refresh failed (${body.error}); refresh the catalog to apply it.`
-            : 'The setting is saved. It takes effect once the operator turns on MCP Apps federation for this instance.'}
+            : 'The setting is saved. It takes effect if this gateway turns server views on.'}
       </>
     );
   }
@@ -51,6 +51,13 @@ export function connectionMessage(label: string, data: unknown): ComponentChildr
         <Status tone="ok">catalog refreshed</Status> {catalog.total ?? 0} tools: {catalog.added ?? 0} added,{' '}
         {catalog.changed ?? 0} changed, {catalog.quarantined ?? 0} quarantined, {catalog.removed ?? 0} removed.
         {catalog.kept ? ` ${catalog.kept} changed compatibly and keep running as you approved them.` : null}
+      </>
+    );
+  }
+  if (label.startsWith('Always ask: every tool') || label.startsWith('Block: every tool')) {
+    return (
+      <>
+        <Status tone="ok">done</Status> {label}. It applies from the next call.
       </>
     );
   }

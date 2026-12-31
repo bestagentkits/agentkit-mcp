@@ -55,14 +55,14 @@ async function setup(extra: ToolDef[] = []) {
 const text = (result: unknown) => (result as { content: { text?: string }[] }).content[0]?.text;
 
 describe('exposure: the built-in hybrid default', () => {
-  it('lists used verified reads directly, and no tool before it is used or on its own read-only claim', async () => {
+  it('lists used reads directly, and no tool before it is used', async () => {
     const h = await setup([{ name: 'announce', inputSchema: OBJECT }]);
     await h.verifiedRead('announce');
     expect(await h.directNames()).toEqual([]);
     expect(text(await h.metaCall('announce'))).toBe('announced');
-    // echo runs without approval on its upstream read-only hint, but that hint never earns a listing.
+    // echo runs without approval on its upstream read-only hint, and using it lists it.
     for (let i = 0; i < 2; i += 1) expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
-    expect(await h.directNames()).toEqual(['upstream__announce']);
+    expect(await h.directNames()).toEqual(['upstream__echo', 'upstream__announce']);
     // A tool of unknown risk that reached the upstream (after approval) is not filled in automatically.
     const pending = payload(await h.metaCall('fails'));
     expect(pending.status).toBe('approval_required');
@@ -71,14 +71,14 @@ describe('exposure: the built-in hybrid default', () => {
     expect(
       await countRows(h, "SELECT use_count AS n FROM catalog_tools WHERE name = 'fails' AND owner = ?", 'user-1'),
     ).toBe(1);
-    expect(await h.directNames()).toEqual(['upstream__announce']);
+    expect(await h.directNames()).toEqual(['upstream__echo', 'upstream__announce']);
   });
 
-  it("auto-fills hinted reads only once the owner trusts the connection's annotations", async () => {
+  it('keeps the annotation trust setting owner-only; it no longer decides what hybrid lists', async () => {
     const h = await setup();
     for (let i = 0; i < 2; i += 1) expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
-    // echo is read only by its own upstream hint, so an untrusted connection keeps it unlisted.
-    expect(await h.directNames()).toEqual([]);
+    // search_pull_requests is a hinted read too, but unused; fails is of unknown risk.
+    expect(await h.directNames()).toEqual(['upstream__echo']);
     expect((await h.api('GET', `/connections/${h.connectionId}`, h.manager)).json.connection.trustAnnotations).toBe(
       false,
     );
@@ -94,7 +94,6 @@ describe('exposure: the built-in hybrid default', () => {
     const stranger = await h.token(MANAGE, 'user-2', 'console');
     expect((await h.api('PATCH', path, stranger, { trustAnnotations: true })).status).toBe(404);
     expect((await h.api('PATCH', path, h.manager, { trustAnnotations: 'yes' })).status).toBe(400);
-    expect(await h.directNames()).toEqual([]);
 
     const trusted = await h.api('PATCH', path, h.manager, { trustAnnotations: true });
     expect(trusted.status).toBe(200);
@@ -102,11 +101,9 @@ describe('exposure: the built-in hybrid default', () => {
     expect((await h.api('GET', path, h.manager)).json.connection.trustAnnotations).toBe(true);
     const [audited] = (await auditRows(h, 'gateway.connection.update')).slice(-1);
     expect(audited).toMatchObject({ outcome: 'success', target: h.connectionId, detail: { trustAnnotations: true } });
-    // search_pull_requests is a hinted read too, but unused; fails is of unknown risk.
     expect(await h.directNames()).toEqual(['upstream__echo']);
-
     expect((await h.api('PATCH', path, h.manager, { trustAnnotations: false })).status).toBe(200);
-    expect(await h.directNames()).toEqual([]);
+    expect(await h.directNames()).toEqual(['upstream__echo']);
   });
 
   it('still quarantines a drifted tool of a trusted connection', async () => {

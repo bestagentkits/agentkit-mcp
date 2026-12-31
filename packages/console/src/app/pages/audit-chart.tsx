@@ -47,7 +47,7 @@ export const labelEvery = (bars: number, width: number) =>
   Math.max(1, Math.ceil(bars / Math.max(1, Math.min(8, Math.floor(width / LABEL)))));
 
 export const countLabel = (count: number, failed: number) =>
-  `${count} ${count === 1 ? 'record' : 'records'}, ${failed} failed`;
+  `${count} ${count === 1 ? 'action' : 'actions'}, ${failed} failed`;
 
 /**
  * Records over the window. Drawn only when every record of the window has been read, so a bar never
@@ -99,7 +99,7 @@ function Bars({ buckets, total, days }: { buckets: readonly Bucket[]; total: num
           viewBox={`0 0 ${width} ${HEIGHT}`}
           height={HEIGHT}
           role="img"
-          aria-label={`Records over the window: ${countLabel(total, failed)}`}
+          aria-label={`Actions over time: ${countLabel(total, failed)}`}
         >
           <line class="grid" x1="0" x2={width} y1={TOP} y2={TOP} />
           <line class="axis" x1="0" x2={width} y1={BASE} y2={BASE} />

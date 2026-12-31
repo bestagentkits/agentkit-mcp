@@ -1,5 +1,5 @@
 import type { PermissionTightenEnvelope, ToolDetail } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { ChangeOutcome, DataTable, Panel, RefreshButton, Resource, Status, useNow } from '../components.js';
 import { canRun, type DbObject, databaseLink, operationNameValid } from '../databases.js';
 import { policiesFor, ruleOutcome, toolInScope, toolRef } from '../exposure.js';
@@ -196,18 +196,38 @@ export function PublishedTools(props: DatabaseContext & { toolName: string | nul
       setCreated(null);
     }
   };
+  // A link to one tool (from Advanced, or the schema) opens it here, on the page already shown.
+  useEffect(() => {
+    if (toolName === null) return;
+    setSelected(toolName);
+    document.getElementById('db-tool')?.scrollIntoView({ block: 'nearest' });
+  }, [toolName]);
   const patch = (row: ToolDetail, label: string, body: Record<string, unknown>) =>
     send(label, () => client.patch('PATCH /connections/{id}/tools/{name}', { id, name: row.name }, body));
   const current = tools.find((tool) => tool.name === selected);
   const filtered = tools.filter((row) => row.name.toLowerCase().includes(filter.trim().toLowerCase()));
   const busy = !!change.busy;
+  function pinButton(tool: ToolDetail) {
+    const ref = toolRef(id, tool.name);
+    const pin = pinState(profile, ref);
+    return (
+      <button
+        type="button"
+        disabled={busy || !!pin.blocked}
+        title={pin.blocked ?? undefined}
+        onClick={() => send(pin.pinned ? 'Unpin tool' : 'Pin tool', () => pinTool(client, ref, !pin.pinned))}
+      >
+        {pin.pinned ? 'Unpin' : 'Pin'}
+      </button>
+    );
+  }
   const waiting = tools.filter(toolNeedsReview).length;
   const objects = details.objects;
   const canCreate = details.managed && details.revision && objects && objects.length > 0;
   return (
     <>
       <div class="panel-head">
-        <h2>Published Tools</h2>
+        <h2>Tools</h2>
         {waiting > 0 && <Status tone="warn">{waiting} awaiting review</Status>}
         <RefreshButton busy={busy} onClick={reload} />
         {canCreate && !creating && (
@@ -227,7 +247,8 @@ export function PublishedTools(props: DatabaseContext & { toolName: string | nul
       </div>
       {!details.managed && (
         <p class="meta">
-          Define new reads on your private runner. Refresh its catalog under Connections, then review each tool here.
+          Define new reads on your private runner. Refresh its catalog under Connection below, then review each tool
+          here.
         </p>
       )}
       {creating && objects && details.revision && (
@@ -256,9 +277,12 @@ export function PublishedTools(props: DatabaseContext & { toolName: string | nul
           id="db-tool"
           title={current.name}
           actions={
-            <button type="button" onClick={() => setSelected(null)}>
-              Close
-            </button>
+            <div class="db-actions">
+              {canRun(current) && pinButton(current)}
+              <button type="button" onClick={() => setSelected(null)}>
+                Close
+              </button>
+            </div>
           }
         >
           <ToolView
@@ -298,51 +322,37 @@ export function PublishedTools(props: DatabaseContext & { toolName: string | nul
               },
               {
                 header: 'Actions',
-                render: (row) => {
-                  const ref = toolRef(id, row.name);
-                  const pin = pinState(profile, ref);
-                  return (
-                    <div class="db-actions">
-                      <button
-                        type="button"
-                        aria-label={`Review ${row.name}`}
-                        disabled={busy}
-                        onClick={() => {
-                          setSelected(row.name);
-                          requestAnimationFrame(() =>
-                            document.getElementById('db-tool')?.scrollIntoView({ block: 'nearest' }),
-                          );
-                        }}
-                      >
-                        {toolNeedsReview(row) ? 'Review' : 'Details'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          patch(row, `${row.enabled ? 'Disable' : 'Enable'} ${row.name}`, { enabled: !row.enabled })
-                        }
-                      >
-                        {row.enabled ? 'Disable' : 'Enable'}
-                      </button>
-                      {canRun(row) && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy || !!pin.blocked}
-                            title={pin.blocked ?? undefined}
-                            onClick={() =>
-                              send(pin.pinned ? 'Unpin tool' : 'Pin tool', () => pinTool(client, ref, !pin.pinned))
-                            }
-                          >
-                            {pin.pinned ? 'Unpin' : 'Pin'}
-                          </button>
-                          <a href={databaseLink(id, 'playground', row.name)}>Try</a>
-                        </>
-                      )}
-                    </div>
-                  );
-                },
+                render: (row) => (
+                  <div class="db-actions">
+                    {canRun(row) && (
+                      <a class="button" href={databaseLink(id, 'playground', row.name)} aria-label={`Try ${row.name}`}>
+                        Try
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Review ${row.name}`}
+                      disabled={busy}
+                      onClick={() => {
+                        setSelected(row.name);
+                        requestAnimationFrame(() =>
+                          document.getElementById('db-tool')?.scrollIntoView({ block: 'nearest' }),
+                        );
+                      }}
+                    >
+                      {toolNeedsReview(row) ? 'Review' : 'Details'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() =>
+                        patch(row, `${row.enabled ? 'Disable' : 'Enable'} ${row.name}`, { enabled: !row.enabled })
+                      }
+                    >
+                      {row.enabled ? 'Disable' : 'Enable'}
+                    </button>
+                  </div>
+                ),
               },
             ]}
           />

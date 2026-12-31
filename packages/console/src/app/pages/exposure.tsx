@@ -123,6 +123,21 @@ export function OutcomeLine({ label, outcome }: { label: string; outcome: RuleOu
   );
 }
 
+/** Whom one of the owner's rules covers, without ids. */
+export function ruleTarget({ level, target }: Pick<PolicyView, 'level' | 'target'>): string {
+  if (level === 'user') return 'All servers';
+  if (level === 'connection') return 'Every tool here';
+  if (level === 'environment') return 'One environment of this server';
+  return target.slice(target.indexOf('/') + 1);
+}
+
+const RULE_ACTIONS: Record<PolicyView['action'], string> = { discover: 'Find', invoke: 'Use' };
+const RULE_EFFECTS: Record<PolicyView['effect'], string> = {
+  allow: 'Runs',
+  approve: 'Asks you first',
+  deny: 'Blocked',
+};
+
 /** The policies that apply, most specific first. */
 export function PolicyTable({ rows, caption }: { rows: readonly PolicyView[]; caption: string }) {
   return (
@@ -130,12 +145,11 @@ export function PolicyTable({ rows, caption }: { rows: readonly PolicyView[]; ca
       caption={caption}
       rows={rows}
       rowKey={(row) => row.id}
-      empty="None of your policies applies; the gateway's defaults do."
+      empty="None of your own rules applies; your permission mode does."
       columns={[
-        { header: 'Level', render: (row) => row.level },
-        { header: 'Target', render: (row) => <code>{row.target}</code> },
-        { header: 'Action', render: (row) => row.action },
-        { header: 'Effect', render: (row) => row.effect },
+        { header: 'Applies to', render: (row) => ruleTarget(row) },
+        { header: 'When an agent wants to', render: (row) => RULE_ACTIONS[row.action] },
+        { header: 'Then', render: (row) => RULE_EFFECTS[row.effect] },
       ]}
     />
   );
@@ -237,7 +251,7 @@ export function ExposureSettings({ profiles }: { profiles: ResourceState<Profile
               {data.effective.builtIn
                 ? ' Saving stores a default profile named "default" with these values; MCP requests use it from then on.'
                 : ''}{' '}
-              Which servers and tools are in scope is changed through the management API.
+              To keep a server away from your agents, open it and press Disable.
             </p>
             <h3>Pinned tools</h3>
             <DataTable
@@ -279,19 +293,30 @@ export function ExposureSettings({ profiles }: { profiles: ResourceState<Profile
   );
 }
 
-/** How the effective profile and the owner's policies treat one connection. */
+/**
+ * How the effective profile and the owner's rules treat one connection, with the two changes the
+ * console makes itself: ask first, or block, for every tool. Loosening is confirmed on the account
+ * page, signed in directly.
+ */
 export function ConnectionExposure({
   connectionId,
   profiles,
   policies,
+  settingsUrl,
+  busy,
+  onTighten,
 }: {
   connectionId: string;
   profiles: ResourceState<ProfileList>;
   policies: ResourceState<OwnerPolicies>;
+  settingsUrl?: string | null;
+  busy?: boolean;
+  /** Where the page tightens every tool at once; a page with controls of its own leaves it out. */
+  onTighten?: (mode: 'ask' | 'deny') => void;
 }) {
   const now = useNow();
   return (
-    <Panel title="Exposure and policy" id="exposure">
+    <Panel title="Exposure and rules" id="exposure">
       <Resource state={profiles} now={now} label="the exposure profile">
         {(data) => {
           const profile = data.effective;
@@ -311,7 +336,7 @@ export function ConnectionExposure({
                   inScope ? (
                     <Status tone="ok">in scope</Status>
                   ) : (
-                    <Status tone="unknown">out of the profile’s scope: its tools are not exposed</Status>
+                    <Status tone="unknown">left out of your profile: agents do not see its tools</Status>
                   ),
                 ],
                 ['Pinned here', String(profile.pinned.filter((ref) => ref.startsWith(`${connectionId}/`)).length)],
@@ -320,24 +345,41 @@ export function ConnectionExposure({
           );
         }}
       </Resource>
-      <Resource state={policies} now={now} label="your policies">
-        {(data) => {
-          const rows = policiesFor(data.items, connectionId);
-          return (
-            <>
-              <PolicyTable rows={rows} caption="Your policies for this server and its tools" />
-              {!data.complete ? (
-                <p class="meta">You have more policies than the console reads; this list may be incomplete.</p>
-              ) : null}
-              <p class="meta">
-                Deny wins over approve, approve over allow; without a rule, read tools are allowed and others need
-                approval. The operator’s instance rules and each tool’s state apply too, and the gateway decides every
-                call. Policies are changed through the management API.
-              </p>
-            </>
-          );
-        }}
+      <Resource state={policies} now={now} label="your rules">
+        {(data) => (
+          <>
+            <PolicyTable
+              rows={policiesFor(data.items, connectionId)}
+              caption="Your rules for this server and its tools"
+            />
+            {!data.complete ? (
+              <p class="meta">You have more rules than the console reads; this list may be incomplete.</p>
+            ) : null}
+          </>
+        )}
       </Resource>
+      {onTighten ? (
+        <div class="filters">
+          <button type="button" disabled={busy} onClick={() => onTighten('ask')}>
+            Ask me before every tool here
+          </button>
+          <button type="button" disabled={busy} onClick={() => onTighten('deny')}>
+            Block every tool here
+          </button>
+        </div>
+      ) : null}
+      <p class="meta">
+        A block wins over asking, and asking wins over running.{' '}
+        {settingsUrl ? (
+          <>
+            To let tools run without asking again, or to remove a rule,{' '}
+            <a href={settingsUrl} target="_blank" rel="noopener noreferrer">
+              open your account page
+            </a>
+            .
+          </>
+        ) : null}
+      </p>
     </Panel>
   );
 }

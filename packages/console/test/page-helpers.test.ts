@@ -37,7 +37,8 @@ describe('audit records', () => {
 
   it('names the call and the asker without identifiers', () => {
     expect(callName(record({}))).toEqual({ tool: 'push_files', text: 'push_files' });
-    expect(callName(record({ action: 'gateway.connection.refresh' })).text).toBe('Connection refresh');
+    expect(callName(record({ action: 'gateway.connection.refresh' })).text).toBe('Updated a tool list');
+    expect(callName(record({ action: 'gateway.something.new_step' })).text).toBe('Something new step');
     expect(askedBy(record({}))).toBe('User');
   });
 });

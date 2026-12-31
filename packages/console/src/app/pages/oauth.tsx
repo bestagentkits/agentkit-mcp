@@ -70,15 +70,13 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
   const reconnect = connection.authType === 'oauth';
 
   return (
-    <Panel title="Authentication" id="authentication">
+    <Panel title="Sign-in" id="authentication">
       <p class="meta">
         {connection.status === 'auth_required'
-          ? 'The server asked for authorization. '
+          ? 'This server asks you to sign in. You approve access on its own page, then come back.'
           : reconnect
-            ? 'This server uses an OAuth grant. '
-            : ''}
-        A refreshable grant renews itself when the gateway uses it; <strong>Renew now</strong> renews it at once with
-        its refresh token. Reconnect to replace the grant, for example after it was revoked or can no longer be renewed.
+            ? 'You are signed in to this server, and the sign-in usually renews itself. Sign in again if it stops working.'
+            : 'For a server that asks you to sign in with your account there.'}
       </p>
       {reconnect ? (
         <>
@@ -113,7 +111,7 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
         </>
       ) : null}
       <details>
-        <summary>Advanced: scope and a registered client</summary>
+        <summary>For developers: scope and a registered client</summary>
         <div class="filters">
           <label class="field">
             Scope (optional)
@@ -154,13 +152,13 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
         onClick={start}
         disabled={starting.busy !== null || completing.busy !== null || renewing.busy !== null}
       >
-        {starting.busy ? 'Starting…' : reconnect ? 'Reconnect with OAuth' : 'Authorize with OAuth'}
+        {starting.busy ? 'Starting…' : reconnect ? 'Sign in again' : 'Sign in to this server'}
       </button>
       {starting.last && !starting.last.result.ok ? (
         <ChangeOutcome label={starting.last.label} result={starting.last.result} success={() => null} />
       ) : null}
       {started ? (
-        <section class="notice" aria-label="Finish authorization">
+        <section class="notice" aria-label="Finish signing in">
           <KeyValues
             items={[
               ['Authorization server', <code>{started.issuer}</code>],
@@ -172,7 +170,7 @@ export function OAuthPanel({ connection, onChanged }: { connection: ConnectionVi
             <li>
               {authorizationUrl ? (
                 <a class="button" href={authorizationUrl} target="_blank" rel="noopener noreferrer">
-                  Open the authorization page
+                  Open the sign-in page
                 </a>
               ) : (
                 <span class="meta">The gateway returned an authorization address the console will not open.</span>

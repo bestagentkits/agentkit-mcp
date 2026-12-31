@@ -39,3 +39,16 @@ export const sshMigration: Migration = {
     'CREATE INDEX IF NOT EXISTS ssh_file_ttl ON ssh_files(expires)',
   ],
 };
+
+// A standing approval belongs to one grant, action and service. Revoking keeps the row, so a receipt
+// that names it stays explainable.
+export const sshPreapprovalMigration: Migration = {
+  id: '0096_ssh_preapproval',
+  columns: [{ table: 'ssh_jobs', column: 'preapproval', definition: 'TEXT' }],
+  statements: [
+    `CREATE TABLE IF NOT EXISTS ssh_preapprovals (
+ id TEXT PRIMARY KEY, issuer TEXT NOT NULL, owner TEXT NOT NULL, grant_id TEXT NOT NULL, action_id TEXT NOT NULL,
+ service TEXT NOT NULL, definition TEXT NOT NULL, client TEXT NOT NULL, created INTEGER NOT NULL, revoked INTEGER)`,
+    'CREATE UNIQUE INDEX IF NOT EXISTS ssh_preapproval_active ON ssh_preapprovals(grant_id,action_id,service) WHERE revoked IS NULL',
+  ],
+};

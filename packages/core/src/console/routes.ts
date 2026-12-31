@@ -184,6 +184,9 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+\/rollback$/, fields: ['revision'] },
   { method: 'DELETE', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+$/, fields: [] },
+  // Memory: delete a fact or a saved skill, and approve the version of a skill that waits.
+  { method: 'DELETE', path: /^\/api\/v1\/memory\/(?:facts|skills)\/[^/]+$/, fields: [] },
+  { method: 'POST', path: /^\/api\/v1\/memory\/skills\/[^/]+\/approve$/, fields: ['revision'] },
   // Owner-managed sources. No query or generic invocation endpoint on the session.
   { method: 'POST', path: /^\/api\/v1\/databases\/inspect$/, fields: ['source'] },
   {
@@ -308,8 +311,12 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   { method: 'POST', path: /^\/api\/v1\/permissions\/tighten$/, fields: ['mode', 'connectionId', 'tool'] },
   // The stop of every agent and its end (ADR 0061): resuming brings back the rules the person had, no more.
   { method: 'POST', path: /^\/api\/v1\/permissions\/(?:stop|resume)$/, fields: [] },
+  // Which tools an assistant is listed (ADR 0086). It changes a list, never what may be called.
+  { method: 'PUT', path: /^\/api\/v1\/tool-listing$/, fields: ['showAll'] },
   // Exposure: the default profile's mode, hybrid limit and pinned tools, guarded by the revision read.
-  { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned', 'isDefault'] },
+  // A create never names itself the default: the store makes it the default only while the owner has
+  // none, so a page cannot replace a restricted default with an unrestricted one.
+  { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned'] },
   { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned', 'revision'] },
   // Attention Inbox: acknowledge or resolve an incident, and a rule's settings.
   { method: 'POST', path: /^\/api\/v1\/observability\/incidents\/[^/]+\/(?:acknowledge|resolve)$/ },
@@ -375,6 +382,11 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/ssh\/revoke$/, fields: ['grantId'] },
   { method: 'POST', path: /^\/api\/v1\/ssh\/decide$/, fields: ['jobId', 'decision'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/ssh\/preapprovals$/,
+    fields: ['grantId', 'actionId', 'serviceId', 'definition', 'approved'],
+  },
   // Swarm: control a run, answer it, raise its cap, decide a start, lower a limit, stop an app or
   // everything and lift that. The route itself refuses to raise or remove a limit, and the one that
   // can is left out on purpose.

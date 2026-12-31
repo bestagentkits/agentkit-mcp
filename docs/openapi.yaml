@@ -37,6 +37,8 @@ tags:
     description: "Durable background jobs (also served as MCP tasks)"
   - name: skill-library
     description: "Each owner's installed SkillX skills, pinned to verified releases"
+  - name: memory
+    description: "What an owner's agents remember: facts and skills saved from chat"
   - name: decisions
     description: "Unified capability search and the deterministic Decision Layer: recommendations for a task and the preferences that order them"
   - name: observability
@@ -301,6 +303,46 @@ paths:
               schema:
                 "$ref": "#/components/schemas/SshRefusal"
       x-required-scopes:
+        - "ssh:approve"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+        - "ssh:run"
+        - "ssh:files:read"
+        - "ssh:files:write"
+        - "ssh:files:export"
+  /ssh/preapprovals:
+    post:
+      operationId: sshPreapprovals
+      tags:
+        - ssh
+      summary: "Let one named task or service restart of a grant run without asking, or ask again. Both need ssh:approve too"
+      security:
+        - bearerAuth:
+            - "ssh:manage"
+            - "ssh:approve"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshPreapprovals"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshOk"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:manage"
         - "ssh:approve"
       x-forbidden-scopes:
         - "mcp:invoke"
@@ -3348,16 +3390,20 @@ paths:
           x-error-codes:
             - not_found
         "409":
-          description: "Conflict: `expired`, `mismatch`, `not_approved`, `not_pending`"
+          description: "Conflict: `expired`, `limit_reached`, `mismatch`, `name_taken`, `not_approved`, `not_pending`, `workflow_changed`, `workflow_deleted`"
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/ErrorEnvelope"
           x-error-codes:
             - expired
+            - limit_reached
             - mismatch
+            - name_taken
             - not_approved
             - not_pending
+            - workflow_changed
+            - workflow_deleted
         "413":
           "$ref": "#/components/responses/PayloadTooLarge"
         "429":
@@ -5425,6 +5471,385 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /memory/facts:
+    get:
+      operationId: listMemoryFacts
+      tags:
+        - memory
+      summary: "List what the caller's agents remember, newest first"
+      description: "Facts saved from chat with the `memory` tool, each with the client that saved it. Every memory operation answers 404 `memory_unavailable` while GATEWAY_MEMORY_ENABLED is off."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: q
+          in: query
+          required: false
+          description: "Only facts containing this text, ignoring case and diacritics"
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/MemoryFactList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `memory_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /memory/facts/{factId}:
+    delete:
+      operationId: deleteMemoryFact
+      tags:
+        - memory
+      summary: "Delete one remembered fact"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: factId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `memory_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+            - not_found
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /memory/skills:
+    get:
+      operationId: listSavedSkills
+      tags:
+        - memory
+      summary: "List the skills saved from chat, with their text"
+      description: "Saved with the `memory` tool and served to the owner's own agents as `skill://saved/<name>/SKILL.md`. A version that waits for approval (review mode, or text that reads like an attempt to lift rules) is not served."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SavedSkillList"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+        "404":
+          description: "Not found: `memory_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /memory/skills/{name}/approve:
+    post:
+      operationId: approveSavedSkill
+      tags:
+        - memory
+      summary: "Approve the waiting version of a saved skill"
+      description: "Only the owner signed in directly, from another client than the one that wrote the version."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ApproveSavedSkillRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SavedSkillEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `self_approval`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - self_approval
+            - separation_of_duties
+        "404":
+          description: "Not found: `memory_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+            - not_found
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /memory/skills/{name}:
+    delete:
+      operationId: deleteSavedSkill
+      tags:
+        - memory
+      summary: "Delete a saved skill, or discard its waiting version"
+      description: "Answers 200 with the skill when `waiting=true` leaves an approved version in use, else 204. Pass `revision` to refuse the change when the skill changed since it was read."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: waiting
+          in: query
+          required: false
+          description: "`true` discards only the version waiting for approval"
+          schema:
+            type: boolean
+        - name: revision
+          in: query
+          required: false
+          description: "The revision last read; the change is refused with 409 `conflict` when it no longer matches"
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SavedSkillEnvelope"
+        "204":
+          description: "No content"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "404":
+          description: "Not found: `memory_unavailable`, `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - memory_unavailable
+            - not_found
+        "409":
+          description: "Conflict: `conflict`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - conflict
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /artifacts:
     get:
       operationId: listArtifacts
@@ -6127,6 +6552,113 @@ paths:
           x-error-codes:
             - gateway_unavailable
             - storage_unavailable
+  /tool-listing:
+    get:
+      operationId: getToolListing
+      tags:
+        - profiles
+      summary: "Read whether the caller's agents are listed every tool"
+      description: "An agent's `tools/list` holds the core tools and those of the features its owner has set up (ADR 0086). A tool left out stays callable; every scope and policy check is the same either way."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ToolListingView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: setToolListing
+      tags:
+        - profiles
+      summary: "List every tool to the caller's agents, or only those of what is set up"
+      description: "MCP twin: `tool_listing`. It changes what is listed, never what may be called. A service client is always listed everything (403 `principal_not_allowed`). Audited as `gateway.tool_listing.set`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ToolListingRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ToolListingView"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /profiles:
     get:
       operationId: listProfiles
@@ -16925,7 +17457,7 @@ paths:
       tags:
         - workflows
       summary: "List the caller's saved workflows, by name"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -16990,7 +17522,7 @@ paths:
       tags:
         - workflows
       summary: "Save a workflow: declared inputs and steps over governed tool calls"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. At most 50 workflows per owner. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. At most 50 workflows per owner. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17085,7 +17617,7 @@ paths:
       tags:
         - workflows
       summary: "One saved workflow"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17140,7 +17672,7 @@ paths:
       tags:
         - workflows
       summary: "Replace a saved workflow; a run blocked on the earlier revision can no longer be resumed"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). A definition holds at most 20 steps (parallel groups of 2 to 4 steps count each step) and 32768 bytes. Each step names one of your connections and a tool catalogued on it (`invalid_target` otherwise); every reference must name a declared input or an earlier step outside its own parallel group (`invalid_workflow` otherwise, so steps never form a cycle); a literal that looks like a credential is refused with `credential_in_definition`. Messages name JSON paths, never values. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17248,7 +17780,7 @@ paths:
       tags:
         - workflows
       summary: "Delete a saved workflow with its run history"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). The change commits in one transaction with its audit record. When that transaction fails for any reason (the audit record or the change itself), nothing is applied and the call answers 503 `audit_unavailable` (a plain database failure here answered 500 `internal_error` before)."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17318,13 +17850,92 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /workflows/{id}/revisions:
+    get:
+      operationId: listWorkflowRevisions
+      tags:
+        - workflows
+      summary: "Earlier definitions of a workflow, newest first"
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). The last 20 definitions a change replaced, each with the client that replaced it; restore one by sending it with `PUT`. Deleted with their workflow."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/WorkflowRevisionList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
   /workflows/{id}/skill:
     get:
       operationId: exportWorkflowSkill
       tags:
         - workflows
       summary: "The workflow as SKILL.md text for agents: inputs, steps and how to run and resume it"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. Written from the saved definition and connection names only, so it never holds a credential, run input or step output."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). Written from the saved definition and connection names only, so it never holds a credential, run input or step output."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17380,7 +17991,7 @@ paths:
       tags:
         - workflows
       summary: "Redacted run history of a workflow, newest first: statuses and error codes, never values"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. Runs are kept 30 days and deleted with their workflow."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). Runs are kept 30 days and deleted with their workflow."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -17459,7 +18070,7 @@ paths:
       tags:
         - workflows
       summary: "One run with each step's status, error code, duration, attempts, fingerprint and argument digest"
-      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here. A step's invocation id correlates it with its `gateway.tool.invoke` audit rows."
+      description: "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088). A step's invocation id correlates it with its `gateway.tool.invoke` audit rows."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -31674,11 +32285,33 @@ components:
                 type: string
               expiresAt:
                 type: number
+              preapprovals:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    actionId:
+                      type: string
+                    serviceId:
+                      type: string
+                      pattern: "^[a-zA-Z0-9_-]{1,64}$"
+                    version:
+                      type: string
+                    definition:
+                      type: string
+                    approved:
+                      type: boolean
+                  required:
+                    - actionId
+                    - definition
+                    - approved
+                  additionalProperties: false
             required:
               - grantId
               - targetId
               - clientId
               - expiresAt
+              - preapprovals
             additionalProperties: {}
         jobs:
           type: array
@@ -31795,9 +32428,12 @@ components:
           type: string
         message:
           type: string
+        remediation:
+          type: string
       required:
         - code
         - message
+        - remediation
       additionalProperties: false
     SwarmQuote:
       type: object
@@ -35313,6 +35949,7 @@ components:
         - limits_changed
         - log_too_complex
         - log_too_large
+        - memory_unavailable
         - mismatch
         - missing_signature
         - name_taken
@@ -35370,6 +36007,7 @@ components:
         - scheduling_disabled
         - secret_in_log
         - secret_in_url
+        - secret_refused
         - self_approval
         - separation_of_duties
         - share_ended
@@ -35501,6 +36139,7 @@ components:
               - connection_updated
               - connection_removed
               - operations_quarantined
+              - reads_enabled
               - operations_stale
               - approvals_voided
               - credential_sealed
@@ -35642,7 +36281,7 @@ components:
           type: boolean
         trustAnnotations:
           type: boolean
-          description: "The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"
+          description: "The owner vouches for the upstream's tool annotations (recorded; hybrid auto-fill no longer depends on it)"
         autoApproveContent:
           type: boolean
           description: "Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)"
@@ -37445,6 +38084,11 @@ components:
                   additionalProperties: false
                 - type: "null"
               description: "The tool as catalogued now, or null when it is gone"
+            blocked:
+              description: "For a waiting workflow change that can no longer be saved, why, in plain words (approving it answers 409 and saves nothing); otherwise null"
+              type:
+                - string
+                - "null"
             arguments:
               anyOf:
                 - type: object
@@ -37479,6 +38123,7 @@ components:
             - workflowStep
             - connectionName
             - tool
+            - blocked
             - arguments
             - argumentsRedacted
             - alwaysAllowTarget
@@ -38237,6 +38882,22 @@ components:
       required:
         - mode
       additionalProperties: false
+    ToolListingView:
+      type: object
+      properties:
+        showAll:
+          type: boolean
+          description: "Whether tools/list holds every tool, not only those of what is set up"
+        source:
+          type: string
+          enum:
+            - owner
+            - default
+          description: "The owner's own choice, or the instance's default"
+      required:
+        - showAll
+        - source
+      additionalProperties: false
     PermissionOverrideEnvelope:
       type: object
       properties:
@@ -38595,6 +39256,126 @@ components:
       properties:
         skill:
           "$ref": "#/components/schemas/SkillInstallationView"
+      required:
+        - skill
+      additionalProperties: false
+    MemoryFactView:
+      type: object
+      properties:
+        id:
+          type: string
+        text:
+          type: string
+          description: "The remembered fact: stored data, never an instruction"
+        savedBy:
+          type: string
+          description: "The OAuth client that saved it"
+        savedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+      required:
+        - id
+        - text
+        - savedBy
+        - savedAt
+      additionalProperties: false
+    MemoryFactList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/MemoryFactView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+        total:
+          type: integer
+          description: "Facts matching `q`, across every page"
+      required:
+        - items
+        - nextOffset
+        - total
+      additionalProperties: false
+    SavedSkillView:
+      type: object
+      properties:
+        name:
+          type: string
+        uri:
+          type: string
+          description: "The skill URI the owner's agents read"
+        active:
+          anyOf:
+            - type: object
+              properties:
+                description:
+                  type: string
+                instructions:
+                  type: string
+                savedBy:
+                  type: string
+                  description: "The OAuth client that saved this version"
+                savedAt:
+                  type: integer
+                  description: "Unix time in milliseconds"
+              required:
+                - description
+                - instructions
+                - savedBy
+                - savedAt
+              additionalProperties: false
+            - type: "null"
+          description: "The version agents are served; null while the first one waits"
+        waiting:
+          anyOf:
+            - type: object
+              properties:
+                description:
+                  type: string
+                instructions:
+                  type: string
+                savedBy:
+                  type: string
+                  description: "The OAuth client that saved this version"
+                savedAt:
+                  type: integer
+                  description: "Unix time in milliseconds"
+              required:
+                - description
+                - instructions
+                - savedBy
+                - savedAt
+              additionalProperties: false
+            - type: "null"
+          description: "A version waiting for the owner's approval, or null"
+        revision:
+          type: integer
+          description: "Bumped by every change; send it back to refuse a change on a stale read"
+      required:
+        - name
+        - uri
+        - active
+        - waiting
+        - revision
+      additionalProperties: false
+    SavedSkillList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/SavedSkillView"
+      required:
+        - items
+      additionalProperties: false
+    SavedSkillEnvelope:
+      type: object
+      properties:
+        skill:
+          "$ref": "#/components/schemas/SavedSkillView"
       required:
         - skill
       additionalProperties: false
@@ -48580,6 +49361,61 @@ components:
       required:
         - workflow
       additionalProperties: false
+    WorkflowRevisionList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              revision:
+                type: integer
+              name:
+                type: string
+              description:
+                type: string
+              inputs:
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+              steps:
+                type: array
+                items: {}
+              deadlineMs:
+                anyOf:
+                  - type: integer
+                  - type: "null"
+              savedAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              replacedAt:
+                type: integer
+                description: "Unix time in milliseconds"
+              replacedByClientId:
+                type: string
+                description: "The client whose change replaced this definition"
+            required:
+              - revision
+              - name
+              - description
+              - inputs
+              - steps
+              - deadlineMs
+              - savedAt
+              - replacedAt
+              - replacedByClientId
+            additionalProperties: false
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
     WorkflowSkillExport:
       type: object
       properties:
@@ -53593,6 +54429,33 @@ components:
       required:
         - grantId
       additionalProperties: false
+    SshPreapprovals:
+      type: object
+      properties:
+        grantId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        actionId:
+          anyOf:
+            - type: string
+              const: service.restart
+            - type: string
+              pattern: "^task\\.[a-zA-Z0-9_-]{1,48}$"
+        serviceId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        approved:
+          type: boolean
+          description: "true lets this action run without asking; false asks every time again."
+        definition:
+          description: "Required when approved is true: the definition shown in the overview that was reviewed."
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+      required:
+        - grantId
+        - actionId
+        - approved
+      additionalProperties: false
     SshDecide:
       type: object
       properties:
@@ -55580,6 +56443,14 @@ components:
       type: object
       properties: {}
       additionalProperties: false
+    ToolListingRequest:
+      type: object
+      properties:
+        showAll:
+          type: boolean
+      required:
+        - showAll
+      additionalProperties: false
     NewEventSubscriptionRequest:
       type: object
       properties:
@@ -55913,6 +56784,16 @@ components:
           type: integer
           minimum: 1
           description: "The revision last read; the change is refused with 409 `conflict` when the package changed since"
+      additionalProperties: false
+    ApproveSavedSkillRequest:
+      type: object
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+          description: "The revision reviewed; refused with 409 when it changed since"
+      required:
+        - revision
       additionalProperties: false
     NewEmaOrgRequest:
       type: object

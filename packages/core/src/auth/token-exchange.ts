@@ -268,7 +268,7 @@ export function createTokenExchanger(
       headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
       body: form.toString(),
     });
-    if (status !== 200) throw refusal(status, isObject(body) ? body.error : undefined);
+    if (status !== 200) throw refusal(status, isObject(body) ? body.error : undefined, scopes);
     return acceptResponse(body, request, scopes);
   }
 
@@ -356,7 +356,7 @@ export function createTokenExchanger(
 }
 
 /** The typed error for a refused exchange; the response body is never echoed. */
-function refusal(status: number, oauthError: unknown): TokenExchangeError {
+function refusal(status: number, oauthError: unknown, scopes: readonly string[]): TokenExchangeError {
   logFailure('rejected', status, oauthError);
   switch (oauthError) {
     case 'invalid_grant':
@@ -371,7 +371,7 @@ function refusal(status: number, oauthError: unknown): TokenExchangeError {
       return new TokenExchangeError(
         'insufficient_scope',
         'Your AgentKit sign-in does not grant the scope this operation needs',
-        'Sign in again and approve the requested scope.',
+        `Sign in again and approve the ${scopes.join(' ')} scope.`,
       );
     case 'access_denied':
       return new TokenExchangeError(

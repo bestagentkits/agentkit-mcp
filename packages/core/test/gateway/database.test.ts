@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { databaseOutcome } from '../../src/modules/gateway/database.js';
+import { storesNothing } from '../../src/modules/gateway/invoke-tool.js';
+import { BATCH_DATABASE_APPROVED_ITEM_QUERIES, BATCH_DATABASE_ITEM_QUERIES } from '../../src/modules/gateway/limits.js';
 import { allowsDirectSource } from '../../src/modules/gateway/managed-runner.js';
 import { sha256Hex } from '../../src/skillx/skill-tree.js';
+import type { SqlDatabase } from '../../src/store/sql.js';
+import { CANARY, createFakeRest, REST_BASE_URL } from '../upstream/fake-rest.js';
 import { createFakeUpstream, UPSTREAM_URL } from '../upstream/fake-upstream.js';
-import { auditRows, countRows, createGatewayHarness, payload } from './gateway-harness.js';
+import { auditRows, countingDatabase, countRows, createGatewayHarness, payload } from './gateway-harness.js';
 
-async function setup() {
+async function setup(env: Record<string, string> = {}, wrapDb?: (db: SqlDatabase) => SqlDatabase) {
+  const rest = createFakeRest();
   const credential = { type: 'api_key', headers: { Authorization: `Bearer ${crypto.randomUUID()}` } };
   let description = 'Order status v1';
   const runner = createFakeUpstream({
@@ -21,15 +26,18 @@ async function setup() {
   });
   const calls: Headers[] = [];
   const h = await createGatewayHarness(
-    { GATEWAY_RESPONSE_CACHE_ENABLED: 'true' },
+    { GATEWAY_RESPONSE_CACHE_ENABLED: 'true', ...env },
     {
       recordAuditPayloads: true,
+      resolver: async () => ['93.184.216.34'],
       fetch: async (url, init) => {
         const r = new Request(url, init);
+        if (r.url.startsWith(REST_BASE_URL)) return (await rest.handle(r)) ?? new Response(null, { status: 404 });
         if (r.headers.get('x-agentkit-database-revision')) calls.push(r.headers);
         return runner.fetch(url, init);
       },
     },
+    wrapDb ? { wrapDb } : {},
   );
   const manager = await h.token('mcp:manage', 'user-1', 'console');
   const agent = await h.mcp(await h.token('mcp:discover mcp:invoke'));
@@ -70,6 +78,18 @@ async function setup() {
 }
 
 describe('database transport and data handling', () => {
+  it('never saves a database tool as a workflow step', async () => {
+    const { h, agent, manager, review } = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    await review();
+    const body = { name: 'orders', steps: [{ id: 'read', server: 'support', tool: 'echo', arguments: {} }] };
+    const managed = await h.api('POST', '/workflows', manager, body);
+    expect(managed.status).toBe(400);
+    expect(managed.json.error).toBe('invalid_target');
+    const chat = await agent.callTool({ name: 'mcp_save_workflow', arguments: body });
+    expect(JSON.stringify(chat)).toContain('runs only as a direct call');
+    expect((await h.api('GET', '/approvals', manager)).json.items).toEqual([]);
+  });
+
   it('records only fixed diagnostic labels and bounded result counts', () => {
     const error = (code: string) =>
       databaseOutcome({ isError: true, content: [], structuredContent: { error: { code, message: 'private' } } });
@@ -161,6 +181,173 @@ describe('database transport and data handling', () => {
     expect(calls).toHaveLength(0);
     await agent.close();
   });
+  it('reads in a batch, within the queries a database item is charged', async () => {
+    let counter: { calls: number } = { calls: 0 };
+    const { h, agent, manager, review, id, calls, text } = await setup(
+      { API_VAULT_ENABLED: 'true', SCHEDULED_RUN_BUDGET: 'paid' },
+      (db) => {
+        const counted = countingDatabase(db);
+        counter = counted.counter;
+        return counted.db;
+      },
+    );
+    await review();
+    const item = { server: 'support', tool: 'echo', arguments: { text } };
+    const batch = async (calls: object[]) =>
+      payload(await agent.callTool({ name: 'api_call_batch', arguments: { calls } }));
+    let before = counter.calls;
+    const read = await batch([item, item, item]);
+    expect(read.summary, JSON.stringify(read)).toMatchObject({ ok: 3 });
+    expect((counter.calls - before) / 3).toBeLessThanOrEqual(BATCH_DATABASE_ITEM_QUERIES);
+    expect(calls).toHaveLength(3);
+    await h.api('POST', '/policies', manager, { level: 'connection', target: id, action: 'invoke', effect: 'approve' });
+    const held = await batch([item]);
+    const approvalId = held.items[0].approvalId as string;
+    await h.api('POST', `/approvals/${approvalId}/decision`, manager, { decision: 'approved' });
+    before = counter.calls;
+    expect((await batch([{ ...item, approvalId }])).summary).toMatchObject({ ok: 1 });
+    expect(counter.calls - before).toBeLessThanOrEqual(BATCH_DATABASE_APPROVED_ITEM_QUERIES);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM audit_payloads')).toBe(0);
+    expect(JSON.stringify(await auditRows(h, 'gateway.tool.invoke'))).not.toContain(text);
+    await agent.close();
+  });
+
+  it('refuses, before reading, the database items a batch has no query budget left for', async () => {
+    const { agent, review, calls, text } = await setup({ API_VAULT_ENABLED: 'true' });
+    await review();
+    const item = { server: 'support', tool: 'echo', arguments: { text } };
+    const batch = async (calls: object[]) =>
+      payload(await agent.callTool({ name: 'api_call_batch', arguments: { calls } }));
+    // Free: two database reads fit beside each other, three items leave none for them.
+    expect((await batch([item, item])).summary).toMatchObject({ ok: 2 });
+    calls.length = 0;
+    const refused = await batch([item, item, item]);
+    expect(refused.summary).toMatchObject({ error: 3 });
+    expect(refused.items[0].error).toMatchObject({
+      code: 'invalid_request',
+      remediation: expect.stringContaining('mcp_call_tool'),
+    });
+    expect(calls).toHaveLength(0);
+    await agent.close();
+  });
+
+  it('reads in Code Mode and stores nothing the run read, in later calls too', async () => {
+    const { h, agent, manager, review, calls, text } = await setup({
+      API_VAULT_ENABLED: 'true',
+      GATEWAY_CODE_MODE_ENABLED: 'true',
+      SCHEDULED_RUN_BUDGET: 'paid',
+    });
+    await review();
+    const created = await h.api('POST', '/connections', manager, {
+      kind: 'rest',
+      name: 'billing',
+      environment: { name: 'prod', baseUrl: REST_BASE_URL },
+      credential: { type: 'bearer', token: CANARY },
+      operations: [
+        {
+          name: 'get_user',
+          method: 'GET',
+          path: '/users/{id}',
+          parameters: [{ name: 'id', in: 'path', schema: { type: 'string' } }],
+          risk: 'read',
+        },
+        {
+          name: 'create_item',
+          method: 'POST',
+          path: '/items',
+          body: { required: true, schema: { type: 'object', properties: { label: { type: 'string' } } } },
+          risk: 'write',
+        },
+      ],
+    });
+    expect(created.status).toBe(201);
+    const collection = created.json.connection.id as string;
+    const reviewer = await h.token('mcp:manage', 'user-1', 'console-review');
+    const items = (await h.api('GET', `/connections/${collection}/tools`, manager)).json.items;
+    const write = items.find((item: { name: string }) => item.name === 'create_item');
+    await h.api('PATCH', `/connections/${collection}/tools/create_item`, reviewer, {
+      approve: true,
+      fingerprint: write.fingerprint,
+    });
+    await h.api('PUT', `/connections/${collection}/history-settings`, manager, { payloads: true });
+    const code = `
+      const found = await tools.support.echo({ text: '${text}' });
+      const value = found.content[0].text;
+      await tools.billing.get_user({ id: value });
+      try { await tools.billing.create_item({ body: { label: value } }); } catch (error) { return { value, code: error.code }; }
+    `;
+    const run = payload(await agent.callTool({ name: 'mcp_run_code', arguments: { code } }));
+    expect(run.result, JSON.stringify(run)).toMatchObject({ code: 'approval_unavailable' });
+    expect(run.result.value).toContain(text);
+    expect(calls).toHaveLength(1);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM audit_payloads')).toBe(0);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM approvals')).toBe(0);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM api_call_history WHERE payload IS NOT NULL')).toBe(0);
+    expect(await countRows(h, "SELECT COUNT(*) AS n FROM api_call_history WHERE operation = 'get_user'")).toBe(1);
+    const audit = JSON.stringify([await auditRows(h, 'gateway.tool.invoke'), await auditRows(h, 'gateway.code.run')]);
+    expect(audit).not.toContain(text);
+    await agent.close();
+  });
+
+  it('takes no idempotency key, so no answer of a read is kept', async () => {
+    const { h, agent, review, calls, invoke, text } = await setup({ API_VAULT_ENABLED: 'true' });
+    await review();
+    for (let time = 0; time < 2; time += 1) {
+      expect(JSON.stringify(await invoke({ idempotencyKey: 'same-read' }))).toContain(text);
+    }
+    expect(calls).toHaveLength(2);
+    expect(await countRows(h, 'SELECT COUNT(*) AS n FROM call_keys')).toBe(0);
+    await agent.close();
+  });
+
+  it('allows only the ways of calling that store nothing', () => {
+    expect(storesNothing({})).toBe(true);
+    expect(storesNothing({ batchItem: true, detachable: true, codeRun: 'run', holdsDatabaseValues: true })).toBe(true);
+    for (const way of [
+      { detached: true },
+      { continued: true },
+      { replayOf: 'entry' },
+      { workflowStep: 'run/step' },
+      { functionCall: 'call' },
+      { view: 'digest' },
+      { byPerson: true },
+      { codeRun: 'run', detached: true },
+      // A way added without being classified is refused.
+      { later: true },
+    ]) {
+      expect(storesNothing(way as Parameters<typeof storesNothing>[0]), JSON.stringify(way)).toBe(false);
+    }
+  });
+
+  it('stays refused where the answer would be stored, and names what to do instead', async () => {
+    const { h, agent, manager, review, calls, text } = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    await review();
+    const saved = await h.api('POST', '/workflows', manager, {
+      name: 'lookup',
+      steps: [{ id: 'read', server: 'support', tool: 'echo', arguments: { text } }],
+    });
+    // A workflow keeps its answers, so a database step is refused before it is saved (ADR 0088).
+    expect([saved.status, saved.json.error]).toEqual([400, 'invalid_target']);
+    expect(saved.json.message).toContain('only as a direct call');
+    // A workflow saved before that check still may not read while it runs.
+    await h.db
+      .prepare(
+        `INSERT INTO gateway_workflows (owner, id, name, description, definition, revision, created_at, updated_at)
+         VALUES ('user-1', 'old', 'lookup', '', ?, 1, 0, 0)`,
+      )
+      .bind(
+        JSON.stringify({
+          inputs: { type: 'object', properties: {} },
+          steps: [{ id: 'read', server: 'support', tool: 'echo', arguments: { text } }],
+        }),
+      )
+      .run();
+    const run = await agent.callTool({ name: 'mcp_run_workflow', arguments: { workflow: 'lookup' } });
+    expect(JSON.stringify(run)).toContain('mcp_call_tool');
+    expect(calls).toHaveLength(0);
+    await agent.close();
+  });
+
   it('refuses anonymous and retargetable connections and reserved headers', async () => {
     const { h, agent, manager, config } = await setup();
     for (const extra of [

@@ -20,6 +20,7 @@ import {
   type GatewayModule,
   type ModuleServices,
   moduleServes,
+  type UnlistedGroup,
 } from './modules/module.js';
 import { type AdapterDeps, assertDeclaredExtensions, attachExtensions } from './protocol/extensions.js';
 import { requireSkillsRead, type SkillProvider, skillsScopeChallenge } from './skills/skill-provider.js';
@@ -34,11 +35,29 @@ import {
 
 export const SERVER_NAME = 'agentkit-mcp';
 
-export const SERVER_INSTRUCTIONS = [
-  'AgentKit MCP is a capability gateway: it serves agent skills (Skills over MCP) and, when enabled, tools from connected MCP servers.',
-  'Call server_info first to see enabled modules and your granted scopes.',
-  'Hosts with native skills support use skills/list and resources/read; other hosts use skills_search and skills_read.',
-].join(' ');
+/**
+ * What a client is told on connect. A tool is named only when this caller is registered it, so
+ * nobody is sent to a tool they do not have.
+ */
+export function serverInstructions(registered: ReadonlySet<string>): string {
+  const has = (name: string) => registered.has(name);
+  const setUp = [
+    ...(has('mcp_add_server') ? ['mcp_add_server adds a server, database or SSH host'] : []),
+    ...(has('mcp_save_workflow') ? ['mcp_save_workflow saves steps to rerun'] : []),
+  ];
+  return [
+    'AgentKit MCP lets an owner use connected MCP servers, APIs and skills from chat.',
+    ...(has('memory') ? ['Use memory: recall at the start of a task, remember durable facts.'] : []),
+    ...(has('mcp_search_tools') && has('mcp_call_tool')
+      ? ['For a task, mcp_search_tools then mcp_call_tool; mcp_list_servers shows what is connected.']
+      : []),
+    ...(has('mcp_diagnose') ? ['mcp_diagnose says why something fails.'] : []),
+    ...(setUp.length > 0 ? [`${setUp.join('; ')}.`] : []),
+    'Never ask for secrets or approvals in chat: give the owner the console link a result carries.',
+    'server_info shows the enabled modules and your scopes.',
+    'Without native skills (skills/list, resources/read), use skills_search and skills_read.',
+  ].join(' ');
+}
 
 export interface ServerDeps {
   config: GatewayConfig;
@@ -146,7 +165,6 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   const server = new McpServer(
     { name: SERVER_NAME, title: 'AgentKit MCP', version: deps.config.version },
     {
-      instructions: SERVER_INSTRUCTIONS,
       capabilities: { tools: { listChanged }, resources: { listChanged } },
       cacheHints: PRIVATE_NO_STORE_HINTS,
     },
@@ -180,7 +198,9 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     }
     return sdkChallenge(context);
   };
-  registerDiagnosticsTools(server, { capabilities: runtime.capabilities, principal });
+  // What the caller's listing leaves out for now (ADR 0086), read at most once per request.
+  const unlisted = unlistedToolsOf(enabled, runtime.services, principal, staticTools);
+  registerDiagnosticsTools(server, { capabilities: runtime.capabilities, principal, unlisted });
   const { kitSkills } = runtime.services;
   registerSkillCompatTools(server, {
     skills,
@@ -199,6 +219,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // The SDK's listing of the registered tools, before dynamic sources wrap it: mcp_get_tool describes
   // a gateway tool from it, without reading any stored upstream tool.
   const listOwnTools = currentToolsList(server);
+  setInstructions(server, serverInstructions(staticTools));
   if (dynamic.length > 0) serveDynamicTools(server, staticTools, dynamic, deps.trackWork);
   // With upstream Apps federation on, a call a view marked never reaches a gateway or meta-tool.
   if (deps.config.mcpAppsFederationEnabled) refuseViewCallsToGatewayTools(server, staticTools);
@@ -211,9 +232,72 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // Progressive disclosure (ADR 0047): where mcp_get_tool can serve the full definitions, the
   // gateway's own tools are listed compactly. Installed last so it compacts the final listing.
   if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools, listOwnTools);
+  // Leave out of the listing what the owner has not set up yet; every tool stays callable.
+  serveListedTools(server, unlisted);
   // Last of all: every listed object schema carries `properties`, which ChatGPT requires of each tool.
   serveObjectSchemaProperties(server);
   return server;
+}
+
+/**
+ * The groups of this server's own tools that the caller's listing leaves out, asked of each module
+ * on first use. A module that cannot tell (storage trouble) leaves nothing out.
+ */
+function unlistedToolsOf(
+  modules: readonly GatewayModule[],
+  services: ModuleServices,
+  principal: Principal | undefined,
+  registered: ReadonlySet<string>,
+): () => Promise<UnlistedGroup[]> {
+  const sources = modules.flatMap((module) => module.unlistedTools?.(services, principal) ?? []);
+  const load = async () => {
+    const found: UnlistedGroup[] = [];
+    for (const source of sources) {
+      try {
+        found.push(...(await source()));
+      } catch (error) {
+        console.error('tool listing state failed', error instanceof Error ? error.name : 'unknown');
+      }
+    }
+    // `registered` is read now, once every module has registered its tools.
+    return found
+      .map((group) => ({ ...group, tools: group.tools.filter((name) => registered.has(name)) }))
+      .filter((group) => group.tools.length > 0);
+  };
+  let pending: Promise<UnlistedGroup[]> | undefined;
+  return () => {
+    pending ??= load();
+    return pending;
+  };
+}
+
+/**
+ * Drops the unlisted tools from `tools/list`. `tools/call` is left alone, so they stay callable. A
+ * tool a gateway-owned view is linked to (only for a client that declared MCP Apps) stays listed for
+ * the app alone, so the view's buttons keep working while the model does not see it.
+ */
+function serveListedTools(server: McpServer, unlisted: () => Promise<readonly UnlistedGroup[]>): void {
+  const list = currentToolsList(server);
+  server.server.setRequestHandler('tools/list', async (request, context) => {
+    const [listed, groups] = await Promise.all([list(request, context) as Promise<ListToolsResult>, unlisted()]);
+    const hidden = new Set(groups.flatMap((group) => group.tools));
+    if (hidden.size === 0) return listed;
+    const tools = listed.tools.flatMap((tool) => {
+      if (!hidden.has(tool.name)) return [tool];
+      const ui = tool._meta?.ui as { resourceUri?: unknown } | undefined;
+      return ui?.resourceUri ? [{ ...tool, _meta: { ...tool._meta, ui: { ...ui, visibility: ['app'] } } }] : [];
+    });
+    return { ...listed, tools };
+  });
+}
+
+/**
+ * Sets what `initialize` and `server/discover` answer as instructions, once the caller's tools are
+ * registered. The SDK takes them only in its constructor (SDK internals, pinned with the version).
+ */
+function setInstructions(server: McpServer, instructions: string): void {
+  // Justified cast: the field is `private` on the SDK's Server class and has no public setter.
+  (server.server as unknown as { _instructions: string })._instructions = instructions;
 }
 
 /** Collects the name of every tool registered on `server` from now on. */

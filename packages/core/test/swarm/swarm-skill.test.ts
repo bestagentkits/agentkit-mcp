@@ -108,8 +108,10 @@ async function gatewayWithSwarm({ files = false } = {}) {
       return submit(request);
     };
   }
+  // Every tool listed: the skill names tools an owner's listing holds only once used (ADR 0086).
+  const env = { ...SWARM_ON, GATEWAY_LIST_ALL_TOOLS: 'true' };
   const gateway = await createGatewayHarness(
-    files ? { ...SWARM_ON, ARTIFACTS_ENABLED: 'true', MCP_FILE_TRANSFER_ENABLED: 'true' } : SWARM_ON,
+    files ? { ...env, ARTIFACTS_ENABLED: 'true', MCP_FILE_TRANSFER_ENABLED: 'true' } : env,
     {},
     {
       extraModules: [createSwarmModule({ runtime, now, preset: APPROVED_PRESET })],

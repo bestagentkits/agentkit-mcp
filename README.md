@@ -106,8 +106,9 @@ Add the endpoint as a remote MCP server (Streamable HTTP). In Claude Code:
 claude mcp add --transport http agentkit https://mcp.agentkit.best/mcp
 ```
 
-Sign in with AgentKit when your host asks, then call `server_info` to see the protocol versions,
-enabled modules, capability registry and your granted scopes. Opening the gateway root (`/`) in a
+Sign in with AgentKit when your host asks, then say what you want done; the agent finds a tool with
+`mcp_search_tools` and calls it. `server_info` shows the protocol versions, enabled modules and your
+granted scopes (`full: true` adds the capability registry). Opening the gateway root (`/`) in a
 browser shows shortcuts to Skills, MCPs, APIs, Databases, SSH and Agents over MCP. Agents
 describes the
 [AgentKit Swarm preview](docs/swarm.md). Other clients get a JSON service description.

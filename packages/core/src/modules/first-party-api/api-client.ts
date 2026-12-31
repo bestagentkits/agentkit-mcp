@@ -200,7 +200,10 @@ function responseError(
     new FirstPartyApiError(
       gatewayCode,
       message,
-      (apiCode && API_CODE_REMEDIATION[apiCode]) ?? REMEDIATION[gatewayCode],
+      (apiCode && API_CODE_REMEDIATION[apiCode]) ??
+        (gatewayCode === 'insufficient_scope' && extra.scope
+          ? `Sign in again and approve the ${extra.scope} scope.`
+          : REMEDIATION[gatewayCode]),
       { ...extra, ...more },
     );
   if (status === 400) return make('invalid_arguments');

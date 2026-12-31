@@ -7,6 +7,7 @@ export type Route =
   | { page: 'discover' }
   | { page: 'store' }
   | { page: 'library' }
+  | { page: 'memory' }
   | { page: 'overview' }
   | { page: 'audit' }
   | { page: 'traces' }
@@ -57,12 +58,14 @@ export const areaHome = (pathname: string): string | undefined => AREA_HOMES[pat
 /** Parse a console pathname. Unknown paths are `not_found`, never another page. */
 export function parseRoute(pathname: string): Route {
   const path = pathname.replace(/\/+$/, '');
-  if (path === `${BASE}/ssh`) return { page: 'ssh' };
+  // The second is the approval link an agent is handed for one request.
+  if (path === `${BASE}/ssh` || /^\/console\/ssh\/requests\/[^/]+$/.test(path)) return { page: 'ssh' };
   if (path === `${BASE}/tools`) return { page: 'tools' };
   if (path === `${BASE}/settings/permission`) return { page: 'permission' };
   if (path === `${BASE}/discover`) return { page: 'discover' };
   if (path === `${BASE}/skills/store`) return { page: 'store' };
   if (path === `${BASE}/skills/library`) return { page: 'library' };
+  if (path === `${BASE}/memory`) return { page: 'memory' };
   if (path === BASE) return { page: 'overview' };
   if (!path.startsWith(`${BASE}/`)) return { page: 'not_found' };
   const parts = path
