@@ -201,7 +201,7 @@ export function importReview(raw: unknown) {
     omissions,
     auth: stringValue(auth?.type),
     signsWith: auth ? { type: stringValue(auth.type), in: stringValue(auth.in), name: stringValue(auth.name) } : null,
-    summary: `${operations.length} operation${operations.length === 1 ? '' : 's'} and ${environments.length} environment${environments.length === 1 ? '' : 's'}`,
+    summary: `${operations.length} endpoint${operations.length === 1 ? '' : 's'} and ${environments.length} environment${environments.length === 1 ? '' : 's'}`,
   };
 }
 

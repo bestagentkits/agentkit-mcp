@@ -203,7 +203,7 @@ function Choices({ group, rows }: { group: 'operations' | 'environments'; rows: 
     <section>
       <div class="panel-head vault-head">
         <h3>
-          {group === 'operations' ? 'Operations' : 'Environments'} · {selected.size} of {rows.length}
+          {group === 'operations' ? 'Endpoints' : 'Environments'} · {selected.size} of {rows.length}
         </h3>
         <button
           type="button"

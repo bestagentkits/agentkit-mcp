@@ -395,7 +395,7 @@ export function VaultEditor({
       ...(signed ? { seal: (saved: unknown) => sealKey(saved, signed.credential) } : {}),
       ...(selected
         ? {
-            summary: `Selected ${selected.operations.length} operations and ${selected.environments.length} environments.`,
+            summary: `Selected ${selected.operations.length} endpoints and ${selected.environments.length} environments.`,
           }
         : {}),
     });

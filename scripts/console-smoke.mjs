@@ -568,9 +568,54 @@ try {
       );
     }
   };
+  // Adding an API takes its document and a key; the name is read from the document.
   await page.goto(`${origin}/console/api-vault`);
-  const newCollection = page.getByRole('button', { name: 'New collection' });
-  await overlays('the new collection dialog', () => newCollection.press('Enter'), page.locator('dialog[open]'));
+  const addApi = page.getByRole('button', { name: 'Add an API' });
+  const dialog = page.locator('dialog[open]');
+  const fits = async (what) => {
+    for (const theme of ['Dark', 'Light']) {
+      await page.emulateMedia({ colorScheme: theme.toLowerCase() });
+      for (const width of [390, 768, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        check(
+          await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth),
+          `${what} fits ${width} px (${theme})`,
+        );
+      }
+    }
+    await page.emulateMedia({ colorScheme: null });
+  };
+  await addApi.press('Enter');
+  await dialog.getByRole('button', { name: 'Base URL only' }).press('Enter');
+  await dialog.locator('summary').press('Enter');
+  await fits('the base URL form');
+  await dialog.getByRole('button', { name: 'Paste text' }).press('Enter');
+  const spec = {
+    openapi: '3.0.3',
+    info: { title: 'Order Desk', version: '1' },
+    servers: [{ url: 'https://api.example.test/v1' }],
+    components: { securitySchemes: { token: { type: 'http', scheme: 'bearer' } } },
+    security: [{ token: [] }],
+    paths: { '/orders': { get: { operationId: 'list_orders', responses: { 200: { description: 'ok' } } } } },
+  };
+  await dialog.getByLabel('Import document').fill(JSON.stringify(spec));
+  const apiKey = randomUUID();
+  await dialog.getByLabel('API key (optional)').fill(apiKey);
+  check((await dialog.getByLabel('Name', { exact: true }).count()) === 0, 'no name is asked before the document');
+  await dialog.getByRole('button', { name: 'Review import' }).press('Enter');
+  await dialog.getByLabel('Name', { exact: true }).waitFor();
+  check((await dialog.getByLabel('Name', { exact: true }).inputValue()) === 'order-desk', 'the document names the API');
+  await fits('the import review');
+  await dialog.getByRole('button', { name: 'Test and preview' }).press('Enter');
+  await dialog.getByRole('button', { name: 'Confirm and save' }).press('Enter');
+  await page.waitForURL(/\/console\/api-vault\/[^/]+$/);
+  const added = (await gatewayRead('/connections?kind=rest'))?.items?.find((item) => item.name === 'order-desk');
+  const sealed = added ? (await gatewayRead(`/connections/${added.id}/environments`))?.items : [];
+  check(sealed?.some((environment) => environment.hasCredential) === true, 'the typed key is sealed after the import');
+  check(!(await page.locator('body').innerText()).includes(apiKey), 'the key is never shown');
+
+  await page.goto(`${origin}/console/api-vault`);
+  await overlays('the add API dialog', () => addApi.press('Enter'), dialog);
   await overlays('search', () => page.keyboard.press('Control+k'), page.locator('dialog[open]'));
   await overlays(
     'the account menu',

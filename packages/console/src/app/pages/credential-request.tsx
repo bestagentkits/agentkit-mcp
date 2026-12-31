@@ -50,7 +50,7 @@ export function CredentialRequestPage({ id }: { id: string }) {
             return row ? (
               <RequestAnswer row={row} now={now} onAnswered={request.reload} />
             ) : (
-              <p class="notice notice-warn">This gateway answered something the console does not understand.</p>
+              <p class="notice notice-warn">AgentKit sent back something this page does not understand. Reload and try again.</p>
             );
           }}
         </Resource>
@@ -111,10 +111,10 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
       <h2 class="vault-title">A credential for {row.collection.name}</h2>
       {row.reason ? (
         <section aria-labelledby="reason-title">
-          <h2 id="reason-title">The agent's note</h2>
+          <h2 id="reason-title">Your AI app's note</h2>
           <blockquote>{row.reason}</blockquote>
           <p class="meta">
-            Written by the agent, not by this gateway: check it matches what you asked the agent to do.
+            Written by your AI app, not by AgentKit: check it matches what you asked for.
           </p>
         </section>
       ) : null}
@@ -126,14 +126,14 @@ function RequestAnswer({ row, now, onAnswered }: { row: CredentialRequestRow; no
             {row.runtime === 'device' ? (
               <>
                 Your device reads the secret from AK Vault and sends it only to <code>{row.environment.baseUrl}</code>.
-                It never reaches this gateway or the agent. The operations of this collection wait for your approval
+                It never reaches AgentKit or your AI app. The endpoints of this collection wait for your approval
                 again afterwards.
               </>
             ) : (
               <>
-                The value goes once to this gateway, which seals it and sends it only to{' '}
-                <code>{row.environment.baseUrl}</code>; the agent never sees it. Setting it voids this collection's open
-                approvals. In Automatic mode its running operations, writes included, use the credential at once;
+                The value goes once to AgentKit, which locks it away and sends it only to{' '}
+                <code>{row.environment.baseUrl}</code>; your AI app never sees it. Saving it cancels calls still waiting
+                for your approval. In Automatic mode the endpoints already on, changes included, use it at once;
                 otherwise they wait for your approval again.
               </>
             )}
