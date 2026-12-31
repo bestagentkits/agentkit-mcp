@@ -308,6 +308,44 @@ paths:
         - "ssh:files:read"
         - "ssh:files:write"
         - "ssh:files:export"
+  /ssh/preapprovals:
+    post:
+      operationId: sshPreapprovals
+      tags:
+        - ssh
+      summary: "Let one named task or service restart of a grant run without asking, or ask again. Allowing it needs ssh:approve too"
+      security:
+        - bearerAuth:
+            - "ssh:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/SshPreapprovals"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshOk"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        default:
+          description: "Access denied, invalid proof, invalid input, expired or unavailable state"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SshRefusal"
+      x-required-scopes:
+        - "ssh:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+        - "ssh:run"
+        - "ssh:files:read"
+        - "ssh:files:write"
+        - "ssh:files:export"
   /ssh/runner/pair:
     post:
       operationId: sshRunnerPair
@@ -31571,11 +31609,33 @@ components:
                 type: string
               expiresAt:
                 type: number
+              preapprovals:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    actionId:
+                      type: string
+                    serviceId:
+                      type: string
+                      pattern: "^[a-zA-Z0-9_-]{1,64}$"
+                    version:
+                      type: string
+                    definition:
+                      type: string
+                    approved:
+                      type: boolean
+                  required:
+                    - actionId
+                    - definition
+                    - approved
+                  additionalProperties: false
             required:
               - grantId
               - targetId
               - clientId
               - expiresAt
+              - preapprovals
             additionalProperties: {}
         jobs:
           type: array
@@ -31692,9 +31752,12 @@ components:
           type: string
         message:
           type: string
+        remediation:
+          type: string
       required:
         - code
         - message
+        - remediation
       additionalProperties: false
     SwarmQuote:
       type: object
@@ -53489,6 +53552,33 @@ components:
           pattern: "^[a-zA-Z0-9_-]{1,64}$"
       required:
         - grantId
+      additionalProperties: false
+    SshPreapprovals:
+      type: object
+      properties:
+        grantId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        actionId:
+          anyOf:
+            - type: string
+              const: service.restart
+            - type: string
+              pattern: "^task\\.[a-zA-Z0-9_-]{1,48}$"
+        serviceId:
+          type: string
+          pattern: "^[a-zA-Z0-9_-]{1,64}$"
+        approved:
+          type: boolean
+          description: "true lets this action run without asking; false asks every time again."
+        definition:
+          description: "Required when approved is true: the definition shown in the overview that was reviewed."
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+      required:
+        - grantId
+        - actionId
+        - approved
       additionalProperties: false
     SshDecide:
       type: object

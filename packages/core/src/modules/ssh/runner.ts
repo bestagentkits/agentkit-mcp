@@ -17,6 +17,9 @@ import {
   targetSchema,
 } from './model.js';
 
+/** A job queued on a standing approval leaves only while the owner has not taken that approval back. */
+const stillPreapproved = `(preapproval IS NULL OR EXISTS(SELECT 1 FROM ssh_preapprovals a
+ WHERE a.id=ssh_jobs.preapproval AND a.revoked IS NULL))`;
 const claim = z.strictObject({ jobId: id, digest: z.string().regex(/^[0-9a-f]{64}$/) });
 const report = claim.extend({
   status: z.enum(['succeeded', 'failed', 'outcome_unknown', 'cancelled']),
@@ -122,7 +125,7 @@ export async function runner(ctx: Ctx, op: string, req: Request) {
     const j = await db
       .prepare(
         `SELECT id AS jobId,digest FROM ssh_jobs WHERE runner=? AND status='queued'
- AND deadline>? AND ` +
+ AND deadline>? AND ${stillPreapproved} AND ` +
           activeGrant +
           ' ORDER BY created LIMIT 1',
       )
@@ -162,7 +165,7 @@ export async function runner(ctx: Ctx, op: string, req: Request) {
       db
         .prepare(
           `UPDATE ssh_jobs SET status='dispatched',sent=?,deadline=? WHERE id=? AND runner=? AND digest=? AND status='queued' AND deadline>?
- AND (decision IS NOT NULL OR (effect='read' AND tool!='ssh_download_file'))
+ AND (decision IS NOT NULL OR (effect='read' AND tool!='ssh_download_file')) AND ${stillPreapproved}
  AND (tool!='ssh_upload_file' OR EXISTS (SELECT 1 FROM ssh_files f WHERE f.id=? AND f.grant_id=ssh_jobs.grant_id AND f.oauth=ssh_jobs.oauth AND f.direction='upload' AND f.sha=? AND f.expires>?)) AND ${activeGrant}`,
         )
         .bind(

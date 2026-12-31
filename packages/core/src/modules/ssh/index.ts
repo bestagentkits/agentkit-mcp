@@ -5,12 +5,19 @@ import { traceOf } from '../../telemetry/tracer.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { createRateLimiter } from '../gateway/rate-limit.js';
 import type { GatewayModule } from '../module.js';
+import { explain, type SshErrorCode } from './errors.js';
 import { fileRoute } from './files.js';
 import { allowed, descriptions, inputs, invoke, tools } from './jobs.js';
 import { expire } from './maintenance.js';
 import { controls, manage } from './manage.js';
 import { asError, check, context, limited } from './model.js';
 import { operations, runner } from './runner.js';
+
+/** The HTTP refusal. `message` also carries the next step, for clients that show only that. */
+function refusal(code: SshErrorCode) {
+  const { message, remediation } = explain(code);
+  return { code, message: `${message} ${remediation}`, remediation };
+}
 
 export const sshModule: GatewayModule = {
   id: 'ssh',
@@ -69,8 +76,7 @@ export const sshModule: GatewayModule = {
               typeof p.grantId === 'string' && p.grantId.length > 0 && p.clientId !== p.subject,
               'authorization_grant_required',
             );
-            if (tool === 'ssh_get_job' || tool === 'ssh_cancel_job') await expire(ctx.db, p.subject, ctx.issuer);
-            else if (tool !== 'ssh_list_targets' && tool !== 'ssh_get_target') {
+            if (!['ssh_list_targets', 'ssh_get_target', 'ssh_get_job', 'ssh_cancel_job'].includes(tool)) {
               const limit = await createRateLimiter(ctx.db, { now: Date.now }).checkAndConsume(p.subject, 'tool_call');
               if (!limit.ok) {
                 span?.end('error');
@@ -80,7 +86,7 @@ export const sshModule: GatewayModule = {
                 });
               }
             }
-            const answer = await invoke(ctx, p, tool, input, traceId);
+            const answer = await invoke(ctx, p, tool, input, traceId, request.mcpReq.signal);
             span?.end('ok');
             return jsonResult(answer);
           } catch (e) {
@@ -91,12 +97,8 @@ export const sshModule: GatewayModule = {
               outcome: err.status === 503 ? 'error' : 'denied',
               detail: { tool, code: err.code, traceId },
             });
-            return toolError(
-              err.code,
-              'The SSH request could not proceed.',
-              'Check the grant and current job before attempting a change.',
-              { retryable: false },
-            );
+            const { message, remediation, retryable } = explain(err.code);
+            return toolError(err.code, message, remediation, { retryable });
           }
         },
       );
@@ -111,7 +113,7 @@ export const sshModule: GatewayModule = {
         await next();
       } catch (e) {
         const err = asError(e);
-        return c.json({ code: err.code, message: 'The SSH request could not proceed.' }, err.status);
+        return c.json(refusal(err.code), err.status);
       }
     });
     for (const op of operations)
@@ -120,14 +122,17 @@ export const sshModule: GatewayModule = {
           return c.json(await runner(ctx, op, c.req.raw));
         } catch (e) {
           const err = asError(e);
-          return c.json({ code: err.code, message: 'Runner request refused.' }, err.status);
+          return c.json(refusal(err.code), err.status);
         }
       });
     async function serve(req: Request, op: string, artifactId?: string) {
       const p = await s.authenticate(req);
       if (p instanceof Response) return p;
       try {
-        check(p.kind === 'user' && typeof p.grantId === 'string' && p.grantId.length > 0 && p.clientId !== p.subject);
+        check(
+          p.kind === 'user' && typeof p.grantId === 'string' && p.grantId.length > 0 && p.clientId !== p.subject,
+          'authorization_grant_required',
+        );
         if (!['overview', 'revoke', 'runners'].includes(op)) {
           const limit = await createRateLimiter(ctx.db, { now: Date.now }).checkAndConsume(
             p.subject,
@@ -135,7 +140,7 @@ export const sshModule: GatewayModule = {
           );
           if (!limit.ok)
             return Response.json(
-              { code: 'rate_limited', message: 'Try again later.' },
+              { code: 'rate_limited', message: 'Too many requests. Wait, then try again.' },
               { status: 429, headers: { 'Retry-After': String(limit.retryAfter) } },
             );
         }
@@ -150,10 +155,7 @@ export const sshModule: GatewayModule = {
           outcome: err.status === 503 ? 'error' : 'denied',
           detail: { code: err.code },
         });
-        return Response.json(
-          { code: err.code, message: 'SSH request refused. Check permissions and refresh the current state.' },
-          { status: err.status },
-        );
+        return Response.json(refusal(err.code), { status: err.status });
       }
     }
     app.get(prefix, (c) => serve(c.req.raw, 'overview'));

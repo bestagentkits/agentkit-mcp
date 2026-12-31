@@ -2,8 +2,8 @@
 
 | Signal                                  | Next step                                                                                                                                                          |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| pending_approval or approval_required   | Wait for the original job. A person's decision applies only to that exact request.                                                                                 |
-| queued, claimed, dispatched or running  | Follow `ssh_get_job` with backoff. A lost chat connection does not imply the job stopped.                                                                          |
+| pending_approval or approval_required   | Give the user `approvalUrl`. Wait for the original job with `waitMs`. A person's decision applies only to that exact request.                                      |
+| queued, claimed, dispatched or running  | Follow `ssh_get_job` with `waitMs`. A lost chat connection does not imply the job stopped.                                                                         |
 | runner_offline before dispatch          | Report that the runner is unavailable. Check the job before considering any retry. Stay on the same target.                                                        |
 | host_key_changed                        | Stop. Tell the administrator to verify the new fingerprint independently. Do not accept or suggest bypassing it.                                                   |
 | unsupported_capability or policy_denied | Report the missing capability or permission. Do not switch identities or use a generic shell.                                                                      |

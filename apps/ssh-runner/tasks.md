@@ -53,7 +53,8 @@ Run `ssh-runner check` with the runner configuration. The read-only probe verifi
 pin against the target. Pair the runner and grant this exact action to the intended
 client. An agent with `ssh:run` can then preview `ssh_run_action` with this actionId,
 the targetId and `dryRun: true`. Each real invocation requires a unique idempotency
-key and a separate console approval. Inspect the name and pinned version before approval.
+key and a separate console approval, unless the owner [pre-approved](../../docs/adr/0087-ssh-preapproved-actions.md)
+that pinned version. Inspect the name and pinned version before approving either way.
 To update a task, revoke the previous grant and runner, verify new pins and pair again.
 The helper recomputes the pin at execution. A changed executable stops the job before it runs.
 The pin covers the two direct programs. Keep their dependency chain immutable as well.

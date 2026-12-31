@@ -369,6 +369,11 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/ssh\/revoke$/, fields: ['grantId'] },
   { method: 'POST', path: /^\/api\/v1\/ssh\/decide$/, fields: ['jobId', 'decision'] },
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/ssh\/preapprovals$/,
+    fields: ['grantId', 'actionId', 'serviceId', 'definition', 'approved'],
+  },
   // Swarm: control a run, answer it, raise its cap, decide a start, lower a limit, stop an app or
   // everything and lift that. The route itself refuses to raise or remove a limit, and the one that
   // can is left out on purpose.

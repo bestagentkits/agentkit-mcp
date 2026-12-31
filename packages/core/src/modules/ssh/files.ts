@@ -87,13 +87,13 @@ export async function loadFile(
 export async function fileRoute(ctx: Ctx, p: Principal, req: Request, artifactId?: string) {
   const grants = await ctx.grants(p);
   if (!artifactId) {
-    check(p.scopes.includes(SCOPES.sshWrite));
+    check(p.scopes.includes(SCOPES.sshWrite), 'insufficient_scope');
     check(req.headers.get('content-type') === 'application/octet-stream', 'invalid_request', 400);
     const g = grants.find((g) => g.target === req.headers.get('x-ssh-target'));
-    check(g && JSON.parse(g.rights).write.length);
+    check(g && JSON.parse(g.rights).write.length, 'path_denied');
     return Response.json(await storeFile(ctx, p, g.id, await limited(req, fileLimit)));
   }
-  check(p.scopes.includes(SCOPES.sshExport) && p.scopes.includes(SCOPES.sshRead));
+  check(p.scopes.includes(SCOPES.sshExport) && p.scopes.includes(SCOPES.sshRead), 'insufficient_scope');
   const row = await ctx.db
     .prepare('SELECT grant_id FROM ssh_files WHERE id=?')
     .bind(id.parse(artifactId))
@@ -101,7 +101,11 @@ export async function fileRoute(ctx: Ctx, p: Principal, req: Request, artifactId
   const g: Grant | undefined = grants.find((g) => g.id === row?.grant_id);
   check(g, 'file_not_found', 404);
   const { data } = await loadFile(ctx, g.id, p.grantId ?? '', artifactId, 'download');
-  check((await ctx.grants(p)).some((x) => x.id === g.id));
+  check(
+    (await ctx.grants(p)).some((x) => x.id === g.id),
+    'file_not_found',
+    404,
+  );
   await ctx.commit(
     p,
     { action: 'ssh.file.export', outcome: 'allowed', target: artifactId, detail: { bytes: data.length } },

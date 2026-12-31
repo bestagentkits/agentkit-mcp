@@ -1,4 +1,4 @@
-import { sshMigration } from '../modules/ssh/schema.js';
+import { sshMigration, sshPreapprovalMigration } from '../modules/ssh/schema.js';
 /**
  * Minimal SQL surface shared by every runtime. It is the subset of Cloudflare D1's API the gateway
  * uses, so a Worker passes its D1 binding directly and the Node adapter wraps `node:sqlite`.
@@ -2994,6 +2994,7 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS signin_secrets_expiry ON signin_secrets (expires_at)',
     ],
   },
+  sshPreapprovalMigration,
 ];
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
