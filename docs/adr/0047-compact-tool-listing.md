@@ -38,8 +38,12 @@ the server validates every input against its own schema anyway.
    since their schemas are the upstream's contract. A caller without `mcp:discover` gets the full
    listing, because it has no way to ask for the rest. Calls are validated against the full schema.
 4. **A shorter first search.** `mcp_search_tools` returns 5 hits unless `limit` asks for up to 25.
-5. **Measured, not assumed.** `test/bench/api-vault-beta-measurements.test.ts` fails when the agent
-   listing, or the API Vault path tools with their first three answers, reaches 2,000 estimated tokens.
+5. **Measured, not assumed.** `test/bench/api-vault-beta-measurements.test.ts` fails when the
+   gateway's own tools in the agent listing, or the API Vault path tools with their first three
+   answers, reach 2,000 estimated tokens. The direct upstream reads of an owner who has used some
+   ([ADR 0086](0086-list-what-the-owner-set-up.md)) are upstream definitions and are bounded
+   separately, with the whole listing held under 2,600. `test/gateway/tool-listing.test.ts` holds a new
+   owner's hosted listing under 2,000.
 
 ## Consequences
 

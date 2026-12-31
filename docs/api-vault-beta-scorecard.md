@@ -86,10 +86,10 @@ first three answers take 738 (the search now returns 5 hits by default instead o
 Vault path tools plus those answers take 1,364, and the whole listing plus them 2,693.
 
 Since [ADR 0086](adr/0086-list-what-the-owner-set-up.md) hybrid mode also lists the reads an owner has
-used, and the measured world ends setup with one read per API. The same test now reads 22 tools and
-2,719 estimated tokens: 17 gateway tools in 1,901, which the test still holds under 2,000, and the
-five upstream reads in the rest. The target is no longer met for the whole listing of an owner who
-has used reads. The API Vault path tools plus the first three answers take 1,359.
+used, and the measured world ends setup with one read per API. The same test now reads 23 tools and
+2,572 estimated tokens: 18 gateway tools in 1,755, which the test holds under 2,000, and the five
+upstream reads in the rest. The target is not met for the whole listing of an owner who has used
+reads. The API Vault path tools plus the first three answers stay under 2,000.
 
 **D1 queries.** Counted as Workers bills them (`run`, `all`, `first`, one per `batch`), wrapping the
 gateway's database:

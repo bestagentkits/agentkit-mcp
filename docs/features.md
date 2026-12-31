@@ -1057,8 +1057,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     (`ACCOUNT_API_AUDIENCE` or `CONTRIBUTOR_API_AUDIENCE`) are set.
 - Diagnostics tools: `server_info` (a short summary of the version, enabled modules and the
   caller's scopes; with `full: true` also the capability registry of `GET /api/v1/capabilities`),
-  `server_health`. The MCP server instructions say what an owner can do from chat and that
-  `mcp_search_tools` is where a task starts.
+  `server_health`. The MCP server instructions say what an owner can do from chat, naming only the
+  tools the caller has: `memory` at the start of a task, `mcp_search_tools` then `mcp_call_tool`,
+  `mcp_add_server` and `mcp_save_workflow`.
 - AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;
   [ADR 0049](adr/0049-swarm-execution-contracts.md)): an agent starts a cloud run with `swarm_start`,
   after an optional `swarm_preview`, and follows it with `swarm_status`, `swarm_events`, `swarm_result`
