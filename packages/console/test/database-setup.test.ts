@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   credentials,
+  defaultSelection,
   directSource,
   initialAccess,
   type Preset,
   presets,
+  scopedSelection,
+  selectAll,
   tlsWarning,
   toggleField,
+  toggleShared,
   toolGrant,
 } from '../src/app/pages/database-setup-model.js';
 
@@ -26,7 +30,7 @@ const object = {
 };
 const results = toggleField([], object, 'status', 'fields');
 const both = toggleField(results, object, 'order_ref', 'filters');
-const scoped = { ...initialAccess(), objects: both, tenantField: 'tenant_id', tenant: 'one' };
+const scoped = { ...initialAccess(), roleOnly: false, objects: both, tenantField: 'tenant_id', tenant: 'one' };
 
 describe('database setup', () => {
   it('offers each connector, private runner enrollment, and named provider presets with the right defaults', () => {
@@ -135,9 +139,77 @@ describe('database setup', () => {
     expect(tlsWarning(`${base}/shop?sslmode=prefer`)).toMatch(/verified certificate/);
     expect(tlsWarning(`${base}/shop?sslmode=require`)).toBe('');
   });
-  it('requires explicit row scope and excludes the tenant key from results and filters', () => {
-    expect(toolGrant('postgres', { ...initialAccess(), objects: both }).value).toBeUndefined();
-    expect(toolGrant('postgres', { ...scoped, tenant: '' }).value).toBeUndefined();
+  it('preselects whole tables, without backup copies or password-like fields, up to the limit', () => {
+    const fields = { id: 'string', key_hash: 'string', password: 'string', input_tokens: 'number' } as const;
+    const picked = defaultSelection(
+      [
+        { name: 'users', fields },
+        { name: '_bak_users', fields },
+        { name: 'orders_backup_2', fields },
+        { name: 'secrets_only', fields: { api_token: 'string' } },
+      ],
+      '',
+    );
+    const safe = { id: 'string', input_tokens: 'number' };
+    expect(picked).toEqual([{ name: 'users', fields: safe, filters: safe }]);
+    expect(toolGrant('postgres', { ...initialAccess(), objects: picked }).value).toHaveProperty('roleOnly', true);
+    const many = Array.from({ length: 40 }, (_, i) => ({ name: `t${i}`, fields }));
+    expect(defaultSelection(many, '')).toHaveLength(32);
+    expect(defaultSelection([object], 'tenant_id')[0]?.fields).not.toHaveProperty('tenant_id');
+    const one = toggleShared([], object, 'status');
+    expect(one).toEqual([{ name: 'orders', fields: { status: 'string' }, filters: { status: 'string' } }]);
+    expect(toggleShared(one, object, 'status')).toEqual([]);
+  });
+  it('keeps the preset within the size one connection can save', () => {
+    const fields = Object.fromEntries(
+      Array.from({ length: 32 }, (_, i) => [`long_column_name_${i}`, 'string' as const]),
+    );
+    const wide = Array.from({ length: 40 }, (_, i) => ({ name: `table_${i}`, fields }));
+    for (const objects of [defaultSelection(wide, ''), selectAll([], wide, '')]) {
+      expect(objects.length).toBeGreaterThan(0);
+      expect(toolGrant('postgres', { ...initialAccess(), objects }).value).toBeDefined();
+    }
+  });
+  it('leaves secret-looking names off and never re-ticks what the owner unticked', () => {
+    const hidden = [
+      'key',
+      'user_pwd',
+      'access_key',
+      'sessionId',
+      'sid',
+      'cookie',
+      'jwt',
+      'otpCode',
+      'userSsn',
+      'refresh_tokens',
+      'id_tokens',
+      'otps',
+      'keys',
+      'pw',
+      'taxId',
+      'db_url',
+      'conn_str',
+      'recovery_codes',
+      'card_number',
+      'iban',
+      'connection_string',
+      'webhookUrl',
+    ];
+    const shown = ['id', 'email', 'input_tokens', 'max_tokens', 'monkey', 'passed', 'design'];
+    const fields = Object.fromEntries([...hidden, ...shown].map((f) => [f, 'string' as const]));
+    const [all] = defaultSelection([{ name: 't', fields }], '');
+    expect(Object.keys(all?.fields ?? {})).toEqual(shown);
+    const other = { name: 'salaries', fields: { id: 'string' } as const };
+    const chosen = toggleShared([], object, 'status');
+    expect(scopedSelection(chosen, [object, other], 'tenant_id')).toEqual(chosen);
+    expect(scopedSelection(chosen, [object, other], 'status')).toEqual([]);
+    expect(selectAll(chosen, [object, other], '').map((o) => [o.name, Object.keys(o.fields)])).toEqual([
+      ['orders', ['status']],
+      ['salaries', ['id']],
+    ]);
+  });
+  it('keeps the tenant scope complete and excludes the tenant key from results and filters', () => {
+    expect(toolGrant('postgres', { ...scoped, roleOnly: false, tenant: '' }).value).toBeUndefined();
     expect(
       toolGrant('postgres', { ...scoped, objects: toggleField(both, object, 'tenant_id', 'filters') }).value,
     ).toBeUndefined();

@@ -122,7 +122,8 @@ gián đoạn, xem lại danh sách connection trước khi retry.
 ## Kết nối cơ sở dữ liệu
 
 Mở **Databases** → **Connect a database**, chọn nhà cung cấp rồi nhập thông tin đăng nhập chỉ
-đọc qua HTTPS. Kiểm tra kết nối, chọn phạm vi dòng, trường trả về và bộ lọc. Duyệt định nghĩa
+đọc qua HTTPS. Kiểm tra kết nối, bỏ chọn những gì agent không được đọc rồi nhấn **Save and turn
+on**. Giới hạn theo tenant và saved lookup nằm trong **More options**. Xem lại hoặc cách ly tool
 trong **Published Tools**. **Query Playground** dùng token MCP riêng của cùng tài khoản.
 Xem [hướng dẫn](databases.md) để thử một truy vấn và tìm hiểu khi nào cần runner riêng.
 

@@ -96,7 +96,7 @@ function answer(request: CredentialRequestView, created: boolean): CallToolResul
       : request.status === 'fulfilled'
         ? request.fulfillment === 'vault_reference'
           ? "The device route was set again with the user's AK Vault secret: every operation of this collection waits for the user's approval again; then call them."
-          : 'The credential is set. Operations of this collection may wait for the user to approve them again; then call them.'
+          : 'The credential is set. Call the operation the user wanted now with mcp_call_tool; if one is refused as quarantined, give the user the link in that answer.'
         : request.status === 'declined'
           ? 'The user declined. Do not ask again for the same reason without telling them why.'
           : 'The request expired. Ask again only if the user still wants to continue.';

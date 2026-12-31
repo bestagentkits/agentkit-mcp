@@ -218,6 +218,7 @@ import {
   ResponseCacheStats,
   ResponseCacheView,
 } from '../modules/gateway/rest-response-cache.js';
+import { OperationSend } from '../modules/gateway/rest-send.js';
 import {
   InstallSkillBody,
   KitSelectionBody,
@@ -545,6 +546,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OAuthStartRequest: StartBody,
   OAuthCompleteRequest: CompleteBody,
   ToolPatchRequest: ToolPatch,
+  OperationSendRequest: OperationSend,
+  OperationSendResult: S.OperationSendResult,
   ToolBulkRequest: ToolBulk,
   ToolBulkResult: S.ToolBulkResult,
   ResourceApprovalRequest: ResourceApprovalBody,
@@ -1336,6 +1339,23 @@ const OPERATIONS: readonly Operation[] = [
     body: 'ToolBulkRequest',
     ok: { 200: 'ToolBulkResult' },
     errors: { 400: ['invalid_request'], 403: ['principal_not_allowed'], 404: ['not_found'], ...AUDIT_503 },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/operations/{name}/send',
+    operationId: 'sendConnectionOperation',
+    tag: 'tools',
+    summary: 'Send one REST operation from the console',
+    description: `Only the owner signed in to this gateway's console (403 \`person_only\`). The call is the governed one an agent makes: the operation must be on, a Deny rule, a stop and the limits refuse it, and it is audited; a rule that asks for approval is answered by the person sending. The answer carries the response status, body and headers except those that hand out sessions or tokens, with credential values scrubbed; a 401 or 403 carries its status only. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'OperationSendRequest',
+    ok: { 200: 'OperationSendResult' },
+    errors: {
+      400: ['invalid_request'],
+      403: ['person_only', 'principal_not_allowed'],
+      404: ['not_found'],
+      ...AUDIT_503,
+    },
   },
   {
     method: 'patch',

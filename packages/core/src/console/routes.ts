@@ -220,8 +220,14 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/(?:resources|prompts)\/approve$/ },
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/tools\/bulk$/, fields: ['enabled', 'tools'] },
-  // REST definitions and digest-bound imports only. Invocation stays outside the console.
+  // REST definitions and digest-bound imports.
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/operations$/, fields: ['operations'] },
+  // The one call the console makes: the owner's own Send (ADR 0085).
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/connections\/[^/]+\/operations\/[^/]+\/send$/,
+    fields: ['arguments', 'environment'],
+  },
   {
     method: 'PUT',
     path: /^\/api\/v1\/connections\/[^/]+\/operations\/[^/]+$/,
