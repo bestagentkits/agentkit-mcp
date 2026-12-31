@@ -96,9 +96,9 @@ export async function managementGate(c: Context<ApiEnv>, next: Next): Promise<Re
 
 /**
  * The one change a token with `mcp:invoke` may make (ADR 0083): bring a document in as a new
- * collection. It widens nothing the token can call: every operation starts quarantined until a
- * person approves it from another client, and the create route refuses credentials from such a
- * token. Importing into an existing collection is still refused.
+ * collection. Its writes start quarantined until a person approves them from another client; its
+ * reads run at once, so such a token can call them (an accepted risk, ADR 0084). The create route
+ * refuses credentials from such a token. Importing into an existing collection is still refused.
  */
 function isImportIntake(c: Context<ApiEnv>): boolean {
   return (
@@ -111,7 +111,7 @@ function isImportIntake(c: Context<ApiEnv>): boolean {
 /**
  * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
  * resource with `mcp:manage`, and acts only on the token subject's own rows. Changes (any method
- * but GET) also need a token without `mcp:invoke` (except {@link isImportIntake}). The read-only diagnostics under
+ * but GET) also need a token without `mcp:invoke` (except {@link isImportIntake}, which only creates operations that stay quarantined). The read-only diagnostics under
  * `/api/v1/observability` have their own `observability:read` gate and are mounted first, as are
  * the subscription routes under `/api/v1/subscriptions` (`SUBSCRIPTIONS_ENABLED`).
  */

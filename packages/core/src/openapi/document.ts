@@ -267,7 +267,7 @@ import {
   OwnerSubscriptionUsage,
   OwnerUnlinkBody,
 } from '../modules/gateway/rest-subscription-owner.js';
-import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
+import { ToolBulk, ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import {
   WORKFLOW_WRITE_FAILURES,
   WorkflowEnvelope,
@@ -544,6 +544,8 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OAuthStartRequest: StartBody,
   OAuthCompleteRequest: CompleteBody,
   ToolPatchRequest: ToolPatch,
+  ToolBulkRequest: ToolBulk,
+  ToolBulkResult: S.ToolBulkResult,
   ResourceApprovalRequest: ResourceApprovalBody,
   PromptApprovalRequest: PromptApprovalBody,
   ApprovalDecisionRequest: DecisionBody,
@@ -1315,6 +1317,18 @@ const OPERATIONS: readonly Operation[] = [
     query: ['limit', 'offset'],
     ok: { 200: 'ToolList' },
     errors: { 404: ['not_found'] },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/tools/bulk',
+    operationId: 'bulkUpdateConnectionTools',
+    tag: 'tools',
+    summary: 'Turn several REST operations on or off at once',
+    description: `For up to 25 operations of one REST collection, charged once. \`enabled: true\` with a \`fingerprint\` is also the approval of \`PATCH /connections/{id}/tools/{name}\`, with its fingerprint and editor checks. One that is refused is listed in \`failed\` and the others still apply. On a deployment with a small per-request budget (Workers Free) the rest come back in \`deferred\`, to send again. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'ToolBulkRequest',
+    ok: { 200: 'ToolBulkResult' },
+    errors: { 400: ['invalid_request'], 403: ['principal_not_allowed'], 404: ['not_found'], ...AUDIT_503 },
   },
   {
     method: 'patch',
@@ -4043,7 +4057,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
 const API_VAULT_ONLY =
   'Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: "rest"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here.';
 const API_VAULT_REBUILD =
-  "The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as an editor of what it changed. An approval covers every change since the last one, so no client that made one of them can give it (`separation_of_duties`): a person approves from another client, such as the console.";
+  "The catalog is then rebuilt from the stored definitions: a new read operation added by a person or their agent runs at once (not under a name or endpoint the collection already had, while anything is held, in a shared or device-routed collection, or with a method-override header or query), every other new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as an editor of what it changed. An approval covers every change since the last one, so no client that made one of them can give it (`separation_of_duties`): a person approves from another client, such as the console.";
 const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and \`{{name}}\` always an environment variable; no \`%\`, dot or empty segments), scalar path, query and header parameters, fixed \`headers\` and \`query\` values (which may reference environment variables as \`{{name}}\`), an optional JSON body (never on GET or HEAD), an optional \`pagination\` spec (\`cursor\`, \`page\`, \`offset\` or \`link\` style; only \`read\` operations are ever paged) and a declared risk (\`read\` only on GET or HEAD, \`write\`, \`destructive\`, default \`unknown\`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
 
 const IMPORT_RULES = `Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own \`agentkit.api-collection/v1\` export; \`format: "auto"\` detects them. Bounds: ${IMPORT_LIMITS.maxDocumentBytes} bytes, ${IMPORT_LIMITS.maxDepth} levels, ${IMPORT_LIMITS.maxNodes} values, ${IMPORT_LIMITS.maxCollectionItems} entries per array or object, ${IMPORT_LIMITS.maxRefDepth} \`$ref\` hops and ${IMPORT_LIMITS.maxRefExpansion} values inlined from references; only local \`#/\` references are resolved, any other is refused (\`unsupported_ref\`) and external references are never fetched. For OpenAPI 3.x, pass an inline \`document\` or a public HTTPS \`openapiUrl\`. Preview and apply fetch the URL separately without credentials or redirects. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in \`omissions\`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing.`;

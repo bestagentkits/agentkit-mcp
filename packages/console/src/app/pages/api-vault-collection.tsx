@@ -1,10 +1,10 @@
+import type { ToolBulkResult } from '@agentkit-mcp/core/console-api';
 import { useState } from 'preact/hooks';
 import type { ApiResult } from '../api.js';
 import { type Draft, object, stringValue } from '../api-vault-draft.js';
 import { type DiffView, type OperationRow, readDryRun, readEnvironments, readVersionDiff } from '../api-vault-views.js';
 import {
   ChangeOutcome,
-  FailureCode,
   FailureNotice,
   Locked,
   OverflowMenu,
@@ -14,7 +14,6 @@ import {
   useNow,
 } from '../components.js';
 import { connectionTone, holds } from '../format.js';
-import { useOutcome } from '../reveal.js';
 import { href, navigate } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { collectionUrl, connectionLabel, PlusIcon, type Section, sections } from './api-vault-browser.js';
@@ -27,6 +26,31 @@ import { OffNotice } from './api-vault-off.js';
 import { OperationList } from './api-vault-operations.js';
 
 const MANAGE = 'mcp:manage';
+/** The most endpoints one bulk request switches. */
+const BATCH = 25;
+
+/** Every page of a list, as one answer. */
+async function everyPage(fetch: (offset: number) => Promise<ApiResult<unknown>>): Promise<ApiResult<unknown>> {
+  const items: unknown[] = [];
+  for (let offset = 0; ; ) {
+    const answer = await fetch(offset);
+    if (!answer.ok) return answer;
+    const page = answer.data as { items: unknown[]; nextOffset: number | null };
+    items.push(...page.items);
+    if (page.nextOffset === null) return { ...answer, data: { ...page, items } };
+    offset = page.nextOffset;
+  }
+}
+
+/** Why some endpoints stayed off, in words. */
+function refusalSummary(reasons: string[]): string {
+  const why = reasons.includes('separation_of_duties')
+    ? 'this sign-in changed them and cannot approve its own change; sign in to the console as the owner'
+    : reasons.includes('fingerprint_mismatch')
+      ? 'they changed while this page was open; try again'
+      : `the gateway answered ${[...new Set(reasons)].join(', ')}`;
+  return `${reasons.length} were not switched: ${why}.`;
+}
 
 /** One REST collection: operations with their review state, environments, versions and call history. */
 export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchParams }) {
@@ -40,15 +64,21 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
     load(() => client.get('GET /connections/{id}', { id })),
     [manage, id],
   );
-  const [offset, setOffset] = useState(0);
   const browsing = section === 'operations';
+  // Every page, so search and bulk actions cover the whole collection.
   const operations = useResource(
-    browsing ? load(() => client.get('GET /connections/{id}/operations', { id }, { limit: 100, offset })) : null,
-    [manage, id, offset, browsing],
+    browsing
+      ? load(() =>
+          everyPage((offset) => client.get('GET /connections/{id}/operations', { id }, { limit: 100, offset })),
+        )
+      : null,
+    [manage, id, browsing],
   );
   const tools = useResource(
-    browsing ? load(() => client.get('GET /connections/{id}/tools', { id }, { limit: 100, offset })) : null,
-    [manage, id, offset, browsing],
+    browsing
+      ? load(() => everyPage((offset) => client.get('GET /connections/{id}/tools', { id }, { limit: 100, offset })))
+      : null,
+    [manage, id, browsing],
   );
   const environments = useResource(
     load(() => client.get('GET /connections/{id}/environments', { id }, { limit: 100 })),
@@ -66,18 +96,6 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
   const [draft, setDraft] = useState<Draft | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [diff, setDiff] = useState<{ version: number; view: DiffView | null } | null>(null);
-  const [approving, setApproving] = useState<OperationRow | null>(null);
-
-  // Refused because this sign-in made the change itself: the gateway's words speak of "this client".
-  const last = change.last;
-  const ownChange =
-    approving && last?.label === `Approve ${approving.name}` && !last.result.ok
-      ? last.result.code === 'separation_of_duties'
-        ? { row: approving, failure: last.result }
-        : null
-      : null;
-  const refusal = useOutcome(ownChange ? last : null, true);
-
   if (!manage) {
     return (
       <>
@@ -122,6 +140,43 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
       }
       setPending({ label, plan, commit });
     }
+  };
+  const [progress, setProgress] = useState<string | null>(null);
+  const switchOperations = (rows: OperationRow[], enabled: boolean) => {
+    const label = `${enabled ? 'Switch on' : 'Switch off'} ${rows.length === 1 ? rows[0]?.name : `${rows.length} endpoints`}`;
+    run(label, async () => {
+      let queue = rows.map((row) => ({
+        name: row.name,
+        ...(enabled && row.fingerprint ? { fingerprint: row.fingerprint } : {}),
+      }));
+      const refused: string[] = [];
+      let done = 0;
+      for (;;) {
+        const tools = queue.slice(0, BATCH);
+        const result = await client.post('POST /connections/{id}/tools/bulk', { id }, { enabled, tools });
+        if (!result.ok) {
+          // A rate limit applied nothing, so a short one is waited out rather than left half done.
+          if (result.kind === 'rate_limited' && (result.retryAfter ?? 60) <= 60) {
+            setProgress(`${done} of ${rows.length} switched; waiting for the rate limit.`);
+            await new Promise((resume) => setTimeout(resume, (result.retryAfter ?? 60) * 1000));
+            continue;
+          }
+          setProgress(null);
+          reloadAll();
+          return { ...result, message: `${done} of ${rows.length} switched. ${result.message}` };
+        }
+        done += result.data ? (result.data as ToolBulkResult).changed.length : 0;
+        setProgress(rows.length > BATCH ? `${done} of ${rows.length} switched.` : null);
+        refused.push(...(result.data as ToolBulkResult).failed.map((item) => item.error));
+        const deferred = new Set(result.data.deferred);
+        queue = [...tools.filter((tool) => deferred.has(tool.name)), ...queue.slice(BATCH)];
+        if (!queue.length) {
+          setProgress(null);
+          const warnings = refused.length ? [refusalSummary(refused)] : [];
+          return { ...result, data: { ...result.data, warnings } };
+        }
+      }
+    });
   };
   const confirm = async () => {
     if (!pending) return;
@@ -263,25 +318,12 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
       environments.result.kind === 'unavailable' ? (
         <OffNotice />
       ) : null}
-      {ownChange ? (
-        <div ref={refusal} class="notice notice-warn" role="alert">
-          <strong>Not approved: this sign-in made the change.</strong>
-          <div>
-            Whoever changes an operation cannot approve it with the same sign-in, so that one token can never do both.
-          </div>
-          <div class="meta">
-            Approve it as yourself with another sign-in. For example, send{' '}
-            <code>
-              PATCH /api/v1/connections/{id}/tools/{ownChange.row.name}
-            </code>{' '}
-            with <code>{JSON.stringify({ approve: true, fingerprint: ownChange.row.fingerprint })}</code> to the
-            management API, using an access token issued to a different app. Then refresh this page.
-          </div>
-          {ownChange.failure.status !== null ? (
-            <FailureCode status={ownChange.failure.status} code={ownChange.failure.code} />
-          ) : null}
-        </div>
-      ) : change.last ? (
+      {progress ? (
+        <p class="meta" role="status">
+          {progress}
+        </p>
+      ) : null}
+      {change.last ? (
         <ChangeOutcome
           label={change.last.label}
           result={change.last.result}
@@ -311,8 +353,8 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
             Operations
           </h2>
           <p class="vault-intro">
-            A person must review changes from a different client than the one that edited them. In Automatic mode, new
-            collections created by agents can run immediately, including writes.
+            Agents can call only the endpoints that are switched on. New read endpoints start on; switch on writes
+            yourself. One that changes later switches off until you turn it on again.
           </p>
           {tools.result && !tools.result.ok ? <FailureNotice failure={tools.result} onRetry={tools.reload} /> : null}
           <Resource state={operations} now={now} label="operations">
@@ -322,20 +364,9 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
                 data={data}
                 tools={tools.result?.ok ? tools.result.data : null}
                 environment={active}
-                offset={offset}
-                page={setOffset}
                 open={open}
-                busy={busy || operations.loading || tools.loading || !operations.result?.ok}
-                approve={(row) => {
-                  setApproving(row);
-                  run(`Approve ${row.name}`, () =>
-                    client.patch(
-                      'PATCH /connections/{id}/tools/{name}',
-                      { id, name: row.name },
-                      { approve: true, fingerprint: row.fingerprint },
-                    ),
-                  );
-                }}
+                busy={busy || operations.loading || tools.loading || !operations.result?.ok || !tools.result?.ok}
+                setEnabled={switchOperations}
               />
             )}
           </Resource>

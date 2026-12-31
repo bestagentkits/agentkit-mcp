@@ -400,7 +400,7 @@ export function registerApiVaultManageTools(
       title: 'Manage REST collections',
       description:
         'List, read, create, update, delete or export your REST API collections (a collection is a server whose tools are its operations). ' +
-        'create takes name, environment {name, baseUrl, variables} and operations; every new or changed operation waits in quarantine until a person approves it. ' +
+        'create takes name, environment {name, baseUrl, variables} and operations; a new read operation runs at once, and every new write or changed operation waits in quarantine until a person approves it. ' +
         'Set dryRun: true to see the diff and effects of a change without making it. Never pass a credential: a person sets it in the console.',
       inputSchema: CollectionsInput,
       annotations: MANAGE,
@@ -453,8 +453,8 @@ export function registerApiVaultManageTools(
       description:
         'Preview, then apply, an OpenAPI, Postman, cURL or dotenv document (inline, or a public OpenAPI URL in openapiUrl) as a new collection or into an existing one. ' +
         'preview writes nothing and returns the diff, conflicts, omissions and a digest; apply needs that digest (and name for a new collection). ' +
-        'Imported operations start quarantined. dryRun on apply checks everything without writing. Credentials are never accepted here. ' +
-        'A token that also holds mcp:invoke may only preview and create a new collection; the user then approves it in the console.',
+        'New read operations run at once; new writes and changed operations start quarantined. dryRun on apply checks everything without writing. Credentials are never accepted here. ' +
+        'A token that also holds mcp:invoke may only preview and create a new collection; the user then switches on its writes in the console.',
       inputSchema: ImportInput,
       annotations: MANAGE,
     },
@@ -485,7 +485,7 @@ export function registerApiVaultManageTools(
       title: "Manage a REST collection's operations",
       description:
         'List, read, add, replace or delete the operations (endpoints) of a REST collection. Add one with definition {name, method, path, parameters, body, risk} or several with operations. ' +
-        'A new or changed operation is quarantined until a person approves it from another client. Set dryRun: true to see the diff first.',
+        'A new write or a changed operation is quarantined until a person approves it from another client (a new read runs at once). Set dryRun: true to see the diff first.',
       inputSchema: OperationsInput,
       annotations: MANAGE,
     },

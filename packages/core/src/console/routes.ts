@@ -216,6 +216,7 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
     fields: ['enabled', 'approve', 'fingerprint', 'quarantine'],
   },
   { method: 'POST', path: /^\/api\/v1\/(?:resources|prompts)\/approve$/ },
+  { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/tools\/bulk$/, fields: ['enabled', 'tools'] },
   // REST definitions and digest-bound imports only. Invocation stays outside the console.
   { method: 'POST', path: /^\/api\/v1\/connections\/[^/]+\/operations$/, fields: ['operations'] },
   {

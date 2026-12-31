@@ -164,8 +164,9 @@ async function setup({
     (await h.api('GET', `/connections/${id}/tools?limit=100`, as)).json.items as Payload[];
   const approve = (id: string, item: Payload, as = reviewer) =>
     h.api('PATCH', `/connections/${id}/tools/${item.name}`, as, { approve: true, fingerprint: item.fingerprint });
+  // Reads run without a review (ADR 0084); approving them too settles the creator's edit.
   const approveAll = async (id: string) => {
-    for (const item of (await toolsOf(id)).filter((entry) => entry.state === 'quarantined')) {
+    for (const item of await toolsOf(id)) {
       expect((await approve(id, item)).status).toBe(200);
     }
   };
@@ -379,14 +380,36 @@ describe('API Vault: an approved call is rebuilt from fresh state', () => {
 });
 
 describe('API Vault: edit and approve rights are separate', () => {
-  it('quarantines every new operation, whatever UPSTREAM_REQUIRE_TOOL_APPROVAL says, until a person approves it', async () => {
+  it('quarantines every new write until a person approves it, and runs new reads at once', async () => {
     const h = await setup();
     const { id, created } = await h.create({}, false);
-    expect(created.json.catalog).toMatchObject({ added: OPERATIONS.length, quarantined: OPERATIONS.length });
-    expect(payload(await h.call('get_user', { id: '1' })).error.code).toBe('tool_quarantined');
+    const writes = OPERATIONS.filter((operation) => operation.risk !== 'read').length;
+    expect(created.json.catalog).toMatchObject({ added: OPERATIONS.length, quarantined: writes });
+    expect(payload(await h.call('create_item', { body: { label: 'x' } })).error.code).toBe('tool_quarantined');
     expect(h.rest.count()).toBe(0);
-    await h.approveAll(id);
     expect((await h.call('get_user', { id: '1' })).structuredContent?.status).toBe(200);
+    await h.approveAll(id);
+    expect((await h.toolsOf(id)).map((tool) => tool.state)).not.toContain('quarantined');
+  });
+
+  it('keeps a new read waiting when it repeats an endpoint, overrides the method or something is held', async () => {
+    const h = await setup();
+    const { id } = await h.create();
+    const add = async (operation: Record<string, unknown>) => {
+      const added = await h.api('POST', `/connections/${id}/operations`, h.manager, {
+        method: 'GET',
+        risk: 'read',
+        ...operation,
+      });
+      expect(added.status).toBe(201);
+      return (await h.toolsOf(id)).find((tool) => tool.name === operation.name)?.state;
+    };
+    const param = [{ name: 'userId', in: 'path' }];
+    expect(await add({ name: 'fresh', path: '/fresh' })).toBe('active');
+    expect(await add({ name: 'get_user_again', path: '/users/{userId}', parameters: param })).toBe('quarantined');
+    expect(await add({ name: 'sneaky', path: '/sneaky', query: { _method: 'DELETE' } })).toBe('quarantined');
+    expect((await h.api('POST', `/connections/${id}/quarantine`, h.manager)).status).toBe(200);
+    expect(await add({ name: 'after_hold', path: '/after-hold' })).toBe('quarantined');
   });
 
   it('refuses an approval from the client that made the edit, and accepts one from another client', async () => {

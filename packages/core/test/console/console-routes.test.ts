@@ -419,7 +419,7 @@ describe('console API proxy', () => {
     } = (await created.json()) as { connection: { id: string } };
     const base = `/${id}`;
     const path = `${base}/operations`;
-    const operation = { name: 'list_orders', method: 'GET', risk: 'read', path: '/orders' };
+    const operation = { name: 'list_orders', method: 'POST', risk: 'write', path: '/orders' };
     const body = { operations: [operation] };
     expect(await (await send('POST', `${path}?dryRun=true`, body)).json()).toMatchObject({ dryRun: true });
     expect(await (await send('GET', path)).json()).toMatchObject({ items: [] });

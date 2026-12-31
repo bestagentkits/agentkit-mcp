@@ -58,7 +58,8 @@ only on a gateway with `API_VAULT_ENABLED`, for a management token (`mcp:manage`
    and tell the user what you added and which host it calls. If the API needs a key, ask for it with
    `api_credential_request` and give the user the link; the operations keep running once they typed it.
    Otherwise show the user the operations, the diff and the conflicts, and give them the `save` request:
-   a person saves it from the console and approves each operation, which starts quarantined. That is
+   a person saves it from the console; its reads run at once and they switch on the writes (with
+   `suspiciousInstructions`, every operation starts quarantined). That is
    always so for an existing collection and for a draft with `suspiciousInstructions`. Never draft again
    with the flagged text cut out to get past it, and while you hold a draft, your client cannot import or
    add operations by any other route either (`separation_of_duties`); never work around it.

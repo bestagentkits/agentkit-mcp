@@ -20,3 +20,15 @@ may pick, so a second host could hide beside the one the owner checked. Previews
 An agent steered by untrusted content can add inert collections (within the connection cap and the
 `api_mutation` limit) and make the gateway fetch a public URL it chooses. Before approving, the
 owner should check the base URL, which is where a credential they add would be sent.
+
+## Approving on the console
+
+The owner signed in to the gateway's own console (the built-in sign-in's console, or `CONSOLE_OAUTH_CLIENT_ID`) may approve their own
+imports and edits, one or up to 25 at a time (`POST /connections/{id}/tools/bulk`). In the console this is the
+operation's on/off switch: turning it on approves what it shows. That client is
+a person's hands: a token with `mcp:invoke` can approve nothing, and every other client still cannot
+approve what it changed. The residual risk of ADR 0005 stands: whoever can mint a console token can
+both edit and approve.
+
+Update: [ADR 0084](0084-new-reads-run-without-review.md) switches on newly added read operations; the
+rest still waits for approval.
