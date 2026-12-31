@@ -1,5 +1,5 @@
 diff --git a/lib/base/connection.js b/lib/base/connection.js
-index 8cbd52fb65608d6c1ec58bb027c4f166eabe7929..4511ae79a87d3db8295d9ff5e89e43709efa10c0 100644
+index 8cbd52fb65608d6c1ec58bb027c4f166eabe7929..da69466b6497376806b0c510e744972a0a2e2185 100644
 --- a/lib/base/connection.js
 +++ b/lib/base/connection.js
 @@ -455,11 +455,15 @@ class BaseConnection extends EventEmitter {
@@ -23,3 +23,14 @@ index 8cbd52fb65608d6c1ec58bb027c4f166eabe7929..4511ae79a87d3db8295d9ff5e89e4370
          secureContext,
          session: sessionSlot.get(),
          isServer: false,
+@@ -468,7 +472,9 @@ class BaseConnection extends EventEmitter {
+       },
+       () => {
+         secureEstablished = true;
+-        if (rejectUnauthorized && !secureSocket.isSessionReused()) {
++        // Workers answer `null` here and cannot read the peer certificate; their TLS
++        // socket has already checked the chain and hostname.
++        if (rejectUnauthorized && secureSocket.isSessionReused() === false) {
+           if (typeof servername === 'string' && verifyIdentity) {
+             const cert = secureSocket.getPeerCertificate(true);
+             const serverIdentityCheckError = Tls.checkServerIdentity(

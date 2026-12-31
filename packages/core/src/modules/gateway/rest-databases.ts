@@ -50,7 +50,7 @@ const inspectFailures: Record<string, string> = {
   query_timeout: 'The server did not answer within 5 seconds. Check the host, port and firewall.',
   dns: 'The host name could not be resolved.',
   network: 'The server did not accept the connection. Check the host, port and firewall.',
-  tls: 'The TLS connection failed: the certificate is not from a public authority, or the server has no TLS. Only sslmode=disable connects without it, and sends the password unencrypted.',
+  tls: 'The TLS connection failed: the certificate is not from a public authority, or the server has no TLS. sslmode=disable connects without TLS but sends the password unencrypted.',
   auth: 'The server refused the username or password.',
   database_missing: 'The server has no database with that name.',
   permission: 'The login may not read the schema.',
