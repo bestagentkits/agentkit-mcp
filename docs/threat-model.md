@@ -1357,9 +1357,11 @@ and snippets may be supplied to an external model. Explain this before granting 
 
 A standing approval ([ADR 0087](adr/0087-ssh-preapproved-actions.md)) removes the person from one
 named task or one service restart for one client and grant. Treat that client as able to repeat it,
-including under prompt injection, one run at a time within the rate limit, until the grant ends or
-the owner takes it back. It never covers files, it asks again when the reviewed definition differs
-or an outcome is unknown, and the owner stop overrides it. A restart's approval names the service
+including under prompt injection, until the grant ends or the owner takes it back. Approval was the
+brake on a loop, so a pause replaces it: never while a run of that action on that server is open,
+not again for 5 minutes, and not for an hour, or until a person-approved run, after an unknown
+outcome. It never covers files, it asks again when the reviewed definition differs, and the owner
+stop overrides it. A restart's approval names the service
 alias; the unit behind the alias is target policy the gateway cannot see. Refusals and approval
 links carry fixed text and job ids only, never addresses, accounts, paths or credentials. An
 approval link grants nothing: deciding still needs the owner's own console sign-in.

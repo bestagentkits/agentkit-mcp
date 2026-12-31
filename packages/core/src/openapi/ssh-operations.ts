@@ -64,7 +64,7 @@ const management: Record<keyof typeof controls, string> = {
   revoke: 'Revoke an SSH grant and stop outstanding work',
   decide: 'Approve or deny the exact pending job once',
   preapprovals:
-    'Let one named task or service restart of a grant run without asking, or ask again. Allowing it needs ssh:approve too',
+    'Let one named task or service restart of a grant run without asking, or ask again. Both need ssh:approve too',
 };
 const proof: Record<keyof typeof runnerSchemas, [string, string]> = {
   pair: ['Register a pending runner and its targets', 'SshRunnerIdentity'],
@@ -95,7 +95,12 @@ export const SSH_OPERATIONS: Operation[] = [
       path: `/ssh/${op}`,
       operationId: `ssh${name(op)}`,
       summary,
-      scopes: [op === 'decide' ? SCOPES.sshApprove : SCOPES.sshManage],
+      scopes:
+        op === 'decide'
+          ? [SCOPES.sshApprove]
+          : op === 'preapprovals'
+            ? [SCOPES.sshManage, SCOPES.sshApprove]
+            : [SCOPES.sshManage],
       body: `Ssh${name(op)}`,
       ok: { 200: op === 'pair' ? 'SshPairCode' : 'SshOk' },
     }),

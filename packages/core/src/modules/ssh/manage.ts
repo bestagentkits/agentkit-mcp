@@ -249,6 +249,8 @@ export async function manage(ctx: Ctx, p: Principal, op: string, body: unknown) 
       [db.prepare(cancelWhere('grant_id=? AND owner=? AND issuer=?')).bind(now, grantId, owner, issuer)],
     );
   } else if (op === 'preapprovals') {
+    // Both directions change what runs unattended, so both need the right to decide a request.
+    check(p.scopes.includes(SCOPES.sshApprove), 'insufficient_scope');
     const { grantId, actionId, serviceId = '', approved, definition } = controls.preapprovals.parse(body);
     const current = (await activePreapprovals()).find(
       (a) => a.grant_id === grantId && a.action_id === actionId && a.service === serviceId,
@@ -273,7 +275,6 @@ export async function manage(ctx: Ctx, p: Principal, op: string, body: unknown) 
     }
     // Loosening is for a person signed in directly who may also decide the single request.
     check(canDecideApprovals(p), 'separation_of_duties');
-    check(p.scopes.includes(SCOPES.sshApprove), 'insufficient_scope');
     const grant = await db
       .prepare('SELECT * FROM ssh_grants WHERE id=? AND issuer=? AND owner=? AND revoked=0 AND expires>?')
       .bind(grantId, issuer, owner, now)

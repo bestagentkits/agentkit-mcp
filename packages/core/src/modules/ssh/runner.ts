@@ -160,7 +160,13 @@ export async function runner(ctx: Ctx, op: string, req: Request) {
         action: 'ssh.dispatch',
         target: j.id,
         outcome: 'allowed',
-        detail: { traceId: j.trace, runnerId: r.id, tool: j.tool, effect: j.effect },
+        detail: {
+          traceId: j.trace,
+          runnerId: r.id,
+          tool: j.tool,
+          effect: j.effect,
+          ...(j.preapproval ? { decision: 'preapproved', preapproval: j.preapproval } : {}),
+        },
       },
       db
         .prepare(

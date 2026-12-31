@@ -47,7 +47,8 @@ subsequent operations reserve each nonce for 125 seconds. A retry signs a fresh 
    Deduplication lasts through receipt retention. Never reuse a key for a different intent.
 4. Diagnostics queue immediately. Exports, uploads, tasks and restarts wait for a different,
    console-bound client to approve the immutable job, even in automatic mode. The one exception is
-   a task or restart the owner pre-approved ([ADR 0087](0087-ssh-preapproved-actions.md)).
+   a task or restart the owner pre-approved ([ADR 0087](0087-ssh-preapproved-actions.md)), which
+   still waits while a run of it is open and for a while after one, longer after an unknown outcome.
    A conditional transition consumes the decision once. Approval and queue time together are bounded
    by ten minutes and the grant expiry. The owner can deny or revoke at any stage. A pending job
    answers with `approvalUrl` and `expiresAt`, and `ssh_get_job` can wait up to 25 seconds.

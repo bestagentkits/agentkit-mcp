@@ -313,10 +313,11 @@ paths:
       operationId: sshPreapprovals
       tags:
         - ssh
-      summary: "Let one named task or service restart of a grant run without asking, or ask again. Allowing it needs ssh:approve too"
+      summary: "Let one named task or service restart of a grant run without asking, or ask again. Both need ssh:approve too"
       security:
         - bearerAuth:
             - "ssh:manage"
+            - "ssh:approve"
       requestBody:
         required: true
         content:
@@ -340,6 +341,7 @@ paths:
                 "$ref": "#/components/schemas/SshRefusal"
       x-required-scopes:
         - "ssh:manage"
+        - "ssh:approve"
       x-forbidden-scopes:
         - "mcp:invoke"
         - "ssh:run"

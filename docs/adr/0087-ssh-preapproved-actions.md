@@ -21,16 +21,20 @@ The preset is still to ask. On the console's SSH page the owner may, per grant, 
   programs. The console sends back the digest the owner looked at; a different one is refused
   (`definition_changed`). At request time a different one asks again. The grant is bound to one
   runner, so re-pairing also starts over.
-- **It steps aside.** The request waits for a person while another run of that action on that
-  server is open, and after the last one ended `outcome_unknown`, until an approved run finishes.
+- **A brake stays.** A person approving each change also stopped loops, so a pre-approved request
+  waits for a person while a run of that action on that server is open, for 5 minutes after one that
+  left the gateway, for an hour after one ended `outcome_unknown`, and for as long as the last one
+  that left is unknown. The pause is per server and action, so restarting one service also holds the
+  others. The job insert checks this, the grant's rights and the runner's targets again.
 - **An explicit idempotency key.** With nobody looking, the caller's key is the only thing that says
   a retry is a retry, so a pre-approved request without one is refused.
-- **Revocable and stoppable.** "Ask me every time" cancels work queued under the approval that has
+- **Revocable and stoppable.** "Ask me every time" needs the same scopes to change, and cancels work queued under the approval that has
   not left. Dispatch checks again that it still stands. Revoking or expiry of the grant, revoking
   or suspending the runner and the owner stop apply as before; a stop keeps the choice, and nothing
   runs while it holds.
-- **Audited.** `ssh.preapproval.create` and `ssh.preapproval.revoke`; each job queued under one
-  names it in its audit record and receipt, with `decision: preapproved`.
+- **Audited.** `ssh.preapproval.create` and `ssh.preapproval.revoke`. A job queued under one records
+  `ssh.approval.preapproved` next to its request, its dispatch names the approval, and its receipt
+  says `decision: preapproved` with who allowed it.
 
 Permission mode does not apply to SSH: neither Automatic nor "review risky actions" adds or removes
 a standing approval.
@@ -38,11 +42,12 @@ a standing approval.
 ## Consequences
 
 A client with a standing approval, including one steered by injected text, can repeat that task or
-restart, one at a time, within the tool rate limit until the grant ends or the owner takes it back.
+restart without a person once every 5 minutes until the grant ends or the owner takes it back.
 Keep grants short and pre-approve only actions that are safe to repeat.
 
 A restart is bound to the service alias. What unit that alias names is local helper policy on the
-target, which the gateway cannot see; whoever can edit it already administers the server.
+target: protocol v1 sends the gateway aliases only, so a changed unit does not ask again. Whoever
+can edit that policy already administers the server.
 
 The loosening route is replayed by the console proxy, like granting access and approving a request,
 because the decision is made on this page. A script injected into the console could make it with the

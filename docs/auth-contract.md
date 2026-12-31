@@ -1885,7 +1885,7 @@ Each `task.*` action needs `ssh:run`, an exact action grant and separate approva
 
 The owner may let a named task or service restart of one grant run without asking. This needs a
 person signed in directly on the console client with both `ssh:manage` and `ssh:approve`; taking it
-back needs `ssh:manage`. See [ADR 0087](adr/0087-ssh-preapproved-actions.md).
+back needs the same two scopes. See [ADR 0087](adr/0087-ssh-preapproved-actions.md).
 
 Neither console scope is advertised to ordinary MCP clients. The issuer must independently
 restrict these scopes to the pinned console client and exact callback. Management rejects

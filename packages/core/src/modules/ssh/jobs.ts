@@ -50,6 +50,13 @@ const idem = z.string().min(8).max(128);
 const dryRun = z.boolean().optional();
 /** The longest one `ssh_get_job` holds its request open, well inside common client timeouts. */
 export const MAX_JOB_WAIT_MS = 25_000;
+/**
+ * A person approving each change was also the brake on a loop. A standing approval keeps one: the
+ * same action on the same server asks again this soon after a run that reached the server, and for
+ * longer after one whose outcome nobody knows.
+ */
+export const PREAPPROVED_COOLDOWN_MS = 5 * 60_000;
+export const UNKNOWN_HOLD_MS = 60 * 60_000;
 const job = z.strictObject({ jobId: id });
 export const inputs = {
   ssh_list_targets: z.strictObject({ query: z.string().max(64).optional() }),
@@ -105,7 +112,7 @@ export const descriptions: Record<Tool, string> = {
   ssh_upload_file:
     'Create a file by default; the owner approves it first. Replace only on a managed root that grants it, with expectedVersion. dryRun previews without a key.',
   ssh_run_action:
-    'Run one listed action. Reads run at once. service.restart and task.* wait for the owner at approvalUrl, unless the owner pre-approved them (then send an idempotencyKey). dryRun previews without a key.',
+    'Run one listed action. Reads run at once. service.restart and task.* wait for the owner at approvalUrl, unless the owner pre-approved them (then send an idempotencyKey; a repeat soon after a run still asks). dryRun previews without a key.',
   ssh_get_job:
     'Read progress and verified results. Pass waitMs to wait for the result. Never resubmit an uncertain change.',
   ssh_cancel_job: 'Request cancellation. Dispatched operations may still finish.',
@@ -191,6 +198,14 @@ export interface Plan {
   sourceDigest?: string;
 }
 const OPEN = ['pending_approval', 'queued', 'dispatched', 'cancel_requested'];
+const SAME_ACTION = 'ssh_jobs o WHERE o.issuer=? AND o.owner=? AND o.target=? AND o.action_id=?';
+/**
+ * True when a pre-approved run has to ask after all: another run of the action is open, one ran or
+ * became unknown recently, or the last one that left the gateway is still unknown.
+ */
+const braked = `(EXISTS(SELECT 1 FROM ${SAME_ACTION} AND (o.status IN ${running}
+ OR (o.status='outcome_unknown' AND o.finished>?) OR (o.sent IS NOT NULL AND o.finished>?)))
+ OR COALESCE((SELECT o.status FROM ${SAME_ACTION} AND o.sent IS NOT NULL ORDER BY o.created DESC,o.rowid DESC LIMIT 1),'')='outcome_unknown')`;
 const consoleUrl = (ctx: Ctx, path = '') => new URL(`/console/ssh${path}`, ctx.config.resourceUrl).href;
 const NEXT_STEPS: Record<string, string> = {
   pending_approval:
@@ -366,20 +381,19 @@ export async function invoke(ctx: Ctx, p: Principal, tool: Tool, raw: unknown, t
     args.taskDigest = pin;
   }
   let unattended: Preapproval | undefined;
+  const brake = () => {
+    const same = [issuer, p.subject, targetId, String(args.actionId)];
+    return [...same, now - UNKNOWN_HOLD_MS, now - PREAPPROVED_COOLDOWN_MS, ...same];
+  };
   if (tool === 'ssh_run_action' && write) {
     const row = approved.find((a) => a.grant_id === g.id && a.action_id === args.actionId && a.service === service);
-    if (row) {
-      // It asks again while another run is open, and after one whose outcome nobody knows.
-      const last = await db
-        .prepare(
-          `SELECT status FROM ssh_jobs WHERE issuer=? AND owner=? AND target=? AND action_id=?
- AND status IN ('pending_approval','queued','dispatched','cancel_requested','succeeded','failed','outcome_unknown')
- ORDER BY (status IN ${running}) DESC,created DESC,rowid DESC LIMIT 1`,
-        )
-        .bind(issuer, p.subject, targetId, String(args.actionId))
-        .first<{ status: string }>();
-      if (!last || last.status === 'succeeded' || last.status === 'failed') unattended = row;
-    }
+    const held =
+      row &&
+      (await db
+        .prepare(`SELECT ${braked} AS held`)
+        .bind(...brake())
+        .first<{ held: number }>());
+    if (row && !held?.held) unattended = row;
   }
   // A run nobody looks at has only the caller's key to say that a retry is a retry.
   check(!unattended || dryRun || idempotencyKey, 'idempotency_key_required', 400);
@@ -421,13 +435,12 @@ export async function invoke(ctx: Ctx, p: Principal, tool: Tool, raw: unknown, t
       db
         .prepare(
           `INSERT INTO ssh_jobs(id,issuer,owner,client,oauth,grant_id,runner,target,tool,action_id,effect,idem,request_hash,digest,plan,status,created,deadline,trace,decision,decided,preapproval)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM ssh_grants g JOIN ssh_runners r ON g.runner=r.id WHERE g.id=? AND g.revoked=0 AND g.expires>? AND r.status='active')
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM ssh_grants g JOIN ssh_runners r ON g.runner=r.id
+ WHERE g.id=? AND g.client=? AND g.rights=? AND r.targets=? AND g.revoked=0 AND g.expires>? AND r.status='active')
  AND NOT EXISTS(SELECT 1 FROM owner_stops WHERE owner=?) AND (SELECT COUNT(*) FROM ssh_jobs WHERE owner=? AND status IN ` +
             running +
             `)<32 AND (? IS NULL OR (EXISTS(SELECT 1 FROM ssh_preapprovals a WHERE a.id=? AND a.revoked IS NULL)
- AND NOT EXISTS(SELECT 1 FROM ssh_jobs o WHERE o.issuer=? AND o.owner=? AND o.target=? AND o.action_id=? AND o.status IN ` +
-            running +
-            `))) ON CONFLICT DO NOTHING`,
+ AND NOT ${braked})) ON CONFLICT DO NOTHING`,
         )
         .bind(
           jobId,
@@ -452,17 +465,27 @@ export async function invoke(ctx: Ctx, p: Principal, tool: Tool, raw: unknown, t
           unattended?.client ?? null,
           unattended ? now : null,
           preapproval,
+          // The rights and the runner the checks above were made on, unchanged.
           g.id,
+          p.clientId,
+          g.rights,
+          g.targets,
           now,
           p.subject,
           p.subject,
           preapproval,
           preapproval,
-          issuer,
-          p.subject,
-          targetId,
-          actionId,
+          ...brake(),
         ),
+      // A run nobody looked at is on record as an approval decision of its own.
+      preapproval
+        ? (ctx.audit.evidence?.(p, {
+            action: 'ssh.approval.preapproved',
+            outcome: 'success',
+            target: jobId,
+            detail: { tool, traceId: trace, preapproval, decidedBy: unattended?.client ?? '' },
+          }) ?? [])
+        : [],
     );
   } catch (e) {
     const prior = await ownJob(ctx, p, 'idem=?', idem);
