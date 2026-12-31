@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
 import type { Approver } from '../../apivault/edit-log.js';
-import { durableCommit } from '../../audit/audit.js';
+import { AuditWriteError, durableCommit } from '../../audit/audit.js';
 import { managedTools } from '../../catalog/managed-tools.js';
 import { TOOL_RISKS } from '../../policy/risk.js';
 import { SIGNIN_CONSOLE_CLIENT_ID } from '../../signin/config.js';
@@ -165,8 +165,9 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
       return apiError(c, 400, 'invalid_request', 'Bulk changes are for REST collections only');
     }
     const approver = approverOf(c);
-    // A long-lived process (Node) has no per-request ceiling; a Worker has its plan's.
-    const budget = gateway.callBackground
+    // A long-lived process (Node) has no per-request ceiling; a Worker has its plan's, also when it
+    // has a background runner.
+    const budget = gateway.longLived
       ? Number.POSITIVE_INFINITY
       : runBudgetFor(gateway.config.scheduledRunBudget).queries;
     const cap = Math.max(1, Math.floor(budget / APPROVAL_QUERIES));
@@ -177,14 +178,14 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
       await refuseReview(c, connection.id, name, reason);
       failed.push({ name, error: reason });
     };
-    for (const tool of body.tools.slice(0, cap)) {
+    const change = async (tool: (typeof body.tools)[number]) => {
       const { name } = tool;
       const fingerprint = body.enabled ? tool.fingerprint : undefined;
       const review =
         fingerprint === undefined ? null : await reviewOperation(c, connection, name, fingerprint, approver);
       if (review && !review.ok) {
         await refuse(name, review.reason);
-        continue;
+        return;
       }
       const result = await gateway.catalog.update(
         principal.subject,
@@ -207,6 +208,18 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
           name,
           result.reason === 'guard_failed' ? await refusedReview(c, connection, name, approver) : result.reason,
         );
+      }
+    };
+    const batch = body.tools.slice(0, cap);
+    for (const [index, tool] of batch.entries()) {
+      try {
+        await change(tool);
+      } catch (error) {
+        // Before anything committed, the failure answers for the whole request. After that, say
+        // what was applied rather than "nothing was".
+        if (changed.length === 0 || !(error instanceof AuditWriteError)) throw error;
+        failed.push(...batch.slice(index).map((rest) => ({ name: rest.name, error: 'audit_unavailable' })));
+        break;
       }
     }
     return c.json({ changed, failed, deferred: body.tools.slice(cap).map((tool) => tool.name) });

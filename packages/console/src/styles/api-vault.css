@@ -378,11 +378,6 @@ button.ghost.vault-danger {
   gap: var(--ak-space-2);
 }
 
-.vault-on {
-  color: var(--ak-color-accent-soft-text);
-  font-size: var(--ak-text-xs);
-}
-
 .vault-operations button {
   display: flex;
   width: 100%;

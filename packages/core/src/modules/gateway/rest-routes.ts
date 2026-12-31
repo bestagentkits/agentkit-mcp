@@ -111,7 +111,7 @@ function isImportIntake(c: Context<ApiEnv>): boolean {
 /**
  * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
  * resource with `mcp:manage`, and acts only on the token subject's own rows. Changes (any method
- * but GET) also need a token without `mcp:invoke` (except {@link isImportIntake}). The read-only diagnostics under
+ * but GET) also need a token without `mcp:invoke` (except {@link isImportIntake}, which only creates operations that stay quarantined). The read-only diagnostics under
  * `/api/v1/observability` have their own `observability:read` gate and are mounted first, as are
  * the subscription routes under `/api/v1/subscriptions` (`SUBSCRIPTIONS_ENABLED`).
  */

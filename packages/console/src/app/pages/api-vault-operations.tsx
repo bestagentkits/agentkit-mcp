@@ -95,6 +95,21 @@ function Request({ original }: { original: Definition }) {
   );
 }
 
+function OnSwitch({ row, busy, change }: { row: OperationRow; busy: boolean; change: (row: OperationRow) => void }) {
+  return (
+    <input
+      type="checkbox"
+      class="switch"
+      role="switch"
+      aria-label={`Agents may call ${row.name}`}
+      aria-checked={row.on}
+      checked={row.on}
+      disabled={busy || row.state === 'stale'}
+      onChange={() => change(row)}
+    />
+  );
+}
+
 /** Whether every word typed is somewhere in the name, method, path or description. */
 export function matches(row: OperationRow, search: string): boolean {
   const text = `${row.name} ${row.method} ${row.path} ${row.summary}`.toLowerCase();
@@ -133,7 +148,8 @@ export function OperationList({
   const rows = view.items.filter(
     (row) =>
       (method === 'all' || row.method === method) &&
-      (filter === 'all' || (filter === 'on') === row.on) &&
+      // One just switched stays in view under "On" or "Off", so the next click hits what was read.
+      (filter === 'all' || (filter === 'on') === row.on || row.name === selected) &&
       matches(row, search),
   );
   // The detail follows the filtered list, so a search shows what it found.
@@ -149,6 +165,10 @@ export function OperationList({
     if (value) next.add(name);
     else next.delete(name);
     setChecked(next);
+  };
+  const flip = (item: OperationRow) => {
+    setSelected(item.name);
+    setEnabled([item], !item.on);
   };
   return (
     <>
@@ -174,7 +194,14 @@ export function OperationList({
                   </option>
                 ))}
               </select>
-              <select aria-label="Switch" value={filter} onChange={(event) => setFilter(event.currentTarget.value)}>
+              <select
+                aria-label="Switch"
+                value={filter}
+                onChange={(event) => {
+                  setFilter(event.currentTarget.value);
+                  setSelected(null);
+                }}
+              >
                 <option value="all">On and off</option>
                 <option value="on">On</option>
                 <option value="off">Off</option>
@@ -184,6 +211,10 @@ export function OperationList({
               <label>
                 <input
                   type="checkbox"
+                  aria-label="Select all shown endpoints"
+                  ref={(box) => {
+                    if (box) box.indeterminate = picked.length > 0 && picked.length < rows.length;
+                  }}
                   checked={rows.length > 0 && picked.length === rows.length}
                   onChange={(event) =>
                     setChecked(new Set(event.currentTarget.checked ? rows.map((item) => item.name) : []))
@@ -228,8 +259,8 @@ export function OperationList({
                       <strong>{item.name}</strong>
                       <code>{item.path}</code>
                     </span>
-                    <span class={item.on ? 'vault-on' : 'meta'}>{item.on ? 'On' : 'Off'}</span>
                   </button>
+                  <OnSwitch row={item} busy={busy} change={flip} />
                 </li>
               ))}
             </ul>
@@ -249,19 +280,10 @@ export function OperationList({
                 </p>
               </div>
               <div class="actions">
-                <label class="vault-switch">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    checked={row.on}
-                    disabled={busy || row.state === 'stale'}
-                    onChange={() => {
-                      setSelected(row.name);
-                      setEnabled([row], !row.on);
-                    }}
-                  />
+                <span class="vault-switch">
+                  <OnSwitch row={row} busy={busy} change={flip} />
                   {row.on ? 'On' : 'Off'}
-                </label>
+                </span>
                 {!original.protocol ? (
                   <button
                     type="button"
@@ -314,6 +336,7 @@ export function OperationList({
           </p>
         )}
       </div>
+      {view.dropped ? <p class="meta">{view.dropped} operations could not be read by this console version.</p> : null}
     </>
   );
 }

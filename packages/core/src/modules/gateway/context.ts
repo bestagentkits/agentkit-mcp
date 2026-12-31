@@ -283,6 +283,8 @@ export interface GatewayContext {
   subscriptionRefresh?: SubscriptionRefreshPort;
   /** The injected function runtime (see {@link GatewayModuleOptions.functionRuntime}), if any. */
   functionRuntime?: FunctionRuntime;
+  /** A long-lived process (Node): a request has no query ceiling. */
+  longLived?: boolean;
   /** Where long tool calls run; absent when this instance ends every call with its request. */
   callBackground?: CallBackground;
   /** Keeps work going past the request it began in (see {@link GatewayModuleOptions.background}). */
@@ -538,6 +540,7 @@ async function build(
   };
   const place = config.backgroundCallsEnabled ? callBackground(context) : undefined;
   if (place) context.callBackground = place;
+  if (options.callBackground === 'in-process') context.longLived = true;
   if (options.background) context.background = options.background;
   if (options.callBackgroundWaitMs !== undefined) context.callBackgroundWaitMs = options.callBackgroundWaitMs;
   if (config.subscriptionsEnabled) {

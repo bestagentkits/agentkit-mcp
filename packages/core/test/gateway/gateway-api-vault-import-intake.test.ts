@@ -82,6 +82,9 @@ describe('bulk approval of a collection', () => {
     const approve = (token: string, tools: unknown, enabled = true) =>
       h.api('POST', `${base}/bulk`, token, { enabled, tools });
     expect((await approve(h.mixed, [pick])).json.error).toBe('separation_of_duties');
+    // Without the in-process runner the request has a Worker Free budget: the rest comes back.
+    const many = ['a', 'b', 'c', 'd'].map((name) => ({ name }));
+    expect((await approve(person, many, false)).json.deferred).toEqual(['d']);
     const stale = await approve(person, [{ ...pick, fingerprint: 'sha256:old' }]);
     expect(stale.json.failed).toEqual([{ name: tool?.name, error: 'fingerprint_mismatch' }]);
     expect((await approve(person, [pick])).json.changed).toEqual([tool?.name]);

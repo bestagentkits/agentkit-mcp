@@ -45,7 +45,7 @@ async function everyPage(fetch: (offset: number) => Promise<ApiResult<unknown>>)
 /** Why some endpoints stayed off, in words. */
 function refusalSummary(reasons: string[]): string {
   const why = reasons.includes('separation_of_duties')
-    ? 'this session changed them and cannot approve its own change; another person or agent has to'
+    ? 'this sign-in changed them and cannot approve its own change; sign in to the console as the owner'
     : reasons.includes('fingerprint_mismatch')
       ? 'they changed while this page was open; try again'
       : `the gateway answered ${[...new Set(reasons)].join(', ')}`;
@@ -141,6 +141,7 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
       setPending({ label, plan, commit });
     }
   };
+  const [progress, setProgress] = useState<string | null>(null);
   const switchOperations = (rows: OperationRow[], enabled: boolean) => {
     const label = `${enabled ? 'Switch on' : 'Switch off'} ${rows.length === 1 ? rows[0]?.name : `${rows.length} endpoints`}`;
     run(label, async () => {
@@ -149,17 +150,28 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
         ...(enabled && row.fingerprint ? { fingerprint: row.fingerprint } : {}),
       }));
       const refused: string[] = [];
+      let done = 0;
       for (;;) {
         const tools = queue.slice(0, BATCH);
         const result = await client.post('POST /connections/{id}/tools/bulk', { id }, { enabled, tools });
         if (!result.ok) {
+          // A rate limit applied nothing, so a short one is waited out rather than left half done.
+          if (result.kind === 'rate_limited' && (result.retryAfter ?? 60) <= 60) {
+            setProgress(`${done} of ${rows.length} switched; waiting for the rate limit.`);
+            await new Promise((resume) => setTimeout(resume, (result.retryAfter ?? 60) * 1000));
+            continue;
+          }
+          setProgress(null);
           reloadAll();
-          return result;
+          return { ...result, message: `${done} of ${rows.length} switched. ${result.message}` };
         }
+        done += result.data ? (result.data as ToolBulkResult).changed.length : 0;
+        setProgress(rows.length > BATCH ? `${done} of ${rows.length} switched.` : null);
         refused.push(...(result.data as ToolBulkResult).failed.map((item) => item.error));
         const deferred = new Set(result.data.deferred);
         queue = [...tools.filter((tool) => deferred.has(tool.name)), ...queue.slice(BATCH)];
         if (!queue.length) {
+          setProgress(null);
           const warnings = refused.length ? [refusalSummary(refused)] : [];
           return { ...result, data: { ...result.data, warnings } };
         }
@@ -306,6 +318,11 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
       environments.result.kind === 'unavailable' ? (
         <OffNotice />
       ) : null}
+      {progress ? (
+        <p class="meta" role="status">
+          {progress}
+        </p>
+      ) : null}
       {change.last ? (
         <ChangeOutcome
           label={change.last.label}
@@ -348,7 +365,7 @@ export function ApiCollectionPage({ id, query }: { id: string; query: URLSearchP
                 tools={tools.result?.ok ? tools.result.data : null}
                 environment={active}
                 open={open}
-                busy={busy || operations.loading || tools.loading || !operations.result?.ok}
+                busy={busy || operations.loading || tools.loading || !operations.result?.ok || !tools.result?.ok}
                 setEnabled={switchOperations}
               />
             )}
