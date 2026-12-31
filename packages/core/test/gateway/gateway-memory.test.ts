@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { holdsSecret, MAX_MEMORY_FACTS, MAX_SAVED_SKILLS, skillName } from '../../src/memory/model.js';
+import type { Principal } from '../../src/auth/principal.js';
+import { hasMemory, holdsSecret, MAX_MEMORY_FACTS, MAX_SAVED_SKILLS, skillName } from '../../src/memory/model.js';
+import { createSavedSkillProvider } from '../../src/memory/skills.js';
+import { SWARM_ON } from '../swarm/swarm-harness.js';
+import { createSurface } from '../swarm/swarm-surface-harness.js';
 import { auditRows, countRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
 
 const AGENT = 'skills:read mcp:discover mcp:invoke';
@@ -331,5 +335,45 @@ describe('memory from chat', () => {
       expect(JSON.stringify(await memory(action, { text: 'two', id: 'x' }))).toContain('rate_limited');
     }
     expect(await countRows(h, 'SELECT COUNT(*) AS n FROM memory_facts')).toBe(1);
+  });
+
+  it('has no memory for an enterprise or a service principal, whatever rows its subject has', async () => {
+    const { connect, h } = await setup();
+    const { memory } = await connect();
+    await memory('save_skill', save(weekly));
+    const provider = createSavedSkillProvider(h.db);
+    const as = (kind: Principal['kind']): Principal => ({
+      subject: 'user-1',
+      clientId: 'agent',
+      scopes: [],
+      expiresAt: 0,
+      kind,
+    });
+    for (const kind of ['enterprise', 'service', 'system'] as const) {
+      expect(hasMemory(as(kind)), kind).toBe(false);
+      expect(await provider.list(as(kind)), kind).toEqual([]);
+      expect(await provider.get(WEEKLY_URI, as(kind)), kind).toBeUndefined();
+      expect(await provider.read(WEEKLY_URI, as(kind)), kind).toBeUndefined();
+    }
+    expect(await provider.list(as('delegated'))).toHaveLength(1);
+  });
+
+  it('never copies a saved skill into a Swarm run', async () => {
+    const h = await createSurface({
+      ...SWARM_ON,
+      ARTIFACTS_ENABLED: 'true',
+      SWARM_SKILLS_ENABLED: 'true',
+      PERMISSION_PRESET: 'automatic',
+    });
+    const mcp = await h.mcp(await h.token('skills:read mcp:invoke swarm:read swarm:run'));
+    const call = async (name: string, args: Record<string, unknown>) =>
+      payload(await mcp.callTool({ name, arguments: args }));
+    await call('memory', { action: 'save_skill', ...save(weekly) });
+    expect((await call('skills_read', { uri: WEEKLY_URI })).text).toContain('three short bullets');
+
+    const preview = (skill: string) => call('swarm_preview', { goal: 'Write the weekly report', skills: [skill] });
+    // A skill the gateway ships goes into a run, so the refusal below is about the saved one.
+    expect(JSON.stringify(await preview('skill://conventional-commits/SKILL.md'))).toContain('conventional-commits');
+    expect(JSON.stringify(await preview(WEEKLY_URI))).toContain('file_not_usable');
   });
 });
