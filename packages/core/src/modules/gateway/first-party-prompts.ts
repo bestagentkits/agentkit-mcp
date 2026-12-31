@@ -119,7 +119,9 @@ const PROMPTS: readonly FirstPartyPrompt[] = [
         'Finding a tool does not grant permission to call it; do not try another route around a refusal.',
         ...(has.addServer ? ['If what I need is not connected, propose it with mcp_add_server.'] : []),
         ...(has.memory ? ['Remember a durable fact I tell you with memory (action remember).'] : []),
-        ...(has.saveWorkflow ? ['If it took several steps I will want again, offer to save them with mcp_save_workflow.'] : []),
+        ...(has.saveWorkflow
+          ? ['If it took several steps I will want again, offer to save them with mcp_save_workflow.']
+          : []),
       ].join('\n'),
   },
 ];

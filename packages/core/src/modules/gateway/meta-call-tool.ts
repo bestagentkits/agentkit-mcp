@@ -70,7 +70,9 @@ export function registerCallTool(
         'server and tool are the names mcp_search_tools returns; arguments follow the tool’s input schema. Take that schema and the fingerprint from mcp_search_tools, or from mcp_get_tool for a hit without them. ' +
         `projection (jsonpath or jmespath) returns only the part of the answer you need; a very large answer of an MCP read is cut, says so, and can be narrowed with it. ` +
         'An idempotencyKey (any unique name you choose) makes a write safe to repeat for 24 hours; after an error, follow its remediation before you use a new one.' +
-        (responseCache ? ' fresh reads from the upstream instead of a cached result and refreshes the cache (only for tools the owner enabled caching for).' : '') +
+        (responseCache
+          ? ' fresh reads from the upstream instead of a cached result and refreshes the cache (only for tools the owner enabled caching for).'
+          : '') +
         (background
           ? ' Set background when you expect minutes. A call that takes long answers {status:"running", callId} and goes on: get its result with mcp_get_call_result.'
           : '') +

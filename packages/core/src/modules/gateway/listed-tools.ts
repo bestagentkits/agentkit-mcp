@@ -269,9 +269,7 @@ export function registerToolListingRoutes(api: Hono<ApiEnv>): void {
 }
 
 export const TOOL_LISTING = 'tool_listing';
-export const ToolListingInput = z
-  .object({ showAll: z.boolean().optional() })
-  .strict();
+export const ToolListingInput = z.object({ showAll: z.boolean().optional() }).strict();
 
 /** `tool_listing`: the owner's "show all tools" switch, from chat. It changes what is listed, nothing else. */
 export function registerToolListingTool(

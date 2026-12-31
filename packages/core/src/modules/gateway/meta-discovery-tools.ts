@@ -80,15 +80,16 @@ export function registerDiscoveryTools(
           .array(z.string().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/))
           .min(1)
           .max(8)
-          .optional()
-                }).strict()
+          .optional(),
+      }).strict()
     : SearchInput;
 
   server.registerTool(
     'mcp_list_servers',
     {
       title: 'List connected MCP servers',
-      description: 'List connected servers.\n\nYour enabled upstream MCP servers. Search their tools with mcp_search_tools.',
+      description:
+        'List connected servers.\n\nYour enabled upstream MCP servers. Search their tools with mcp_search_tools.',
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({
         servers: z.array(z.object({ name: z.string(), status: z.string(), lastRefreshedAt: z.number().nullable() })),
@@ -221,7 +222,8 @@ export function registerDiscoveryTools(
     'mcp_list_tools',
     {
       title: 'List one server’s tools',
-      description: 'List one server’s tools.\n\nThe discoverable tools of a server named by mcp_list_servers, a page at a time.',
+      description:
+        'List one server’s tools.\n\nThe discoverable tools of a server named by mcp_list_servers, a page at a time.',
       inputSchema: z
         .object({
           server: ServerRef,

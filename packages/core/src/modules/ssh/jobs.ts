@@ -2,9 +2,9 @@ import * as z from 'zod/v4';
 import type { Principal } from '../../auth/principal.js';
 import { SCOPES } from '../../auth/scopes.js';
 import { canonicalJson } from '../../policy/canonical-json.js';
-import { canAddServer } from '../gateway/chat-tools.js';
 import { sha256Hex } from '../../skillx/skill-tree.js';
 import type { SqlValue } from '../../store/sql.js';
+import { canAddServer } from '../gateway/chat-tools.js';
 import { loadFile } from './files.js';
 import { expire } from './maintenance.js';
 import {

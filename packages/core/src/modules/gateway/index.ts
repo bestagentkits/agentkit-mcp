@@ -33,7 +33,6 @@ import { runScheduledSync, type SyncRunResult } from './api-sync-schedule.js';
 import { registerApiSyncTools } from './api-sync-tools.js';
 import { registerApiVaultManageTools } from './api-vault-manage-tools.js';
 import { registerApiVaultObservabilityTools } from './api-vault-observability-tools.js';
-import { canAddServer, canListApprovals, canSaveWorkflow, canUseMemory } from './chat-tools.js';
 import { registerFileUploadTool } from './artifact-file-transfer.js';
 import { registerArtifactTools } from './artifact-tools.js';
 import {
@@ -53,6 +52,7 @@ import {
   registerRefreshTask,
 } from './catalog-refresh-jobs.js';
 import { gatewayChangeFeed } from './change-feed.js';
+import { canAddServer, canListApprovals, canSaveWorkflow, canUseMemory } from './chat-tools.js';
 import { registerCodeModeTools } from './code-mode-tools.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
 import { contextLoader, type GatewayContext, type GatewayModuleOptions } from './context.js';
