@@ -308,6 +308,8 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   { method: 'POST', path: /^\/api\/v1\/permissions\/tighten$/, fields: ['mode', 'connectionId', 'tool'] },
   // The stop of every agent and its end (ADR 0061): resuming brings back the rules the person had, no more.
   { method: 'POST', path: /^\/api\/v1\/permissions\/(?:stop|resume)$/, fields: [] },
+  // Which tools an assistant is listed (ADR 0086). It changes a list, never what may be called.
+  { method: 'PUT', path: /^\/api\/v1\/tool-listing$/, fields: ['showAll'] },
   // Exposure: the default profile's mode, hybrid limit and pinned tools, guarded by the revision read.
   { method: 'POST', path: /^\/api\/v1\/profiles$/, fields: ['name', 'mode', 'hybridLimit', 'pinned', 'isDefault'] },
   { method: 'PATCH', path: /^\/api\/v1\/profiles\/[^/]+$/, fields: ['mode', 'hybridLimit', 'pinned', 'revision'] },

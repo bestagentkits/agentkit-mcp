@@ -116,9 +116,8 @@ export interface Migration {
 /**
  * True for a catalog row whose annotations do not declare `readOnlyHint: true`, the only way a
  * stored `read` risk can rest on the upstream's own claim (see `toolRisk`). Malformed annotations
- * count as no claim, as `parseAnnotations` reads them. Shared by the `catalog_tools_used_verified`
- * index and the hybrid query over untrusted connections, which must repeat the predicate verbatim
- * for SQLite to use that partial index.
+ * count as no claim, as `parseAnnotations` reads them. The predicate of the
+ * `catalog_tools_used_verified` indexes, which no query reads since ADR 0086.
  */
 export const NOT_READ_ONLY_HINTED =
   "(CASE WHEN json_valid(annotations) THEN json_type(annotations, '$.readOnlyHint') END) IS NOT 'true'";
@@ -2994,7 +2993,64 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX IF NOT EXISTS signin_secrets_expiry ON signin_secrets (expires_at)',
     ],
   },
+  {
+    id: '0098_tool_listing',
+    // What a person's `tools/list` holds (ADR 0086): their "show all tools" choice, and what tells
+    // the listing that they set a feature up. The triggers bump the change counter of `tools`, so a
+    // `subscriptions/listen` stream learns that the list may differ now.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS tool_listing_preferences (
+        owner TEXT PRIMARY KEY,
+        show_all INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      ...listingTriggers(),
+    ],
+  },
 ];
+
+/**
+ * Triggers that move an owner's `tools` change counter when what their listing follows changes: every
+ * table the setup facts read (connections already move it in {@link revisionTriggers}). Only the
+ * first row of a kind, and the last one removed, change a list, so only those move the counter.
+ */
+function listingTriggers(): string[] {
+  const tables: ReadonlyArray<[table: string, owner: string]> = [
+    ['gateway_functions', 'owner'],
+    ['approvals', 'owner'],
+    ['attention_incidents', 'owner'],
+    ['diagnostic_shares', 'owner'],
+    ['diagnostic_share_recipients', 'recipient'],
+    ['decision_configs', 'owner'],
+    ['decision_providers', 'owner'],
+  ];
+  const first = (table: string, owner: string) =>
+    `(SELECT COUNT(*) FROM (SELECT 1 FROM ${table} WHERE ${owner} = NEW.${owner} LIMIT 2)) = 1`;
+  const last = (table: string, owner: string) => `NOT EXISTS (SELECT 1 FROM ${table} WHERE ${owner} = OLD.${owner})`;
+  const trigger = (table: string, event: 'INSERT' | 'UPDATE' | 'DELETE', body: string, when?: string) =>
+    `CREATE TRIGGER IF NOT EXISTS ${table}_listing_${event.toLowerCase()} AFTER ${event} ON ${table}
+      ${when ? `WHEN ${when} ` : ''}BEGIN ${body} END`;
+  // A shared collection lists tools for every member of the workspace it is shared with, so both a
+  // new member and a new share move their counters.
+  const members = (row: string) => {
+    const who = `SELECT subject FROM api_workspace_members WHERE workspace_id = ${row}.workspace_id`;
+    return `INSERT INTO catalog_revisions (owner)
+          SELECT subject FROM (${who}) WHERE subject NOT IN (SELECT owner FROM catalog_revisions);
+        UPDATE catalog_revisions SET tools = tools + 1 WHERE owner IN (${who});`;
+  };
+  return [
+    ...tables.flatMap(([table, owner]) => [
+      trigger(table, 'INSERT', bump(`NEW.${owner}`, ['tools']), first(table, owner)),
+      trigger(table, 'DELETE', bump(`OLD.${owner}`, ['tools']), last(table, owner)),
+    ]),
+    trigger('tool_listing_preferences', 'INSERT', bump('NEW.owner', ['tools'])),
+    trigger('tool_listing_preferences', 'UPDATE', bump('NEW.owner', ['tools'])),
+    trigger('api_workspace_members', 'INSERT', bump('NEW.subject', ['tools'])),
+    trigger('api_workspace_members', 'DELETE', bump('OLD.subject', ['tools'])),
+    trigger('api_workspace_shares', 'INSERT', members('NEW')),
+    trigger('api_workspace_shares', 'DELETE', members('OLD')),
+  ];
+}
 
 /** The origin of the normalized base URL in `column`, as `new URL(...).origin` reads it. */
 function originSql(column: string): string {

@@ -38,7 +38,9 @@ to push `notifications/tools/list_changed`.
    - `on_demand`: the meta-tools only.
    - `direct`: the meta-tools plus every exposable tool, pinned tools first and the rest by
      connection id and tool name, at most 200.
-   - `hybrid`: the meta-tools plus at most `hybridLimit` tools (default 20, at most 50). Pinned
+   - `hybrid` (the `trustAnnotations` condition below was replaced by
+     [ADR 0086](0086-list-what-the-owner-set-up.md): a used hinted read now fills the listing): the
+     meta-tools plus at most `hybridLimit` tools (default 20, at most 50). Pinned
      tools of any risk stay exactly as the owner chose them and come first. The rest of the limit
      is filled, most used first, only with tools that have reached the upstream through the
      gateway, that are a `read` the gateway can stand behind, and that the owner's policy lets run
@@ -104,17 +106,16 @@ to push `notifications/tools/list_changed`.
    is listed, because answers such as `approval_required` are not upstream output.
 9. **Computed per request, with a bounded cost.** `tools/list` costs 1 D1 query in `on_demand` (the
    profile), 4 in `direct` (the profile, the enabled connections, the owner's policies and one
-   catalog read) and 5 with pins or in `hybrid` (plus the pins by primary key). A `hybrid` profile
-   over both trusted and untrusted connections runs one used-rows query for each, merged by use,
-   and a listing with a hashed alias runs the twin query above, so a listing costs at most 7. It
+   catalog read) and 5 with pins or in `hybrid` (plus the pins by primary key), and a listing with
+   a hashed alias runs the twin query above, so exposure costs at most 6
+   ([ADR 0086](0086-list-what-the-owner-set-up.md) adds one query for the setup). It
    reads only the listed columns, and no catalog read grows with the catalog. Let `n` be the mode's
    bound plus the pins and one row per tool-level rule:
    - `direct` reads the profile's connections through `catalog_tools_exposable` in
      (connection, name) order, at most `n` rows; an explicit tool list reads those tools by
      primary key.
-   - `hybrid` reads used reads in use order, from `catalog_tools_used_read` for trusted
-     connections and from `catalog_tools_used_verified`, which holds no hinted read, for untrusted
-     ones. When those connections are all of the owner's, it reads about `n` rows through the
+   - `hybrid` reads used reads in use order, from `catalog_tools_used_read`. When the connections
+     it may fill from are all of the owner's, it reads about `n` rows through the
      owner-wide index. Otherwise it reads at most `n` rows per connection through the
      `..._by_connection` twin of that index, so a narrow profile never reads another connection's
      rows. An explicit tool list reads only those tools by primary key, at most 500.

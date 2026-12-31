@@ -43,6 +43,9 @@ async function capabilitiesOf(built: Awaited<ReturnType<typeof createTestApp>>) 
   return { res, body, parsed: CapabilitiesDocument.strict().parse(body) };
 }
 
+/** Lists every tool, whatever the owner has set up (ADR 0086). */
+const LIST_ALL = { GATEWAY_LIST_ALL_TOOLS: 'true' };
+
 describe('capability registry', () => {
   it('is public: answers without a token even when AUTH_MODE is required', async () => {
     const built = await createTestApp();
@@ -211,7 +214,8 @@ describe('capability registry', () => {
 
   it('lists exactly the tools a caller holding every advertised scope sees over MCP', async () => {
     const built = await createTestApp(
-      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, UPSTREAM_REQUIRE_TOOL_APPROVAL: 'true' },
+      // Every tool is listed here: the registry names what the gateway serves, not what this owner set up.
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, UPSTREAM_REQUIRE_TOOL_APPROVAL: 'true', ...LIST_ALL },
       { db: openNodeSqlite(), modules: [createGatewayModule()] },
     );
     const { parsed } = await capabilitiesOf(built);
@@ -280,7 +284,7 @@ describe('capability registry', () => {
 
   it('hides gateway tools from a caller without their scope, matching the scopes it names', async () => {
     const built = await createTestApp(
-      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...LIST_ALL },
       { db: openNodeSqlite(), modules: [createGatewayModule()] },
     );
     const { parsed } = await capabilitiesOf(built);

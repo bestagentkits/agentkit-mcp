@@ -6127,6 +6127,113 @@ paths:
           x-error-codes:
             - gateway_unavailable
             - storage_unavailable
+  /tool-listing:
+    get:
+      operationId: getToolListing
+      tags:
+        - profiles
+      summary: "Read whether the caller's agents are listed every tool"
+      description: "An agent's `tools/list` holds the core tools and those of the features its owner has set up (ADR 0086). A tool left out stays callable; every scope and policy check is the same either way."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ToolListingView"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    put:
+      operationId: setToolListing
+      tags:
+        - profiles
+      summary: "List every tool to the caller's agents, or only those of what is set up"
+      description: "MCP twin: `tool_listing`. It changes what is listed, never what may be called. A service client is always listed everything (403 `principal_not_allowed`). Audited as `gateway.tool_listing.set`."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ToolListingRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ToolListingView"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
   /profiles:
     get:
       operationId: listProfiles
@@ -35642,7 +35749,7 @@ components:
           type: boolean
         trustAnnotations:
           type: boolean
-          description: "The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"
+          description: "The owner vouches for the upstream's tool annotations (recorded; hybrid auto-fill no longer depends on it)"
         autoApproveContent:
           type: boolean
           description: "Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)"
@@ -38236,6 +38343,22 @@ components:
             - allow_all
       required:
         - mode
+      additionalProperties: false
+    ToolListingView:
+      type: object
+      properties:
+        showAll:
+          type: boolean
+          description: "Whether tools/list holds every tool, not only those of what is set up"
+        source:
+          type: string
+          enum:
+            - owner
+            - default
+          description: "The owner's own choice, or the instance's default"
+      required:
+        - showAll
+        - source
       additionalProperties: false
     PermissionOverrideEnvelope:
       type: object
@@ -55579,6 +55702,14 @@ components:
     EmptyRequest:
       type: object
       properties: {}
+      additionalProperties: false
+    ToolListingRequest:
+      type: object
+      properties:
+        showAll:
+          type: boolean
+      required:
+        - showAll
       additionalProperties: false
     NewEventSubscriptionRequest:
       type: object

@@ -37,6 +37,7 @@ const ServerInfoOutput = z.object({
     })
     .nullable()
     .describe('The caller with effective scopes, or null if anonymous'),
+  unlistedTools: z.looseObject({}).optional(),
 });
 
 const HealthOutput = z.object({ status: z.enum(['ok', 'degraded']), checkedAt: z.string() });
@@ -53,9 +54,25 @@ function principalView(principal: Principal) {
 
 export function registerDiagnosticsTools(
   server: McpServer,
-  deps: { capabilities: Capabilities; principal: Principal | undefined },
+  deps: {
+    capabilities: Capabilities;
+    principal: Principal | undefined;
+    /** The groups the caller's tools/list leaves out for now. */
+    unlisted?: () => Promise<ReadonlyArray<{ group: string; unlockedBy: string; tools: readonly string[] }>>;
+  },
 ) {
   const { capabilities, principal } = deps;
+  const unlistedTools = async () => {
+    const groups = (await deps.unlisted?.()) ?? [];
+    return groups.length === 0
+      ? {}
+      : {
+          unlistedTools: {
+            listAll: 'Call tool_listing with {"showAll": true}, then list tools again or reconnect.',
+            groups,
+          },
+        };
+  };
   server.registerTool(
     SERVER_INFO,
     {
@@ -79,6 +96,7 @@ export function registerDiagnosticsTools(
         modules: capabilities.modules.map(({ id, enabled, status }) => ({ id, enabled, status })),
         ...(full ? { capabilities } : {}),
         principal: principal ? principalView(principal) : null,
+        ...(await unlistedTools()),
       }),
   );
 

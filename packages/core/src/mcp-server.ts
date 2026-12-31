@@ -20,6 +20,7 @@ import {
   type GatewayModule,
   type ModuleServices,
   moduleServes,
+  type UnlistedGroup,
 } from './modules/module.js';
 import { type AdapterDeps, assertDeclaredExtensions, attachExtensions } from './protocol/extensions.js';
 import { requireSkillsRead, type SkillProvider, skillsScopeChallenge } from './skills/skill-provider.js';
@@ -182,7 +183,9 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     }
     return sdkChallenge(context);
   };
-  registerDiagnosticsTools(server, { capabilities: runtime.capabilities, principal });
+  // What the caller's listing leaves out for now (ADR 0086), read at most once per request.
+  const unlisted = unlistedToolsOf(enabled, runtime.services, principal, staticTools);
+  registerDiagnosticsTools(server, { capabilities: runtime.capabilities, principal, unlisted });
   const { kitSkills } = runtime.services;
   registerSkillCompatTools(server, {
     skills,
@@ -213,9 +216,63 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // Progressive disclosure (ADR 0047): where mcp_get_tool can serve the full definitions, the
   // gateway's own tools are listed compactly. Installed last so it compacts the final listing.
   if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools, listOwnTools);
+  // Leave out of the listing what the owner has not set up yet; every tool stays callable.
+  serveListedTools(server, unlisted);
   // Last of all: every listed object schema carries `properties`, which ChatGPT requires of each tool.
   serveObjectSchemaProperties(server);
   return server;
+}
+
+/**
+ * The groups of this server's own tools that the caller's listing leaves out, asked of each module
+ * on first use. A module that cannot tell (storage trouble) leaves nothing out.
+ */
+function unlistedToolsOf(
+  modules: readonly GatewayModule[],
+  services: ModuleServices,
+  principal: Principal | undefined,
+  registered: ReadonlySet<string>,
+): () => Promise<UnlistedGroup[]> {
+  const sources = modules.flatMap((module) => module.unlistedTools?.(services, principal) ?? []);
+  const load = async () => {
+    const found: UnlistedGroup[] = [];
+    for (const source of sources) {
+      try {
+        found.push(...(await source()));
+      } catch (error) {
+        console.error('tool listing state failed', error instanceof Error ? error.name : 'unknown');
+      }
+    }
+    // `registered` is read now, once every module has registered its tools.
+    return found
+      .map((group) => ({ ...group, tools: group.tools.filter((name) => registered.has(name)) }))
+      .filter((group) => group.tools.length > 0);
+  };
+  let pending: Promise<UnlistedGroup[]> | undefined;
+  return () => {
+    pending ??= load();
+    return pending;
+  };
+}
+
+/**
+ * Drops the unlisted tools from `tools/list`. `tools/call` is left alone, so they stay callable. A
+ * tool a gateway-owned view is linked to (only for a client that declared MCP Apps) stays listed for
+ * the app alone, so the view's buttons keep working while the model does not see it.
+ */
+function serveListedTools(server: McpServer, unlisted: () => Promise<readonly UnlistedGroup[]>): void {
+  const list = currentToolsList(server);
+  server.server.setRequestHandler('tools/list', async (request, context) => {
+    const [listed, groups] = await Promise.all([list(request, context) as Promise<ListToolsResult>, unlisted()]);
+    const hidden = new Set(groups.flatMap((group) => group.tools));
+    if (hidden.size === 0) return listed;
+    const tools = listed.tools.flatMap((tool) => {
+      if (!hidden.has(tool.name)) return [tool];
+      const ui = tool._meta?.ui as { resourceUri?: unknown } | undefined;
+      return ui?.resourceUri ? [{ ...tool, _meta: { ...tool._meta, ui: { ...ui, visibility: ['app'] } } }] : [];
+    });
+    return { ...listed, tools };
+  });
 }
 
 /** Collects the name of every tool registered on `server` from now on. */
