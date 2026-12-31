@@ -49,6 +49,7 @@ export interface Endpoints {
   'POST /ssh/grants': { ok: true };
   'POST /ssh/revoke': { ok: true };
   'POST /ssh/decide': { ok: true };
+  'POST /ssh/preapprovals': { ok: true };
   'GET /tools': T.ToolCatalogList;
   'DELETE /connections/{id}': null;
   'GET /skills/library': T.SkillInstallationList;
@@ -234,6 +235,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /ssh/grants',
   'POST /ssh/revoke',
   'POST /ssh/decide',
+  'POST /ssh/preapprovals',
   'GET /connections',
   'POST /connections',
   'POST /connections/import/preview',
