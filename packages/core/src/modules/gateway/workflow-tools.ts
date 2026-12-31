@@ -3,12 +3,14 @@ import * as z from 'zod/v4';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import { approvalPageUrl } from './approval-continuation.js';
 import type { GatewayContext } from './context.js';
 import { DISCOVERY_ANNOTATIONS, guarded } from './meta-shared.js';
 import { MAX_WORKFLOWS_PER_OWNER } from './workflow-limits.js';
 import { entrySteps, isGroup } from './workflow-model.js';
 import { resumeWorkflow, runWorkflow } from './workflow-runner.js';
-import { listWorkflows } from './workflow-store.js';
+import { saveWorkflowFromChat } from './workflow-save.js';
+import { listWorkflows, waitingProposals } from './workflow-store.js';
 
 const RunInput = z
   .object({
@@ -26,10 +28,25 @@ const RunInput = z
   .strict();
 
 /**
- * The workflow meta-tools (ADR 0030), registered only with `GATEWAY_WORKFLOWS_ENABLED`:
- * `mcp_list_workflows` for a caller holding `mcp:discover` and `mcp_run_workflow` for one holding
- * `mcp:invoke`. Definitions are managed only through the management API (`mcp:manage` without
- * `mcp:invoke`), so an agent can run the workflows a person saved but never write one.
+ * The listed shape of `mcp_save_workflow`, kept small for the tool list (ADR 0047). The handler checks
+ * the whole management API body (`WorkflowBody`).
+ */
+const SaveWorkflowInput = z
+  .object({
+    name: z.string().max(128),
+    description: z.string().optional(),
+    inputs: z.record(z.string(), z.unknown()).optional(),
+    steps: z.array(z.record(z.string(), z.unknown())),
+    deadlineMs: z.number().int().optional(),
+  })
+  .strict();
+
+/**
+ * The workflow meta-tools (ADR 0030, ADR 0088), registered only with `GATEWAY_WORKFLOWS_ENABLED`:
+ * `mcp_list_workflows` for a caller holding `mcp:discover`, and `mcp_run_workflow` and
+ * `mcp_save_workflow` for one holding `mcp:invoke`. A service or organization client gets no
+ * `mcp_save_workflow`: what it writes is never runnable. Deleting a workflow and reading its earlier definitions stay
+ * with the management API.
  */
 export function registerWorkflowTools(
   server: McpServer,
@@ -52,7 +69,16 @@ export function registerWorkflowTools(
         guarded(async () => {
           const ctx = await load();
           const { items } = await listWorkflows(ctx.db, owner, { limit: MAX_WORKFLOWS_PER_OWNER, offset: 0 });
+          const waiting = await waitingProposals(ctx.db, owner, ctx.now());
           return jsonResult({
+            ...(waiting.length > 0
+              ? {
+                  waitingForOwner: waiting.map(({ name, approvalId }) => ({
+                    name,
+                    approvalUrl: approvalPageUrl(ctx, approvalId),
+                  })),
+                }
+              : {}),
             workflows: items.map((workflow) => ({
               name: workflow.name,
               description: workflow.description,
@@ -71,6 +97,18 @@ export function registerWorkflowTools(
             })),
           });
         }),
+    );
+  }
+  if (hasScope(principal, SCOPES.mcpInvoke) && (principal.kind === 'user' || principal.kind === 'delegated')) {
+    server.registerTool(
+      'mcp_save_workflow',
+      {
+        title: 'Save a workflow',
+        description: 'Save steps [{id,server,tool,arguments}] to rerun; values may be {"$ref":"inputs.q"}.',
+        inputSchema: SaveWorkflowInput,
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      },
+      (input) => guarded(async () => saveWorkflowFromChat(await load(), principal, input)),
     );
   }
   if (hasScope(principal, SCOPES.mcpInvoke)) {

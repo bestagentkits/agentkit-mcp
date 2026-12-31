@@ -3008,6 +3008,44 @@ export const MIGRATIONS: readonly Migration[] = [
       ...listingTriggers(),
     ],
   },
+  {
+    id: '0099_gateway_workflow_review',
+    // Workflows agents save from chat (ADR 0088). `gateway_workflows.agent_client` names the client
+    // whose agent wrote the current definition; NULL, as on every earlier row, means a person owns it
+    // and an agent's change waits for them. `gateway_workflow_revisions` keeps the definition
+    // every replacement removed (a bounded number per workflow, deleted with it).
+    // `gateway_workflow_proposals` holds at most one change per workflow name that waits for the
+    // owner, bound to the approval that decides it and to the revision it was written against.
+    // Definitions are stored as the workflows themselves are: refused at save time when a literal
+    // looked like a credential. Additive and idempotent: an older build ignores the tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS gateway_workflow_revisions (
+        owner TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        saved_at INTEGER NOT NULL,
+        replaced_at INTEGER NOT NULL,
+        replaced_by_client TEXT NOT NULL,
+        PRIMARY KEY (owner, workflow_id, revision)
+      )`,
+      `CREATE TABLE IF NOT EXISTS gateway_workflow_proposals (
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        base_id TEXT,
+        base_revision INTEGER NOT NULL,
+        client_id TEXT NOT NULL,
+        approval_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, name)
+      )`,
+    ],
+    columns: [{ table: 'gateway_workflows', column: 'agent_client', definition: 'TEXT' }],
+  },
 ];
 
 /**

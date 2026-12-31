@@ -29,6 +29,18 @@ describe('what Home says waits', () => {
     expect(homeHeadline({ count: 50, more: true }, quiet)).toBe('More than 50 things need you');
   });
 
+  it('words a workflow an agent asks to save as a change, not a call', () => {
+    const change = approval({ connectionId: 'workflow:report', toolName: 'mcp_save_workflow' });
+    expect(callItems([change], [], 1_000)[0]).toMatchObject({
+      title: 'codex wants to save the workflow report',
+      sub: 'Workflow · ends in 1 hour',
+    });
+    expect(historyItems([{ ...change, status: 'consumed' }], [], 1_000)[0]).toMatchObject({
+      title: 'codex asked to save the workflow report',
+      sub: 'Approved and saved',
+    });
+  });
+
   it('offers to decide a held call only while it can still be decided', () => {
     const names = [{ id: 'c1', name: 'GitHub' }] as unknown as Parameters<typeof callItems>[1];
     const [open] = callItems([approval({})], names, 1_000);

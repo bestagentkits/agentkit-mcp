@@ -78,6 +78,18 @@ async function setup(env: Record<string, string> = {}, wrapDb?: (db: SqlDatabase
 }
 
 describe('database transport and data handling', () => {
+  it('never saves a database tool as a workflow step', async () => {
+    const { h, agent, manager, review } = await setup({ GATEWAY_WORKFLOWS_ENABLED: 'true' });
+    await review();
+    const body = { name: 'orders', steps: [{ id: 'read', server: 'support', tool: 'echo', arguments: {} }] };
+    const managed = await h.api('POST', '/workflows', manager, body);
+    expect(managed.status).toBe(400);
+    expect(managed.json.error).toBe('invalid_target');
+    const chat = await agent.callTool({ name: 'mcp_save_workflow', arguments: body });
+    expect(JSON.stringify(chat)).toContain('runs only as a direct call');
+    expect((await h.api('GET', '/approvals', manager)).json.items).toEqual([]);
+  });
+
   it('records only fixed diagnostic labels and bounded result counts', () => {
     const error = (code: string) =>
       databaseOutcome({ isError: true, content: [], structuredContent: { error: { code, message: 'private' } } });

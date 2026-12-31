@@ -4,6 +4,7 @@ import { CAPPED_POLICY_SQL } from '../../apivault/policy.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { canDecideApprovals } from '../../auth/principal.js';
+import { logFailure } from '../../observability/log-line.js';
 import type { ApprovalStatus } from '../../policy/approvals.js';
 import { loadPolicies } from '../../policy/evaluate.js';
 import { chosenStatement } from '../../policy/permission-choice.js';
@@ -17,6 +18,7 @@ import { type ApiEnv, apiError, pageParams, readBody, refuseServicePrincipal } f
 import { keepAlive } from './rest-jobs.js';
 import { budgetScope, capHolder } from './service-tenants.js';
 import { approvalView } from './views.js';
+import { applyWorkflowApproval, WORKFLOW_APPROVAL_PREFIX, workflowApprovalView } from './workflow-save.js';
 
 export const APPROVAL_STATUSES: readonly ApprovalStatus[] = ['pending', 'approved', 'denied', 'consumed', 'expired'];
 export const DecisionBody = z.object({ decision: z.enum(['approved', 'denied']) }).strict();
@@ -109,10 +111,11 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
         detail: { argsDigest: approval.argsDigest },
       });
     }
+    const workflow = workflowApprovalView(approval.connectionId);
     return c.json({
       approval: {
         ...approvalView(approval),
-        connectionName: connection?.name ?? null,
+        connectionName: connection?.name ?? workflow?.connectionName ?? null,
         tool: tool
           ? {
               title: tool.title,
@@ -122,7 +125,7 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
               // Whether the tool still has the definition the approval is bound to.
               current: tool.fingerprint === approval.fingerprint,
             }
-          : null,
+          : (workflow?.tool ?? null),
         ...(draftTest ? { draftTest } : {}),
         arguments: args?.arguments ?? null,
         // Whether any credential value was hidden from `arguments`.
@@ -161,6 +164,15 @@ export function registerApprovalRoutes(api: Hono<ApiEnv>): void {
       });
     }
     if (result.ok) {
+      // A workflow an agent saved is stored (or dropped) by the decision itself (ADR 0088).
+      if (result.approval.connectionId.startsWith(WORKFLOW_APPROVAL_PREFIX)) {
+        // The decision stands either way; a change that could not be stored now is stored by the next save.
+        await applyWorkflowApproval(gateway, principal, result.approval).catch((error: unknown) =>
+          logFailure('gateway.approval', 'workflow_not_saved', error, { approvalId: id }),
+        );
+        const approval = (await gateway.approvals.get(principal.subject, id)) ?? result.approval;
+        return c.json({ approval: approvalView(approval) });
+      }
       if (body.decision === 'denied') return c.json({ approval: approvalView(result.approval) });
       // The gateway sends the approved call itself (ADR 0053), past this answer when it takes longer.
       const background = await runApprovedInBackground(gateway, principal, result.approval);

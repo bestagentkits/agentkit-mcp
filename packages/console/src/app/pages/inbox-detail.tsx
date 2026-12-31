@@ -10,7 +10,7 @@ import { TightenedNote } from './connection-tools.js';
 import { riskImpact } from './risk.js';
 import { APP_STOPPED, STOP_APP } from './swarm-parts.js';
 import { StartRequest } from './swarm-requests.js';
-import { approvalLabel } from './waiting-items.js';
+import { approvalLabel, savedWorkflow } from './waiting-items.js';
 
 export const statusTone = (status: string): Tone =>
   status === 'pending'
@@ -55,17 +55,24 @@ export function CallDetail({ id }: { id: string }) {
     <Resource state={detail} now={now} label="the approval">
       {({ approval }) => {
         const pending = approval.status === 'pending';
+        // A workflow an agent asks to save has no server or tool behind it (ADR 0088).
+        const workflow = savedWorkflow(approval);
         return (
           <>
             <span class="row-icon warn" aria-hidden="true">
               <Icon name="approvals" />
             </span>
             <h2>
-              {approval.requesterClientId} {pending ? 'wants to run' : 'asked to run'} {approval.toolName}
+              {approval.requesterClientId} {pending ? 'wants to' : 'asked to'}{' '}
+              {workflow === null ? `run ${approval.toolName}` : `save the workflow ${workflow}`}
             </h2>
             <p class="inbox-lead">
-              {approval.tool ? `${riskImpact(approval.tool.risk)}. ` : ''}
-              {pending ? 'A yes counts for this one call, with exactly these arguments.' : ''}
+              {workflow === null && approval.tool ? `${riskImpact(approval.tool.risk)}. ` : ''}
+              {!pending
+                ? ''
+                : workflow === null
+                  ? 'A yes counts for this one call, with exactly these arguments.'
+                  : 'A yes saves exactly this definition. Nothing runs now.'}
             </p>
             <KeyValues
               items={[
@@ -74,20 +81,24 @@ export function CallDetail({ id }: { id: string }) {
                   : [
                       [
                         'Status',
-                        <Status tone={statusTone(approval.status)}>{approvalLabel(approval.status)}</Status>,
+                        <Status tone={statusTone(approval.status)}>
+                          {approvalLabel(approval.status, workflow !== null)}
+                        </Status>,
                       ] as [string, preact.ComponentChildren],
                     ]),
-                [
-                  'Tool',
-                  <>
-                    <code>{approval.toolName}</code> on{' '}
-                    {approval.connectionName ? (
-                      <a href={href(`/connections/${segment(approval.connectionId)}`)}>{approval.connectionName}</a>
-                    ) : (
-                      <span class="meta">a deleted server</span>
-                    )}
-                  </>,
-                ],
+                workflow !== null
+                  ? ['Workflow', <code>{workflow}</code>]
+                  : [
+                      'Tool',
+                      <>
+                        <code>{approval.toolName}</code> on{' '}
+                        {approval.connectionName ? (
+                          <a href={href(`/connections/${segment(approval.connectionId)}`)}>{approval.connectionName}</a>
+                        ) : (
+                          <span class="meta">a deleted server</span>
+                        )}
+                      </>,
+                    ],
                 ['Asked by', approval.requesterClientId],
                 [
                   'Asked at',
@@ -96,20 +107,24 @@ export function CallDetail({ id }: { id: string }) {
                     <Time value={approval.expiresAt} now={now} />
                   </>,
                 ],
-                [
-                  'Definition',
-                  approval.tool === null ? (
-                    <span class="meta">the tool is no longer catalogued</span>
-                  ) : approval.tool.current ? (
-                    <Status tone="ok">current, unchanged since the request</Status>
-                  ) : (
-                    <Status tone="warn">changed since the request</Status>
-                  ),
-                ],
+                ...(workflow !== null
+                  ? []
+                  : [
+                      [
+                        'Definition',
+                        approval.tool === null ? (
+                          <span class="meta">the tool is no longer catalogued</span>
+                        ) : approval.tool.current ? (
+                          <Status tone="ok">current, unchanged since the request</Status>
+                        ) : (
+                          <Status tone="warn">changed since the request</Status>
+                        ),
+                      ] as [string, preact.ComponentChildren],
+                    ]),
               ]}
             />
             <details class="inbox-more">
-              <summary>More about this call</summary>
+              <summary>{workflow === null ? 'More about this call' : 'More about this change'}</summary>
               <KeyValues
                 items={[
                   ['Title', approval.tool?.title],
@@ -144,7 +159,7 @@ export function CallDetail({ id }: { id: string }) {
             <p class="inbox-actions">
               {pending ? <DecideLink id={approval.id} primary /> : null}
               {/* Blocking decides nothing about this call: it stops the tool for the calls that follow. */}
-              {approval.connectionName ? (
+              {workflow === null && approval.connectionName ? (
                 <button
                   type="button"
                   disabled={block.busy !== null || block.last?.result.ok}
@@ -153,7 +168,11 @@ export function CallDetail({ id }: { id: string }) {
                   Block this tool
                 </button>
               ) : null}
-              {pending ? <span class="meta">Tool calls are never decided in this console.</span> : null}
+              {pending ? (
+                <span class="meta">
+                  {workflow === null ? 'Tool calls' : 'Changes'} are never decided in this console.
+                </span>
+              ) : null}
             </p>
             {block.last ? (
               <ChangeOutcome

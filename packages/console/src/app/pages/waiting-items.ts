@@ -132,24 +132,36 @@ export function startItems(requests: readonly SwarmApprovalView[], now: number):
   }));
 }
 
+/** The workflow a held change saves (ADR 0088), or null for a tool call. */
+export function savedWorkflow({ connectionId }: { connectionId: string }): string | null {
+  return connectionId.startsWith('workflow:') ? connectionId.slice('workflow:'.length) : null;
+}
+
 export function callItems(
   approvals: readonly ApprovalView[],
   connections: readonly ConnectionView[],
   now: number,
 ): WaitingItem[] {
   const names = new Map(connections.map(({ id, name }) => [id, name] as const));
-  return approvals.map((approval) => ({
-    key: `call ${approval.id}`,
-    kind: 'call',
-    id: approval.id,
-    icon: 'approvals',
-    title: `${approval.requesterClientId} wants to run ${approval.toolName}`,
-    sub: `On ${names.get(approval.connectionId) ?? approval.connectionId} · ${endsIn(new Date(approval.expiresAt).getTime(), now)}`,
-    href: href('/approvals', { approval: approval.id }),
-    action: 'Review',
-    at: new Date(approval.createdAt).getTime(),
-    decide: approval.status === 'pending' && new Date(approval.expiresAt).getTime() > now,
-  }));
+  return approvals.map((approval) => {
+    const workflow = savedWorkflow(approval);
+    const where = workflow === null ? `On ${names.get(approval.connectionId) ?? approval.connectionId}` : 'Workflow';
+    return {
+      key: `call ${approval.id}`,
+      kind: 'call',
+      id: approval.id,
+      icon: 'approvals',
+      title:
+        workflow === null
+          ? `${approval.requesterClientId} wants to run ${approval.toolName}`
+          : `${approval.requesterClientId} wants to save the workflow ${workflow}`,
+      sub: `${where} · ${endsIn(new Date(approval.expiresAt).getTime(), now)}`,
+      href: href('/approvals', { approval: approval.id }),
+      action: 'Review',
+      at: new Date(approval.createdAt).getTime(),
+      decide: approval.status === 'pending' && new Date(approval.expiresAt).getTime() > now,
+    };
+  });
 }
 
 /** Calls that were already decided or ran out, named by what they asked for. */
@@ -161,8 +173,9 @@ const APPROVAL_LABELS: Readonly<Record<string, string>> = {
   expired: 'Expired',
 };
 
-/** Where an approval stands, in words. */
-export const approvalLabel = (status: string): string => APPROVAL_LABELS[status] ?? status;
+/** Where an approval stands, in words; an approved workflow change is saved, not run. */
+export const approvalLabel = (status: string, workflow = false): string =>
+  workflow && status === 'consumed' ? 'Approved and saved' : (APPROVAL_LABELS[status] ?? status);
 
 export function historyItems(
   approvals: readonly ApprovalView[],
@@ -172,10 +185,17 @@ export function historyItems(
   const names = new Map(connections.map(({ id, name }) => [id, name] as const));
   return callItems(approvals, connections, now).map((item, index) => {
     const approval = approvals[index] as ApprovalView;
+    const workflow = savedWorkflow(approval);
     return {
       ...item,
-      title: `${approval.requesterClientId} asked to run ${approval.toolName}`,
-      sub: `${approvalLabel(approval.status)} · on ${names.get(approval.connectionId) ?? approval.connectionId}`,
+      title:
+        workflow === null
+          ? `${approval.requesterClientId} asked to run ${approval.toolName}`
+          : `${approval.requesterClientId} asked to save the workflow ${workflow}`,
+      sub:
+        workflow === null
+          ? `${approvalLabel(approval.status)} · on ${names.get(approval.connectionId) ?? approval.connectionId}`
+          : approvalLabel(approval.status, true),
       decide: false,
     };
   });
@@ -211,7 +231,12 @@ export function settledToday(
     return {
       ...item,
       icon: 'check-circle',
-      sub: `${SETTLED[approval.status] ?? approval.status} · on ${names.get(approval.connectionId) ?? approval.connectionId}`,
+      sub:
+        savedWorkflow(approval) === null
+          ? `${SETTLED[approval.status] ?? approval.status} · on ${names.get(approval.connectionId) ?? approval.connectionId}`
+          : approval.status === 'consumed'
+            ? approvalLabel(approval.status, true)
+            : (SETTLED[approval.status] ?? approval.status),
       at,
     };
   });

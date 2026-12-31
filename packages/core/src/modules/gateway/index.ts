@@ -24,6 +24,7 @@ import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import { collectSsh } from '../ssh/maintenance.js';
+import { registerAddServerTool } from './add-server-tool.js';
 import { registerCallBatchTool } from './api-call-batch-tool.js';
 import { registerApiCredentialRequestTool } from './api-credential-request-tool.js';
 import { registerApiDraftTools } from './api-draft-tools.js';
@@ -1052,6 +1053,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         hasScope(principal, SCOPES.mcpManage)
       ) {
         registerApiCredentialRequestTool(server, principal, context);
+      }
+      // Setting up from chat (ADR 0088): a person's agent asks for a server, database or SSH host, and the
+      // person confirms it on the console page the answer links to; nothing is stored by the call.
+      if (
+        services.config.consoleEnabled &&
+        hasScope(principal, SCOPES.mcpDiscover) &&
+        (principal?.kind === 'user' || principal?.kind === 'delegated')
+      ) {
+        registerAddServerTool(server, principal, context);
       }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {

@@ -1,4 +1,5 @@
 import { type CredentialVault, createCredentialVault, parseKeyring } from '../upstream/credential-vault.js';
+import { prefillPath } from './prefill.js';
 
 /**
  * The console's browser session. It is stateless, like the rest of the gateway: the person's own
@@ -172,19 +173,25 @@ export interface ConsoleLoginState {
 /** Console paths a sign-in never returns to: they are not pages. */
 const NOT_PAGES = ['/console/api/', '/console/assets/', '/console/login', '/console/callback', '/console/session'];
 
+/** A link that fills a form (`prefill.ts`) is longer than a page path; the sign-in cookie holds it. */
+const MAX_PREFILL_RETURN = 1800;
+
 /**
- * `value` when it is a console page path a sign-in may return to, else null: an absolute path under
- * `/console/` of unreserved characters and percent escapes only (no query, fragment, backslash,
- * empty or dot segment, or encoded slash, dot or backslash), so it can never name another origin or
- * leave the console, and never an API, asset or sign-in path.
+ * The console page a sign-in may return to for `value`, else null: an absolute path under `/console/`
+ * of unreserved characters and percent escapes only (no fragment, backslash, empty or dot segment, or
+ * encoded slash, dot or backslash), so it can never name another origin or leave the console, and
+ * never an API, asset or sign-in path. A query is refused, except on the pages whose form a link may
+ * fill, where only the known, valid parameters are kept ({@link prefillPath}).
  */
 export function consoleReturnPath(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length > 512) return null;
-  if (!/^\/console\/[A-Za-z0-9._~%/-]+$/.test(value)) return null;
-  if (value.includes('//') || /%(?:2e|2f|5c)/i.test(value)) return null;
-  if (value.split('/').some((part) => part === '.' || part === '..')) return null;
-  if (NOT_PAGES.some((prefix) => value === prefix.replace(/\/$/, '') || value.startsWith(prefix))) return null;
-  return value;
+  if (typeof value !== 'string' || value.length > MAX_PREFILL_RETURN) return null;
+  const mark = value.indexOf('?');
+  const path = mark < 0 ? value : value.slice(0, mark);
+  if (path.length > 512 || !/^\/console\/[A-Za-z0-9._~%/-]+$/.test(path)) return null;
+  if (path.includes('//') || /%(?:2e|2f|5c)/i.test(path)) return null;
+  if (path.split('/').some((part) => part === '.' || part === '..')) return null;
+  if (NOT_PAGES.some((prefix) => path === prefix.replace(/\/$/, '') || path.startsWith(prefix))) return null;
+  return mark < 0 ? path : prefillPath(path, value.slice(mark + 1));
 }
 
 type Keyring = { keys: string; currentKeyId?: string };

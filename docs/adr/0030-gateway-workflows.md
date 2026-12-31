@@ -22,7 +22,8 @@ operation** is a catalogued upstream tool: one of the owner's connections plus a
    scheduled purge. The storage (migration `0038_gateway_workflows`: `gateway_workflows`,
    `gateway_workflow_runs`, `gateway_workflow_run_steps`) is created either way and an older build
    ignores it.
-2. **People write definitions, agents run them.** Definitions are created, replaced and deleted
+2. **People write definitions, agents run them.** (Amended by
+   [ADR 0088](0088-set-up-from-chat.md): a person's agent can also save one, under review.) Definitions are created, replaced and deleted
    only through the management API behind the `mcp:manage` gate, so the shared separation of duties
    refuses a token that also holds `mcp:invoke`, and every change commits with its audit record
    (`durableCommit`, `gateway.workflow.add|update|remove`). Agents get `mcp_list_workflows`
