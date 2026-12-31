@@ -116,7 +116,7 @@ export function SignIn({
   /** Community sign-in (GitHub, Google); empty where people sign in with AgentKit. */
   const [providers, setProviders] = useState<readonly string[]>([]);
 
-  // Sign-in returns to the page without its query; keep what a link filled in.
+  // Keep what a link filled in, in case sign-in does not come straight back with the query.
   useEffect(() => keepPrefill(location.pathname, location.search), []);
 
   useEffect(() => {

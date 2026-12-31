@@ -124,8 +124,9 @@ const plainName = (name: string) =>
     .slice(0, 64);
 
 /**
- * A link from chat, `/console/ssh?name=web`, fills in the server name and nothing else. Sign-in
- * returns to the page without its query, so the name waits in this tab for a few minutes.
+ * A link from chat, `/console/ssh?name=web`, fills in the server name and nothing else. The gateway
+ * brings the query back after sign-in; this tab also keeps the name for a few minutes, for a sign-in
+ * that ends somewhere else first.
  */
 export function keepLinkedName(pathname: string, search: string, now = Date.now()): void {
   const name = plainName(new URLSearchParams(search).get('name') ?? '');
