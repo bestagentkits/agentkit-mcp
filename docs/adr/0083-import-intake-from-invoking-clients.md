@@ -11,8 +11,9 @@ including preview. An owner could not ask their assistant to add an API.
 
 Such a token (never a service principal) may `POST /connections/rest-import/preview` and
 `/apply`, which create a **new** collection, from an inline document or a public OpenAPI URL.
-Every operation starts quarantined until a person approves it from another client, and credentials
-are refused. Changes to an existing collection stay refused: they could retarget a credential.
+Every operation starts quarantined until a person approves it from another client, credentials
+are refused, and only one environment may be created: an approval covers every environment a call
+may pick, so a second host could hide beside the one the owner checked. Previews are audited. Changes to an existing collection stay refused: they could retarget a credential.
 
 ## Consequences
 

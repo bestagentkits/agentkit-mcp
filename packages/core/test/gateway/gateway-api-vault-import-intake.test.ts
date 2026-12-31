@@ -39,6 +39,20 @@ describe('API Vault import from a token that can also invoke', () => {
     expect(tools.map((tool) => tool.state)).toEqual(['quarantined']);
   });
 
+  it('refuses a second environment, which approval would open to the same operations', async () => {
+    const h = await setup();
+    const document = JSON.stringify({
+      ...spec,
+      servers: [...spec.servers, { url: 'https://other.test', description: 'eu' }],
+    });
+    const source = { format: 'openapi', document };
+    const reviewed = await h.api('POST', '/connections/rest-import/preview', h.mixed, source);
+    const body = { ...source, digest: reviewed.json.digest, name: 'orders' };
+    expect((await h.api('POST', create, h.mixed, body)).json.error).toBe('separation_of_duties');
+    const one = await h.api('POST', create, h.mixed, { ...body, include: { environments: ['prod'] } });
+    expect(one.status).toBe(201);
+  });
+
   it('refuses credentials and changes to an existing collection', async () => {
     const h = await setup();
     const source = { format: 'openapi', document: JSON.stringify(spec) };

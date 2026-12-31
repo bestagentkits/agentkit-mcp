@@ -369,6 +369,14 @@ async function previewRoute(c: ApiContext, connection: UpstreamConnection | null
   try {
     const prepared = await prepare(c, body.data);
     const preview = await previewOf(prepared, await currentOf(c, connection));
+    // An invoking token chooses what the gateway fetches here, so the owner can see that it did.
+    if (hasScope(c.var.principal, SCOPES.mcpInvoke)) {
+      await c.var.gateway.audit.record(c.var.principal, {
+        action,
+        outcome: 'success',
+        detail: { import: prepared.format, operations: prepared.operations.length },
+      });
+    }
     return c.json(previewView(prepared, preview));
   } catch (error) {
     const refusal = importRefusal(error);
@@ -703,6 +711,15 @@ export async function createFromImport(
     const refusal = importRefusal(error);
     if (refusal) return refuse(c, action, refusal);
     throw error;
+  }
+  // Approval of an operation covers it in every environment a call may pick, and the owner reviews
+  // the active one: an invoking token may not slip a second host in beside it.
+  if (plan.newEnvironments.length > 1 && hasScope(principal, SCOPES.mcpInvoke)) {
+    return refuse(c, action, {
+      status: 403,
+      error: 'separation_of_duties',
+      message: `A token that holds ${SCOPES.mcpInvoke} may create one environment only; name it in include.environments`,
+    });
   }
   if (plan.newEnvironments.length === 0) {
     return refuse(c, action, {
