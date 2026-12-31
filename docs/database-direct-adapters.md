@@ -47,7 +47,7 @@ Inspection returns object names, field names and scalar types to the owner. SQL 
 
 Discovery considers up to 512 metadata rows and returns up to 64 objects with 32 fields each. The owner can select up to 32 objects per connection. Use ASCII names of up to 63 characters starting with a letter or underscore. Avoid reserved JavaScript property names and case collisions. Supported types are string, number and boolean. Use a reporting view to expose nested data, ObjectIds or large integers as text. SQL fixed decimals in PostgreSQL and MySQL stay as text.
 
-Every connection has a row scope. The console presets **Database role only**; change it under **More options**.
+Every connection has a row scope. The console presets **All rows this login can see** (the database role only); change it under **More options**.
 
 - **Tenant field** applies an exact, fixed text match to every read. The field must exist on every selected object. It cannot be returned or overridden by a caller.
 - **Database role only** exposes every row that the configured login can read in the selected objects. Use this only after checking grants, view ownership and row-level policies. All callers use the same database identity. A Supabase connection does not impersonate a signed-in Supabase user. This option is available only for a direct connection with one grant.

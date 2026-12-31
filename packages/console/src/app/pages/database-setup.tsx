@@ -372,7 +372,7 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
   // Keep the source off screen for the field-selection step. Drop it after the one save attempt.
   const [tested, setTested] = useState<{ source: Source; objects: InspectedObject[] }>();
   const [error, setError] = useState('');
-  const [stillOff, setStillOff] = useState('');
+  const [stillOff, setStillOff] = useState<{ id: string; empty: boolean }>();
   const save = useChange<{ connection: { id: string } }>();
   const panel = useRef<HTMLDivElement>(null);
   const previous = useRef(false);
@@ -390,7 +390,9 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
   // Anything that fails here stays off and waits under Published Tools.
   async function turnOn(id: string) {
     const listed = await client.get('GET /connections/{id}/tools', { id }, { limit: 100 });
-    if (!listed.ok || !listed.data.items.length) return false;
+    if (!listed.ok) return 'off';
+    // An empty catalog means the refresh after saving failed; there is nothing to approve yet.
+    if (!listed.data.items.length) return 'empty';
     let allOn = true;
     for (const { name: tool, fingerprint, state } of listed.data.items) {
       if (state !== 'quarantined') continue;
@@ -401,30 +403,32 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
       );
       allOn &&= approved.ok;
     }
-    return allOn;
+    return allOn ? 'on' : 'off';
   }
   async function submit(grant: ToolGrant) {
     if (!tested || save.busy) return;
     const body = { name, source: tested.source, ...grant };
-    let allOn = true;
+    let tools: 'on' | 'off' | 'empty' = 'on';
     const response = await save.run('Saving…', async () => {
       const created = await client.post('POST /databases', {}, body);
-      if (created.ok) allOn = await turnOn(created.data.connection.id);
+      if (created.ok) tools = await turnOn(created.data.connection.id);
       return created;
     });
     if (!response) return;
     setTested(undefined);
     if (!response.ok) setError(safeFailure(response));
-    else if (allOn) onCreated(response.data.connection.id);
-    else setStillOff(response.data.connection.id);
+    else if (tools === 'on') onCreated(response.data.connection.id);
+    else setStillOff({ id: response.data.connection.id, empty: tools === 'empty' });
   }
   if (stillOff)
     return (
       <div class="db-setup">
         <p role="alert" class="notice">
-          The connection is saved, but some tools are still off. Approve them under Published Tools.
+          {stillOff.empty
+            ? 'The connection is saved, but its tools could not be loaded. Refresh the catalog on the connection page.'
+            : 'The connection is saved, but some tools are still off. Approve them under Published Tools.'}
         </p>
-        <button type="button" class="primary" onClick={() => onCreated(stillOff)}>
+        <button type="button" class="primary" onClick={() => onCreated(stillOff.id)}>
           Open Published Tools
         </button>
       </div>
