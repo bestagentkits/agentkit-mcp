@@ -12,14 +12,14 @@ export function JustAdded({ result }: { result: ConnectionSetupResult }) {
     <div class={`notice ${error ? 'notice-warn' : 'notice-ok'}`} role="status">
       {error ? (
         <p>
-          <Status tone="warn">added</Status>{' '}
+          <Status tone="warn">Added</Status>{' '}
           {error.code === 'auth_required'
             ? `${connection.name} is saved. It needs you to sign in before its tools appear.`
             : `${connection.name} is saved, but it did not answer correctly: ${codeLabel(error.code)}. Check the address, then press Test connection.`}
         </p>
       ) : (
         <p>
-          <Status tone="ok">added</Status> {countOf(total, 'tool')} found
+          <Status tone="ok">Added</Status> {countOf(total, 'tool')} found
           {held ? `; ${held} ${held === 1 ? 'waits' : 'wait'} for your review` : ''}.
           {total > held ? (
             <>

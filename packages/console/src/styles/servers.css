@@ -405,7 +405,7 @@ main > .panel-head > .crumbs + h1 {
 }
 
 .permission-sentence {
-  margin: 0;
+  margin: 0 0 var(--ak-space-4);
 }
 
 .server-advanced > summary {
@@ -430,6 +430,11 @@ main > .panel-head > .crumbs + h1 {
 #add-one form > .add-key,
 #add-one form > .notice {
   width: 100%;
+}
+
+/* The wide field's basis is a width in a row; in this column it would be a height. */
+#add-one form > .field-wide {
+  flex: none;
 }
 
 #add-one form > .meta {
