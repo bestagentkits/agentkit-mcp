@@ -5,8 +5,10 @@ Option D on 2026-12-08, and the open questions were answered on 2026-12-11
 ([decisions on #84](https://github.com/bestagentkits/agentkit-mcp/issues/84), recorded below).
 Option C is implemented on the gateway side behind `MCP_APPS_FEDERATION_ENABLED`, off by default,
 with an empty client allowlist, and per connection only once its owner opts it in (see
-[Implementation](#implementation)). The flag is turned on
-anywhere only once the [go/no-go criteria](#gono-go-criteria) are met with an exact commit. This is
+[Implementation](#implementation)). On 2027-01-01 the owner asked for the flag to be turned on for
+the hosted gateway (staging, and production with its next release) before the
+[go/no-go criteria](#gono-go-criteria) are met. The client allowlist stays empty, so no host is
+served a view: qualifying a host still needs those criteria with an exact commit. This is
 the gateway half of a joint decision with the AgentKit client host work.
 
 ## Context
