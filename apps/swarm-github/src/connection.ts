@@ -28,8 +28,8 @@ export class GitHubConnection implements GitHubConnectionRpc {
 
   repositories(input: RepositoriesRequest) {
     return answer(async () => {
-      const { userId, cursor } = checked(RepositoriesRequestSchema, input);
-      return this.github.pushable(userId, cursor);
+      const { userId, login, installations, cursor } = checked(RepositoriesRequestSchema, input);
+      return this.github.pushable({ id: userId, login }, installations, cursor);
     }, false);
   }
 
@@ -43,8 +43,8 @@ export class GitHubConnection implements GitHubConnectionRpc {
   identify(input: IdentifyRequest) {
     return answer(async () => {
       const { code, codeVerifier, redirectUri } = checked(IdentifyRequestSchema, input);
-      const { id, login } = await this.github.identify(code, codeVerifier, redirectUri);
-      return { userId: id, login };
+      const { id, login, installations } = await this.github.identify(code, codeVerifier, redirectUri);
+      return { userId: id, login, ...(installations && { installations }) };
     }, false);
   }
 

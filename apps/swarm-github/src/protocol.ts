@@ -385,6 +385,9 @@ export type ConfirmRequest = z.infer<typeof ConfirmRequestSchema>;
 export const RepositoriesRequestSchema = z
   .object({
     userId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    login: z.string().min(1).max(100),
+    /** What `identify` reported for this person. */
+    installations: z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).max(300),
     cursor: z
       .string()
       .regex(/^\d{1,6}\.\d{1,6}$/)
@@ -406,7 +409,7 @@ export interface GitHubConnectionRpc {
   /** Where the person signs in to GitHub. Nothing is asked of GitHub yet. */
   authorizeUrl(request: AuthorizeRequest): Promise<Delivered<{ url: string }>>;
   /** Who signed in. Their token is used for this one question, then given back to GitHub. */
-  identify(request: IdentifyRequest): Promise<Delivered<{ userId: number; login: string }>>;
+  identify(request: IdentifyRequest): Promise<Delivered<{ userId: number; login: string; installations?: number[] }>>;
   /**
    * A repository that both the App and this person can work on. The installation is looked up, so no
    * caller can name one. The issue is untrusted text: data for an agent, never instructions.

@@ -11,8 +11,15 @@ interface List {
   next: string | null;
   busy: boolean;
   failed: string | null;
+  connectAgain: boolean;
 }
-const START: List = { found: [], next: null, busy: true, failed: null };
+const START: List = { found: [], next: null, busy: true, failed: null, connectAgain: false };
+
+interface Props {
+  busy: boolean;
+  /** Signs in at GitHub again, which tells the gateway which organizations there are now. */
+  onConnectAgain: () => void;
+}
 
 /** One name once, in the order a person looks for it. */
 export function mergeRepositories(found: readonly Repository[], more: readonly Repository[]): Repository[] {
@@ -23,7 +30,7 @@ export function mergeRepositories(found: readonly Repository[], more: readonly R
 }
 
 /** The repositories agents can work on now: the App is installed and the connected account can push. */
-export function GitHubRepositoryList() {
+export function GitHubRepositoryList({ busy: leaving, onConnectAgain }: Props) {
   const { client } = useConsole();
   const [list, setList] = useState(START);
   const [filter, setFilter] = useState('');
@@ -35,14 +42,15 @@ export function GitHubRepositoryList() {
     const mine = latest.current;
     let found = before;
     let next = from;
-    setList({ found, next, busy: true, failed: null });
+    setList((now) => ({ ...now, found, next, busy: true, failed: null }));
     for (let page = 0; page < PAGES_AT_ONCE; page += 1) {
       const answer = await client.get('GET /swarm/github/repositories', {}, { cursor: next });
       if (latest.current !== mine) return;
-      if (!answer.ok) return setList({ found, next, busy: false, failed: answer.message });
+      if (!answer.ok) return setList((now) => ({ ...now, found, next, busy: false, failed: answer.message }));
       found = mergeRepositories(found, answer.data.repositories);
       next = answer.data.next;
-      setList({ found, next, busy: next !== null && page + 1 < PAGES_AT_ONCE, failed: null });
+      const connectAgain = answer.data.connectAgain === true;
+      setList({ found, next, busy: next !== null && page + 1 < PAGES_AT_ONCE, failed: null, connectAgain });
       if (next === null) return;
     }
   };
@@ -53,7 +61,7 @@ export function GitHubRepositoryList() {
     };
   }, []);
 
-  const { found, next, busy, failed } = list;
+  const { found, next, busy, failed, connectAgain } = list;
   const wanted = filter.trim().toLowerCase();
   const shown = wanted ? found.filter(({ repository }) => repository.toLowerCase().includes(wanted)) : found;
   return (
@@ -64,7 +72,7 @@ export function GitHubRepositoryList() {
           Refresh
         </button>
       </div>
-      {found.length > 10 ? (
+      {found.length > 10 || filter ? (
         <input
           type="search"
           aria-label="Filter repositories"
@@ -94,14 +102,26 @@ export function GitHubRepositoryList() {
           ? 'Reading your repositories from GitHub…'
           : failed
             ? `The list could not be read: ${failed}`
-            : found.length === 0 && next === null
-              ? 'No repository yet. Install the GitHub App and select the repositories your agents may work on, then press Refresh.'
-              : ''}
+            : found.length > 0
+              ? ''
+              : next === null
+                ? 'No repository yet. Install the GitHub App and select the repositories your agents may work on, then press Refresh.'
+                : 'None found yet. Look for more.'}
       </p>
       {!busy && next !== null ? (
         <button type="button" onClick={() => read(next, found)}>
           {failed ? 'Try again' : 'Look for more'}
         </button>
+      ) : null}
+      {!busy ? (
+        <p class="meta">
+          {connectAgain
+            ? 'Repositories of your organizations can be missing. '
+            : 'Installed the App on another organization? '}
+          <button type="button" disabled={leaving} onClick={onConnectAgain}>
+            Update from GitHub
+          </button>
+        </p>
       ) : null}
     </div>
   );

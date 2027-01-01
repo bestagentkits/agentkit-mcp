@@ -35678,6 +35678,10 @@ components:
           type:
             - string
             - "null"
+        connectAgain:
+          description: "Connect GitHub again to also list the repositories of organizations"
+          type: boolean
+          const: true
       required:
         - repositories
         - next

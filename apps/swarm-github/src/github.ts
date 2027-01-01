@@ -69,6 +69,8 @@ export interface ListedRepository {
 const LIST_PAGE = 30;
 const LIST_BUDGET = 40;
 const LIST_INSTALLATIONS = 10;
+/** More than a person belongs to; each page holds 100. */
+const SIGN_IN_INSTALLATION_PAGES = 3;
 /** A Worker keeps only this many connections open at once. */
 const LIST_AT_ONCE = 6;
 
@@ -221,51 +223,57 @@ export class GitHub {
   }
 
   /**
-   * One page of the repositories that have the App and that this person may push to now. The cursor
-   * names an installation by position and a page of its repositories; `next` is null at the end.
+   * One page of the repositories this person may push to where the App is installed. Only the
+   * installations of this person are read: those GitHub named when they signed in, and the one on
+   * their own account as it is now. The cursor names one by position and a page of its repositories;
+   * `next` is null at the end.
    */
   async pushable(
-    userId: number,
+    person: Person,
+    installations: number[],
     cursor: string | null,
   ): Promise<{ repositories: ListedRepository[]; next: string | null }> {
     let [index = 0, page = 1] = (cursor ?? '0.1').split('.').map(Number);
     const repositories: ListedRepository[] = [];
-    // biome-ignore lint/suspicious/noExplicitAny: see `call`.
-    let listed: any[] = [];
-    let listedPage = 0;
+    // A failing question about one's own account hides nothing else.
+    const own = await this.asApp('GET', `/users/${encodeURIComponent(person.login)}/installation`, {
+      on: { 404: null, 301: null },
+    });
+    const ids = [...new Set([...(own?.account?.id === person.id ? [Number(own.id)] : []), ...installations])];
     let login: string | undefined;
-    let spent = 0;
+    let spent = 1;
     for (let visited = 0; visited < LIST_INSTALLATIONS && spent < LIST_BUDGET; visited += 1) {
-      const wanted = Math.floor(index / 100) + 1;
-      if (wanted !== listedPage) {
-        listed = await this.asApp('GET', `/app/installations?per_page=100&page=${wanted}`, {});
-        listedPage = wanted;
-        spent += 1;
-      }
-      const installation = listed[index % 100];
-      if (!installation) return { repositories, next: null };
+      const id = ids[index];
+      if (id === undefined) return { repositories, next: null };
       let full = false;
-      if (!installation.suspended_at) {
-        try {
-          const read = (path: string) =>
-            this.call(installation.id, 'all', 'list', 'GET', path, { on: { 404: null, 301: null } });
+      try {
+        const installation = await this.asApp('GET', `/app/installations/${id}`, { on: { 404: null } });
+        spent += 1;
+        if (installation && !installation.suspended_at) {
+          const read = (path: string) => this.call(id, 'all', 'list', 'GET', path, { on: { 404: null, 301: null } });
           const found = await read(`/installation/repositories?per_page=${LIST_PAGE}&page=${page}`);
           // biome-ignore lint/suspicious/noExplicitAny: see `call`.
           const here: any[] = found?.repositories ?? [];
           spent += 2;
           full = here.length === LIST_PAGE;
           // Somebody's own account needs no question per repository: all of it is theirs.
-          const own = installation.account?.id === userId && installation.account?.type === 'User';
-          if (!own && here.length > 0 && login === undefined) {
-            const account = await read(`/user/${userId}`);
-            if (account?.id === userId && typeof account.login === 'string') login = account.login;
+          const theirs = installation.account?.id === person.id && installation.account?.type === 'User';
+          if (!theirs && here.length > 0 && login === undefined) {
+            const account = await read(`/user/${person.id}`);
+            if (account?.id === person.id && typeof account.login === 'string') login = account.login;
           }
           const may = async (name: string): Promise<boolean> => {
-            if (own) return true;
+            if (theirs) return true;
             if (login === undefined) return false;
             spent += 1;
-            const answer = await read(`/repos/${name}/collaborators/${encodeURIComponent(login)}/permission`);
-            return answer?.user?.id === userId && ['admin', 'write'].includes(answer.permission);
+            try {
+              const answer = await read(`/repos/${name}/collaborators/${encodeURIComponent(login)}/permission`);
+              return answer?.user?.id === person.id && ['admin', 'write'].includes(answer.permission);
+            } catch (error) {
+              // GitHub may block a single repository; the others still count.
+              if (error instanceof Failure && ['permission_missing', 'refused'].includes(error.reason)) return false;
+              throw error;
+            }
           };
           const ready = Object.entries(REQUIRED).every(([name, level]) => {
             const granted = installation.permissions?.[name];
@@ -285,18 +293,18 @@ export class GitHub {
               });
             }
           }
-        } catch (error) {
-          // An installation that went away or refuses us hides only itself.
-          const skipped: FailureReason[] = [
-            'installation_revoked',
-            'installation_suspended',
-            'permission_missing',
-            'repository_not_selected',
-            'refused',
-          ];
-          if (!(error instanceof Failure) || !skipped.includes(error.reason)) throw error;
-          full = false;
         }
+      } catch (error) {
+        // An installation that went away or refuses us hides only itself.
+        const skipped: FailureReason[] = [
+          'installation_revoked',
+          'installation_suspended',
+          'permission_missing',
+          'repository_not_selected',
+          'refused',
+        ];
+        if (!(error instanceof Failure) || !skipped.includes(error.reason)) throw error;
+        full = false;
       }
       if (full) page += 1;
       else {
@@ -304,7 +312,7 @@ export class GitHub {
         page = 1;
       }
     }
-    return { repositories, next: `${index}.${page}` };
+    return { repositories, next: index < ids.length ? `${index}.${page}` : null };
   }
 
   /** The installation that covers a repository. An App has at most one per account. */
@@ -345,7 +353,11 @@ export class GitHub {
   }
 
   /** Trades the code of a sign-in for the person. The token stays in this method and is given back. */
-  async identify(code: string, codeVerifier: string, redirectUri: string): Promise<Person> {
+  async identify(
+    code: string,
+    codeVerifier: string,
+    redirectUri: string,
+  ): Promise<Person & { installations?: number[] }> {
     const { clientId, clientSecret } = this.signIn();
     const answer = await this.request(null, 'POST', `${SITE}/login/oauth/access_token`, {
       body: {
@@ -366,10 +378,27 @@ export class GitHub {
     try {
       const person = await this.request(`Bearer ${answer.access_token}`, 'GET', '/user', {}, 'sign_in_failed');
       if (!Number.isSafeInteger(person.id) || typeof person.login !== 'string') throw new Failure('unavailable');
-      return { id: person.id, login: person.login };
+      const installations = await this.installationsOf(`Bearer ${answer.access_token}`);
+      return { id: person.id, login: person.login, ...(installations && { installations }) };
     } finally {
       await this.giveBack(answer.access_token, clientId, clientSecret);
     }
+  }
+
+  /** The installations of this App the person has a part in. Only their token can tell; null if it does not. */
+  private async installationsOf(authorization: string): Promise<number[] | null> {
+    const ids: number[] = [];
+    try {
+      for (let page = 1; page <= SIGN_IN_INSTALLATION_PAGES; page += 1) {
+        const found = await this.request(authorization, 'GET', `/user/installations?per_page=100&page=${page}`, {});
+        if (!Array.isArray(found?.installations)) return null;
+        for (const { id } of found.installations) if (Number.isSafeInteger(id)) ids.push(id);
+        if (found.installations.length < 100) break;
+      }
+    } catch {
+      return null;
+    }
+    return ids;
   }
 
   /** Where a person installs the App or adds a repository to it, or null when GitHub does not say. */

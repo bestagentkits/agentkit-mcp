@@ -499,6 +499,10 @@ const SwarmGitHubRepositories = z.object({
     }),
   ),
   next: z.string().nullable().describe('Send it as `cursor` to read on; a page can be empty before the end'),
+  connectAgain: z
+    .literal(true)
+    .optional()
+    .describe('Connect GitHub again to also list the repositories of organizations'),
 }) satisfies z.ZodType<GitHubRepositories>;
 
 export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {

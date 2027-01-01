@@ -29,7 +29,11 @@ export function createGitHubFake() {
   ];
   const signIns = new Map<string, { challenge: string; redirectUri: string }>();
   const codes = new Map<string, { userId: number; challenge: string; redirectUri: string }>();
-  const state = { down: null as null | 'before' | 'after', calls: [] as string[] };
+  const state = {
+    down: null as null | 'before' | 'after',
+    calls: [] as string[],
+    listed: null as null | { installations: number[] },
+  };
 
   const answering = async <T>(name: string, answer: () => Promise<T> | T): Promise<T> => {
     state.calls.push(name);
@@ -40,13 +44,16 @@ export function createGitHubFake() {
   };
   const connector: GitHubConnector = {
     repositories: (request) =>
-      answering('repositories', () => ({
-        ok: true,
-        repositories: repositories
-          .filter(({ push }) => push.has(request.userId))
-          .map(({ id, name }) => ({ repositoryId: id, repository: name, private: true, ready: true })),
-        next: null,
-      })),
+      answering('repositories', () => {
+        state.listed = request;
+        return {
+          ok: true,
+          repositories: repositories
+            .filter(({ push }) => push.has(request.userId))
+            .map(({ id, name }) => ({ repositoryId: id, repository: name, private: true, ready: true })),
+          next: null,
+        };
+      }),
     authorizeUrl: (request) =>
       answering('authorizeUrl', () => {
         signIns.set(request.state, { challenge: request.codeChallenge, redirectUri: request.redirectUri });
@@ -58,7 +65,7 @@ export function createGitHubFake() {
         codes.delete(request.code);
         const fits = code && code.challenge === (await sha256Base64Url(request.codeVerifier));
         if (!fits || code.redirectUri !== request.redirectUri) return refuse('sign_in_failed', 'Refused');
-        return { ok: true, userId: code.userId, login: people.get(code.userId) ?? '' };
+        return { ok: true, userId: code.userId, login: people.get(code.userId) ?? '', installations: [501] };
       }),
     resolve: (request) =>
       answering('resolve', () => {

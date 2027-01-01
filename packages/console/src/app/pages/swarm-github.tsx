@@ -188,7 +188,11 @@ function GitHubConnection({ back, now }: GitHubProps) {
       </Resource>
       {github.last?.data.account && github.last.data.available ? (
         // Another account has other repositories, so the list starts again with it.
-        <GitHubRepositoryList key={github.last.data.account.login} />
+        <GitHubRepositoryList
+          key={`${github.last.data.account.login}:${github.last.data.account.connectedAt}`}
+          busy={busy}
+          onConnectAgain={connect}
+        />
       ) : null}
       <GitHubAppSetup
         enabled

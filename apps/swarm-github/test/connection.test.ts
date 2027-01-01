@@ -60,7 +60,7 @@ it('names who signed in and gives the token back, without returning or logging i
   const { github, connection, signIn } = open();
   const { code, codeVerifier } = await signIn(ADA);
   const results = [await connection.identify({ code, codeVerifier, redirectUri })];
-  expect(results[0]).toEqual({ ok: true, userId: ADA, login: 'ada' });
+  expect(results[0]).toEqual({ ok: true, userId: ADA, login: 'ada', installations: [INSTALLATION] });
   expect(github.issuedUserTokens).toHaveLength(1);
   expect(github.userTokens.size).toBe(0);
 
@@ -210,19 +210,25 @@ it('says when GitHub did not answer instead of calling the repository unavailabl
 
 it('lists only the repositories this person may push to, and says which are not ready', async () => {
   const { github, connection } = open();
-  const list = () => connection.repositories({ userId: ADA, cursor: null });
+  const ask = (userId: number, login: string, installations = [INSTALLATION]) =>
+    connection.repositories({ userId, login, installations, cursor: null });
+  const list = () => ask(ADA, 'ada');
   const shop = { repositoryId: REPOSITORY_ID, repository: 'acme/shop', private: true, ready: true };
   expect(await list()).toEqual({ ok: true, repositories: [shop], next: null });
   // The token that reads names can do nothing else.
   expect(github.issuedTokens.at(-1)?.permissions).toEqual({ metadata: 'read' });
 
-  expect(await connection.repositories({ userId: EVE, cursor: null })).toMatchObject({ repositories: [] });
+  expect(await ask(EVE, 'eve')).toMatchObject({ repositories: [] });
+  // An installation GitHub did not name for this person is not even read.
+  const unasked = github.requests.length;
+  expect(await ask(ADA, 'ada', [])).toMatchObject({ repositories: [] });
+  expect(github.requests.slice(unasked)).toEqual(['GET /users/ada/installation']);
   github.roles.set(ADA, 'read');
   expect(await list()).toMatchObject({ repositories: [] });
   // Their own account: every repository there is theirs, so nothing more is asked about each.
   github.account = { id: ADA, type: 'User' };
   const before = github.requests.length;
-  expect(await list()).toMatchObject({ repositories: [shop] });
+  expect(await ask(ADA, 'ada', [])).toMatchObject({ repositories: [shop] });
   expect(github.requests.slice(before).filter((request) => request.includes('/collaborators/'))).toEqual([]);
 
   github.permissions = { ...github.permissions, contents: 'read' };
@@ -237,9 +243,13 @@ it('lists only the repositories this person may push to, and says which are not 
 it('reports a lost GitHub instead of an empty list, and refuses a malformed cursor', async () => {
   const { github, connection } = open();
   github.fault = (label) => (label === 'GET /installation/repositories' ? 'dropped' : undefined);
-  expect(await connection.repositories({ userId: ADA, cursor: null })).toMatchObject({
+  expect(
+    await connection.repositories({ userId: ADA, login: 'ada', installations: [INSTALLATION], cursor: null }),
+  ).toMatchObject({
     ok: false,
     reason: 'unavailable',
   });
-  expect(await connection.repositories({ userId: ADA, cursor: '../1' })).toMatchObject({ ok: false });
+  expect(await connection.repositories({ userId: ADA, login: 'ada', installations: [], cursor: '../1' })).toMatchObject(
+    { ok: false },
+  );
 });

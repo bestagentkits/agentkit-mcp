@@ -23,10 +23,17 @@ export interface GitHubRepositories {
   repositories: { repositoryId: number; repository: string; private: boolean; ready: boolean }[];
   /** Pass it back to read on; null at the end. */
   next: string | null;
+  /** The connection is from before the gateway learned the person's organizations. Set by the gateway. */
+  connectAgain?: true;
 }
 export interface GitHubConnector {
   /** One page of what this person can push to where the App is installed. Older deployments have none. */
-  repositories?(request: { userId: number; cursor: string | null }): Answer<GitHubRepositories>;
+  repositories?(request: {
+    userId: number;
+    login: string;
+    installations: number[];
+    cursor: string | null;
+  }): Answer<GitHubRepositories>;
   /** Older deployments have no installation link yet. */
   installUrl?(): Promise<string | null>;
   /** Where the person signs in to GitHub. */
@@ -36,7 +43,7 @@ export interface GitHubConnector {
     code: string;
     codeVerifier: string;
     redirectUri: string;
-  }): Answer<{ userId: number; login: string }>;
+  }): Answer<{ userId: number; login: string; installations?: number[] }>;
   /** A repository that both the App and this person can work on, by current GitHub permissions. */
   resolve(request: {
     userId: number;
@@ -56,7 +63,12 @@ const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const login = z.string().min(1).max(100);
 const answers = {
   authorizeUrl: z.object({ ok: z.literal(true), url: z.url({ protocol: /^https$/ }).max(4_000) }),
-  identify: z.object({ ok: z.literal(true), userId: id, login }),
+  identify: z.object({
+    ok: z.literal(true),
+    userId: id,
+    login,
+    installations: z.array(id).max(300).optional(),
+  }),
   resolve: z.object({
     ok: z.literal(true),
     installationId: id,
