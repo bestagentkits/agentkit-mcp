@@ -17,7 +17,9 @@ const START: List = { found: [], next: null, busy: true, failed: null };
 /** One name once, in the order a person looks for it. */
 export function mergeRepositories(found: readonly Repository[], more: readonly Repository[]): Repository[] {
   const byId = new Map([...found, ...more].map((repository) => [repository.repositoryId, repository]));
-  return [...byId.values()].sort((a, b) => a.repository.localeCompare(b.repository, 'en', { sensitivity: 'base' }));
+  return [...byId.values()].sort((a, b) =>
+    a.repository.localeCompare(b.repository, 'en', { sensitivity: 'base', numeric: true }),
+  );
 }
 
 /** The repositories agents can work on now: the App is installed and the connected account can push. */

@@ -110,7 +110,7 @@ describe('connecting GitHub', () => {
 
   it('lists repositories for the connected person in the console only', async () => {
     const h = await createHarness();
-    expect(code(await h.service.githubRepositoriesReader(agent()))).toBe('principal_not_allowed');
+    expect(code(await h.service.githubRepositoriesReader(agent()))).toBe('insufficient_scope');
     const reader = value(await h.service.githubRepositoriesReader(owner()));
     expect(code(await reader(null))).toBe('github_not_connected');
     await h.connect();
@@ -118,9 +118,9 @@ describe('connecting GitHub', () => {
       repositories: [{ repositoryId: 7001, repository: 'acme/app', private: true, ready: true }],
       next: null,
     });
-    const old = await createHarness({ ...createGitHubFake().connector, repositories: undefined });
-    const absent = value(await old.service.githubRepositoriesReader(owner()));
-    expect(code(await absent(null))).toBe('coding_unavailable');
+    // A GitHub Worker deployed before the list existed.
+    h.github.connector.repositories = undefined;
+    expect(code(await reader(null))).toBe('github_unavailable');
   });
 
   it('is for the person in the console only', async () => {

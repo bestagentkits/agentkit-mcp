@@ -1125,7 +1125,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     is asked to build, lint, check types, run relevant tests and inspect the diff. Give specific directions
     in `instructions`. The checks share the space for instructions with those directions and the quoted issue.
     Look at the agent's report for what passed, failed or was skipped and why.
-  - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
+  - With `SWARM_GITHUB_ENABLED` (off by default; Settings → GitHub App lists the repositories the connected
+    account can push to where the App is installed, asked of GitHub each time) a person connects GitHub once on the console's Swarm
     page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run
     starts. Not connected, the agent gets a link to pass on. A successful coding run opens
