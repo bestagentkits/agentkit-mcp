@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
-import { federationLive } from './apps/apps-federation.js';
 import * as z from 'zod/v4';
+import { federationLive } from './apps/apps-federation.js';
 import {
   DEFAULT_ARTIFACT_TTL_S,
   MAX_ARTIFACT_BYTES_PER_OWNER,

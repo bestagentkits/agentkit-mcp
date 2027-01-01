@@ -1,5 +1,4 @@
 import type { Hono } from 'hono';
-import { federationLive } from '../../apps/apps-federation.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import { keyFits, originOf, sameHost } from '../../apivault/key-host.js';
@@ -7,6 +6,7 @@ import type { RestEnvironment } from '../../apivault/model.js';
 import type { ApiProtocol } from '../../apivault/protocols/protocol-flags.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import { connectionSecretRef, createApiVaultStore } from '../../apivault/store.js';
+import { federationLive } from '../../apps/apps-federation.js';
 import { durableCommit, recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
