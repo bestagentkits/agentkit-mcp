@@ -82,7 +82,7 @@ Estimated tokens (characters / 4) of `tools/list` with the hosted flags of `apps
 - The change counter of ADR 0086 still moves when a setup fact first appears; a client may re-read a
   list that did not change. No data or schema changes.
 - Search reads every visible catalog row of the owner. That holds for thousands of operations, not for
-  hundreds of thousands; narrowing it in the database is tracked separately.
+  hundreds of thousands; narrowing it in the database is tracked in [#597](https://github.com/bestagentkits/agentkit-mcp/issues/597).
 
 ## Alternatives
 
