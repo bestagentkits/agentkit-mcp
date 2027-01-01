@@ -99,7 +99,7 @@ describe('empty answers and instructions say what to do next', () => {
       expect(instructions, tool).toContain(tool);
     }
     expect(instructions).not.toContain('server_info first');
-    expect(instructions.length).toBeLessThan(700);
+    expect(instructions.length).toBeLessThan(800);
     const reader = await h.mcp(await h.token('mcp:discover', 'user-1', 'reader'));
     expect(reader.getInstructions()).toContain('mcp_add_server');
     expect(reader.getInstructions()).not.toMatch(/mcp_call_tool|mcp_save_workflow|memory/);
@@ -261,14 +261,17 @@ describe('refusals name the scope and the one action', () => {
     expect(permissions.json.remediation).toContain('permission_mode');
   });
 
-  it('says in the listing that a token which can invoke only reads API Vault', async () => {
+  it('says in the description that a token which can invoke only reads API Vault', async () => {
     const { h, agent } = await setup({ API_VAULT_ENABLED: 'true', CONSOLE_ENABLED: 'true' });
     const both = await h.mcp(await h.token('mcp:discover mcp:invoke mcp:manage', 'user-1', 'both'));
     const manager = await h.mcp(await h.token('mcp:manage', 'user-1', 'console'));
-    const described = async (client: typeof agent) =>
-      (await client.listTools()).tools.find((tool) => tool.name === 'api_collections')?.description ?? '';
-    expect(await described(both)).toMatch(/^Read-only for this token: .*https:\/\/gw\.test\/console\/api-vault/);
-    expect(await described(manager)).not.toContain('Read-only for this token');
+    const notice = /^Read-only for this token: .*https:\/\/gw\.test\/console\/api-vault/;
+    const found = payload(
+      await both.callTool({ name: 'mcp_search_tools', arguments: { query: 'api collections' } }),
+    ).results.find((hit: { tool: string }) => hit.tool === 'api_collections');
+    expect(found.description).toMatch(notice);
+    const listed = (await manager.listTools()).tools.find((tool) => tool.name === 'api_collections')?.description;
+    expect(listed).not.toContain('Read-only for this token');
     const refused = await both.callTool({
       name: 'api_collections',
       arguments: { action: 'delete', collection: 'none', dryRun: true },

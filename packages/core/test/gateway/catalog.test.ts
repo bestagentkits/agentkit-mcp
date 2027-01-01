@@ -230,6 +230,9 @@ describe('BM25 search', () => {
       fields: [{ text, weight: 1 }],
     }));
     expect(rankBm25(docs, 'search issues', (a, b) => a - b).map((hit) => hit.item)).toEqual([0, 3]);
+    // Filler words of a request do not match; a query of nothing else is taken as it is.
+    expect(rankBm25(docs, 'an issue of my code', (a, b) => a - b).map((hit) => hit.item)).toEqual([3, 1]);
+    expect(rankBm25(docs, 'by', (a, b) => a - b).map((hit) => hit.item)).toEqual([0]);
     expect(rankBm25(docs, '   ', (a, b) => a - b)).toEqual([]);
   });
 

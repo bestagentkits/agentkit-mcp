@@ -192,8 +192,8 @@ describe('permission_mode: loosening stays with the person', () => {
 });
 
 describe('permission_mode: who and what', () => {
-  it('is listed for a person’s agent only', async () => {
-    const h = await setup();
+  it('is offered to a person’s agent only', async () => {
+    const h = await setup({ PERMISSION_PRESET: '', GATEWAY_LIST_ALL_TOOLS: 'true' });
     const names = async (token: string) => (await (await h.mcp(token)).listTools()).tools.map((tool) => tool.name);
     expect(await names(await h.token(AGENT, OWNER, 'agent'))).toContain('permission_mode');
     expect(await names(await h.token('mcp:discover', OWNER, 'agent'))).not.toContain('permission_mode');

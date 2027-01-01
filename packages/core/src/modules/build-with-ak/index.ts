@@ -31,6 +31,7 @@ export function createBuildWithAkModule(options: BuildWithAkModuleOptions = {}):
   const load = contextLoader(options);
   return {
     id: BUILD_WITH_AK_MODULE_ID,
+    area: 'Build with AK listings',
     description: 'Build with AK: author, submit and review your product listings through the Build with AK API',
     scopes: [SCOPES.buildWithAkRead, SCOPES.buildWithAkWrite],
     available(services) {

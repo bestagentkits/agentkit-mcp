@@ -95,7 +95,7 @@ afterEach(() => {
 
 describe('functions on the Code Mode sandbox', () => {
   it('run with GATEWAY_CODE_MODE_ENABLED off, which only hides mcp_run_code', async () => {
-    const s = await setup();
+    const s = await setup({ ...FUNCTIONS_ONLY, GATEWAY_LIST_ALL_TOOLS: 'true' });
     const names = (await s.agent.listTools()).tools.map((tool) => tool.name);
     expect(names).toContain('mcp_call_function');
     expect(names).not.toContain('mcp_run_code');

@@ -112,14 +112,14 @@ afterEach(() => {
 
 describe('Code Mode: exposure', () => {
   it('is served only with GATEWAY_CODE_MODE_ENABLED, types for discoverers and runs for invokers', async () => {
-    const { h, agent } = await setup();
+    const { h, agent } = await setup({ ...CODE_ON, GATEWAY_LIST_ALL_TOOLS: 'true' });
     expect(await toolNames(agent)).toEqual(expect.arrayContaining(['mcp_code_types', 'mcp_run_code']));
     const discoverOnly = await h.mcp(await h.token('mcp:discover', 'user-1', 'agent-d'));
     expect(await toolNames(discoverOnly)).toContain('mcp_code_types');
     expect(await toolNames(discoverOnly)).not.toContain('mcp_run_code');
     const manager = await h.mcp(await h.token(MANAGE, 'user-1', 'console'));
     expect(await toolNames(manager)).not.toContain('mcp_run_code');
-    const off = await createGatewayHarness({ API_VAULT_ENABLED: 'true' });
+    const off = await createGatewayHarness({ API_VAULT_ENABLED: 'true', GATEWAY_LIST_ALL_TOOLS: 'true' });
     const offNames = await toolNames(await off.mcp(await off.token(AGENT)));
     expect(offNames).not.toContain('mcp_run_code');
     expect(offNames).not.toContain('mcp_code_types');

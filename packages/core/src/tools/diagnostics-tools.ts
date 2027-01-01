@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { Principal } from '../auth/principal.js';
 import type { Capabilities } from '../capabilities.js';
+import type { UnlistedGroup } from '../modules/module.js';
 import { jsonResult } from './tool-results.js';
 
 /** The served revisions, newest first; owned by the protocol era registry. */
@@ -57,8 +58,8 @@ export function registerDiagnosticsTools(
   deps: {
     capabilities: Capabilities;
     principal: Principal | undefined;
-    /** The groups the caller's tools/list leaves out for now. */
-    unlisted?: () => Promise<ReadonlyArray<{ group: string; unlockedBy: string; tools: readonly string[] }>>;
+    /** The tools the caller's tools/list leaves out, by module. */
+    unlisted?: () => Promise<readonly UnlistedGroup[]>;
   },
 ) {
   const { capabilities, principal } = deps;
@@ -68,7 +69,7 @@ export function registerDiagnosticsTools(
       ? {}
       : {
           unlistedTools: {
-            listAll: 'Call tool_listing with {"showAll": true}, then list tools again or reconnect.',
+            use: 'Find one with mcp_search_tools, or call it by name with mcp_read_tool or mcp_call_tool: tool and arguments, no server.',
             groups,
           },
         };
