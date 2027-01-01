@@ -45,9 +45,7 @@ A failed test says which step failed (host name, connection, TLS, login, databas
 
 Inspection returns object names, field names and scalar types to the owner. SQL inspection reads the schema. MongoDB computes field names and BSON types on the server from up to eight documents in each of up to 32 collections, considering the first 64 keys per document, up to 2,048 fields in all. It omits ambiguous, unsupported and all-null fields. Empty collections or fields absent from this sample may be missing. Document values stay at the source during inspection.
 
-SQL discovery considers up to 8,192 columns and returns up to 256 objects with 32 fields each. One connection can hold all 256.
-
-A connection can instead share **all tables**, which has no table count. It stores no object list: `db_list_objects` pages through table names (`search`, `after`), and `db_describe`, `db_select` and `db_find` read the named table's columns when called. Tables created later are included. Columns whose names look like passwords, tokens or keys are never returned or filtered on, a tenant scope still applies (only tables with the tenant column are listed and read), and saved lookups are not available. Choose it only for a login that should read everything it can reach. Use ASCII names of up to 63 characters starting with a letter or underscore. Avoid reserved JavaScript property names and case collisions. Supported types are string, number and boolean. Use a reporting view to expose nested data, ObjectIds or large integers as text. SQL fixed decimals in PostgreSQL and MySQL stay as text.
+SQL discovery considers up to 8,192 columns and returns up to 256 objects with 32 fields each. One connection can hold all 256. Use ASCII names of up to 63 characters starting with a letter or underscore. Avoid reserved JavaScript property names and case collisions. Supported types are string, number and boolean. Use a reporting view to expose nested data, ObjectIds or large integers as text. SQL fixed decimals in PostgreSQL and MySQL stay as text.
 
 Every connection has a row scope. The console presets **All rows this login can see** (the database role only); change it under **More options**.
 
@@ -55,6 +53,8 @@ Every connection has a row scope. The console presets **All rows this login can 
 - **Database role only** exposes every row that the configured login can read in the selected objects. Use this only after checking grants, view ownership and row-level policies. All callers use the same database identity. A Supabase connection does not impersonate a signed-in Supabase user. This option is available only for a direct connection with one grant.
 
 Save only the required fields, filters and operations. Review tool permissions separately and test with an agent that has the intended access. Reads use bound values and fixed operations. SQL declarations and returned value types are checked at execution. Incompatible schema changes require owner review. Each driver call has a five-second deadline and shares a limit of two active calls per source per process or Worker isolate. A read returns at most 200 rows and a 128 KiB MCP response. A client timeout cannot confirm that a remote provider stopped processing. Check the invocation trace before retrying.
+
+A connection can instead share **all tables**, which has no table count. It stores no object list: `db_list_objects` pages through table names (`search`, `after`), and `db_describe`, `db_select` and `db_find` read the named table's columns when called. Tables created later are included. Columns whose names look like passwords, tokens or keys are never returned or filtered on, a tenant scope still applies (only tables with the tenant column are read; SQL databases also list only those), and saved lookups are not available. Choose it only for a login that should read everything it can reach.
 
 ## Register SQLite snapshots on Node
 

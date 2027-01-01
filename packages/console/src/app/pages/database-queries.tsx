@@ -47,13 +47,20 @@ function ReadData({ data }: { data: Data }) {
   if (Array.isArray(data.objects)) {
     const objects = strings(data.objects);
     return (
-      <DataTable
-        caption="Approved objects"
-        rows={objects}
-        rowKey={(name) => name}
-        empty="No objects returned."
-        columns={[{ header: 'Object', render: (name) => <code>{name}</code> }]}
-      />
+      <>
+        <DataTable
+          caption="Approved objects"
+          rows={objects}
+          rowKey={(name) => name}
+          empty="No objects returned."
+          columns={[{ header: 'Object', render: (name) => <code>{name}</code> }]}
+        />
+        {typeof data.next === 'string' && (
+          <p class="meta">
+            More tables follow <code>{data.next}</code>.
+          </p>
+        )}
+      </>
     );
   }
   if (typeof data.object === 'string')
@@ -435,6 +442,8 @@ function StandardQuery(props: ReadContext) {
   const [object, setObject] = useState(names[0] ?? '');
   const [fields, setFields] = useState<string[]>([]);
   const [manual, setManual] = useState('');
+  const [search, setSearch] = useState('');
+  const [after, setAfter] = useState('');
   const [filter, setFilter] = useState('');
   const [limit, setLimit] = useState('50');
   const current = details.objects?.find((item) => item.name === object);
@@ -449,7 +458,9 @@ function StandardQuery(props: ReadContext) {
         .filter(Boolean);
   const args = metadata
     ? tool.name === 'db_list_objects'
-      ? {}
+      ? details.allTables
+        ? { ...(search ? { search } : {}), ...(after ? { after } : {}) }
+        : {}
       : object
         ? { object }
         : null
@@ -469,6 +480,18 @@ function StandardQuery(props: ReadContext) {
             setFilter('');
           }}
         />
+      )}
+      {details.allTables && tool.name === 'db_list_objects' && (
+        <div class="filters">
+          <label class="field">
+            Name contains
+            <input value={search} maxLength={63} onInput={(event) => setSearch(event.currentTarget.value)} />
+          </label>
+          <label class="field">
+            List names after
+            <input value={after} maxLength={255} onInput={(event) => setAfter(event.currentTarget.value)} />
+          </label>
+        </div>
       )}
       {names.length === 0 && tool.name !== 'db_list_objects' && (
         <label class="field">

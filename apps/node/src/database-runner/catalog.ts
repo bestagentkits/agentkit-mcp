@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import type { Tool } from '@modelcontextprotocol/server';
-import type { DatabaseRead } from '../databases/plan.js';
+import { DatabaseError, type DatabaseRead } from '../databases/plan.js';
 import { listTables, loadTable } from './all-tables.js';
 import {
   check,
@@ -106,13 +106,13 @@ function definition(
       inputSchema: schema(
         {
           search: { type: 'string', maxLength: 63 },
-          after: { type: 'string', maxLength: 63, description: 'The next value of the previous page.' },
+          after: { type: 'string', maxLength: 255, description: 'The next value of the previous page.' },
         },
         [],
       ),
       prepare: (args: unknown) => {
         const { search = '', after = '' } = record(args, ['search', 'after']);
-        check(typeof search === 'string' && typeof after === 'string' && search.length <= 63 && after.length <= 63);
+        check(typeof search === 'string' && typeof after === 'string' && search.length <= 63 && after.length <= 255);
         return { live: async (signal) => ({ metadata: await listTables(config, search, after, signal) }) };
       },
     };
@@ -135,7 +135,17 @@ function definition(
     if (!config.allTables) return use(resolve(params));
     const table = params.object;
     check(typeof table === 'string');
-    return { live: async (signal) => use(await loadTable(config, table, signal)) };
+    return {
+      live: async (signal) => {
+        const object = await loadTable(config, table, signal);
+        try {
+          return use(object);
+        } catch {
+          // A hidden or unknown column, or a filter of the wrong type.
+          throw new DatabaseError('invalid_query');
+        }
+      },
+    };
   }
   function resolve(args: Record<string, unknown>) {
     const object = config.objects.find((o) => o.name === args.object);

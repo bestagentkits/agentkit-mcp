@@ -4,7 +4,8 @@ import { inspectMetadata } from '../databases/driver.js';
 import { DatabaseError, TABLE_PAGE } from '../databases/plan.js';
 import type { Fields, RunnerConfig, RunnerObject } from './config.js';
 
-/** A page of table names. With a tenant scope, only tables that have the tenant column. */
+/** A page of table names. With a tenant scope, SQL lists only tables that have the tenant column;
+ * MongoDB has no column catalog, so it lists every collection and each read applies the tenant. */
 export async function listTables(config: RunnerConfig, search: string, after: string, signal: AbortSignal) {
   const column = config.tenantField || undefined;
   const request = { list: { search, after, ...(column ? { column } : {}) } };

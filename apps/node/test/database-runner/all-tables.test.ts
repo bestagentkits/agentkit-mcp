@@ -65,7 +65,7 @@ describe('a connection that shares every table', () => {
       return action.live(signal);
     };
     await expect(prepare(['name'])).resolves.toMatchObject({ plan: { object: 'users' } });
-    await expect(prepare(['password_hash'])).rejects.toThrow();
+    await expect(prepare(['password_hash'])).rejects.toThrow('invalid_query');
   });
 
   it('is only accepted from a sealed direct binding', () => {
