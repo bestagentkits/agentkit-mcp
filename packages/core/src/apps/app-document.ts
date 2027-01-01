@@ -60,11 +60,18 @@ const VIEW_STYLE = `
 :root{font-family:var(--font-sans,var(--ak-font-sans));font-size:var(--ak-text-sm);line-height:var(--ak-leading)}
 body{margin:0;overflow-wrap:anywhere;padding:var(--ak-space-3);background:var(--color-background-primary,var(--ak-color-bg));color:var(--color-text-primary,var(--ak-color-text))}
 h1{font-size:var(--ak-text-md);margin:0 0 var(--ak-space-1)}h2{font-size:var(--ak-text-md);margin:var(--ak-space-4) 0 var(--ak-space-2)}
-p{margin:var(--ak-space-1) 0}.muted{color:var(--color-text-secondary,var(--ak-color-text-muted))}.error{color:var(--color-text-danger,var(--ak-color-error))}
-#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto}#ak-details.short{max-height:300px}
+p{margin:var(--ak-space-1) 0}.muted,td::before{color:var(--color-text-secondary,var(--ak-color-text-muted))}.error{color:var(--color-text-danger,var(--ak-color-error))}
+#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto;position:relative}#ak-details.short{max-height:300px}
 table{border-collapse:collapse;width:100%;margin:var(--ak-space-1) 0}
-th,td{text-align:left;padding:var(--ak-space-1) var(--ak-space-2);border-bottom:1px solid var(--color-border-primary,var(--ak-color-border));vertical-align:top;word-break:break-word}
-th{font-weight:600;word-break:normal;overflow-wrap:normal}td{min-width:7ch}td button,td .badge{overflow-wrap:normal}
+th,td,.w tr{text-align:left;padding:var(--ak-space-1) var(--ak-space-2);border-bottom:1px solid var(--color-border-primary,var(--ak-color-border));vertical-align:top;word-break:break-word}
+th{font-weight:600;word-break:normal;overflow-wrap:normal}td{min-width:7ch}td button,td .badge{overflow-wrap:normal;word-break:normal}
+@media (max-width:560px){
+table.w,table.w tr,table.w td{display:block}
+table.w td{display:flex;align-items:baseline;gap:var(--ak-space-2);min-width:0;padding:1px 0;border:0}
+table.w td::before{content:attr(data-label);content:attr(data-label) / "";flex:0 0 38%}
+table.w td[data-label=""]::before{content:none}
+table.w .head,table.w td.blank{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+}
 pre{white-space:pre-wrap;word-break:break-word;font-family:var(--font-mono,var(--ak-font-mono));font-size:var(--ak-text-xs);margin:var(--ak-space-1) 0;padding:var(--ak-space-2);background:var(--color-background-secondary,var(--ak-color-surface-muted));border:1px solid var(--color-border-primary,var(--ak-color-border));border-radius:var(--border-radius-md,var(--ak-radius-sm))}
 button{font:inherit;padding:2px var(--ak-space-2);margin:2px var(--ak-space-1) 2px 0;border:1px solid var(--color-border-primary,var(--ak-color-border));border-radius:var(--border-radius-md,var(--ak-radius-sm));background:var(--color-background-secondary,var(--ak-color-surface));color:inherit;cursor:pointer}
 button.primary{background:var(--ak-color-accent);border-color:var(--ak-color-accent);color:var(--ak-color-accent-text)}
@@ -86,7 +93,7 @@ export const APP_STYLE = DESIGN_TOKENS_CSS + VIEW_STYLE;
  * `chips(values)`, `pre(value)`,
  * `button(label, tool, args)` for a drill-down, `link(label, url)` that asks the host to open a
  * trusted page, `card(title?)`, `badge(text, tone)` with tone `ok`, `warn`, `error` or `unknown`,
- * `text(value)`, `when(iso)` and `remaining(iso)`.
+ * `text(value)`, `when(iso)` (local date and time) and `remaining(iso)`.
  */
 const RUNTIME = `
 (function () {
@@ -102,6 +109,9 @@ const RUNTIME = `
   var reported = '';
   var held = true;
   var CANNOT = 'This view cannot show this result.';
+  // The host's locale and time zone, when it names them; otherwise the browser's.
+  var locale;
+  var zone;
   // The parent's origin, once its first valid message names one; '*' only until then, or when the
   // origin is opaque ('null'), since the target window is fixed as the parent either way.
   var target = '*';
@@ -129,20 +139,34 @@ const RUNTIME = `
   function append(parent, child) {
     parent.appendChild(child && typeof child === 'object' && child.nodeType ? child : el('span', child));
   }
+  function role(node, name) { node.setAttribute('role', name); return node; }
   function table(headers, rows) {
-    var t = el('table');
-    var head = el('tr');
-    headers.forEach(function (h) { var th = el('th', h); th.scope = 'col'; head.appendChild(th); });
+    // Four columns or more stack into labelled rows on a narrow frame. The roles keep the table's
+    // meaning for a screen reader once the style stops laying it out as one.
+    var t = role(el('table', null, headers.length > 3 ? 'w' : ''), 'table');
+    var head = role(el('tr', null, 'head'), 'row');
+    headers.forEach(function (h) {
+      var th = role(el('th', h), 'columnheader');
+      th.scope = 'col';
+      head.appendChild(th);
+    });
     t.appendChild(head);
     rows.slice(0, MAX_ROWS).forEach(function (row) {
-      var tr = el('tr');
-      row.forEach(function (cell) { var td = el('td'); append(td, cell); tr.appendChild(td); });
+      var tr = role(el('tr'), 'row');
+      row.forEach(function (cell, column) {
+        var blank = cell === null || cell === undefined || cell === '';
+        var td = role(el('td', null, blank ? 'blank' : ''), 'cell');
+        td.setAttribute('data-label', text(headers[column]));
+        append(td, cell);
+        tr.appendChild(td);
+      });
       t.appendChild(tr);
     });
     if (rows.length > MAX_ROWS) {
-      var more = el('tr');
-      var cell = el('td', (rows.length - MAX_ROWS) + ' more not shown', 'muted');
+      var more = role(el('tr'), 'row');
+      var cell = role(el('td', (rows.length - MAX_ROWS) + ' more not shown', 'muted'), 'cell');
       cell.colSpan = headers.length;
+      cell.setAttribute('data-label', '');
       more.appendChild(cell);
       t.appendChild(more);
     }
@@ -166,7 +190,14 @@ const RUNTIME = `
   function when(value) {
     if (value === null || value === undefined || value === '') return '';
     var d = new Date(typeof value === 'number' ? value : String(value));
-    return isNaN(d.getTime()) ? text(value) : d.toISOString().replace('.000Z', 'Z');
+    if (isNaN(d.getTime())) return text(value);
+    var options = { dateStyle: 'medium', timeStyle: 'short' };
+    if (zone) options.timeZone = zone;
+    // A locale the browser refuses must not cost the host's time zone, so each is dropped on its own.
+    try { return d.toLocaleString(locale, options); } catch (badLocale) {}
+    try { return d.toLocaleString(undefined, options); } catch (badZone) {}
+    delete options.timeZone;
+    return d.toLocaleString(undefined, options);
   }
   function remaining(value) {
     var ms = new Date(String(value)).getTime() - Date.now();
@@ -324,7 +355,9 @@ const RUNTIME = `
     el: el, plural: plural, table: table, kv: kv, chips: chips, pre: pre, button: button, link: link, card: card, badge: badge,
     text: text, when: when, remaining: remaining, root: root
   };
-  function applyTheme(context) {
+  function applyContext(context) {
+    if (context && typeof context.locale === 'string') locale = context.locale;
+    if (context && typeof context.timeZone === 'string') zone = context.timeZone;
     var theme = context && context.theme;
     if (theme === 'light' || theme === 'dark') document.documentElement.setAttribute('data-theme', theme);
     var vars = context && context.styles && context.styles.variables;
@@ -353,7 +386,7 @@ const RUNTIME = `
     if (m.id === undefined || m.id === null) {
       if (m.method === 'ui/notifications/tool-result') show(m.params, false);
       else if (m.method === 'ui/notifications/tool-cancelled') status('The tool call was cancelled.');
-      else if (m.method === 'ui/notifications/host-context-changed') applyTheme(m.params);
+      else if (m.method === 'ui/notifications/host-context-changed') applyContext(m.params);
       return;
     }
     if (m.method === 'ui/resource-teardown' || m.method === 'ping') send({ jsonrpc: '2.0', id: m.id, result: {} });
@@ -369,7 +402,7 @@ const RUNTIME = `
     appInfo: { name: TITLE, version: '1' },
     appCapabilities: {}
   }).then(function (result) {
-    applyTheme(result && result.hostContext);
+    applyContext(result && result.hostContext);
     notify('ui/notifications/initialized');
     resize();
   }, function () { status('This host did not start the view.', 'error'); });
