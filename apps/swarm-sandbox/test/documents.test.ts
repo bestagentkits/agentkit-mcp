@@ -73,7 +73,10 @@ for i in range(${pages}):
 doc.save()
 `);
 
-describe.skipIf(!native)('native offline parser with synthetic documents', () => {
+// CI installs the tools and sets this, so a missing tool fails there instead of skipping.
+const required = process.env.REQUIRE_NATIVE_PARSER === '1';
+
+describe.skipIf(!native && !required)('native offline parser with synthetic documents', () => {
   it('preserves page boundaries and rejects an encrypted, oversized or malformed PDF', () => {
     expect(extract('application/pdf', pdf(2))).toMatchObject({ pages: ['Build check 1', 'Build check 2'] });
     expect(extract('application/pdf', pdf(1, true))).toBeNull();

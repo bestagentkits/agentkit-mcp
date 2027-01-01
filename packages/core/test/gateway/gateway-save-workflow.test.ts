@@ -240,6 +240,27 @@ describe('mcp_save_workflow in Automatic mode', () => {
     const inputs = { type: 'object', properties: { q: { type: 'string' } } };
     expect((await h.save({ ...workflow([say, hop], { inputs }), ...writes })).adds).toEqual(['inputs']);
   });
+
+  it('asks before a writing step loses its condition', async () => {
+    const h = await setup('automatic');
+    const inputs = { type: 'object', properties: { go: { type: 'string' } } };
+    const guarded = { ...hop, when: { op: 'eq', ref: 'inputs.go', value: 'yes' } };
+    expect(await h.save(workflow([guarded], { inputs }))).toMatchObject({ status: 'saved', revision: 1 });
+
+    const unguarded = await h.save(workflow([hop], { inputs }));
+    expect(unguarded).toMatchObject({ status: 'waiting_for_owner', reason: 'does_more' });
+    expect(await h.stored()).toMatchObject([{ revision: 1, steps: [{ when: guarded.when }] }]);
+  });
+
+  it('asks before a read moves to the same tool on another server', async () => {
+    const h = await setup('automatic');
+    expect((await h.addConnection(h.manager, 'second')).status).toBe(201);
+    expect(await h.save(workflow([say]))).toMatchObject({ status: 'saved', revision: 1 });
+
+    const moved = await h.save(workflow([{ ...say, server: 'second' }]));
+    expect(moved).toMatchObject({ status: 'waiting_for_owner', reason: 'does_more', adds: ['second.echo'] });
+    expect(await h.stored()).toMatchObject([{ revision: 1, steps: [{ server: 'upstream' }] }]);
+  });
 });
 
 describe('a workflow a person wrote', () => {

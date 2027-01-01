@@ -122,11 +122,9 @@ describe('credential validation', () => {
     expect(bad({ 'X-A': '1', 'X-B': '2' }, 'api_key')).toThrow(/exactly one/);
     expect(bad({}, 'api_key')).toThrow(/at least one/);
     expect(() => parseCredential({ type: 'oauth' })).toThrow(/oauth\/start/);
-    try {
-      bad({ 'X-A': `${SECRET}\n` })();
-    } catch (error) {
-      expect((error as Error).message).not.toContain(SECRET);
-    }
+    const trailingNewline = bad({ 'X-A': `${SECRET}\n` });
+    expect(trailingNewline).toThrow(/invalid or oversized/);
+    expect(trailingNewline).not.toThrow(SECRET);
   });
 
   it('describes a credential by header names only', () => {

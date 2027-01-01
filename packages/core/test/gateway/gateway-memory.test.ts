@@ -100,6 +100,31 @@ describe('memory from chat', () => {
     expect((await one.memory('recall')).total).toBe(1);
   });
 
+  it('updates only the caller’s skill when another owner saved the same name', async () => {
+    const { connect } = await setup();
+    const one = await connect('user-1');
+    const two = await connect('user-2');
+    await one.memory('save_skill', save(weekly));
+    await two.memory('save_skill', save({ ...weekly, instructions: 'The second owner’s way.' }));
+
+    const changed = await one.memory('save_skill', save({ ...weekly, instructions: 'The first owner’s new way.' }));
+    expect(changed).toMatchObject({ failed: false, status: 'usable' });
+    expect((await one.call('skills_read', { uri: WEEKLY_URI })).text).toContain('The first owner’s new way.');
+    expect((await two.call('skills_read', { uri: WEEKLY_URI })).text).toContain('The second owner’s way.');
+  });
+
+  it('deletes only the caller’s skill when another owner saved the same name', async () => {
+    const { connect } = await setup();
+    const one = await connect('user-1');
+    const two = await connect('user-2');
+    await one.memory('save_skill', save(weekly));
+    await two.memory('save_skill', save({ ...weekly, instructions: 'The second owner’s way.' }));
+
+    expect(await one.memory('delete_skill', { name: weekly.name })).toMatchObject({ failed: false, deleted: true });
+    expect((await one.call('skills_read', { uri: WEEKLY_URI })).failed).toBe(true);
+    expect((await two.call('skills_read', { uri: WEEKLY_URI })).text).toContain('The second owner’s way.');
+  });
+
   it('refuses secrets, naming what to do, and stores nothing', async () => {
     const { connect, h } = await setup();
     const { memory } = await connect();
