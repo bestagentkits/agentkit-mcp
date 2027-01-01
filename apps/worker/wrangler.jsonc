@@ -76,7 +76,7 @@
         // so a shipping MCP Apps host can be checked against staging.
         "MCP_APPS_ENABLED": "true",
         // Upstream MCP Apps views (ADR 0026). "*" serves them to any MCP Apps host, ChatGPT and
-        // Claude included, for the servers their owner turned views on for. Staging first.
+        // Claude included, for the servers their owner turned views on for.
         "MCP_APPS_FEDERATION_ENABLED": "true",
         "MCP_APPS_FEDERATION_CLIENTS": "*",
         // Serves the observability tools and /api/v1/observability and advertises observability:read
@@ -199,9 +199,10 @@
         "MCP_TASKS_ENABLED": "true",
         "MCP_EVENTS_ENABLED": "true",
         "MCP_APPS_ENABLED": "true",
-        // Upstream MCP Apps views (ADR 0026). Served only to qualified hosts: with no
-        // MCP_APPS_FEDERATION_CLIENTS, to nobody.
+        // Upstream MCP Apps views (ADR 0026). "*" serves them to any MCP Apps host, ChatGPT and
+        // Claude included, for the servers their owner turned views on for.
         "MCP_APPS_FEDERATION_ENABLED": "true",
+        "MCP_APPS_FEDERATION_CLIENTS": "*",
         "OBSERVABILITY_ENABLED": "true",
         "CONSOLE_ENABLED": "true",
         // Public PKCE client registered at https://agentkit.best for the console sign-in

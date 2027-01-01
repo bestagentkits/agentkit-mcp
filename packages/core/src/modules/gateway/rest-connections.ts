@@ -366,7 +366,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         { target: id },
       );
     }
-    // Serving an upstream's views to a qualified host is the owner's choice; turning it off stays open.
+    // Serving an upstream's views to a host is the owner's choice; turning it off stays open.
     if (principal.kind === 'service' && body.data.appsFederation === true) {
       return refuseServicePrincipal(
         c,

@@ -252,8 +252,9 @@ async function directRows(db: SqlDatabase, owner: string, connectionIds: readonl
 const MAX_VIEW_TOOLS = 20;
 
 /**
- * The tools of these connections that link an MCP Apps view. Reads the same index as
- * {@link directRows}, so at most the exposable rows of the connections their owner turned views on for.
+ * The tools of these connections that link an MCP Apps view. One more query, read only for a request
+ * that renders views; `ui_view` is not indexed, so it scans at most the exposable rows of the
+ * connections their owner turned views on for.
  */
 async function viewRows(db: SqlDatabase, owner: string, connectionIds: readonly string[]) {
   if (connectionIds.length === 0) return [];

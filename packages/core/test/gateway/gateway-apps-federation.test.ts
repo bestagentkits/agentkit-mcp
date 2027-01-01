@@ -2,7 +2,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { type ReadResourceResult, ResourceNotFoundError } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
 import { APP_URI_PREFIX } from '../../src/apps/app-views.js';
-import { APPS_FEDERATION_EXTENSION_ID, META_VIEW } from '../../src/apps/apps-federation.js';
+import { APPS_FEDERATION_EXTENSION_ID, isolateViews, META_VIEW } from '../../src/apps/apps-federation.js';
 import { APP_MIME_TYPE, APPS_EXTENSION_ID } from '../../src/apps/mcp-apps.js';
 import { toolFingerprint } from '../../src/catalog/fingerprint.js';
 import { MAX_VIEW_META_BYTES } from '../../src/catalog/upstream-view.js';
@@ -609,6 +609,31 @@ describe('upstream MCP Apps federation', () => {
     const plain = await connect(h, await h.token(AGENT, 'user-1', 'claude'), {});
     expect(await links(plain)).toEqual({});
     expect((await visibilities(plain)).mcp_call_tool).toBeUndefined();
+  });
+
+  it('keeps a tool listed for apps only out of the model’s listing, and a qualified client as one', () => {
+    const ui = (visibility?: string[], server?: string, resourceUri?: string) => ({
+      name: `${server ?? 'gateway'}-${visibility?.join('-') ?? 'default'}`,
+      _meta: {
+        ...(server ? { [META_SERVER]: server } : {}),
+        ui: { ...(visibility ? { visibility } : {}), ...(resourceUri ? { resourceUri } : {}) },
+      },
+    });
+    const viewed = ui(undefined, 'alpha', `${UPSTREAM_VIEW_URI_PREFIX}alpha/x`);
+    const listed = isolateViews([viewed, ui(['app']), ui()], UPSTREAM_VIEW_URI_PREFIX, META_SERVER);
+    expect(listed.map((tool) => [tool.name, tool._meta.ui.visibility])).toEqual([
+      ['alpha-default', undefined],
+      ['gateway-default', ['model']],
+    ]);
+  });
+
+  it('serves nothing to a qualified client that declares another revision, even where any host is allowed', async () => {
+    const h = await setup(ANY);
+    const other = await connect(h, await h.token(AGENT, 'user-1', HOST), {
+      ...DECLARED,
+      [APPS_FEDERATION_EXTENSION_ID]: { revision: '1999-01-01' },
+    });
+    expect(await links(other)).toEqual({});
   });
 
   it('marks nothing while no connection is opted in', async () => {

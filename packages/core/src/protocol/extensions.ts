@@ -295,7 +295,7 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     },
     upstream: both({
       mode: 'not-forwarded',
-      note: `Listed upstream tools drop their _meta, so no upstream ui:// resource reference reaches a generic host; a tool its upstream marks app-only (_meta.ui.visibility without "model") is not catalogued at all, and upstream ui:// resources and templates are not federated. Upstream views reach only qualified hosts, through ${APPS_FEDERATION_EXTENSION_ID} (ADR 0026)`,
+      note: `Listed upstream tools drop their _meta, so no upstream ui:// resource reference reaches a host that federation does not serve; a tool its upstream marks app-only (_meta.ui.visibility without "model") is not catalogued at all, and upstream ui:// resources and templates are not federated. Upstream views reach only qualified hosts, through ${APPS_FEDERATION_EXTENSION_ID} (ADR 0026)`,
     }),
     fallback: {
       kind: 'core',
@@ -317,7 +317,7 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     downstream: {
       modern: {
         mode: 'native',
-        note: `Advertised by server/discover to a qualified host (an OAuth client in MCP_APPS_FEDERATION_CLIENTS). To a request declaring both it and io.modelcontextprotocol/ui with text/html;profile=mcp-app, a model-visible direct tool whose upstream links a view carries _meta.ui.resourceUri set to an opaque gateway handle under ui://agentkit-mcp-upstream/<connection>/, read with resources/read under every read-time check; a tools/call the view marks with _meta["best.agentkit/view"] must stay on the handle's connection. App-only tools stay hidden and refused (ADR 0026, Option C)`,
+        note: `Advertised by server/discover to a qualified host (an OAuth client in MCP_APPS_FEDERATION_CLIENTS; with * there, other MCP Apps hosts get views without this extension). To a request declaring both it and io.modelcontextprotocol/ui with text/html;profile=mcp-app, a model-visible direct tool whose upstream links a view carries _meta.ui.resourceUri set to an opaque gateway handle under ui://agentkit-mcp-upstream/<connection>/, read with resources/read under every read-time check; a tools/call the view marks with _meta["best.agentkit/view"] must stay on the handle's connection. App-only tools stay hidden and refused (ADR 0026, Option C)`,
       },
       legacy: {
         mode: 'unsupported',

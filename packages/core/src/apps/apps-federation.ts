@@ -73,7 +73,8 @@ function unscopedViewHost(config: GatewayConfig, principal: Principal | undefine
     config.mcpAppsFederationClients.includes(ANY_APPS_HOST) &&
     principal !== undefined &&
     clientSupportsApps(ctx) &&
-    !scopedViewHost(config, principal, ctx)
+    // A qualified client that declares the extension is served as one, or (another revision) not at all.
+    !(federationClient(config, principal) && declaredExtension(ctx, APPS_FEDERATION_EXTENSION_ID))
   );
 }
 
@@ -107,11 +108,14 @@ export function isolateViews<T extends ListedTool>(tools: T[], viewPrefix: strin
   const viewing = new Set<unknown>(
     linked.map((tool) => tool._meta?.[serverKey]).filter((name) => typeof name === 'string'),
   );
-  return tools.map((tool) =>
-    viewing.has(tool._meta?.[serverKey])
-      ? tool
-      : { ...tool, _meta: { ...tool._meta, ui: { ...uiOf(tool), visibility: ['model'] } } },
-  );
+  return tools.flatMap((tool) => {
+    if (viewing.has(tool._meta?.[serverKey])) return [tool];
+    // Listed for apps only (ADR 0086 holds it back from the model): no view may call it either, so it
+    // leaves this listing instead of becoming the model's.
+    const visibility = uiOf(tool)?.visibility;
+    if (Array.isArray(visibility) && !visibility.includes('model')) return [];
+    return [{ ...tool, _meta: { ...tool._meta, ui: { ...uiOf(tool), visibility: ['model'] } } }];
+  });
 }
 
 /** Apply {@link isolateViews} to this server's `tools/list` for a generic host. */
