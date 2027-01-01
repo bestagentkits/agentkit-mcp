@@ -54,6 +54,8 @@ Every connection has a row scope. The console presets **All rows this login can 
 
 Save only the required fields, filters and operations. Review tool permissions separately and test with an agent that has the intended access. Reads use bound values and fixed operations. SQL declarations and returned value types are checked at execution. Incompatible schema changes require owner review. Each driver call has a five-second deadline and shares a limit of two active calls per source per process or Worker isolate. A read returns at most 200 rows and a 128 KiB MCP response. A client timeout cannot confirm that a remote provider stopped processing. Check the invocation trace before retrying.
 
+A connection can instead share **all tables**, which has no table count. It stores no object list: `db_list_objects` pages through table names (`search`, `after`), and `db_describe`, `db_select` and `db_find` read the named table's columns when called. Tables created later are included. Columns whose names look like passwords, tokens or keys are never returned or filtered on, a tenant scope still applies (only tables with the tenant column are read; SQL databases also list only those), and saved lookups are not available. Choose it only for a login that should read everything it can reach.
+
 ## Register SQLite snapshots on Node
 
 1. Create a dedicated directory outside the gateway state volume. Set `DATABASE_SNAPSHOT_ROOT` to its absolute path and restart the Node gateway. Keep this tree read-only for the gateway process. Only the operator should be able to change it.
