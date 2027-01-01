@@ -1191,9 +1191,14 @@ html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
   justify-content: space-between;
   gap: var(--ak-space-3);
 }
-.swarm-repositories input {
-  width: 100%;
-  margin-block: 0.5rem;
+.swarm-repositories .filters {
+  margin-block: var(--ak-space-3);
+  padding: 0;
+  border: none;
+  background: none;
+}
+.swarm-repositories .filters input {
+  flex: 1 1 14rem;
 }
 .swarm-repositories ul {
   list-style: none;
