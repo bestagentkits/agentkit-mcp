@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { federationLive } from '../../apps/apps-federation.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import * as z from 'zod/v4';
 import { keyFits, originOf, sameHost } from '../../apivault/key-host.js';
@@ -553,7 +554,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     }
     // A changed view opt-in takes effect through a refresh right away while federation is on: the
     // catalog keeps or drops the view links, and the response shows which tools now wait for approval.
-    const refreshViews = federationChanged && gateway.config.mcpAppsFederationEnabled && connection.enabled;
+    const refreshViews = federationChanged && federationLive(gateway.config) && connection.enabled;
     if (!credential && !refreshViews) return c.json({ connection: connectionView(connection) });
     const answer = await testAndRefresh(c, connection);
     return c.json(losing ? { ...answer, warnings: [...(answer.warnings ?? []), losing] } : answer);

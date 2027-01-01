@@ -8,7 +8,8 @@ with an empty client allowlist, and per connection only once its owner opts it i
 [Implementation](#implementation)). On 2027-01-01 the owner asked for the flag to be turned on for
 the hosted gateway (staging, and production with its next release) before the
 [go/no-go criteria](#gono-go-criteria) are met. The client allowlist stays empty, so no host is
-served a view: qualifying a host still needs those criteria with an exact commit. This is
+served a view, and while it is empty nothing is catalogued or reported, so no tool waits for
+re-approval. Qualifying a host still needs those criteria with an exact commit. This is
 the gateway half of a joint decision with the AgentKit client host work.
 
 ## Context

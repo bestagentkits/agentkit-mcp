@@ -1,4 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/server';
+import { federationLive } from './apps/apps-federation.js';
 import * as z from 'zod/v4';
 import {
   DEFAULT_ARTIFACT_TTL_S,
@@ -543,7 +544,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
         files: artifactsOn && config.fileTransferEnabled,
         ema: gateway !== undefined && config.ema !== undefined,
         apps: gateway !== undefined && config.mcpAppsEnabled,
-        appsFederation: gateway !== undefined && config.mcpAppsFederationEnabled,
+        appsFederation: gateway !== undefined && federationLive(config),
       }),
     ),
     modules: [

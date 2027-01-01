@@ -73,9 +73,11 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | SkillX packages beside built-in skills                              | `SKILLX_PACKAGES`             |   off   |    off     |
 | Semantic rerank with the owner's own model key                      | `DECISION_RERANK_ENABLED`     |   on    |     on     |
 | AgentKit Swarm (simulated spend; [operate it](docs/swarm.md))       | `SWARM_ENABLED`               |   on    |     on     |
-| Upstream MCP Apps federation                                        | `MCP_APPS_FEDERATION_ENABLED` |   off   |    off     |
+| Upstream MCP Apps federation                                        | `MCP_APPS_FEDERATION_ENABLED` |   on¹   |     on¹    |
 | Account and Contributor modules                                     | `MODULES=account,contributor` |   off   |    off     |
 | Enterprise-Managed Authorization (not yet verified with a real IdP) | `EMA_ENABLED`                 |   off   |    off     |
+
+¹ No host is qualified yet (`MCP_APPS_FEDERATION_CLIENTS` is empty), so no upstream view is catalogued or served.
 
 The production configuration enables planning, skills, connected reads and live progress. Sign in again
 to grant Swarm access. New work requires a configured model. The hosted console includes a dedicated production GitHub App.

@@ -745,6 +745,22 @@ describe('upstream MCP Apps federation: the owner opt-in per connection', () => 
       .all<{ ui_view: string | null }>();
     expect(results.every((row) => row.ui_view === null)).toBe(true);
   });
+
+  it('holds no tool and reports nothing while the flag is on and no host is qualified', async () => {
+    const none = await setup({ MCP_APPS_ENABLED: 'true', MCP_APPS_FEDERATION_ENABLED: 'true' }, { optedIn: false });
+    const stored = await none.api('PATCH', `/connections/${none.alphaId}`, none.manager, { appsFederation: true });
+    expect(stored.status).toBe(200);
+    expect(stored.json.catalog).toBeUndefined();
+    const refreshed = await none.api('POST', `/connections/${none.alphaId}/refresh`, none.manager);
+    expect(refreshed.status).toBe(200);
+    const { results } = await none.db
+      .prepare('SELECT state, ui_view FROM catalog_tools WHERE connection_id = ?')
+      .bind(none.alphaId)
+      .all<{ state: string; ui_view: string | null }>();
+    expect(results.every((row) => row.ui_view === null && row.state === 'active')).toBe(true);
+    const capabilities = (await none.api('GET', '/capabilities', none.manager)).json.extensions as Payload[];
+    expect(capabilities.find((entry) => entry.id === APPS_FEDERATION_EXTENSION_ID)?.enabled).toBe(false);
+  });
 });
 
 describe('upstream MCP Apps federation: revocation and coexistence', () => {

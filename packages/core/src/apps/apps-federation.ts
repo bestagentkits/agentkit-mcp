@@ -33,6 +33,15 @@ export function registerAppsFederationExtension(server: McpServer): void {
   });
 }
 
+/**
+ * Whether any host can be served a view: federation is on and the operator qualified at least one.
+ * Until then nothing is catalogued or reported, so no tool waits for re-approval for a view that
+ * nobody could see.
+ */
+export function federationLive(config: GatewayConfig): boolean {
+  return config.mcpAppsFederationEnabled && config.mcpAppsFederationClients.length > 0;
+}
+
 /** Whether federation is on and `principal`'s OAuth client is one the operator qualified. */
 export function federationClient(config: GatewayConfig, principal: Principal | undefined): boolean {
   return (
