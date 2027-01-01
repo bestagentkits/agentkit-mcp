@@ -29,11 +29,32 @@ export function mergeRepositories(found: readonly Repository[], more: readonly R
   );
 }
 
+export interface Narrowing {
+  search: string;
+  /** The account that holds the repository; empty for all of them. */
+  owner: string;
+  visibility: '' | 'private' | 'public';
+}
+export const EVERYTHING: Narrowing = { search: '', owner: '', visibility: '' };
+
+const ownerOf = (repository: Repository) => repository.repository.split('/')[0] ?? '';
+
+export function narrowRepositories(found: readonly Repository[], { search, owner, visibility }: Narrowing) {
+  const wanted = search.trim().toLowerCase();
+  return found.filter(
+    (repository) =>
+      (!wanted || repository.repository.toLowerCase().includes(wanted)) &&
+      (!owner || ownerOf(repository) === owner) &&
+      (!visibility || repository.private === (visibility === 'private')),
+  );
+}
+
 /** The repositories agents can work on now: the App is installed and the connected account can push. */
 export function GitHubRepositoryList({ busy: leaving, onConnectAgain }: Props) {
   const { client } = useConsole();
   const [list, setList] = useState(START);
-  const [filter, setFilter] = useState('');
+  const [narrowing, setNarrowing] = useState(EVERYTHING);
+  const narrow = (change: Partial<Narrowing>) => setNarrowing((now) => ({ ...now, ...change }));
   // A later read replaces an earlier one that is still under way.
   const latest = useRef(0);
 
@@ -62,8 +83,10 @@ export function GitHubRepositoryList({ busy: leaving, onConnectAgain }: Props) {
   }, []);
 
   const { found, next, busy, failed, connectAgain } = list;
-  const wanted = filter.trim().toLowerCase();
-  const shown = wanted ? found.filter(({ repository }) => repository.toLowerCase().includes(wanted)) : found;
+  const shown = narrowRepositories(found, narrowing);
+  const narrowed = narrowing.search.trim() !== '' || narrowing.owner !== '' || narrowing.visibility !== '';
+  // A chosen owner stays in the list while it is read again.
+  const owners = [...new Set([...found.map(ownerOf), ...(narrowing.owner ? [narrowing.owner] : [])])].sort();
   return (
     <div class="swarm-repositories">
       <div class="swarm-repositories-head">
@@ -72,14 +95,37 @@ export function GitHubRepositoryList({ busy: leaving, onConnectAgain }: Props) {
           Refresh
         </button>
       </div>
-      {found.length > 10 || filter ? (
-        <input
-          type="search"
-          aria-label="Filter repositories"
-          placeholder="Filter by name"
-          value={filter}
-          onInput={(event) => setFilter(event.currentTarget.value)}
-        />
+      {found.length > 0 || narrowed ? (
+        <div class="filters">
+          <input
+            type="search"
+            aria-label="Search repositories"
+            placeholder="Search repositories"
+            value={narrowing.search}
+            onInput={(event) => narrow({ search: event.currentTarget.value })}
+          />
+          <select
+            aria-label="Owner"
+            value={narrowing.owner}
+            onChange={(event) => narrow({ owner: event.currentTarget.value })}
+          >
+            <option value="">All owners</option>
+            {owners.map((owner) => (
+              <option key={owner} value={owner}>
+                {owner}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Visibility"
+            value={narrowing.visibility}
+            onChange={(event) => narrow({ visibility: event.currentTarget.value as Narrowing['visibility'] })}
+          >
+            <option value="">Public and private</option>
+            <option value="private">Private</option>
+            <option value="public">Public</option>
+          </select>
+        </div>
       ) : null}
       {found.length > 0 ? (
         <ul>
@@ -96,7 +142,14 @@ export function GitHubRepositoryList({ busy: leaving, onConnectAgain }: Props) {
           ))}
         </ul>
       ) : null}
-      {wanted && found.length > 0 && shown.length === 0 ? <p>No repository matches that name.</p> : null}
+      {narrowed && found.length > 0 ? (
+        <p class="meta" aria-live="polite">
+          {shown.length === 0 ? 'No repository matches. ' : `Showing ${shown.length} of ${found.length}. `}
+          <button type="button" onClick={() => setNarrowing(EVERYTHING)}>
+            Clear filters
+          </button>
+        </p>
+      ) : null}
       <p role="status">
         {busy
           ? 'Reading your repositories from GitHub…'
