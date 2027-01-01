@@ -1244,7 +1244,9 @@ describe('MCP Apps long details', () => {
     expect(short?.attributes).toEqual({ 'aria-live': 'off' });
     // The details are the only block that caps its height, so no scroll region sits inside another.
     expect(APP_STYLE.match(/max-height:\d+px/g)).toEqual(['max-height:400px', 'max-height:300px']);
-    expect(APP_STYLE).toContain('#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto;position:relative}');
+    expect(APP_STYLE).toContain(
+      '#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto;position:relative}',
+    );
   });
 });
 
