@@ -1046,3 +1046,25 @@ describe('console API proxy', () => {
     }
   });
 });
+
+describe('console database setup', () => {
+  it('forwards a definition larger than the default body cap', async () => {
+    const databaseRuntime = {
+      engines: [],
+      inspect: async () => [],
+      create: () => {
+        throw new Error('unused');
+      },
+    };
+    const h = await harness({}, { databaseRuntime });
+    const { cookie, csrf } = await signIn(h, await h.token(MANAGE, 'user-1', CONSOLE_CLIENT_ID));
+    const send = (path: string) =>
+      req(h, 'POST', `/console${path}`, {
+        headers: { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'x'.repeat(100_000) }),
+      });
+    // The route refuses the definition itself; the proxy no longer refuses its size.
+    expect((await send('/api/v1/databases')).status).toBe(400);
+    expect((await send('/api/v1/databases/inspect')).status).toBe(413);
+  });
+});

@@ -57,6 +57,7 @@ export function managedTransport(ctx: GatewayContext, owner: string, credential:
         source: db.source,
         revisionKey: db.revisionKey,
         ...(roleOnly ? {} : { tenantField: db.tenantField }),
+        ...(db.allTables ? { allTables: true } : {}),
         objects: db.objects,
         operations: db.operations,
         grants: [

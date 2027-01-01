@@ -40,6 +40,7 @@ function sqlite() {
   return { engine: 'sqlite', url } as const;
 }
 async function exercise(source: DatabaseSource) {
+  await exerciseAllTables(source);
   const metadata = await inspectMetadata(source, new AbortController().signal);
   const objects = discoveredObjects(source, metadata);
   const order = objects.find((item) => item.name === 'orders');
@@ -64,6 +65,27 @@ async function exercise(source: DatabaseSource) {
   await expect(readDatabase(source, { ...q, fields: { status: 'number' } })).rejects.toMatchObject({
     code: 'schema_changed',
   });
+}
+
+/** The live metadata an all-tables connection asks for: a filtered page of names, then one table. */
+async function exerciseAllTables(source: DatabaseSource) {
+  const signal = new AbortController().signal;
+  const names = async (search: string, after: string, column?: string) =>
+    (await inspectMetadata(source, signal, { list: { search, after, ...(column ? { column } : {}) } })).map(
+      (row) => row.object_name,
+    );
+  expect(await names('', '')).toContain('orders');
+  expect(await names('RDER', '')).toEqual(['orders']);
+  expect(await names('', 'orders')).not.toContain('orders');
+  expect(await names('nothing_here', '')).toEqual([]);
+  // A document store has no column catalog to filter tables by; the read itself enforces the tenant.
+  if (source.engine !== 'mongodb') {
+    expect(await names('orders', '', 'tenant')).toEqual(['orders']);
+    expect(await names('orders', '', 'no_such_column')).toEqual([]);
+  }
+  const described = discoveredObjects(source, await inspectMetadata(source, signal, { describe: 'orders' }), 512);
+  expect(described.map((object) => object.name)).toEqual(['orders']);
+  expect(described[0]?.fields).toMatchObject({ status: 'string', qty: 'number' });
 }
 
 describe('scoped database drivers', () => {

@@ -18,8 +18,17 @@ const operation = z.strictObject({
   parameters: z.array(identifier).max(32),
   limit: z.number().int().min(1).max(200),
 });
+/** One connection may hold every table discovery can return. */
+export const MAX_DATABASE_OBJECTS = 256;
+/** A definition of that many tables, as a request body or a sealed binding. */
+export const MAX_DATABASE_DEFINITION_BYTES = 1024 * 1024;
 const definitions = {
-  objects: z.array(selected).min(1).max(32),
+  /** Empty only with `allTables`; the runner enforces it. */
+  objects: z.array(selected).max(MAX_DATABASE_OBJECTS),
+  allTables: z
+    .literal(true)
+    .optional()
+    .describe('Read any table the login can read, including ones added later. No object list or saved lookup.'),
   operations: z.array(operation).max(64),
   tools: z.array(identifier).min(1).max(64),
   tenantField: identifier.optional(),
