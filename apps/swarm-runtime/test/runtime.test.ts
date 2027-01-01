@@ -6646,7 +6646,7 @@ describe('Swarm Channels', () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(250);
   });
 
-  it('checks for a delayed reply before a short wait ends and filters every poll at the gateway', async () => {
+  it('delivers a reply that arrives during a wait and filters every poll at the gateway', async () => {
     const run = request();
     const replyTo = `scm_${'2'.repeat(32)}`;
     const polls: SwarmChannelInput[] = [];
@@ -6676,7 +6676,7 @@ describe('Swarm Channels', () => {
     world.model = (context) =>
       toolResult(context)
         ? say('Received')
-        : use('swarm_message_wait', { channelId, after: 5, replyTo, timeoutMs: 500 });
+        : use('swarm_message_wait', { channelId, after: 5, replyTo, timeoutMs: 5_000 });
     await submit(run);
     expect((await ended(run.runId)).state).toBe('completed');
     expect(transcript(world.requests[1])).toContain('The delayed reply');

@@ -1,7 +1,7 @@
 name: CI
 
 # Pull requests run lint, blast-radius tests and the secret scan. Pushes to dev and main run the
-# full suite, then release (dev: beta prerelease, main: stable) and deploy (dev: staging, main:
+# full suite in parallel jobs, then release (dev: beta prerelease, main: stable) and deploy (dev: staging, main:
 # production).
 # Release and deploy are jobs of this workflow, not workflow_run workflows, so they run from the
 # pushed branch with the correct GITHUB_REF and only after every check passed.
@@ -32,10 +32,9 @@ jobs:
           echo "$TITLE" | grep -Eq '^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)(\([a-z0-9._/-]+\))?!?: .{1,100}$' \
             || { echo "::error::PR title must follow Conventional Commits, e.g. 'feat(gateway): add mcp_search_tools'"; exit 1; }
 
-  checks:
+  static:
     runs-on: ubuntu-latest
-    # The full suite takes about 15 minutes; a run cut off here skips the release and the deploy.
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -48,18 +47,86 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Lint
         run: pnpm lint
-      - name: Blast-radius typecheck and tests (pull requests)
-        if: github.event_name == 'pull_request'
+      # Includes go vet of the SSH runner. Pull requests check the blast radius, dev and main everything.
+      - name: Typecheck
         env:
           BASE_REF: origin/${{ github.base_ref }}
-        run: pnpm test:changed
-      - name: Full typecheck and tests (dev and main)
-        if: github.event_name == 'push'
-        run: pnpm typecheck && pnpm test
+          SCOPE: ${{ github.event_name == 'push' && '--all' || '' }}
+          GOTOOLCHAIN: auto
+        run: node scripts/test-changed.mjs --typecheck $SCOPE
       - name: Bundle the Worker
         run: pnpm --filter @agentkit-mcp/worker exec wrangler deploy --dry-run --env staging --outdir ${{ runner.temp }}/worker
       - name: Start the bundled Worker in workerd
         run: node scripts/worker-bundle-smoke.mjs ${{ runner.temp }}/worker
+
+  # One job per share of the suite, so the wall time is the longest share, not the sum. The groups
+  # and what each shard holds are in scripts/test-changed.mjs; every shard must be listed here.
+  # Pull requests run the blast radius of the change, pushes to dev and main run everything.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: core, shard: 1/2 }
+          - { group: core, shard: 2/2 }
+          - { group: swarm-runtime, shard: 1/2 }
+          - { group: swarm-runtime, shard: 2/2 }
+          - { group: swarm-benchmark, shard: 1/2 }
+          - { group: swarm-benchmark, shard: 2/2 }
+          - { group: ssh-runner, shard: 1/1 }
+          - { group: rest, shard: 1/1 }
+    env:
+      GROUP: ${{ matrix.group }}
+      SHARD: ${{ matrix.shard }}
+      SCOPE: ${{ github.event_name == 'push' && '--all' || '' }}
+      BASE_REF: origin/${{ github.base_ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Is there anything to test?
+        id: plan
+        run: node scripts/test-changed.mjs --group "$GROUP" --shard "$SHARD" --plan $SCOPE
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        if: steps.plan.outputs.run == 'true' && matrix.group != 'ssh-runner'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.plan.outputs.run == 'true' && matrix.group != 'ssh-runner'
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.plan.outputs.run == 'true' && matrix.group != 'ssh-runner'
+        run: pnpm install --frozen-lockfile
+      # The document parser tests call these; without them they would skip.
+      - name: Document parser tools
+        if: steps.plan.outputs.run == 'true' && matrix.group == 'rest'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends tesseract-ocr poppler-utils fonts-dejavu-core python3-pil python3-reportlab
+      - name: Test
+        if: steps.plan.outputs.run == 'true'
+        env:
+          REQUIRE_NATIVE_PARSER: "1"
+          GOTOOLCHAIN: auto
+        run: node scripts/test-changed.mjs --group "$GROUP" --shard "$SHARD" $SCOPE
+      # Real PostgreSQL, MySQL and MongoDB in throwaway containers.
+      - name: Database drivers against real servers
+        if: matrix.group == 'rest' && contains(steps.plan.outputs.packages, '@agentkit-mcp/node')
+        run: bash apps/node/test/databases/fixtures.sh
+
+  # The one result the release waits for.
+  checks:
+    if: ${{ always() }}
+    needs: [static, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every check passed
+        env:
+          STATIC: ${{ needs.static.result }}
+          TEST: ${{ needs.test.result }}
+        run: '[ "$STATIC" = success ] && [ "$TEST" = success ]'
 
   secret-scan:
     runs-on: ubuntu-latest

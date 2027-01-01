@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { Client } from 'pg';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { type DatabaseRead, type DatabaseSource, inspectMetadata, readDatabase } from '../../src/databases/driver.js';
 import { failureReason } from '../../src/databases/failure.js';
@@ -139,6 +140,14 @@ describe('scoped database drivers', () => {
     }
     expect(() => ssl('postgres', `${url}?sslmode=off-ish`)).toThrow('invalid_source');
   });
+  it('keeps sslmode=require verified, with no plain-text fallback', () => {
+    for (const engine of ['postgres', 'supabase'] as const) {
+      const url = 'postgresql://reader@db.example.invalid/shop?sslmode=require';
+      const connection = sqlConnection({ engine, url });
+      expect(connection.options.ssl).toMatchObject({ rejectUnauthorized: true, verifyIdentity: true });
+      expect(connection.plaintextFallback).toBe(false);
+    }
+  });
   it('frees the source after a server that never answers', async () => {
     const server = createServer(() => {});
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -161,6 +170,15 @@ describe('scoped database drivers', () => {
     const url = `postgresql://reader@127.0.0.1:${(server.address() as AddressInfo).port}/shop?sslmode=prefer`;
     await expect(readDatabase({ engine: 'postgres', url }, q, AbortSignal.timeout(3000))).rejects.toThrow();
     expect(attempts).toBe(3);
+  });
+  it('does not send a refused password again under prefer', async () => {
+    const connect = vi.spyOn(Client.prototype, 'connect').mockImplementation(async () => {
+      throw Object.assign(new Error('password authentication failed'), { code: '28P01' });
+    });
+    onTestFinished(() => connect.mockRestore());
+    const url = 'postgresql://reader@db.example.invalid/shop?sslmode=prefer';
+    await expect(readDatabase({ engine: 'postgres', url }, q)).rejects.toMatchObject({ reason: 'auth' });
+    expect(connect).toHaveBeenCalledTimes(1);
   });
   it('discovers a large schema up to the gateway limit', () => {
     const rows = Array.from({ length: 300 }, (_, t) =>

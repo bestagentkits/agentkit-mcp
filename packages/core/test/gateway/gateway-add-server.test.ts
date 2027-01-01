@@ -83,6 +83,26 @@ describe('mcp_add_server', () => {
     expect(named.text).not.toContain(KEY);
   });
 
+  it('refuses a credential-named query parameter even when its value does not look like a key', async () => {
+    const h = await setup();
+    const plain = ['open', 'sesame'].join('-');
+    for (const param of ['password', 'api_key', 'token']) {
+      const answer = await h.add({ url: `https://tools.example.com/mcp?${param}=${plain}` });
+      expect(answer.isError, param).toBe(true);
+      expect(answer.text, param).toContain('invalid_url');
+      expect(answer.text, param).not.toContain(plain);
+    }
+  });
+
+  it('does not report a connection the exposure profile hides', async () => {
+    const h = await setup();
+    // The first profile becomes the default, and this one shows no connection.
+    expect((await h.api('POST', '/profiles', h.manager, { name: 'narrow', connections: [] })).status).toBe(201);
+    const answer = await h.add({ url: UPSTREAM_URL });
+    expect(answer).toMatchObject({ status: 'confirm_in_console', type: 'server' });
+    expect(answer.state).toBeUndefined();
+  });
+
   it('takes an address without a scheme as https, as the console form does', async () => {
     const h = await setup();
     expect(await h.add({ url: 'mcp.example.test/mcp' })).toMatchObject({

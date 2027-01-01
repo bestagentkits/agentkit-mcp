@@ -75,6 +75,13 @@ const data = (answer: unknown): ToolAnswer => ({
   isError: false,
 });
 
+/**
+ * How long to sleep before looking again with `left` ms to go: at most a second, and short of the
+ * deadline so a fast lookup checks once more. The reserve covers the lease and the read. The last
+ * few milliseconds are slept out instead of spinning or expiring early.
+ */
+export const pauseMs = (left: number) => Math.min(1_000, left - (left > 20 ? Math.min(100, Math.ceil(left / 5)) : 0));
+
 /** Wait inside one metered tool call. Incoming traffic never starts another model turn. */
 export async function callChannel(
   access: ChannelAccess,
@@ -147,12 +154,7 @@ export async function callChannel(
     const left = until - Date.now();
     if (left <= 0) return data({ timedOut: true, after });
     // Catch up on older pages before sleeping for new traffic.
-    if (after === previous) {
-      // Reserve time for the lease and RPC. A fast lookup can check once more near the
-      // deadline. Sleep out the final few milliseconds instead of spinning or expiring early.
-      const reserve = left > 20 ? Math.min(100, Math.ceil(left / 5)) : 0;
-      await scheduler.wait(Math.min(1_000, left - reserve), { signal });
-    }
+    if (after === previous) await scheduler.wait(pauseMs(left), { signal });
     if (Date.now() >= until) return data({ timedOut: true, after });
   }
 }
