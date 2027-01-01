@@ -1,4 +1,4 @@
-import type { CallToolResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
+import type { CallToolResult, ListToolsResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
 import type { Principal } from '../auth/verifier.js';
 import type { GatewayConfig } from '../config.js';
 import { toolError } from '../tools/tool-results.js';
@@ -11,8 +11,9 @@ import { clientSupportsApps, declaredExtension } from './mcp-apps.js';
  * each view's calls to the view's own upstream connection (the `best.agentkit/server` provenance of
  * the gateway's direct tools), mark every call a view originates with {@link META_VIEW}, and never
  * treat view output as a person's instruction or approval. A declaration is not evidence, so only the
- * OAuth clients the operator qualified (`MCP_APPS_FEDERATION_CLIENTS`) are served; every other
- * request answers exactly as without federation.
+ * OAuth clients the operator qualified (`MCP_APPS_FEDERATION_CLIENTS`) are served this way. Where
+ * that list holds {@link ANY_APPS_HOST}, any host declaring MCP Apps is served too, without those
+ * promises ({@link serveViewIsolation}); every other request answers exactly as without federation.
  */
 
 export const APPS_FEDERATION_EXTENSION_ID = 'best.agentkit/apps-federation';
@@ -33,6 +34,15 @@ export function registerAppsFederationExtension(server: McpServer): void {
   });
 }
 
+/**
+ * Whether any host can be served a view: federation is on and the operator qualified at least one.
+ * Until then nothing is catalogued or reported, so no tool waits for re-approval for a view that
+ * nobody could see.
+ */
+export function federationLive(config: GatewayConfig): boolean {
+  return config.mcpAppsFederationEnabled && config.mcpAppsFederationClients.length > 0;
+}
+
 /** Whether federation is on and `principal`'s OAuth client is one the operator qualified. */
 export function federationClient(config: GatewayConfig, principal: Principal | undefined): boolean {
   return (
@@ -42,20 +52,89 @@ export function federationClient(config: GatewayConfig, principal: Principal | u
   );
 }
 
+/** In `MCP_APPS_FEDERATION_CLIENTS`: serve views to any host that supports MCP Apps (ADR 0026 addendum). */
+export const ANY_APPS_HOST = '*';
+
+/** A host the operator qualified by client id, declaring that it scopes a view's calls itself. */
+function scopedViewHost(config: GatewayConfig, principal: Principal | undefined, ctx: ServerContext | undefined) {
+  if (!federationClient(config, principal) || !clientSupportsApps(ctx)) return false;
+  const settings = declaredExtension(ctx, APPS_FEDERATION_EXTENSION_ID);
+  if (!settings) return false;
+  return settings.revision === undefined || settings.revision === APPS_FEDERATION_REVISION;
+}
+
 /**
- * Whether this request may see upstream views: federation is on, the caller's client is qualified,
- * and on the 2026-07-28 wire the request declares MCP Apps with the HTML view MIME type and this
- * extension (with no revision, or the one the gateway implements).
+ * A generic MCP Apps host, such as ChatGPT or Claude, served because the operator listed
+ * {@link ANY_APPS_HOST}. It does not know which upstream a view came from, so its listing is what
+ * keeps a view to its own server ({@link serveViewIsolation}).
+ */
+function unscopedViewHost(config: GatewayConfig, principal: Principal | undefined, ctx: ServerContext | undefined) {
+  return (
+    config.mcpAppsFederationEnabled &&
+    config.mcpAppsFederationClients.includes(ANY_APPS_HOST) &&
+    principal !== undefined &&
+    clientSupportsApps(ctx) &&
+    // A qualified client that declares the extension is served as one, or (another revision) not at all.
+    !(federationClient(config, principal) && declaredExtension(ctx, APPS_FEDERATION_EXTENSION_ID))
+  );
+}
+
+/**
+ * Whether this request may see upstream views: federation is on, and on the 2026-07-28 wire the
+ * request declares MCP Apps with the HTML view MIME type, from a qualified client that also declares
+ * this extension, or from any client where the operator allows that.
  */
 export function federationRequest(
   config: GatewayConfig,
   principal: Principal | undefined,
   ctx: ServerContext | undefined,
 ): boolean {
-  if (!federationClient(config, principal) || !clientSupportsApps(ctx)) return false;
-  const settings = declaredExtension(ctx, APPS_FEDERATION_EXTENSION_ID);
-  if (!settings) return false;
-  return settings.revision === undefined || settings.revision === APPS_FEDERATION_REVISION;
+  return scopedViewHost(config, principal, ctx) || unscopedViewHost(config, principal, ctx);
+}
+
+interface ListedTool {
+  _meta?: Record<string, unknown>;
+}
+
+/**
+ * Mark every tool `visibility: ["model"]` except those of the servers whose views this listing
+ * links, so a host refuses a view's call to a gateway tool or to another server. A listing that
+ * links no upstream view is returned as it is.
+ */
+export function isolateViews<T extends ListedTool>(tools: T[], viewPrefix: string, serverKey: string): T[] {
+  const uiOf = (tool: T) => tool._meta?.ui as Record<string, unknown> | undefined;
+  const linked = tools.filter((tool) => String(uiOf(tool)?.resourceUri ?? '').startsWith(viewPrefix));
+  if (linked.length === 0) return tools;
+  // Only a named server is ever exempt: gateway tools name none.
+  const viewing = new Set<unknown>(
+    linked.map((tool) => tool._meta?.[serverKey]).filter((name) => typeof name === 'string'),
+  );
+  return tools.flatMap((tool) => {
+    if (viewing.has(tool._meta?.[serverKey])) return [tool];
+    // Listed for apps only (ADR 0086 holds it back from the model): no view may call it either, so it
+    // leaves this listing instead of becoming the model's.
+    const visibility = uiOf(tool)?.visibility;
+    if (Array.isArray(visibility) && !visibility.includes('model')) return [];
+    return [{ ...tool, _meta: { ...tool._meta, ui: { ...uiOf(tool), visibility: ['model'] } } }];
+  });
+}
+
+/** Apply {@link isolateViews} to this server's `tools/list` for a generic host. */
+export function serveViewIsolation(
+  server: McpServer,
+  config: GatewayConfig,
+  principal: Principal | undefined,
+  keys: { viewPrefix: string; serverKey: string },
+): void {
+  // Justified cast: the accessor is `protected` on the SDK's Protocol class and has no public twin.
+  const protocol = server.server as unknown as { _getRequestHandler(method: string): Handler | undefined };
+  const list = protocol._getRequestHandler('tools/list');
+  if (!list) return;
+  server.server.setRequestHandler('tools/list', async (request, context) => {
+    const listed = (await list(request as never, context)) as ListToolsResult;
+    if (!unscopedViewHost(config, principal, context)) return listed;
+    return { ...listed, tools: isolateViews(listed.tools, keys.viewPrefix, keys.serverKey) };
+  });
 }
 
 /** The view handle a `tools/call` request names in its `_meta` (any value, for the caller to check), or undefined. */

@@ -92,7 +92,7 @@ export function ToolView({
           ['Risk', tool.risk],
           ['Revision', String(tool.revision)],
           ['Fingerprint', <code>{tool.fingerprint}</code>],
-          // An upstream MCP Apps view the fingerprint covers; served only to qualified hosts (ADR 0026).
+          // An upstream MCP Apps view the fingerprint covers; served only to the hosts the operator allows (ADR 0026).
           ...(tool.view
             ? [['MCP Apps view', <code>{viewSummary(tool.view)}</code>] as [string, ComponentChildren]]
             : []),

@@ -70,9 +70,11 @@ Các tính năng này tắt mặc định trên instance tự host. Hai cột ho
 | Chia sẻ hạn mức subscription                                             | `SUBSCRIPTIONS_ENABLED`       |   bật   |    bật     |
 | Gói SkillX bên cạnh skill có sẵn                                         | `SKILLX_PACKAGES`             |   tắt   |    tắt     |
 | Xếp hạng lại ngữ nghĩa bằng khóa model của chủ sở hữu                    | `DECISION_RERANK_ENABLED`     |   bật   |    bật     |
-| Liên kết MCP Apps từ upstream                                            | `MCP_APPS_FEDERATION_ENABLED` |   tắt   |    tắt     |
+| Liên kết MCP Apps từ upstream                                            | `MCP_APPS_FEDERATION_ENABLED` |  bật¹   |    bật¹    |
 | Module Account và Contributor                                            | `MODULES=account,contributor` |   tắt   |    tắt     |
 | Enterprise-Managed Authorization (chưa kiểm chứng với IdP thật)          | `EMA_ENABLED`                 |   tắt   |    tắt     |
+
+¹ Phục vụ cho host hỗ trợ MCP Apps (`MCP_APPS_FEDERATION_CLIENTS` là `*`), chỉ với kết nối mà chủ sở hữu đã bật giao diện ([ADR 0026](docs/adr/0026-upstream-mcp-apps-federation.md#generic-hosts-2027-01-01)).
 
 Lộ trình nằm ở
 [epic v1.0 (#1)](https://github.com/bestagentkits/agentkit-mcp/issues/1) và

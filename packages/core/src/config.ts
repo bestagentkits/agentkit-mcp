@@ -259,14 +259,14 @@ export interface GatewayConfig {
   mcpAppsEnabled: boolean;
   /**
    * `MCP_APPS_FEDERATION_ENABLED`: federate upstream MCP Apps views of model-visible tools (ADR 0026,
-   * Option C) to qualified hosts: a 2026-07-28 request from an allowlisted OAuth client that declares
-   * both `io.modelcontextprotocol/ui` and `best.agentkit/apps-federation`. Off by default; needs
+   * Option C) to the hosts `mcpAppsFederationClients` allows, on 2026-07-28 requests. Off by default; needs
    * `MCP_APPS_ENABLED`. Off means no upstream view is catalogued, linked or served.
    */
   mcpAppsFederationEnabled: boolean;
   /**
    * `MCP_APPS_FEDERATION_CLIENTS`: OAuth client ids of the hosts qualified for upstream views, comma
-   * separated. Empty by default, which serves upstream views to nobody. Needs
+   * separated, each also declaring `best.agentkit/apps-federation`; `*` adds any MCP Apps host.
+   * Empty by default, which serves upstream views to nobody. Needs
    * `MCP_APPS_FEDERATION_ENABLED`.
    */
   mcpAppsFederationClients: string[];

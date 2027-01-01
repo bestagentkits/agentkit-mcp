@@ -30,7 +30,8 @@ function ViewsPanel({
         <>
           <div class="setting">
             <p class="meta" id="views-label">
-              MCP Apps views: this server may show its own screens in chat (experimental).
+              MCP Apps views: this server may show its own screens in chat (experimental). A screen can ask to use tools
+              of this server and of your other servers that show screens; your approval rules still apply.
             </p>
             <input
               ref={viewsSwitch}
