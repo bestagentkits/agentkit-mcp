@@ -3073,6 +3073,13 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
     columns: [{ table: 'gateway_workflows', column: 'agent_client', definition: 'TEXT' }],
   },
+  {
+    id: '0100_swarm_github_installations',
+    // The installations of the gateway's GitHub App the person had a part in when they connected, as a
+    // JSON list of ids. NULL for a connection made before, and when GitHub did not say. Additive.
+    statements: [],
+    columns: [{ table: 'swarm_github_accounts', column: 'installations', definition: 'TEXT' }],
+  },
 ];
 
 /**

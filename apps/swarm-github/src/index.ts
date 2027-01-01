@@ -19,6 +19,7 @@ import {
   type PermitRequest,
   type ReadPinnedRequest,
   type ReconcileRequest,
+  type RepositoriesRequest,
   type ResolveForRequest,
   type ResolveRequest,
   type UpdateRequest,
@@ -76,6 +77,9 @@ export class RepositoryCredentials extends WorkerEntrypoint<GitHubEnv> {
 
 /** For the gateway only: it names the person, and this Worker believes it. It can read, never write. */
 export class GitHubConnection extends WorkerEntrypoint<GitHubEnv> implements GitHubConnectionRpc {
+  repositories(request: RepositoriesRequest) {
+    return new Connection(github(this.env)).repositories(request);
+  }
   installUrl() {
     return new Connection(github(this.env)).installUrl();
   }

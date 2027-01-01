@@ -1180,3 +1180,32 @@ html:has(#swarm-pane-chat:not([hidden]) form.swarm-compose) {
   min-height: 7rem;
   flex: auto;
 }
+
+.swarm-repositories {
+  margin-block: var(--ak-space-4);
+}
+.swarm-repositories-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ak-space-3);
+}
+.swarm-repositories input {
+  width: 100%;
+  margin-block: 0.5rem;
+}
+.swarm-repositories ul {
+  list-style: none;
+  padding: 0;
+  margin-block: 0.5rem;
+}
+.swarm-repositories li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding-block: 0.5rem;
+  border-bottom: 1px solid var(--ak-color-border);
+  overflow-wrap: anywhere;
+}
