@@ -76,16 +76,25 @@ function GitHubConnection({ back, now }: GitHubProps) {
     if (code && state) void finish(code, state).then(github.reload);
   }, []);
 
-  const connect = async () => {
+  /** `keep` signs in again without changing what the account already allows. */
+  const connect = async (keep = false) => {
     let url = '';
     await change.run('Connect GitHub', async () => {
       // Every page that offers this button says what the fixes are, while the gateway makes them.
       const fixes = github.result?.ok && github.result.data.fixesChecks;
       const reviews = github.result?.ok && github.result.data.reviewFeedback;
+      const held = keep && github.last?.data.account;
       const answer = await client.post(
         'POST /swarm/github/connect',
         {},
-        fixes ? { updatesDraft: true, ...(reviews && { reviewFeedback: true }) } : {},
+        held
+          ? {
+              updatesDraft: held.updatesDraft === true,
+              ...(reviews && held.reviewFeedback && { reviewFeedback: true }),
+            }
+          : fixes
+            ? { updatesDraft: true, ...(reviews && { reviewFeedback: true }) }
+            : {},
       );
       if (!answer.ok) return answer;
       url = answer.data.url;
@@ -140,11 +149,11 @@ function GitHubConnection({ back, now }: GitHubProps) {
                   <p class="meta">Switching to another account also stops the runs that work with this one.</p>
                   <div class="actions">
                     {(fixesChecks && !account.updatesDraft) || (reviewFeedback && !account.reviewFeedback) ? (
-                      <button type="button" class="primary" disabled={busy || !available} onClick={connect}>
+                      <button type="button" class="primary" disabled={busy || !available} onClick={() => connect()}>
                         Connect again and allow fixes
                       </button>
                     ) : null}
-                    <button type="button" disabled={busy || !available} onClick={connect}>
+                    <button type="button" disabled={busy || !available} onClick={() => connect()}>
                       Use another account
                     </button>
                     <ConfirmButton
@@ -179,7 +188,7 @@ function GitHubConnection({ back, now }: GitHubProps) {
                 repository sees its drafts.{fixesChecks ? ` ${FIXES}` : ''}
                 {reviewFeedback ? ` ${REVIEWS}` : ''} Nothing is merged, and you can disconnect at any time.
               </p>
-              <button type="button" class="primary" disabled={busy} onClick={connect}>
+              <button type="button" class="primary" disabled={busy} onClick={() => connect()}>
                 Connect GitHub
               </button>
             </>
@@ -191,7 +200,7 @@ function GitHubConnection({ back, now }: GitHubProps) {
         <GitHubRepositoryList
           key={`${github.last.data.account.login}:${github.last.data.account.connectedAt}`}
           busy={busy}
-          onConnectAgain={connect}
+          onConnectAgain={() => connect(true)}
         />
       ) : null}
       <GitHubAppSetup

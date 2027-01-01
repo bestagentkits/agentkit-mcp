@@ -105,7 +105,7 @@ export function GitHubRepositoryList({ busy: leaving, onConnectAgain }: Props) {
             : found.length > 0
               ? ''
               : next === null
-                ? 'No repository yet. Install the GitHub App and select the repositories your agents may work on, then press Refresh.'
+                ? 'No repository yet. Install the GitHub App and select the repositories your agents may work on, then press Refresh. For an organization, press Update from GitHub.'
                 : 'None found yet. Look for more.'}
       </p>
       {!busy && next !== null ? (
