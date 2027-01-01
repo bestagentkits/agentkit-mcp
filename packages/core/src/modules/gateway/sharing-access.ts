@@ -10,7 +10,14 @@ import {
 } from '../../apivault/sharing-model.js';
 import { createSharingStore, type MemberShare } from '../../apivault/sharing-store.js';
 import type { Principal } from '../../auth/principal.js';
-import { type CatalogTool, policyRow, type VisibleTool, visibleTools } from '../../catalog/index.js';
+import {
+  type CatalogTool,
+  policyRow,
+  type VisibleSummary,
+  type VisibleTool,
+  type visibleSummaries,
+  visibleTools,
+} from '../../catalog/index.js';
 import { decide, evaluatePolicy, type PolicyRule } from '../../policy/evaluate.js';
 import { toolError } from '../../tools/tool-results.js';
 import type { UpstreamConnection } from '../../upstream/connection-model.js';
@@ -88,20 +95,28 @@ export async function memberSharedServers(ctx: GatewayContext, principal: Princi
 /**
  * The shared tools the member may discover on `targets`: the owner's visible catalog rows of each
  * shared connection that the share covers and the owner's `discover` policies allow, named by the
- * shared server. One catalog query and one policy query per target.
+ * shared server. One catalog query and one policy query per target. `read` without the schemas is
+ * enough to search and list.
  */
+export async function sharedVisibleTools(ctx: GatewayContext, targets: readonly SharedTarget[]): Promise<VisibleTool[]>;
 export async function sharedVisibleTools(
   ctx: GatewayContext,
   targets: readonly SharedTarget[],
-): Promise<VisibleTool[]> {
-  const out: VisibleTool[] = [];
+  read: typeof visibleSummaries,
+): Promise<VisibleSummary[]>;
+export async function sharedVisibleTools(
+  ctx: GatewayContext,
+  targets: readonly SharedTarget[],
+  read: typeof visibleSummaries = visibleTools,
+): Promise<VisibleSummary[]> {
+  const out: VisibleSummary[] = [];
   for (const target of targets) {
     const owner = target.access.share.owner;
     const { results: rules } = await ctx.db
       .prepare("SELECT id, level, target, action, effect FROM policies WHERE owner = ? AND action = 'discover'")
       .bind(owner)
       .all<PolicyRule>();
-    for (const entry of await visibleTools(ctx.db, owner, target.connection.id)) {
+    for (const entry of await read(ctx.db, owner, target.connection.id)) {
       if (!shareCovers(target.access.share, entry.tool.name)) continue;
       if (decide({ subject: owner, action: 'discover', tool: policyRow(entry.tool) }, rules).effect !== 'allow')
         continue;

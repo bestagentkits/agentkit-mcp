@@ -87,7 +87,15 @@ export interface StoredPendingUpdate extends PendingUpdate {
 }
 
 /** One cached upstream tool of one owner's connection. */
-export interface CatalogTool {
+export interface CatalogTool extends CatalogSummary {
+  inputSchema: Record<string, unknown>;
+  outputSchema: Record<string, unknown> | null;
+  /** A newer compatible definition waiting for a review that stops nothing; null when there is none. */
+  pendingUpdate: StoredPendingUpdate | null;
+}
+
+/** A cached tool without its schemas: all that finding, listing and deciding about it takes. */
+export interface CatalogSummary {
   connectionId: string;
   owner: string;
   name: string;
@@ -95,8 +103,6 @@ export interface CatalogTool {
   revision: number;
   title: string | null;
   description: string | null;
-  inputSchema: Record<string, unknown>;
-  outputSchema: Record<string, unknown> | null;
   annotations: Record<string, unknown> | null;
   /**
    * The allowlisted MCP Apps view link, catalogued only while upstream Apps federation is on and the
@@ -108,8 +114,6 @@ export interface CatalogTool {
    * fingerprint is the one the tool has without the link (federation turned on for its connection).
    */
   viewLinkChanged: boolean;
-  /** A newer compatible definition waiting for a review that stops nothing; null when there is none. */
-  pendingUpdate: StoredPendingUpdate | null;
   /**
    * Why the current definition is not compatible with the approved one it replaced: empty when it is
    * (the account reviews every change), null when nothing changed or it is not known.
@@ -204,7 +208,7 @@ function pendingOf(row: CatalogRow): StoredPendingUpdate | null {
   return stored && typeof stored.fingerprint === 'string' ? stored : null;
 }
 
-function changeReasonsOf(row: CatalogRow): ChangeReason[] | null {
+function changeReasonsOf(row: Omit<CatalogRow, DefinitionColumn>): ChangeReason[] | null {
   if (!row.change_reasons || row.approved_fingerprint === row.fingerprint || holdOf(row.approved_fingerprint)) {
     return null;
   }
@@ -218,21 +222,30 @@ function changeReasonsOf(row: CatalogRow): ChangeReason[] | null {
 
 export function toCatalogTool(row: CatalogRow): CatalogTool {
   return {
+    ...toCatalogSummary(row),
+    inputSchema: parseObject(row.input_schema) ?? {},
+    outputSchema: parseObject(row.output_schema),
+    pendingUpdate: pendingOf(row),
+  };
+}
+
+/** The columns that can be large, which {@link toCatalogSummary} does not need. */
+export type DefinitionColumn = 'input_schema' | 'output_schema' | 'pending_definition';
+
+export function toCatalogSummary(row: Omit<CatalogRow, DefinitionColumn>): CatalogSummary {
+  return {
     connectionId: row.connection_id,
     owner: row.owner,
     name: row.name,
     revision: row.revision,
     title: row.title,
     description: row.description,
-    inputSchema: parseObject(row.input_schema) ?? {},
-    outputSchema: parseObject(row.output_schema),
     annotations: parseObject(row.annotations),
     view: parseStoredView(row.ui_view),
     viewLinkChanged:
       typeof row.ui_base_fingerprint === 'string' &&
       row.approved_fingerprint === row.ui_base_fingerprint &&
       row.fingerprint !== row.ui_base_fingerprint,
-    pendingUpdate: pendingOf(row),
     changeReasons: changeReasonsOf(row),
     fingerprint: row.fingerprint,
     approvedFingerprint: holdOf(row.approved_fingerprint) ? null : row.approved_fingerprint,
@@ -249,7 +262,7 @@ export function toCatalogTool(row: CatalogRow): CatalogTool {
 }
 
 /** The columns `evaluatePolicy` reads, from a catalog tool. */
-export function policyRow(tool: CatalogTool): CatalogToolRow {
+export function policyRow(tool: CatalogSummary): CatalogToolRow {
   return {
     connection_id: tool.connectionId,
     owner: tool.owner,
