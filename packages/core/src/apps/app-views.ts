@@ -414,7 +414,7 @@ const USAGE_RENDER = `
   }
   function toolRows(items) {
     return items.map(function (t) {
-      var name = t.connectionName || (t.connectionId ? 'removed connection' : '');
+      var name = t.connectionName || (t.connectionId ? 'shared or removed connection' : '');
       return [name, t.tool, t.attempted, t.succeeded, t.toolError + t.failed, t.denied, t.approvalRequired];
     });
   }
@@ -429,7 +429,6 @@ const USAGE_RENDER = `
     ['artifacts.created', 'Files created'], ['skills.library_changes', 'Skill library changes']
   ];
   function measureValue(f) {
-    if (f.value === null) return 'unknown';
     if (f.unit === 'ratio') return Math.round(f.value * 1000) / 10 + '%';
     return f.unit === 'ms' ? f.value + ' ms' : f.value;
   }
@@ -437,8 +436,8 @@ const USAGE_RENDER = `
     var rows = [];
     MEASURES.forEach(function (entry, index) {
       var f = figures.filter(function (item) { return item.measure === entry[0]; })[0];
-      if (!f || (index > 2 && !f.value)) return;
-      var partial = f.value !== null && f.coverage && f.coverage.complete === false;
+      if (!f || f.value === null || (index > 2 && !f.value)) return;
+      var partial = f.coverage && f.coverage.complete === false;
       rows.push([entry[1], partial ? measureValue(f) + ' (partial)' : measureValue(f)]);
     });
     return rows;
@@ -482,12 +481,12 @@ const ARTIFACTS_SUMMARY = `
 
 const ARTIFACTS_HELPERS = `
 function size(value) {
-  if (typeof value !== 'number') return text(value);
+  if (typeof value !== 'number') return value;
   if (value < 1024) return value + ' B';
   var units = ['KB', 'MB', 'GB'];
   var amount = value / 1024;
   var unit = 0;
-  while (amount >= 1024 && unit < units.length - 1) { amount /= 1024; unit++; }
+  while (amount >= 1000 && unit < units.length - 1) { amount /= 1024; unit++; }
   return (amount < 10 ? amount.toFixed(1) : Math.round(amount)) + ' ' + units[unit];
 }
 `;

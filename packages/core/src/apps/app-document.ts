@@ -61,17 +61,16 @@ const VIEW_STYLE = `
 body{margin:0;overflow-wrap:anywhere;padding:var(--ak-space-3);background:var(--color-background-primary,var(--ak-color-bg));color:var(--color-text-primary,var(--ak-color-text))}
 h1{font-size:var(--ak-text-md);margin:0 0 var(--ak-space-1)}h2{font-size:var(--ak-text-md);margin:var(--ak-space-4) 0 var(--ak-space-2)}
 p{margin:var(--ak-space-1) 0}.muted,td::before{color:var(--color-text-secondary,var(--ak-color-text-muted))}.error{color:var(--color-text-danger,var(--ak-color-error))}
-#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto}#ak-details.short{max-height:300px}
+#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto;position:relative}#ak-details.short{max-height:300px}
 table{border-collapse:collapse;width:100%;margin:var(--ak-space-1) 0}
 th,td,.w tr{text-align:left;padding:var(--ak-space-1) var(--ak-space-2);border-bottom:1px solid var(--color-border-primary,var(--ak-color-border));vertical-align:top;word-break:break-word}
 th{font-weight:600;word-break:normal;overflow-wrap:normal}td{min-width:7ch}td button,td .badge{overflow-wrap:normal;word-break:normal}
 @media (max-width:560px){
 table.w,table.w tr,table.w td{display:block}
-table.w .head{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 table.w td{display:flex;align-items:baseline;gap:var(--ak-space-2);min-width:0;padding:1px 0;border:0}
-table.w td::before{content:attr(data-label);flex:0 0 38%}
+table.w td::before{content:attr(data-label);content:attr(data-label) / "";flex:0 0 38%}
 table.w td[data-label=""]::before{content:none}
-table.w td.blank{display:none}
+table.w .head,table.w td.blank{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 }
 pre{white-space:pre-wrap;word-break:break-word;font-family:var(--font-mono,var(--ak-font-mono));font-size:var(--ak-text-xs);margin:var(--ak-space-1) 0;padding:var(--ak-space-2);background:var(--color-background-secondary,var(--ak-color-surface-muted));border:1px solid var(--color-border-primary,var(--ak-color-border));border-radius:var(--border-radius-md,var(--ak-radius-sm))}
 button{font:inherit;padding:2px var(--ak-space-2);margin:2px var(--ak-space-1) 2px 0;border:1px solid var(--color-border-primary,var(--ak-color-border));border-radius:var(--border-radius-md,var(--ak-radius-sm));background:var(--color-background-secondary,var(--ak-color-surface));color:inherit;cursor:pointer}
@@ -164,8 +163,8 @@ const RUNTIME = `
       t.appendChild(tr);
     });
     if (rows.length > MAX_ROWS) {
-      var more = el('tr');
-      var cell = el('td', (rows.length - MAX_ROWS) + ' more not shown', 'muted');
+      var more = role(el('tr'), 'row');
+      var cell = role(el('td', (rows.length - MAX_ROWS) + ' more not shown', 'muted'), 'cell');
       cell.colSpan = headers.length;
       cell.setAttribute('data-label', '');
       more.appendChild(cell);
@@ -194,9 +193,11 @@ const RUNTIME = `
     if (isNaN(d.getTime())) return text(value);
     var options = { dateStyle: 'medium', timeStyle: 'short' };
     if (zone) options.timeZone = zone;
-    try { return d.toLocaleString(locale, options); } catch (invalid) {
-      return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-    }
+    // A locale the browser refuses must not cost the host's time zone, so each is dropped on its own.
+    try { return d.toLocaleString(locale, options); } catch (badLocale) {}
+    try { return d.toLocaleString(undefined, options); } catch (badZone) {}
+    delete options.timeZone;
+    return d.toLocaleString(undefined, options);
   }
   function remaining(value) {
     var ms = new Date(String(value)).getTime() - Date.now();

@@ -289,8 +289,16 @@ interface PassRow {
 /** A sum of `n` over the pre-grouped rows that match `when`. */
 const sumN = (when: string) => `SUM(CASE WHEN ${when} THEN n ELSE 0 END)`;
 
-/** The current name of a ranked connection, read with its row so no reader has to show the internal id. */
-const connectionNameSql = (conn: string) => `(SELECT name FROM upstream_connections WHERE owner = ? AND id = ${conn})`;
+/**
+ * The current name of a ranked connection, read with its row so no reader has to show the internal id:
+ * the owner's own connection, else the share a member calls while they are still in its workspace.
+ * Takes the owner twice.
+ */
+const connectionNameSql = (conn: string) => `COALESCE(
+  (SELECT name FROM upstream_connections WHERE owner = ? AND id = ${conn}),
+  (SELECT s.name FROM api_workspace_shares s
+     JOIN api_workspace_members m ON m.workspace_id = s.workspace_id AND m.subject = ?
+    WHERE s.connection_id = ${conn} LIMIT 1))`;
 
 const toolRow = (row: ToolGroupRow): UsageToolRow => ({
   connectionId: safeName(row.conn),
@@ -464,7 +472,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
           ORDER BY attempted DESC, conn, tool
           LIMIT ? OFFSET ?`,
       )
-      .bind(owner, owner, window.since, window.until, ...params, limit, offset)
+      .bind(owner, owner, owner, window.since, window.until, ...params, limit, offset)
       .all<ToolGroupRow>();
     return { rows: results.map(toolRow), groups: results[0]?.groups ?? 0 };
   }
@@ -558,6 +566,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
         owner,
         window.since,
         window.until,
+        owner,
         owner,
         USAGE_TOP_TOOLS,
         USAGE_TOP_ERROR_CODES,

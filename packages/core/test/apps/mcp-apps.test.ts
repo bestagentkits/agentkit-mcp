@@ -478,7 +478,7 @@ describe('MCP Apps views on a phone', () => {
     expect(text).toContain('Success rate75%');
     expect(text).toContain('Typical response time820 ms (partial)');
     expect(text).toContain('github');
-    expect(text).toContain('removed connection');
+    expect(text).toContain('shared or removed connection');
     for (const hidden of ['tools.invoke', 'requests.total', 'Denied0', 'conn-9f2', 'conn-7aa']) {
       expect(text).not.toContain(hidden);
     }
@@ -487,6 +487,11 @@ describe('MCP Apps views on a phone', () => {
   it('labels each cell of a wide table so it can stack, and keeps the table roles', async () => {
     const root = await show({ locale: 'not a locale!', timeZone: 'Nowhere/Here' });
     // A host context the runtime refuses still leaves a readable time.
+    const zoneOnly = await show({ locale: 'not a locale!', timeZone: 'Asia/Ho_Chi_Minh' });
+    expect(zoneOnly.textContent).toContain('3:00 PM');
+    // Hidden header rows and blank cells are clipped, not removed, and stay inside the scroll box.
+    expect(APP_STYLE).toContain('overflow:auto;position:relative}');
+    expect(APP_STYLE).not.toContain('td.blank{display:none');
     expect(root.textContent).not.toContain('T08:00:00');
     const [wide] = root.find((node) => node.tag === 'table' && node.className === 'w');
     expect(wide?.attributes.role).toBe('table');
@@ -1239,7 +1244,7 @@ describe('MCP Apps long details', () => {
     expect(short?.attributes).toEqual({ 'aria-live': 'off' });
     // The details are the only block that caps its height, so no scroll region sits inside another.
     expect(APP_STYLE.match(/max-height:\d+px/g)).toEqual(['max-height:400px', 'max-height:300px']);
-    expect(APP_STYLE).toContain('#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto}');
+    expect(APP_STYLE).toContain('#ak-details{margin-top:var(--ak-space-2);max-height:400px;overflow:auto;position:relative}');
   });
 });
 

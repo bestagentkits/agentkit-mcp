@@ -640,6 +640,30 @@ describe('usage isolation and caps', () => {
     }
   });
 
+  it('names a shared connection by its share, only while the caller is in the workspace', async () => {
+    const { db, service } = await setup();
+    await db
+      .prepare(
+        `INSERT INTO api_workspace_shares (id, workspace_id, owner, connection_id, name, limits, created_at, updated_at)
+         VALUES ('s1', 'w1', 'user-2', 'conn-1', 'billing', '{}', 1, 1)`,
+      )
+      .run();
+    await insert(db, [call('echo', 'success')]);
+    const window = { since: SINCE, until: UNTIL };
+    const name = async () => [
+      (await service.report('user-1', window)).tools.items[0]?.connectionName,
+      (await service.tools('user-1', window)).items[0]?.connectionName,
+    ];
+    expect(await name()).toEqual([undefined, undefined]);
+    await db
+      .prepare(
+        `INSERT INTO api_workspace_members (workspace_id, subject, roles, added_by, created_at, updated_at)
+         VALUES ('w1', 'user-1', '["caller"]', 'user-2', 1, 1)`,
+      )
+      .run();
+    expect(await name()).toEqual(['billing', 'billing']);
+  });
+
   it('never mixes another owner into figures, breakdowns or comparisons', async () => {
     const { db, service } = await setup();
     await insert(db, [
