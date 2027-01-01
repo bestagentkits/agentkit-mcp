@@ -47,14 +47,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Lint
         run: pnpm lint
-      - name: Blast-radius typecheck (pull requests)
-        if: github.event_name == 'pull_request'
+      # Includes go vet of the SSH runner. Pull requests check the blast radius, dev and main everything.
+      - name: Typecheck
         env:
           BASE_REF: origin/${{ github.base_ref }}
-        run: node scripts/test-changed.mjs --typecheck
-      - name: Full typecheck (dev and main)
-        if: github.event_name == 'push'
-        run: pnpm typecheck
+          SCOPE: ${{ github.event_name == 'push' && '--all' || '' }}
+          GOTOOLCHAIN: auto
+        run: node scripts/test-changed.mjs --typecheck $SCOPE
       - name: Bundle the Worker
         run: pnpm --filter @agentkit-mcp/worker exec wrangler deploy --dry-run --env staging --outdir ${{ runner.temp }}/worker
       - name: Start the bundled Worker in workerd

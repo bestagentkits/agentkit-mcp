@@ -104,6 +104,7 @@ function selectPackages() {
 
 function run(command, args, cwd) {
   const result = spawnSync(command, args, { stdio: 'inherit', cwd });
+  if (result.error) console.error(`${command}: ${result.error.message}`);
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
@@ -146,12 +147,9 @@ if (selected.length === 0) {
 
 const node = selected.filter((name) => name !== SSH_RUNNER);
 const go = selected.includes(SSH_RUNNER);
-if (!group) {
-  console.log(`${values.typecheck ? 'Typechecking' : 'Testing'}: ${selected.join(', ')}`);
-  pnpm('typecheck', node);
-  if (go) goRunner(['vet', './...']);
-}
-if (!values.typecheck) {
-  pnpm('test', node, shardArgs);
-  if (go) goRunner(['test', './...']);
-}
+if (!group) console.log(`${values.typecheck ? 'Typechecking' : 'Testing'}: ${selected.join(', ')}`);
+if (!group) pnpm('typecheck', node);
+if (!values.typecheck) pnpm('test', node, shardArgs);
+// Go last, so that a machine without it still runs everything else first.
+if (go && !group) goRunner(['vet', './...']);
+if (go && !values.typecheck) goRunner(['test', './...']);
