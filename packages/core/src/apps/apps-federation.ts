@@ -11,8 +11,9 @@ import { clientSupportsApps, declaredExtension } from './mcp-apps.js';
  * each view's calls to the view's own upstream connection (the `best.agentkit/server` provenance of
  * the gateway's direct tools), mark every call a view originates with {@link META_VIEW}, and never
  * treat view output as a person's instruction or approval. A declaration is not evidence, so only the
- * OAuth clients the operator qualified (`MCP_APPS_FEDERATION_CLIENTS`) are served; every other
- * request answers exactly as without federation.
+ * OAuth clients the operator qualified (`MCP_APPS_FEDERATION_CLIENTS`) are served this way. Where
+ * that list holds {@link ANY_APPS_HOST}, any host declaring MCP Apps is served too, without those
+ * promises ({@link serveViewIsolation}); every other request answers exactly as without federation.
  */
 
 export const APPS_FEDERATION_EXTENSION_ID = 'best.agentkit/apps-federation';

@@ -537,7 +537,7 @@ export function describeCapabilities(inputs: CapabilityInputs): Capabilities {
     // the draft Files extension when artifacts are served and MCP_FILE_TRANSFER_ENABLED is on;
     // Enterprise-Managed Authorization with EMA_ENABLED, which configuration refuses without the gateway;
     // the gateway-owned MCP Apps views with MCP_APPS_ENABLED and the gateway; upstream view federation
-    // with MCP_APPS_FEDERATION_ENABLED (served per request only to the qualified OAuth clients).
+    // with MCP_APPS_FEDERATION_ENABLED (served per request to the clients MCP_APPS_FEDERATION_CLIENTS allows).
     extensions: EXTENSION_REGISTRY.map((entry) =>
       extensionView(entry, {
         tasks: gateway !== undefined && config.mcpTasksEnabled,

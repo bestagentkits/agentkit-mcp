@@ -295,7 +295,7 @@ export const EXTENSION_REGISTRY: readonly ExtensionAdapter[] = [
     },
     upstream: both({
       mode: 'not-forwarded',
-      note: `Listed upstream tools drop their _meta, so no upstream ui:// resource reference reaches a host that federation does not serve; a tool its upstream marks app-only (_meta.ui.visibility without "model") is not catalogued at all, and upstream ui:// resources and templates are not federated. Upstream views reach only qualified hosts, through ${APPS_FEDERATION_EXTENSION_ID} (ADR 0026)`,
+      note: `Listed upstream tools drop their _meta, so no upstream ui:// resource reference reaches a host that federation does not serve; a tool its upstream marks app-only (_meta.ui.visibility without "model") is not catalogued at all, and upstream ui:// resources and templates are not federated. Upstream views reach only the hosts federation allows: qualified ones through ${APPS_FEDERATION_EXTENSION_ID}, others only with * in MCP_APPS_FEDERATION_CLIENTS (ADR 0026)`,
     }),
     fallback: {
       kind: 'core',
