@@ -7,7 +7,7 @@ network=ak-ssh-test-$$
 host=ak-ssh-host-$$
 trap 'docker rm -f "$host" >/dev/null 2>&1 || true; docker network rm "$network" >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
 mkdir "$dir/public" "$dir/client"
-for key in transfer operations; do
+for key in transfer operations managed; do
   ssh-keygen -q -t ed25519 -f "$dir/client/$key" -N ''
   mv "$dir/client/$key.pub" "$dir/public/"
 done

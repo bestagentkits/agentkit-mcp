@@ -8,14 +8,17 @@ No AgentKit CLI, cloud vault, inbound runner port or model API key is needed.
 ## Connect a target
 
 1. Build with Go 1.26 from this directory. Run `go mod verify` and
-   `CGO_ENABLED=0 go build -trimpath -o ssh-runner .`. Use the current patched Go toolchain.
+   `CGO_ENABLED=0 go build -trimpath -o ssh-runner .`. Use the current patched Go toolchain. The console's SSH page walks through these steps and writes a
+   starting `runner.json`.
 2. In an owner-only persistent directory, copy [example.json](testdata/example.json) to
    `runner.json`. Remove unused roots, actions and credentials. Set the gateway HTTPS origin without
    a trailing slash (`https://mcp.agentkit.best` for the hosted gateway). HTTP is accepted only on a literal loopback gateway for local testing.
-   Set `os` to `Linux` (including Ubuntu, Debian and CentOS) or `Windows`. Windows targets
-   accept helper actions only. The runner rejects Windows file roots.
+   Set `os` to `Linux` (including Ubuntu, Debian and CentOS) or `Windows`. For Windows files
+   and approved file replacement use [managed directories](managed-files.md).
    For each target use a locally approved unicast **literal IP and port**, no DNS, and the
-   OpenSSH SHA256 fingerprint obtained from an independent trusted console. Use network firewall
+   OpenSSH SHA256 fingerprint obtained from an independent trusted console. The runner negotiates
+   the server's ECDSA host key when it has one, then RSA, then Ed25519, so pin that key
+   (`ssh-keygen -lf /etc/ssh/ssh_host_ecdsa_key.pub` on the server). Use network firewall
    rules restricting runner egress to approved hosts and the gateway. Put the local key files and
    configuration under mode `0600`. Never provide secrets to a tool or chat.
 3. Configure separate SSH identities for each SFTP jail and the helper. Provision noninteractive
@@ -51,17 +54,20 @@ software and service health may change between pairing and use.
 
 ### Target restrictions
 
-- The runner does not negotiate an interactive shell. The SSH server must enforce
+- The runner does not negotiate an interactive shell. Use [local tasks](tasks.md) for
+  additional operator-defined changes and [managed files](managed-files.md) for approved
+  replacement or Windows access.
+- For Linux SFTP the SSH server must enforce
   `ForceCommand internal-sftp -u 0077` and a separate `ChrootDirectory` per file identity.
   Use read-only mode (`-R`) for read-only roots. Paths are relative to the jail, with `.` for its
   listing. A read-only jail root may contain a writable `inbox`. An upload to `inbox/a.txt`
   creates a file there. Never allow other writers, hard links to external data, junctions,
   writable code/configuration, devices or mount points in these jails. Lstat checks cannot close
-  a race against a concurrent untrusted writer. Windows SFTP is disabled pending NTFS ACL and reparse-point containment support.
+  a race against a concurrent untrusted writer.
 - Maximum file size is 1 MiB, text excerpts at most 64 KiB, listings at most 100 entries.
-  Upload uses an exclusive, hidden staging file and `hardlink@openssh.com` version 1 to publish
+  SFTP upload uses an exclusive, hidden staging file and `hardlink@openssh.com` version 1 to publish
   without replacing an existing path. Enable write only where this extension and readback for
-  verification work. Replacement is refused. After an interrupted transfer an administrator
+  verification work. SFTP replacement is refused. After an interrupted transfer an administrator
   should inspect and remove obsolete `.ak-` temporary files in the dedicated inbox.
 - Install the same binary as an administrator-protected helper on targets requiring actions.
   Use a server-side fixed command such as
@@ -117,7 +123,7 @@ bash testdata/integration.sh debian ubuntu centos
 
 Debian 12, Ubuntu 24.04 and CentOS Stream 9 fixtures exercise read-only preflight, pin mismatch, forced helper,
 missing systemd, denied restart, SFTP chroot, symlink refusal, stale version, create-only 1 MiB upload,
-conflicting create and verified download. The containers exercise missing systemd and denial.
+conflicting create, managed read/write, versioned replacement and verified download.
 They do not establish SELinux behavior on a production host.
 
 For positive restart verification, use a **disposable Ubuntu 24.04 systemd VM** with
@@ -130,19 +136,20 @@ verified before/after receipt. The fixture removes its service, policy, account 
 temporary data on exit. See [the Ubuntu run](https://github.com/bestagentkits/agentkit-mcp/actions/runs/52557942730/job/162617276426).
 
 On a **disposable Windows Server VM** with PowerShell 7, Go and OpenSSH, run
-`pwsh -File testdata/windows.ps1 -DisposableVM` from this directory. The fixture uses the
-current temporary VM user, ACL-protected test keys and a loopback-only OpenSSH process with
-a fixed read-only helper. Never use that account model on a managed target. Deploy the
-helper to a restricted SSH account with explicit service-control permissions.
-[Windows Server 2025 evidence](https://github.com/bestagentkits/agentkit-mcp/actions/runs/52558383188/job/162618825707)
-covers the pin check, summary, disk, service status and denied restart. Windows SFTP stays
-disabled. SFTP v3 cannot enforce Windows reparse-point or ACL boundaries by itself.
+`pwsh -File testdata/windows.ps1 -DisposableVM` from this directory. The fixture creates
+a disposable service and a dedicated non-administrator account. A loopback listener
+uses a fixed helper and a service-specific ACL. Check that the service PID is unchanged
+after the read-only checks and changes after the authorized restart. The separate file
+fixture checks private NTFS access, broad ACL rejection, junction refusal and stale
+replacement. See [the Windows Server 2025 run](https://github.com/bestagentkits/agentkit-mcp/actions/runs/52764005573/job/163311659876).
+Use the managed helper for Windows file operations. SFTP v3 alone cannot enforce the
+required Windows ACL and reparse point boundaries.
 
-| Target fixture                                      | System and disk         | Service status              | Restart                        | File operations                  |
-| --------------------------------------------------- | ----------------------- | --------------------------- | ------------------------------ | -------------------------------- |
-| Debian 12, Ubuntu 24.04, CentOS Stream 9 containers | Verified                | Unavailable without systemd | Denied                         | Jailed SFTP read, export, create |
-| Ubuntu 24.04 VM                                     | Separate container test | Verified with systemd       | Verified on disposable service | Separate container test          |
-| Windows Server 2025 VM                              | Verified                | Verified with SCM           | Read-only policy denied it     | Disabled                         |
+| Target fixture                                      | System and disk         | Service status              | Restart                                                          | File operations                     |
+| --------------------------------------------------- | ----------------------- | --------------------------- | ---------------------------------------------------------------- | ----------------------------------- |
+| Debian 12, Ubuntu 24.04, CentOS Stream 9 containers | Verified                | Unavailable without systemd | Denied                                                           | Jailed SFTP and managed replacement |
+| Ubuntu 24.04 VM                                     | Separate container test | Verified with systemd       | Verified on disposable service                                   | Separate container test             |
+| Windows Server 2025 VM                              | Verified                | Verified with SCM           | Verified on disposable service and denied under read-only policy | Managed files including replacement |
 
-The positive restart test covers Linux. Verify the target service's own dependencies,
-health signal and delegated rights before enabling restart on any additional platform.
+For a full run with the console and direct-user client see the [staging and offline
+acceptance guides](../../docs/ssh-self-hosting.md#check-the-hosted-staging-gateway).

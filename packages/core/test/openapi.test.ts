@@ -237,7 +237,7 @@ describe('OpenAPI contract', () => {
   it('mounts no workflow route with GATEWAY_WORKFLOWS_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const workflows = documentedOperations().filter((op) => / \/workflows(\/|$)/.test(op));
-    expect(workflows.length).toBe(8);
+    expect(workflows.length).toBe(9);
     expect(workflows.filter((op) => mounted.has(op))).toEqual([]);
   });
 
@@ -272,7 +272,7 @@ describe('OpenAPI contract', () => {
     const vault = documentedOperations().filter((op) =>
       /\/connections\/(\{id\}\/(operations|environments|export|import|versions)|rest-import)/.test(op),
     );
-    expect(vault.length).toBe(21);
+    expect(vault.length).toBe(22);
     expect(vault.filter((op) => mounted.has(op))).toEqual([]);
   });
 
@@ -442,7 +442,9 @@ describe('OpenAPI contract', () => {
               ? ['ssh:files:write']
               : path.endsWith('/{artifactId}')
                 ? ['ssh:files:read', 'ssh:files:export']
-                : ['ssh:manage'];
+                : path.endsWith('/preapprovals')
+                  ? ['ssh:manage', 'ssh:approve']
+                  : ['ssh:manage'];
           expect(op.security).toEqual(path.includes('/runner/') ? [{ sshProof: [] }] : [{ bearerAuth: scopes }]);
           continue;
         }

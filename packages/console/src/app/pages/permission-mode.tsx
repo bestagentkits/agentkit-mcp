@@ -43,6 +43,13 @@ export function permissionModeLabel(mode: PermissionsView['mode']): { text: stri
   }
 }
 
+const OVERRIDE_LABELS: Record<Override['mode'], string> = {
+  auto: 'Runs',
+  ask: 'Asks first',
+  deny: 'Blocked',
+  inherit: 'Follows the mode',
+};
+
 const OVERRIDE_TONES: Record<Override['mode'], Tone> = { auto: 'warn', ask: 'ok', deny: 'error', inherit: 'unknown' };
 
 /** What the console itself may change: only what makes calls ask more or be refused. */
@@ -173,7 +180,7 @@ export function PermissionModePanel({
                   },
                   {
                     header: 'Override',
-                    render: (item) => <Status tone={OVERRIDE_TONES[item.mode]}>{item.mode}</Status>,
+                    render: (item) => <Status tone={OVERRIDE_TONES[item.mode]}>{OVERRIDE_LABELS[item.mode]}</Status>,
                   },
                   {
                     header: 'Actions',
@@ -260,13 +267,17 @@ export function PermissionModePanel({
                     , signed in directly.
                   </>
                 ) : (
-                  <>
-                    Letting calls run without asking, or removing an override, takes a person signed in directly, with{' '}
-                    <code>PUT /api/v1/permissions</code> or <code>PUT /api/v1/permissions/overrides</code>.
-                  </>
+                  'This gateway has no account page, so the console only makes things stricter.'
                 )}{' '}
                 In a chat, ask your agent to “ask me before anything risky”.
               </p>
+              {settings ? null : (
+                <details class="meta">
+                  <summary>Details</summary>
+                  Loosening takes a person signed in directly: <code>PUT /api/v1/permissions</code> or{' '}
+                  <code>PUT /api/v1/permissions/overrides</code>.
+                </details>
+              )}
             </>
           );
         }}

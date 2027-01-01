@@ -997,7 +997,10 @@ function runAnswer(
   if (ending.status === 'failed') {
     const message = ending.outcomeUnknown
       ? `Step "${ending.failedStep}" may have run although no result came back. Check whether its effect happened before running the workflow again; the gateway never repeats it.`
-      : `The run stopped at step "${ending.failedStep}" (${ending.errorCode}). Later steps did not run.`;
+      : `The run stopped at step "${ending.failedStep}" (${ending.errorCode}). Later steps did not run.` +
+        (ending.errorCode === 'foreground_required'
+          ? ' A workflow cannot read a database, since it would store the answer: read it with mcp_call_tool instead.'
+          : '');
     const abandonedNote =
       abandoned.length > 0
         ? ` The approval requests of the blocked steps (${abandoned.map((item) => `"${item.step}"`).join(', ')}) are not used by this run${

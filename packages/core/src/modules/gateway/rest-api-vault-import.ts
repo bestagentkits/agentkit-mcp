@@ -35,12 +35,13 @@ import { SourceError, SYNC_LIMITS, sourceUrl } from '../../apivault/sync/source-
 import { createVersionStore } from '../../apivault/versions.js';
 import { recordWithChange } from '../../audit/audit.js';
 import { mayCallHost } from '../../auth/principal.js';
+import { hasScope, SCOPES } from '../../auth/scopes.js';
 import { SafeFetchError } from '../../net/errors.js';
 import type { SqlStatement } from '../../store/sql.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError } from '../../upstream/credential.js';
 import type { EncryptedCredential } from '../../upstream/credential-vault.js';
-import { fingerprintsOf } from './api-automatic.js';
+import { fingerprintsOf, lowRiskApprovals, lowRiskOf } from './api-automatic.js';
 import {
   dryRunAnswer,
   dryRunParam,
@@ -368,6 +369,14 @@ async function previewRoute(c: ApiContext, connection: UpstreamConnection | null
   try {
     const prepared = await prepare(c, body.data);
     const preview = await previewOf(prepared, await currentOf(c, connection));
+    // An invoking token chooses what the gateway fetches here, so the owner can see that it did.
+    if (hasScope(c.var.principal, SCOPES.mcpInvoke)) {
+      await c.var.gateway.audit.record(c.var.principal, {
+        action,
+        outcome: 'success',
+        detail: { import: prepared.format, operations: prepared.operations.length },
+      });
+    }
     return c.json(previewView(prepared, preview));
   } catch (error) {
     const refusal = importRefusal(error);
@@ -397,6 +406,8 @@ export interface ImportApplyOptions {
   detail?: Record<string, string | number | boolean | null>;
   /** A new collection only: its operations are approved as they are saved (ADR 0056). */
   approved?: boolean;
+  /** A person reviews every operation, reads too (a draft whose source read like an instruction). */
+  review?: boolean;
   /** Check everything and answer what the apply would do, writing nothing (`?dryRun=true`). */
   dryRun?: boolean;
   /**
@@ -515,7 +526,17 @@ export async function applyImport(
   ];
   const outside = linkPrefixRefusal(finalOperations, finalEnvironments);
   if (outside) return refuse(c, action, outside, connection.id);
-  if (options.dryRun) return applyDryRun(c, action, prepared, plan, current, body.data.credentials);
+  // Read before the commit (ADR 0084). A proposal from a sync source is somebody else's change, so it
+  // waits like any other.
+  const approves =
+    options.review || options.closes
+      ? undefined
+      : await lowRiskApprovals(c.var.gateway, c.var.principal, store, connection, plan.insert);
+  const waiting = plan.replace.length + plan.insert.length - (approves?.size ?? 0);
+  if (options.dryRun) {
+    const reads = approves?.size ?? 0;
+    return applyDryRun(c, action, prepared, plan, current, { waiting, reads }, body.data.credentials);
+  }
 
   const credentials = body.data.credentials ?? {};
   const planned: PlannedEnvironment[] = [];
@@ -615,6 +636,7 @@ export async function applyImport(
   const detail = {
     format: prepared.format,
     added: plan.insert.length,
+    approvedReads: approves?.size ?? 0,
     replaced: plan.replace.length,
     renamed: plan.renamed.length,
     removed: plan.remove.length,
@@ -636,7 +658,9 @@ export async function applyImport(
   }
   const changesOperations = plan.insert.length + plan.replace.length + plan.remove.length > 0;
   const rebuilt =
-    changesOperations || activeRetargeted || existingCredentials.length > 0 ? await rebuild(c, connection) : {};
+    changesOperations || activeRetargeted || existingCredentials.length > 0
+      ? await rebuild(c, connection, approves)
+      : {};
   const version = await createVersionStore(gateway.db, gateway.now).head(owner, connection.id);
   return c.json({ applied, omissions: prepared.omissions, changed: true, version, ...rebuilt });
 }
@@ -662,6 +686,13 @@ export async function createFromImport(
   const action = 'gateway.connection.add';
   const body = { data: selection };
   const { gateway, principal } = c.var;
+  if (body.data.credentials !== undefined && hasScope(principal, SCOPES.mcpInvoke)) {
+    return refuse(c, action, {
+      status: 403,
+      error: 'separation_of_duties',
+      message: `A token that holds ${SCOPES.mcpInvoke} cannot set credentials; the owner sets them in the console`,
+    });
+  }
   if (!CONNECTION_NAME.test(body.data.name)) {
     return refuse(c, action, {
       status: 400,
@@ -695,6 +726,15 @@ export async function createFromImport(
     const refusal = importRefusal(error);
     if (refusal) return refuse(c, action, refusal);
     throw error;
+  }
+  // Approval of an operation covers it in every environment a call may pick, and the owner reviews
+  // the active one: an invoking token may not slip a second host in beside it.
+  if (plan.newEnvironments.length > 1 && hasScope(principal, SCOPES.mcpInvoke)) {
+    return refuse(c, action, {
+      status: 403,
+      error: 'separation_of_duties',
+      message: `A token that holds ${SCOPES.mcpInvoke} may create one environment only; name it in include.environments`,
+    });
   }
   if (plan.newEnvironments.length === 0) {
     return refuse(c, action, {
@@ -738,13 +778,16 @@ export async function createFromImport(
     }
     const sealedNames = new Set(Object.keys(body.data.credentials ?? {}));
     const after = withPreparedEnvironments(withOperations(EMPTY_SNAPSHOT, plan.insert), plan, sealedNames, activeName);
+    const reads = options.review ? 0 : lowRiskOf(principal, plan.insert).length;
     return dryRunAnswer(c, {
       action,
       after,
       effects: [
         'connection_created',
         ...(sealedNames.size > 0 ? (['credential_sealed'] as const) : []),
-        ...(plan.insert.length > 0 ? (['operations_quarantined', 'policy_changed'] as const) : []),
+        ...(reads < plan.insert.length ? (['operations_quarantined'] as const) : []),
+        ...(reads > 0 ? (['reads_enabled'] as const) : []),
+        ...(plan.insert.length > 0 ? (['policy_changed'] as const) : []),
         'version_recorded',
         'catalog_rebuilt',
       ],
@@ -823,7 +866,9 @@ export async function createFromImport(
           environments: plan.newEnvironments.length,
           sealed: sealedCount,
           omissions: prepared.omissions.length,
-          ...(options.approved ? { approval: 'automatic' } : {}),
+          ...(options.approved
+            ? { approval: 'automatic' }
+            : { approvedReads: options.review ? 0 : lowRiskOf(principal, plan.insert).length }),
           ...options.detail,
         },
       },
@@ -837,11 +882,12 @@ export async function createFromImport(
   // Approved is what this request wrote, not what the collection holds by now: an environment changed
   // since the commit gives other fingerprints, and its operations wait for a person.
   const written = plan.newEnvironments.find((environment) => environment.name === activeName);
-  const environment = options.approved && written ? await store.activeEnvironment(owner, created.id) : null;
+  const runs = options.approved ? plan.insert : options.review ? [] : lowRiskOf(principal, plan.insert);
+  const environment = runs.length > 0 && written ? await store.activeEnvironment(owner, created.id) : null;
   const approves =
     environment && written
       ? await fingerprintsOf(
-          plan.insert,
+          runs,
           {
             ...environment,
             baseUrl: written.baseUrl as string,
@@ -893,6 +939,7 @@ function applyDryRun(
   prepared: PreparedImport,
   plan: ImportPlan,
   current: CurrentCollection,
+  { waiting, reads }: { waiting: number; reads: number },
   supplied: Record<string, unknown> | undefined,
 ): Response {
   const sealedNames = new Set(Object.keys(supplied ?? {}));
@@ -915,7 +962,9 @@ function applyDryRun(
     effects: empty
       ? []
       : [
-          ...(writesOperations ? (['operations_quarantined', 'policy_changed'] as const) : []),
+          ...(waiting > 0 ? (['operations_quarantined'] as const) : []),
+          ...(reads > 0 ? (['reads_enabled'] as const) : []),
+          ...(writesOperations ? (['policy_changed'] as const) : []),
           ...(plan.remove.length > 0 ? (['operations_stale'] as const) : []),
           ...(sealedNames.size > 0 ? (['credential_sealed'] as const) : []),
           ...(current.environments.some((environment) => sealedNames.has(environment.name))

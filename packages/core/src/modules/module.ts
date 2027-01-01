@@ -75,6 +75,13 @@ export interface ModuleServices {
   endStoppedWork?: ((owner: string) => Promise<void>) | undefined;
 }
 
+/** Tools left out of one listing together, and what lists them. */
+export interface UnlistedGroup {
+  group: string;
+  unlockedBy: string;
+  tools: readonly string[];
+}
+
 /**
  * Tools a module lists and serves per request in addition to the ones it registers statically, for
  * a tool set that depends on stored state (the gateway's directly exposed upstream tools). Both
@@ -205,6 +212,15 @@ export interface GatewayModule {
    * tools (a module that throws there is listed without tools). Defer real work to the tool callbacks.
    */
   registerTools?(server: McpServer, services: ModuleServices, principal: Principal | undefined): void;
+  /**
+   * The groups of registered tools this principal's `tools/list` leaves out for now, or undefined
+   * when its listing is complete. The tools stay registered and callable. Must not do I/O itself;
+   * the returned function reads the state, once per request.
+   */
+  unlistedTools?(
+    services: ModuleServices,
+    principal: Principal | undefined,
+  ): (() => Promise<readonly UnlistedGroup[]>) | undefined;
   /** Per-request dynamic tools for this principal, or undefined for none. Must not do I/O itself. */
   dynamicTools?(services: ModuleServices, principal: Principal | undefined): DynamicToolSource | undefined;
   /**

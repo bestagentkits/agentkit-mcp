@@ -605,6 +605,7 @@ describe('API Vault P1: discovery and execution', () => {
       'fingerprint',
       'approvalId',
       'idempotencyKey',
+      'projection',
     ]);
     expect(Object.keys(offSchemas.mcp_search_tools?.properties ?? {})).toEqual(['query', 'server', 'limit']);
     expect(Object.keys(onSchemas.mcp_call_tool?.properties ?? {})).toEqual(
@@ -772,7 +773,7 @@ describe('API Vault P1: discovery and execution', () => {
       risk: 'read',
     });
     expect(added.json.catalog).toMatchObject({ added: 1, quarantined: 1 });
-    // Quarantined until a person approves it from another client than the one that added it.
+    // The same endpoint as get_user under another name, so it is quarantined until a person approves it from another client than the one that added it.
     expect((await h.tool('mcp_search_tools', { query: 'customer', tags: ['crm'] })).results).toEqual([]);
     await h.approveAll(id);
     // A client with dynamic refresh is told the list changed (the change feed reads this counter).

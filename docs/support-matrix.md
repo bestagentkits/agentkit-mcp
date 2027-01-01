@@ -234,7 +234,7 @@ stays **Unverified** until a recorded staging run exists.
 
 What one deployment serves is published at `GET /api/v1/capabilities`: public (no token, CORS `*`,
 cached for 5 minutes) and read-only, on every instance whatever `MODULES` says. The `server_info`
-tool embeds the same document as its `capabilities` field and reads its summary fields from it. It is
+tool reads its short summary from the same document and, with `full: true`, embeds it as `capabilities`. It is
 built once per instance by [`capabilities.ts`](../packages/core/src/capabilities.ts) from
 configuration and module state, and its shape is the `CapabilitiesDocument` schema in
 [`openapi.yaml`](openapi.yaml). Module tools are not listed by hand: each running module is asked to

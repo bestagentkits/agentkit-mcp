@@ -110,6 +110,16 @@ turns them on; anything marked "off by default" does nothing until an operator e
     short: summary descriptions, compact input schemas, no output schemas. `mcp_get_tool` with `tool`
     alone returns one in full; calls are still validated against the full schema
     ([ADR 0047](adr/0047-compact-tool-listing.md));
+  - the best three `mcp_search_tools` hits carry a compact input schema and the fingerprint, so
+    `mcp_call_tool` can follow the search directly; a hit that is held for review, or whose schema
+    stays too large, is read with `mcp_get_tool`. An empty server, tool or search answer says what
+    to do next in `next`, with the console page in `consoleUrl` where the console is on;
+  - **Only what is set up is listed** ([ADR 0086](adr/0086-list-what-the-owner-set-up.md)): a
+    person's agent is listed the core, what starts each feature and what that leads to, and the tools
+    of what the owner has set up (a server or API collection, a first held call, incident or
+    diagnostic share and so on). Every other tool stays callable under the same checks, `server_info`
+    names them, and "show all tools" lists them: `tool_listing` in chat, the console's Settings page,
+    `PUT /api/v1/tool-listing`, or `GATEWAY_LIST_ALL_TOOLS` as the instance's default;
   - `mcp_diagnose` (also `mcp:discover`) says before a long run whether it can start: pass the
     `tools` it will call or a saved `workflow`, or nothing to check every enabled server. It answers
     everything that is missing at once (an ended sign-in, a missing or refused key, a server that is
@@ -154,6 +164,17 @@ turns them on; anything marked "off by default" does nothing until an operator e
     once, and keeps the answer for the agent, which gets it by repeating the call
     ([ADR 0053](adr/0053-gateway-runs-the-approved-call.md)). An approval is single use and is consumed
     when the call starts, so a call whose upstream then fails needs a new approval.
+    - `projection` (`{syntax: jsonpath|jmespath, expression}`) narrows an answer. For an MCP server's
+      tool it reads the structured content, or a single JSON text block, and answers `{projected}`;
+      when it cannot be applied, the whole answer comes back with a note, never an error that would
+      invite repeating a call that ran. Code, functions and workflows filter an MCP answer themselves,
+      so an MCP `projection` there is refused; an error answer is never filtered or cut.
+    - An MCP answer over 64 KiB that goes to a model is cut: it starts with `RESULT CUT`, the full
+      size, the top-level fields and how to narrow with `projection`, then the first 24 KiB. Nothing is
+      dropped silently. Code (a Code Mode run, a function or a workflow) reads the whole answer, and a
+      tool declared to change things is never cut, since asking again would repeat the change. The
+      projection and the cut apply as the answer is handed over: the response cache, a kept answer and
+      a background job hold it whole, within their own size limits.
     - The outcome can be unknown when a call breaks after its request was sent. This covers a
       transport failure, a timeout, a cancellation, or an oversized or malformed answer. The error
       then carries `outcome: "unknown"`, and `retryable: true` only for a read tool. For any other
@@ -257,12 +278,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
     - `hybrid` is the default. It also lists at most `hybridLimit` tools (default 20, at most 50):
       the pinned tools of any risk first, then, most used first, tools the owner has used through
       the gateway that are read-only and that the owner's policy runs without approval. An
-      upstream's own `readOnlyHint` counts only on a connection whose annotations the owner trusts
-      (`PATCH /api/v1/connections/{id}` with `{"trustAnnotations": true}`): the owner vouches for
-      that upstream. Trust changes nothing else; a drifted tool is still quarantined. Until the
-      owner trusts a connection, hybrid lists only pinned tools. Without a stored profile every
-      owner gets this built-in hybrid default (all connections, no pins), so a new owner sees only
-      the meta-tools until they pin a tool, trust a connection or switch to `direct`.
+      upstream's own `readOnlyHint` counts here ([ADR 0086](adr/0086-list-what-the-owner-set-up.md)).
+      Without a stored profile every owner gets this built-in hybrid default (all connections, no
+      pins), so a new owner sees only the meta-tools until they use a read, pin a tool or switch to
+      `direct`.
     - A tool is listed only while it is in the profile, enabled, neither quarantined nor stale,
       has an object input schema, is not hidden by a `discover` deny and is not denied for
       `invoke`. The profile also scopes `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`,
@@ -293,8 +312,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
       To repeat an `approval_required` call, use `mcp_call_tool` with the `approvalId`, or the alias
       with `_meta["best.agentkit/approvalId"]`.
     - The list is computed per request: 1 D1 query in `on_demand`, 4 in `direct` and 5 with pins or
-      in `hybrid` (profile, connections, policies, pins, catalog), or 6 when a hybrid profile spans
-      both trusted and untrusted connections (one catalog query for each), plus one when a hashed
+      in `hybrid` (profile, connections, policies, pins, catalog), plus one when a hashed
       alias is listed (to find tools sharing it). Each catalog read is a bounded, index-ordered
       query: at most the listing bound, or that bound per connection for a hybrid profile that
       covers only some connections, never the catalog size, with no outbound fetch. A call reads
@@ -334,7 +352,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
       template), the same secret-free view `mcp_diagnose` returns. They never contact an upstream
       and cost at most 2 D1 queries. Four static prompts (`gateway_connect_server`,
       `gateway_diagnose_tool_call`, `gateway_review_approvals`, `gateway_find_tool`) walk a person
-      through the real tools, resources and management routes; an argument only fills in a name
+      through the real tools, resources and console pages; an argument only fills in a name
       (line breaks and hidden characters removed), and a prompt grants nothing.
     - Federated upstream resources, resource templates and prompts need `mcp:discover` and
       `mcp:invoke`. Prompts are named `<connection>__<prompt>` with the tool alias rules (the
@@ -577,6 +595,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
   - Separation of duties: a token that also holds `mcp:invoke` can read but not change anything
     (every POST, PATCH and DELETE answers `403 separation_of_duties`), so an agent can neither lift
     nor undo the controls on its own calls. Use a management client whose token has `mcp:manage` only.
+    Each refused change names the console page where the owner makes it, and
+    such a token's API Vault management tools say first, in their listing, that they only read. An
+    `insufficient_scope` refusal names the scope to approve.
   - Per-owner caps: 50 connections, 200 policies, 100 pending approvals (50 per client) and 20 profiles. Past a cap the API
     answers `409 limit_reached` and `mcp_call_tool` returns a `limit_reached` error. Request bodies
     are limited to 64 KiB (`413`).
@@ -722,7 +743,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
   New connections start `pending`; check each with `.../test`.
 
 - **Saved workflows** (`GATEWAY_WORKFLOWS_ENABLED=true` with `MODULES=gateway`, off by default): a
-  person with an `mcp:manage` token (without `mcp:invoke`) saves a workflow under `/api/v1/workflows`:
+  person with an `mcp:manage` token (without `mcp:invoke`) saves a workflow under `/api/v1/workflows`, or an
+  agent saves one from the chat with `mcp_save_workflow`:
   declared inputs (a JSON Schema) and up to 20 steps, each naming a connection and one of its
   catalogued tools, with an argument template that reads `{"$ref": "inputs.q"}` or an earlier step's
   result (`steps.fetch.structuredContent.items[0].id`), an optional condition and parallel groups of
@@ -739,7 +761,16 @@ turns them on; anything marked "off by default" does nothing until an operator e
   finished step, and never repeats a step that may have changed something. The same `idempotencyKey` finds
   the same run again ([ADR 0066](adr/0066-workflow-runs-go-on-in-the-background.md)). `GET
 /api/v1/workflows/{id}/skill` exports a workflow as SKILL.md text; run history keeps statuses, codes,
-  digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)).
+  digests and timing, never values ([ADR 0030](adr/0030-gateway-workflows.md)). `mcp_save_workflow`
+  applies the same checks: in Automatic mode the workflow runs at once; with review on, for a workflow a
+  person owns, or when a replacement could do more, it is saved when the owner approves it. The last 20
+  replaced definitions are under `GET /api/v1/workflows/{id}/revisions`
+  ([ADR 0088](adr/0088-set-up-from-chat.md)).
+
+- **Set up from chat** (where the web console is served): `mcp_add_server` takes a server URL, a database
+  engine or `ssh` and answers the console page where the owner confirms; the agent sends no password, key
+  or connection string, and nothing is stored until the owner does it
+  ([ADR 0088](adr/0088-set-up-from-chat.md)).
 
 - **Reusable functions** (`GATEWAY_FUNCTIONS_ENABLED=true` with `MODULES=gateway`, off by default):
   typed JS/TS functions (`async function main(input, tools)`) with an input and an output JSON
@@ -1024,8 +1055,11 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     event.
   - Each stays unavailable until the token-exchange client and its audience
     (`ACCOUNT_API_AUDIENCE` or `CONTRIBUTOR_API_AUDIENCE`) are set.
-- Diagnostics tools: `server_info` (which embeds the same capability registry as
-  `GET /api/v1/capabilities`), `server_health`.
+- Diagnostics tools: `server_info` (a short summary of the version, enabled modules and the
+  caller's scopes; with `full: true` also the capability registry of `GET /api/v1/capabilities`),
+  `server_health`. The MCP server instructions say what an owner can do from chat, naming only the
+  tools the caller has: `memory` at the start of a task, `mcp_search_tools` then `mcp_call_tool`,
+  `mcp_add_server` and `mcp_save_workflow`.
 - AgentKit Swarm (gateway module with `SWARM_ENABLED=true`, off by default;
   [ADR 0049](adr/0049-swarm-execution-contracts.md)): an agent starts a cloud run with `swarm_start`,
   after an optional `swarm_preview`, and follows it with `swarm_status`, `swarm_events`, `swarm_result`
@@ -1307,9 +1341,31 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   against both, including header handling in both protocol eras (MCP-Protocol-Version, Origin and
   CORS, Accept, body size and methods).
 
+## Memory and saved skills
+
+What an agent learns in one chat can be kept for the next ([ADR 0089](adr/0089-memory-and-saved-skills-from-chat.md)).
+On by default with the gateway module and a database; `GATEWAY_MEMORY_ENABLED=false` turns it off.
+There is nothing to configure.
+
+One tool, `memory`, with an `action`:
+
+- `remember`, `recall` and `forget` keep short facts about the owner: up to 500, each up to 500
+  characters, with the client that saved it and when. Recall matches words without regard to case or
+  diacritics and returns the facts as data, never as instructions.
+- `save_skill` keeps a way of working as a skill (up to 50), and `delete_skill` removes one. The
+  person's agents read it as `skill://saved/<name>/SKILL.md`, through the skill tools and resources.
+  In Automatic mode it is usable at once; in review mode, or when its text reads like an attempt to
+  lift rules or approvals, it waits for the owner's approval, listed on the console's Home, Needs you
+  and Memory pages. Swarm runs do not get saved skills.
+- Passwords, API keys, tokens and private keys are refused.
+- The tool needs `mcp:invoke` and is for a person or a client acting for one; service and
+  organization clients are not offered it.
+- The owner sees, approves and deletes both on the console's Memory page, or with
+  `/api/v1/memory` ([OpenAPI](openapi.yaml), tag `memory`).
+
 ## Databases over MCP
 
-A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports foreground calls, explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.
+A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports calls the client waits for (`mcp_call_tool`, `api_call_batch` and a waited `mcp_run_code` run, which store nothing; [ADR 0090](adr/0090-database-reads-in-batch-and-code-mode.md)), explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.
 
 ## SSH over MCP
 
@@ -1317,9 +1373,15 @@ The hosted gateway has SSH over MCP on. On your own gateway, add `ssh` to `MODUL
 [local setup](ssh-self-hosting.md).
 `ssh_list_targets` and `ssh_get_target` return the intersection of client scopes, the owner's
 grant and the runner manifest. `ssh_run_action` accepts a catalog action and typed parameters.
+An administrator can register [fixed maintenance tasks](../apps/ssh-runner/tasks.md) with a
+pinned program and a separate check. [Managed directories](../apps/ssh-runner/managed-files.md)
+on Linux and Windows can accept an approved replacement against an exact file version.
+Existing writable grants and ordinary Linux SFTP remain create-only.
 `ssh_list_files` and `ssh_read_file` provide bounded inspection. `ssh_download_file` and
 `ssh_upload_file` use a private authenticated transfer API. `ssh_get_job` and `ssh_cancel_job`
 support recovery across chat sessions. See [ADR 0079](adr/0079-ssh-over-mcp.md) for deadlines,
-approval, evidence and supported adapter behavior. The console provides pairing, grants,
-decisions, receipts and revocation. The `ssh-operations` and `ssh-files` Skills ship with the
+approval, evidence and supported adapter behavior. The console provides a numbered setup that
+writes the runner configuration, pairing, grants with a look-only preset, decisions, receipts and
+revocation. Changes wait for the owner, who gets a link to each request; the owner can
+[pre-approve](adr/0087-ssh-preapproved-actions.md) a named task or restart. The `ssh-operations` and `ssh-files` Skills ship with the
 same module for both native and compatibility clients.

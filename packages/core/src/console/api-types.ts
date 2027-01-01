@@ -59,6 +59,8 @@ export type RefreshResult = z.infer<typeof S.RefreshResult>;
 export type ToolDetail = z.infer<typeof S.ToolDetail>;
 export type ToolList = z.infer<typeof S.ToolList>;
 export type ToolEnvelope = z.infer<typeof S.ToolEnvelope>;
+export type ToolBulkResult = z.infer<typeof S.ToolBulkResult>;
+export type OperationSendResult = z.infer<typeof S.OperationSendResult>;
 export type ApprovalView = z.infer<typeof S.ApprovalView>;
 export type ApprovalList = z.infer<typeof S.ApprovalList>;
 export type ObservabilityOverviewView = z.infer<typeof ObservabilityOverview>;
@@ -97,6 +99,7 @@ export type ApprovalDetailEnvelope = z.infer<typeof S.ApprovalDetailEnvelope>;
 export type PolicyView = z.infer<typeof S.PolicyView>;
 export type PolicyList = z.infer<typeof S.PolicyList>;
 export type PermissionsView = z.infer<typeof S.PermissionsView>;
+export type ToolListingView = z.infer<typeof S.ToolListingView>;
 export type { SetupServerView, SetupView } from '../modules/gateway/run-setup.js';
 export type StopEnvelope = z.infer<typeof S.StopEnvelope>;
 export type PermissionTightenEnvelope = z.infer<typeof S.PermissionTightenEnvelope>;
@@ -156,6 +159,11 @@ export type { ServerCatalog } from './server-catalog.js';
 export type SkillInstallationView = z.infer<typeof S.SkillInstallationView>;
 export type SkillInstallationList = z.infer<typeof S.SkillInstallationList>;
 export type SkillInstallationEnvelope = z.infer<typeof S.SkillInstallationEnvelope>;
+export type MemoryFactView = z.infer<typeof S.MemoryFactView>;
+export type MemoryFactList = z.infer<typeof S.MemoryFactList>;
+export type SavedSkillView = z.infer<typeof S.SavedSkillView>;
+export type SavedSkillList = z.infer<typeof S.SavedSkillList>;
+export type SavedSkillEnvelope = z.infer<typeof S.SavedSkillEnvelope>;
 export type KitCatalog = z.infer<typeof S.KitCatalog>;
 export type {
   RunMessage as SwarmMessageView,

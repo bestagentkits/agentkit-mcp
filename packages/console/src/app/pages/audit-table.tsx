@@ -2,12 +2,14 @@ import type { DiagnosticRecord } from '@agentkit-mcp/core/console-api';
 import { DataTable, type InputEvent, Status, Time } from '../components.js';
 import { codeLabel, outcomeTone } from '../format.js';
 import { useConsole, useResource } from '../state.js';
+import { AUDIT_LABELS } from './audit-labels.js';
 
 /** Anything that reads as an identifier rather than a name: a UUID or a long hex or digit run. */
 const IDENTIFIER = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{24,}/i;
 
-/** `gateway.connection.refresh` as a person reads it: `Connection refresh`. */
+/** The action in the owner's words; one from a newer gateway is spelled out from its name. */
 export function actionLabel(action: string): string {
+  if (Object.hasOwn(AUDIT_LABELS, action)) return AUDIT_LABELS[action] as string;
   const words = action.replace(/^gateway\./, '').replace(/[._]+/g, ' ');
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
@@ -25,6 +27,9 @@ export function callName({ action, target, correlation }: DiagnosticRecord): { t
 /** Who asked: the client's name when it has a readable one, else the kind of principal. */
 export function askedBy({ principal }: DiagnosticRecord): string {
   const { clientId, kind } = principal;
+  // An app that registers by its own address is named by that address's host.
+  const host = clientId?.startsWith('https://') ? URL.parse(clientId)?.host : undefined;
+  if (host) return host;
   if (clientId && !IDENTIFIER.test(clientId)) return clientId;
   return kind ? actionLabel(kind) : 'unknown';
 }
@@ -64,7 +69,7 @@ export function ServerFilter({
   );
 }
 
-/** The Audit page's records. Identifiers stay in each record's detail, which the call opens. */
+/** What happened, one row each. Identifiers stay in each record's detail, which the row opens. */
 export function AuditRecords({
   rows,
   names,
@@ -86,11 +91,11 @@ export function AuditRecords({
         caption={caption}
         rows={rows}
         rowKey={(row) => row.id}
-        empty="No audit records in this window."
+        empty="Nothing happened in this time."
         columns={[
-          { header: 'Time', render: (row) => <Time value={row.eventTime} now={now} /> },
+          { header: 'When', render: (row) => <Time value={row.eventTime} now={now} /> },
           {
-            header: 'Call',
+            header: 'What',
             render: (row) => {
               const call = callName(row);
               return <a href={open(row.id)}>{call.tool ? <code>{call.text}</code> : call.text}</a>;
@@ -100,8 +105,8 @@ export function AuditRecords({
             header: 'Server',
             render: (row) => {
               const id = row.correlation.connectionId;
-              if (!id) return <span class="meta">gateway</span>;
-              return names.get(id) ?? <span class="meta">unknown server</span>;
+              if (!id) return <span class="meta">AgentKit</span>;
+              return names.get(id) ?? <span class="meta">{names.size ? 'a removed server' : 'a server'}</span>;
             },
           },
           { header: 'Asked by', render: askedBy },

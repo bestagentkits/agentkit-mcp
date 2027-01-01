@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import type { ConsoleClient, Failure, SessionView } from './api.js';
 import { AuthFrame, FailureNotice, type InputEvent } from './components.js';
+import { keepPrefill } from './prefill.js';
 import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from './router.js';
 
 /** Why the gateway refused a sign-in, in words a person can act on. */
@@ -58,9 +59,13 @@ function takeCallbackError(): string | null {
   return code;
 }
 
+/** The pages a link may fill in (`?url=`, `?name=`, `?engine=`): their query comes back with them. */
+const PREFILLED = new Set(['/console/connections/new', '/console/databases/new', '/console/ssh']);
+
 /**
  * The SSO entry, carrying the page the person opened (such as a consent link) as `return_to`, so the
- * gateway sends them back there after sign-in. The gateway checks the path again before using it.
+ * gateway sends them back there after sign-in. The gateway checks the path again before using it, and
+ * keeps of a prefilled page's query only the parameters it knows.
  * What GitHub added to the address stays behind: the page is only told that connecting was interrupted.
  */
 export function loginHref(
@@ -69,7 +74,8 @@ export function loginHref(
 ): string {
   if (!pathname.startsWith('/console/') || pathname.length > 512) return '/console/login';
   const interrupted = pathname === GITHUB_PATH && new URLSearchParams(search).has('state');
-  return `/console/login?return_to=${encodeURIComponent(interrupted ? GITHUB_INTERRUPTED_PATH : pathname)}`;
+  const query = PREFILLED.has(pathname) && search.length <= 1700 ? search : '';
+  return `/console/login?return_to=${encodeURIComponent(interrupted ? GITHUB_INTERRUPTED_PATH : `${pathname}${query}`)}`;
 }
 
 /** Scope names as code, joined with commas and a final "and". */
@@ -109,6 +115,9 @@ export function SignIn({
   const [scopes, setScopes] = useState<readonly string[]>(['mcp:manage', 'observability:read']);
   /** Community sign-in (GitHub, Google); empty where people sign in with AgentKit. */
   const [providers, setProviders] = useState<readonly string[]>([]);
+
+  // Keep what a link filled in, in case sign-in does not come straight back with the query.
+  useEffect(() => keepPrefill(location.pathname, location.search), []);
 
   useEffect(() => {
     let live = true;

@@ -40,6 +40,17 @@ describe('build_with_ak compatibility: legacy error codes', () => {
     expect(payload(result).error).toMatchObject({ code, legacyCode, status });
   });
 
+  it('names the scope to approve when the API refuses for one without naming it', async () => {
+    const h = await createHarness();
+    const client = await h.mcp(await h.token(READ));
+    h.fake.state.nextApiResponse = () =>
+      Response.json({ error: 'More permission needed', code: 'insufficient_scope' }, { status: 403 });
+    const result = await client.callTool({ name: 'build_with_ak_get_listing', arguments: {} });
+    const { error } = payload(result);
+    expect(error.scope).toBeTruthy();
+    expect(error.remediation).toBe(`Sign in again and approve the ${error.scope} scope.`);
+  });
+
   it('sets no legacy code where the standalone server would set none', async () => {
     const h = await createHarness();
     const client = await h.mcp(await h.token(READ));

@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
+import { acceptance, initialize } from './acceptance.mjs';
 import { issuer, resource } from './server.mjs';
 
 const gateway = new URL(resource).origin;
@@ -105,8 +106,17 @@ export async function offline(tokens, renew) {
     const response = await fetch(resource, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: method === 'notifications/initialized' ? undefined : 1,
+        method,
+        params,
+      }),
     });
+    if (method === 'notifications/initialized') {
+      assert.equal(response.status, 202);
+      return;
+    }
     assert.equal(response.status, 200, `${method} HTTP ${response.status}`);
     const text = await response.text();
     const data = text.split('\n').find((line) => line.startsWith('data:'));
@@ -131,6 +141,7 @@ export async function offline(tokens, renew) {
   try {
     await ready();
     assert.ok((await fetch(`${gateway}/console/ssh`)).ok);
+    await initialize(rpc);
     assert.equal((await manage()).runners.length, 0);
     assert.equal((await tool('ssh_list_targets', {})).targets.length, 0);
     const { skills } = await rpc('skills/list', {
@@ -149,6 +160,32 @@ export async function offline(tokens, renew) {
     }
     console.log('Local OAuth, gateway, SSH console API, native and compatibility Skills passed');
     if (!process.env.SSH_FIXTURE) return;
+    if (process.env.SSH_TEST_RECOVERY === '1') {
+      await acceptance({
+        manage,
+        tool,
+        clientId: 'ssh-agent',
+        gateway,
+        fixture: { address: process.env.SSH_FIXTURE, hostKey: process.env.SSH_FIXTURE_PIN },
+        runnerPath: '/ssh-runner',
+        state: '/state',
+        identities: '/etc/agentkit',
+        evidence: '/evidence',
+        transfer: async ({ targetId, text, artifactId }) => {
+          const auth = { authorization: `Bearer ${tokens['ssh-agent']}` };
+          const files = `${gateway}/api/v1/ssh/files`;
+          const r = artifactId
+            ? await fetch(`${files}/${artifactId}`, { headers: auth })
+            : await fetch(files, {
+                method: 'POST',
+                headers: { ...auth, 'x-ssh-target': targetId, 'content-type': 'application/octet-stream' },
+                body: text,
+              });
+          assert.ok(r.ok);
+          return artifactId ? r.text() : r.json();
+        },
+      });
+    }
     const config = JSON.parse(readFileSync('/example.json', 'utf8'));
     config.gateway = gateway;
     const target = config.targets[0];

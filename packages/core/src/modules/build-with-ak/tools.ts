@@ -469,7 +469,14 @@ export function registerBuildWithAkTools(
           );
           return okResult(value);
         } catch (error) {
-          return failureResult(describeDelegationFailure(error));
+          const failure = describeDelegationFailure(error);
+          // The API does not say which scope it wanted; the tool knows the one it needs.
+          if (failure.code !== 'insufficient_scope') return failureResult(failure);
+          return failureResult({
+            ...failure,
+            remediation: `Sign in again and approve the ${scope} scope.`,
+            extra: { ...failure.extra, scope },
+          });
         }
       },
     );

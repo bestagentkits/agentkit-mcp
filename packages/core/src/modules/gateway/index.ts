@@ -24,6 +24,7 @@ import { JOB_PAID_PURGE_LIMIT, JOB_START_GRACE_MS } from '../../tasks/job-runner
 import type { JobMaintenanceResult } from '../../tasks/job-store.js';
 import type { GatewayModule, ModuleServices } from '../module.js';
 import { collectSsh } from '../ssh/maintenance.js';
+import { registerAddServerTool } from './add-server-tool.js';
 import { registerCallBatchTool } from './api-call-batch-tool.js';
 import { registerApiCredentialRequestTool } from './api-credential-request-tool.js';
 import { registerApiDraftTools } from './api-draft-tools.js';
@@ -51,6 +52,7 @@ import {
   registerRefreshTask,
 } from './catalog-refresh-jobs.js';
 import { gatewayChangeFeed } from './change-feed.js';
+import { canAddServer, canListApprovals, canSaveWorkflow, canUseMemory } from './chat-tools.js';
 import { registerCodeModeTools } from './code-mode-tools.js';
 import { gatewayContentSource, gatewayScopeChallenge } from './content-source.js';
 import { contextLoader, type GatewayContext, type GatewayModuleOptions } from './context.js';
@@ -67,9 +69,12 @@ import {
   PURGE_AUDIT_ROUNDS,
   PURGE_COUNTER_ROUNDS,
 } from './limits.js';
+import { listingFollowsSetup, registerToolListingTool, unlistedGroups } from './listed-tools.js';
+import { registerMemoryTools } from './memory-tools.js';
 import { registerCallTool } from './meta-call-tool.js';
 import { registerDiagnoseTool } from './meta-diagnose-tool.js';
 import { registerDiscoveryTools } from './meta-discovery-tools.js';
+import { consoleLink } from './meta-shared.js';
 import { type RetentionWindows, registerObservabilityTools } from './observability-tools.js';
 import { registerOperatorViewTools, registerTenantViewTools, viewServed } from './observability-view-tools.js';
 import { registerPermissionModeTool } from './permission-mode-tool.js';
@@ -1036,6 +1041,8 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
       ) {
         registerPermissionModeTool(server, principal, context);
       }
+      // The owner's "show all tools" switch (ADR 0086), for the callers whose listing follows it.
+      if (listingFollowsSetup(principal)) registerToolListingTool(server, principal, context);
       // Credential requests (ADR 0048): an agent that manages collections asks the owner for a
       // credential through a console page; the tool never takes or answers a secret. Not listed for an
       // invoke-only token, whose compact listing stays inside the discovery budget (ADR 0047); its
@@ -1048,6 +1055,11 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         hasScope(principal, SCOPES.mcpManage)
       ) {
         registerApiCredentialRequestTool(server, principal, context);
+      }
+      // Setting up from chat (ADR 0088): a person's agent asks for a server, database or SSH host, and the
+      // person confirms it on the console page the answer links to; nothing is stored by the call.
+      if (principal && canAddServer(services.config, principal)) {
+        registerAddServerTool(server, principal, context);
       }
       // Own diagnostics only; service and enterprise principals never hold the scope (effectiveScopes).
       if (services.config.observabilityEnabled && hasScope(principal, SCOPES.observabilityRead)) {
@@ -1087,10 +1099,15 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         registerApiVaultManageTools(server, principal, context, {
           devices: services.config.apiVaultDeviceEnabled,
           webhooks: services.config.apiVaultProtocols.includes('webhooks'),
+          consoleUrl: consoleLink(services.config, '/api-vault'),
         });
         // Sync sources and proposals (ADR 0045): proposes only; applying stays a person's act.
-        if (services.config.apiVaultSyncEnabled) registerApiSyncTools(server, principal, context);
+        if (services.config.apiVaultSyncEnabled) {
+          registerApiSyncTools(server, principal, context, consoleLink(services.config, '/api-vault'));
+        }
       }
+      // Memory and skills saved from chat (ADR 0089): for a person or their delegated actor only.
+      if (principal && canUseMemory(services.config, principal)) registerMemoryTools(server, principal, context);
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
       // Code Mode (ADR 0042): declarations for discoverers, runs for invokers; every SDK call is governed.
@@ -1131,6 +1148,12 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         ...(federationClient(services.config, principal) ? { appsFederation: true as const } : {}),
       };
     },
+    unlistedTools(services, principal) {
+      // ADR 0086: a person's agent is listed the core and what the person has set up.
+      if (!listingFollowsSetup(principal) || !services.db) return undefined;
+      const context = callerContext(services, principal);
+      return async () => unlistedGroups(await context(), principal.subject);
+    },
     dynamicTools(services, principal) {
       // A direct tool both reveals catalog metadata and invokes, so it needs both scopes.
       if (!principal || !hasScope(principal, SCOPES.mcpDiscover) || !hasScope(principal, SCOPES.mcpInvoke)) {
@@ -1145,6 +1168,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         principal,
         callerContext(services, principal),
         services.config.mcpAppsFederationEnabled,
+        consoleLink(services.config),
+        {
+          addServer: canAddServer(services.config, principal),
+          memory: canUseMemory(services.config, principal),
+          saveWorkflow: canSaveWorkflow(services.config, principal),
+          listApprovals: canListApprovals(services.config, principal),
+        },
       );
     },
     changeFeed(services, principal) {

@@ -13,6 +13,7 @@ RUN corepack enable
 # Manifests and the lockfile first, so the dependency layer is rebuilt only when they change. Every
 # workspace manifest is copied because the frozen lockfile describes the whole workspace.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches patches/
 COPY packages/core/package.json packages/core/
 COPY packages/console/package.json packages/console/
 COPY packages/swarm/package.json packages/swarm/

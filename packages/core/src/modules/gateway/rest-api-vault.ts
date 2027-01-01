@@ -52,7 +52,7 @@ import { batchChanges, type SqlStatement } from '../../store/sql.js';
 import { traceOf } from '../../telemetry/tracer.js';
 import { CONNECTION_NAME, ConnectionStoreError, type UpstreamConnection } from '../../upstream/connection-model.js';
 import { CredentialError, type UpstreamCredential } from '../../upstream/credential.js';
-import { approvedWithFirstCredential } from './api-automatic.js';
+import { approvedWithFirstCredential, lowRiskApprovals, lowRiskOf, newCollectionApprovals } from './api-automatic.js';
 import {
   collectionSnapshot,
   dryRunAnswer,
@@ -380,6 +380,7 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
       }),
       operations,
     );
+    const reads = lowRiskOf(principal, operations).length;
     return dryRunAnswer(c, {
       action,
       after,
@@ -388,7 +389,8 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
         ...(credential.type === 'none' ? [] : (['credential_sealed'] as const)),
         'version_recorded',
         'catalog_rebuilt',
-        ...(operations.length > 0 ? (['operations_quarantined'] as const) : []),
+        ...(reads < operations.length ? (['operations_quarantined'] as const) : []),
+        ...(reads > 0 ? (['reads_enabled'] as const) : []),
       ],
       preview: {
         name: body.data.name,
@@ -433,7 +435,12 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
         action,
         outcome: 'success',
         target: created.id,
-        detail: { kind: 'rest', operations: operations.length, authType: credential.type },
+        detail: {
+          kind: 'rest',
+          operations: operations.length,
+          approvedReads: lowRiskOf(principal, operations).length,
+          authType: credential.type,
+        },
       },
     });
   } catch (error) {
@@ -441,7 +448,8 @@ export async function createRestConnection(c: ApiContext, raw: unknown): Promise
     await gateway.connections.remove(owner, created.id).catch(() => undefined);
     throw error;
   }
-  return c.json(await rebuild(c, created), 201);
+  const approves = await newCollectionApprovals(gateway, principal, store, created, operations);
+  return c.json(await rebuild(c, created, approves), 201);
 }
 
 /**
@@ -671,13 +679,20 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
         connection.id,
       );
     }
+    const approves = await lowRiskApprovals(c.var.gateway, c.var.principal, storeOf(c), connection, operations);
+    const approvedReads = approves?.size ?? 0;
     if (dryRun) {
       const before = snapshotOf(existing, environments);
       return dryRunAnswer(c, {
         action,
         before,
         after: withOperations(before, operations),
-        effects: ['operations_quarantined', 'version_recorded', 'catalog_rebuilt'],
+        effects: [
+          ...(approvedReads < operations.length ? (['operations_quarantined'] as const) : []),
+          ...(approvedReads > 0 ? (['reads_enabled'] as const) : []),
+          'version_recorded',
+          'catalog_rebuilt',
+        ],
         preview: { added: operations.length, operations: operations.map(operationView) },
       });
     }
@@ -689,13 +704,13 @@ function registerOperationRoutes(api: Hono<ApiEnv>, storeOf: (c: ApiContext) => 
       [...forget, ...store.insertOperations(connection.owner, connection.id, operations, editorOf(c.var.principal))],
       {
         action,
-        detail: { operations: operations.length },
+        detail: { operations: operations.length, approvedReads },
       },
     );
     const added = results
       .slice(forget.length, forget.length + operations.length)
       .filter((result) => batchChanges(result) > 0).length;
-    const rebuilt = await rebuild(c, connection);
+    const rebuilt = await rebuild(c, connection, approves);
     return c.json({ added, operations: operations.map(operationView), ...rebuilt }, 201);
   });
 
@@ -1396,7 +1411,15 @@ function registerEnvironmentCredentialRoutes(api: Hono<ApiEnv>, storeOf: (c: Api
         environment,
         refused.placement,
       );
-      return credentialDryRun(c, action, connection, environment, true, kept.size > 0);
+      // Outside Automatic mode only the reads are kept, so the writes still show as quarantined.
+      const running = await c.var.gateway.db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM catalog_tools
+           WHERE owner = ? AND connection_id = ? AND state = 'active' AND approved_fingerprint = fingerprint`,
+        )
+        .bind(connection.owner, connection.id)
+        .first<{ n: number }>();
+      return credentialDryRun(c, action, connection, environment, true, kept.size > 0 && kept.size === running?.n);
     }
     const sealed = await sealEnvironmentCredential(c, connection, environment.id, body.data.credential);
     if ('error' in sealed) return refuse(c, action, sealed, connection.id);

@@ -241,8 +241,15 @@ async function exercise(profile) {
     environment: 'staging',
     os: 'linux',
     hostKey: `SHA256:${randomBytes(32).toString('base64').replace(/=+$/, '')}`,
-    roots: [{ rootId: 'logs', read: true, write: true, export: true }],
+    roots: [
+      { rootId: 'logs', read: true, write: true, export: true },
+      { rootId: 'project', backend: 'managed', read: true, write: true, export: false, replace: true },
+      { rootId: 'restricted', backend: 'managed', read: true, write: true, export: false, replace: true },
+    ],
+    taskDigests: { 'task.check': randomBytes(32).toString('hex'), 'task.private': randomBytes(32).toString('hex') },
     actions: [
+      { actionId: 'task.check' },
+      { actionId: 'task.private' },
       { actionId: 'system.summary' },
       { actionId: 'service.status', services: ['checkout', 'inventory'] },
       { actionId: 'service.restart', services: ['checkout', 'inventory'] },
@@ -258,10 +265,11 @@ async function exercise(profile) {
   const manifest = {
     targetId,
     clientId: 'qa-chat',
-    read: ['logs'],
-    write: ['logs'],
+    read: ['logs', 'project', 'restricted'],
+    write: ['logs', 'project', 'restricted'],
+    replace: ['project'],
     export: ['logs'],
-    actions: ['service.status', 'service.restart', 'system.summary'],
+    actions: ['service.status', 'service.restart', 'system.summary', 'task.check'],
     services: ['checkout'],
     expiresAt: Date.now() + 3600000,
   };
@@ -293,6 +301,7 @@ async function exercise(profile) {
       const goFile = join(tmp, 'runner.json');
       const t = {
         ...target,
+        taskDigests: undefined,
         targetId: 'go-check',
         os: 'Linux',
         roots: [],
@@ -375,6 +384,35 @@ async function exercise(profile) {
     check(
       (await call(owner, 'ssh_run_action', { ...action, params: { serviceId: 'unregistered' } })).refused,
       'invalid service',
+    );
+    step('administrator tasks are pinned and require a decision');
+    check(!JSON.stringify(resolved).includes('task.private'), 'undisclosed task advertised');
+    const task = { targetId, actionId: 'task.check', idempotencyKey: randomBytes(16).toString('hex') };
+    for (const bad of [
+      { actionId: 'task.private' },
+      { params: { serviceId: 'checkout' } },
+      { taskDigest: target.taskDigests['task.check'] },
+    ])
+      check((await call(owner, 'ssh_run_action', { ...task, ...bad })).refused, 'invalid task accepted');
+    const taskJob = await call(owner, 'ssh_run_action', task);
+    check(
+      taskJob.status === 'pending_approval' && !(await runner('poll', {})).jobId,
+      'task dispatched without approval',
+    );
+    await manage(admin, '/decide', { jobId: taskJob.jobId, decision: 'approve' });
+    const taskOffer = await runner('poll', {});
+    check(
+      (await runner('confirm', taskOffer)).args.taskDigest === target.taskDigests['task.check'],
+      'task version changed',
+    );
+    await runner('result', {
+      ...taskOffer,
+      status: 'succeeded',
+      result: { before: 'running', after: 'running', verified: true },
+    });
+    check(
+      (await call(owner, 'ssh_get_job', { jobId: taskJob.jobId })).status === 'outcome_unknown',
+      'task accepted service receipt',
     );
     step('restart held in automatic mode, exact repeat and conflicting reuse');
     // The generic permission preset must never remove SSH-specific approvals.
@@ -483,6 +521,39 @@ async function exercise(profile) {
     });
     const u = await call(owner, 'ssh_get_job', { jobId: uc.jobId });
     check(u?.status === 'succeeded' && u.verification?.verified === true, 'upload receipt');
+    step('conditional replacement requires the managed root, read and write scopes, ACL and an exact version');
+    const replace = {
+      ...upload,
+      rootId: 'project',
+      mode: 'replace',
+      expectedVersion: randomBytes(32).toString('hex'),
+      idempotencyKey: randomBytes(16).toString('hex'),
+    };
+    for (const bad of [
+      { rootId: 'logs' },
+      { rootId: 'restricted' },
+      { expectedVersion: undefined },
+      { mode: 'create' },
+    ])
+      check((await call(owner, 'ssh_upload_file', { ...replace, ...bad })).refused, 'unsafe replacement accepted');
+    check(
+      (await call(await access('ssh:files:write'), 'ssh_upload_file', replace)).refused,
+      'replacement without read scope',
+    );
+    const replacement = await call(owner, 'ssh_upload_file', replace);
+    check(replacement.status === 'pending_approval', 'unguarded replace');
+    await manage(admin, '/decide', { jobId: replacement.jobId, decision: 'approve' });
+    const replaceClaim = await runner('poll', {});
+    check((await runner('confirm', replaceClaim)).args.expectedVersion === replace.expectedVersion, 'version lost');
+    await runner('result', {
+      ...replaceClaim,
+      status: 'succeeded',
+      result: { verified: true, before: 'absent', after: 'created', sha256: sha },
+    });
+    check(
+      (await call(owner, 'ssh_get_job', { jobId: replacement.jobId })).status === 'outcome_unknown',
+      'replacement accepted creation receipt',
+    );
     const dl = await call(owner, 'ssh_download_file', fileArgs);
     check(dl?.status === 'pending_approval', 'export not held');
     await manage(admin, '/decide', { jobId: dl.jobId, decision: 'approve' });

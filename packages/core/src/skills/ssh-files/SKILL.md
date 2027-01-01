@@ -6,7 +6,7 @@ description: List, read, download or upload files on a registered AgentKit SSH t
 
 # Transfer files with AgentKit
 
-Confirm the tool names in this session. Use `ssh_list_targets` and `ssh_get_target` to resolve one alias and environment. Use only rootId values and capabilities authorized for this target. Ask for clarification if the destination is ambiguous.
+Confirm the tool names in this session. Use `ssh_list_targets` to resolve one alias and environment; it already returns each server's folders. Use only rootId values and capabilities authorized for this target. Ask for clarification if the destination is ambiguous.
 
 ## Inspect or retrieve
 
@@ -17,6 +17,6 @@ Confirm the tool names in this session. Use `ssh_list_targets` and `ssh_get_targ
 ## Write
 
 1. Select an authorized ready artifact from the host. Verify source, size and digest. A local path on the chat client is not an artifact. If missing, use the supported upload control. Never ask for secret text, base64 data or credentials.
-2. Verify the destination root and path. Prefer `mode: "create"`. Replacing an existing file requires explicit user intent, a fresh expectedVersion and a target that supports conditional replace. Version 1 supports create only. Stop on unsupported_capability. Review [transfer checks](references/transfer.md).
-3. Call `ssh_upload_file` with `dryRun: true` for a change preview. Use a distinct idempotencyKey for the actual change. Keep the exact targetId, rootId, path, artifactId, mode and version. If approval is required, wait for that job using `ssh_get_job`. Do not resubmit it.
+2. Verify the destination root and path. Prefer `mode: "create"`. Replacing an existing file requires explicit user intent, a fresh expectedVersion and a target that supports conditional replace. Use `mode: "replace"` only if the target shows `backend: "managed"` and `replace: true` on that root. Use the SHA-256 returned by the latest read as expectedVersion. Stop on replace_denied, version_conflict or unsupported_capability. Review [transfer checks](references/transfer.md).
+3. Call `ssh_upload_file` with `dryRun: true` for a change preview. Use a distinct idempotencyKey for the actual change. Keep the exact targetId, rootId, path, artifactId, mode and version. A preview needs no key. If the answer is `pending_approval`, give the user its `approvalUrl` and `expiresAt`, then wait with `ssh_get_job` and `waitMs`. Do not resubmit it.
 4. Verify the committed size and digest against the source using the gateway's receipt or an authorized independent read. Report the alias, relative path when safe, verification result and jobId. Do not claim delivery to the user's device merely because an artifact exists.

@@ -17,6 +17,9 @@ import {
   targetSchema,
 } from './model.js';
 
+/** A job queued on a standing approval leaves only while the owner has not taken that approval back. */
+const stillPreapproved = `(preapproval IS NULL OR EXISTS(SELECT 1 FROM ssh_preapprovals a
+ WHERE a.id=ssh_jobs.preapproval AND a.revoked IS NULL))`;
 const claim = z.strictObject({ jobId: id, digest: z.string().regex(/^[0-9a-f]{64}$/) });
 const report = claim.extend({
   status: z.enum(['succeeded', 'failed', 'outcome_unknown', 'cancelled']),
@@ -122,7 +125,7 @@ export async function runner(ctx: Ctx, op: string, req: Request) {
     const j = await db
       .prepare(
         `SELECT id AS jobId,digest FROM ssh_jobs WHERE runner=? AND status='queued'
- AND deadline>? AND ` +
+ AND deadline>? AND ${stillPreapproved} AND ` +
           activeGrant +
           ' ORDER BY created LIMIT 1',
       )
@@ -157,12 +160,18 @@ export async function runner(ctx: Ctx, op: string, req: Request) {
         action: 'ssh.dispatch',
         target: j.id,
         outcome: 'allowed',
-        detail: { traceId: j.trace, runnerId: r.id, tool: j.tool, effect: j.effect },
+        detail: {
+          traceId: j.trace,
+          runnerId: r.id,
+          tool: j.tool,
+          effect: j.effect,
+          ...(j.preapproval ? { decision: 'preapproved', preapproval: j.preapproval } : {}),
+        },
       },
       db
         .prepare(
           `UPDATE ssh_jobs SET status='dispatched',sent=?,deadline=? WHERE id=? AND runner=? AND digest=? AND status='queued' AND deadline>?
- AND (decision IS NOT NULL OR (effect='read' AND tool!='ssh_download_file'))
+ AND (decision IS NOT NULL OR (effect='read' AND tool!='ssh_download_file')) AND ${stillPreapproved}
  AND (tool!='ssh_upload_file' OR EXISTS (SELECT 1 FROM ssh_files f WHERE f.id=? AND f.grant_id=ssh_jobs.grant_id AND f.oauth=ssh_jobs.oauth AND f.direction='upload' AND f.sha=? AND f.expires>?)) AND ${activeGrant}`,
         )
         .bind(
@@ -203,17 +212,23 @@ export async function runner(ctx: Ctx, op: string, req: Request) {
     check((await sha256Hex(bytes)) === data.file.sha256, 'file_integrity_failed', 409);
     result = await storeFile(ctx, p, j.grant_id, bytes, j.id);
   }
+  const upload =
+    j.tool === 'ssh_upload_file' && data.status === 'succeeded' ? await ctx.open<Plan>(j, 'plan') : undefined;
+  const replacing = upload?.args.mode === 'replace';
   const unverifiedChange =
     j.effect === 'write' &&
     data.status === 'succeeded' &&
     (result.verified !== true ||
       (j.tool === 'ssh_run_action'
-        ? result.after !== 'running' ||
-          typeof result.before !== 'string' ||
-          !['running', 'stopped', 'transitioning', 'failed'].includes(result.before)
-        : result.before !== 'absent' ||
-          result.after !== 'created' ||
-          result.sha256 !== (await ctx.open<Plan>(j, 'plan')).sourceDigest));
+        ? j.action_id?.startsWith('task.')
+          ? result.before !== 'ready' || result.after !== 'verified'
+          : result.after !== 'running' ||
+            typeof result.before !== 'string' ||
+            !['running', 'stopped', 'transitioning', 'failed'].includes(result.before)
+        : !upload?.sourceDigest ||
+          result.before !== (replacing ? 'present' : 'absent') ||
+          result.after !== (replacing ? 'replaced' : 'created') ||
+          result.sha256 !== upload.sourceDigest));
   const status =
     unverifiedChange || (j.effect === 'write' && data.status === 'cancelled') ? 'outcome_unknown' : data.status;
   const code = status === 'outcome_unknown' ? 'outcome_unknown' : (data.code ?? null);
@@ -230,7 +245,18 @@ export async function runner(ctx: Ctx, op: string, req: Request) {
         ]
       : [];
   // Keep only bounded vocabulary in long-lived receipts. Raw observations expire with the answer.
-  const state = z.enum(['running', 'stopped', 'transitioning', 'failed', 'created', 'absent']);
+  const state = z.enum([
+    'running',
+    'stopped',
+    'transitioning',
+    'failed',
+    'created',
+    'absent',
+    'present',
+    'replaced',
+    'ready',
+    'verified',
+  ]);
   const observation = JSON.stringify({
     source: 'runner',
     verified: status === 'succeeded' && (result.verified === true || j.tool === 'ssh_download_file'),

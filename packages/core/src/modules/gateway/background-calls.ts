@@ -1,5 +1,6 @@
 import type { CallToolResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
+import { compileProjection } from '../../apivault/projection.js';
 import type { Principal } from '../../auth/principal.js';
 import { SCOPES } from '../../auth/scopes.js';
 import type { CatalogTool } from '../../catalog/catalog-model.js';
@@ -42,6 +43,7 @@ import { detachedRequest } from './detached-request.js';
 import { isTooLargeToKeep, lostResult, openKeptResult, sealKeptResult } from './held-call.js';
 import { type InvokeInput, invokeTool, isUpstreamAnswer } from './invoke-tool.js';
 import { BACKGROUND_CALL_TIMEOUT_MS, DAY_MS, MAX_BACKGROUND_CALLS, MINUTE_MS } from './limits.js';
+import { deliver } from './mcp-result.js';
 import { guarded } from './meta-shared.js';
 import { serviceScopedContext } from './service-access.js';
 import { recordedAnswer } from './workflow-runner.js';
@@ -89,6 +91,7 @@ interface SealedCall {
   requester: Requester;
   invocationId: string;
   alias?: string;
+  cut?: { repeatable: boolean } | undefined;
 }
 
 /** Whether an attempt ended only to go on in another one. */
@@ -131,6 +134,8 @@ export interface BackgroundCall {
   key?: string | undefined;
   invocationId: string;
   alias?: string | undefined;
+  /** Set when a very large answer is cut as its caller collects it. */
+  cut?: { repeatable: boolean } | undefined;
 }
 
 export interface CallAnswer {
@@ -160,6 +165,7 @@ export async function callInBackground(
     requester: requesterFields(principal),
     invocationId: call.invocationId,
     ...(call.alias === undefined ? {} : { alias: call.alias }),
+    ...(call.cut === undefined ? {} : { cut: call.cut }),
   };
   if (call.read && call.key !== undefined) {
     // Best effort: a read that finds no earlier one is simply made.
@@ -421,6 +427,20 @@ async function answerOf(ctx: GatewayContext, job: Job, request?: ServerContext):
   );
 }
 
+/**
+ * A finished job's answer as its caller is handed it. The job keeps a tool's answer whole, so the
+ * projection the call asked for and the cut of a very large one are applied here.
+ */
+export async function collected(ctx: GatewayContext, job: Job, answer: CallAnswer): Promise<CallToolResult> {
+  if (job.kind !== TOOL_CALL_JOB || !answer.upstream) return answer.result;
+  const call = (await openCall(ctx, job))?.call;
+  const asked = call?.input.rest?.projection;
+  return deliver(answer.result, {
+    projection: asked ? compileProjection(asked.syntax, asked.expression) : undefined,
+    cut: call ? call.cut : { repeatable: false },
+  });
+}
+
 /** The kept answer of a finished call, or null when it cannot be read. */
 export async function openCallResult(ctx: GatewayContext, job: Job): Promise<CallAnswer | null> {
   const sealed = job.result?.sealed;
@@ -647,10 +667,10 @@ export function registerCallResultTool(
                 ? `${job.target}/${job.params.tool}`
                 : String(job.target ?? job.params.codeRun),
           });
-          if (left && isTerminal(left.status)) return (await answerOf(ctx, left)).result;
-          return (await awaitCall(ctx, principal, left ?? job, request, CANCEL_WAIT_MS)).result;
+          if (left && isTerminal(left.status)) return collected(ctx, left, await answerOf(ctx, left));
+          return collected(ctx, job, await awaitCall(ctx, principal, left ?? job, request, CANCEL_WAIT_MS));
         }
-        return (await comeBack(ctx, principal, job, request)).result;
+        return collected(ctx, job, await comeBack(ctx, principal, job, request));
       }),
   );
 }

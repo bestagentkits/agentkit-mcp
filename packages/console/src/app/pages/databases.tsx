@@ -1,5 +1,5 @@
 import type { ConnectionView, ToolDetail } from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import type { DatabaseDetails } from '../api.js';
 import {
   ChangeOutcome,
@@ -13,32 +13,40 @@ import {
   useNow,
 } from '../components.js';
 import {
+  ADVANCED,
+  type Advanced,
   databaseLink,
   databaseSection,
   databaseSelection,
   engineLabel,
+  isAdvanced,
   isManaged,
-  SECTIONS,
   type Section,
 } from '../databases.js';
 import { codeLabel, connectionTone, formatDuration, holds, serverStatus, sinceFor } from '../format.js';
 import { Icon } from '../icons.js';
+import { DATABASE_ADD_PATH, takePrefill } from '../prefill.js';
 import { href, navigate, segment, useTab } from '../router.js';
 import { useShellData } from '../shell/data.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { AuditRecords } from './audit-table.js';
 import { connectionMessage } from './connection-messages.js';
+import { CONNECTION_NAME } from './connection-new.js';
 import { serverAddress } from './connections.js';
-import { QueryPlayground, SchemaExplorer } from './database-queries.js';
+import { SchemaExplorer, TryTool } from './database-queries.js';
 import { DatabaseRotate, DatabaseSetup } from './database-setup.js';
 import { DatabasePermissions, PublishedTools } from './database-tools.js';
 
 const manage = 'mcp:manage';
 const observe = 'observability:read';
 
-export function DatabaseNewPage() {
+export function DatabaseNewPage({ query }: { query: URLSearchParams }) {
   const { session } = useConsole();
   const shell = useShellData();
+  // A chat link names the connector and a name; they fill the form, which never submits itself.
+  const [given] = useState(() => takePrefill(query, DATABASE_ADD_PATH));
+  const engine = given.get('engine');
+  const name = (given.get('name') ?? '').slice(0, 32);
   return (
     <>
       <div class="panel-head">
@@ -50,6 +58,9 @@ export function DatabaseNewPage() {
       </div>
       {holds(session.scopes, manage) ? (
         <DatabaseSetup
+          engine={engine}
+          name={CONNECTION_NAME.test(name) ? name : ''}
+          linked={given.has('name') || (engine !== null && engine !== 'runner')}
           onCreated={(id) => {
             shell.connections.reload();
             navigate(databaseLink(id, 'tools'), true);
@@ -63,6 +74,7 @@ export function DatabaseNewPage() {
   );
 }
 
+/** One page per database: its tools and Try, its connection, and the rest under Advanced. */
 export function DatabasesPage({ query }: { query: URLSearchParams }) {
   const { session, client } = useConsole();
   const now = useNow();
@@ -81,89 +93,73 @@ export function DatabasesPage({ query }: { query: URLSearchParams }) {
       <div class="panel-head">
         <h1>Databases</h1>
         {allowed && (
-          <a href={href('/databases/new')} class="button-primary">
-            <Icon name="database" />
-            Connect a database
-          </a>
+          <>
+            <a href={href('/databases/new', { engine: 'runner' })}>Use a database runner</a>
+            <a href={href('/databases/new')} class="button-primary">
+              <Icon name="database" />
+              Connect a database
+            </a>
+          </>
         )}
       </div>
       {allowed ? (
-        <>
-          <nav class="db-tabs" aria-label="Database sections">
-            {(Object.keys(SECTIONS) as Section[]).map((key) => (
-              <a key={key} href={databaseLink(selected?.id, key)} aria-current={key === section ? 'page' : undefined}>
-                {SECTIONS[key]}
-              </a>
-            ))}
-          </nav>
-          <div class="db-workspace">
-            <Resource state={list} label="database connections" now={now}>
-              {() =>
-                rows.length === 0 ? (
-                  <div class="empty-hero">
-                    <span class="db-mark">
-                      <Icon name="database" />
-                    </span>
-                    <h2>Connect your first database</h2>
-                    <p>Choose a source, select the fields agents can read, then approve the tools you want to share.</p>
-                    <p class="meta">PostgreSQL · MySQL · MongoDB · SQLite · Supabase · Cloudflare D1</p>
-                    <a class="button" href={href('/databases/new')}>
-                      Choose a connector
-                    </a>
-                  </div>
-                ) : (
-                  <>
-                    {!selected && (
-                      <p class="notice notice-warn" role="alert">
-                        That database is no longer available. Choose another connection.
-                      </p>
-                    )}
-                    {section === 'connections' || !selected ? (
-                      <ConnectionList
-                        rows={rows}
-                        selected={selected}
-                        now={now}
-                        reload={list.reload}
-                        loading={list.loading}
-                      />
+        <div class="db-workspace">
+          <Resource state={list} label="database connections" now={now}>
+            {() =>
+              rows.length === 0 ? (
+                <div class="empty-hero">
+                  <span class="db-mark">
+                    <Icon name="database" />
+                  </span>
+                  <h2>Connect your first database</h2>
+                  <p>Paste a connection URL, check what agents can read, then save.</p>
+                  <p class="meta">PostgreSQL · MySQL · MongoDB · SQLite · Supabase · Cloudflare D1</p>
+                  <a class="button" href={href('/databases/new')}>
+                    Choose a connector
+                  </a>
+                </div>
+              ) : (
+                <>
+                  {!selected && (
+                    <p class="notice notice-warn" role="alert">
+                      That database is no longer available. Choose another one.
+                    </p>
+                  )}
+                  <div class="db-picker">
+                    {rows.length > 1 || !selected ? (
+                      <label class="field">
+                        Database
+                        <select
+                          value={selected?.id ?? ''}
+                          onChange={(event) => navigate(databaseLink(event.currentTarget.value))}
+                        >
+                          {!selected && <option value="">Choose a database</option>}
+                          {rows.map((row) => (
+                            <option key={row.id} value={row.id}>
+                              {row.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                     ) : (
-                      <>
-                        <div class="db-picker">
-                          <label class="field">
-                            Database
-                            <select
-                              value={selected.id}
-                              onChange={(event) => navigate(databaseLink(event.currentTarget.value, section))}
-                            >
-                              {rows.map((row) => (
-                                <option key={row.id} value={row.id}>
-                                  {row.name}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                          <ConnectionStatus item={selected} />
-                          {!selected.enabled && <a href={databaseLink(selected.id)}>Manage connection</a>}
-                        </div>
-                        {section === 'activity' ? (
-                          <DatabaseActivity key={selected.id} connection={selected} />
-                        ) : (
-                          <Workspace
-                            key={selected.id}
-                            connection={selected}
-                            section={section}
-                            toolName={query.get('tool')}
-                            reload={list.reload}
-                          />
-                        )}
-                      </>
+                      <h2>{selected.name}</h2>
                     )}
-                  </>
-                )
-              }
-            </Resource>
-          </div>
-        </>
+                    {selected && <ConnectionStatus item={selected} />}
+                  </div>
+                  {selected && (
+                    <DatabaseHome
+                      key={selected.id}
+                      connection={selected}
+                      section={section}
+                      toolName={query.get('tool')}
+                      reload={list.reload}
+                    />
+                  )}
+                </>
+              )
+            }
+          </Resource>
+        </div>
       ) : (
         <Locked scope={manage} what="Databases" />
       )}
@@ -175,81 +171,9 @@ function ConnectionStatus({ item }: { item: ConnectionView }) {
   return <Status tone={connectionTone(item.status, item.enabled)}>{serverStatus(item)}</Status>;
 }
 
-function ConnectionList({
-  rows,
-  selected,
-  now,
-  loading,
-  reload,
-}: {
-  rows: ConnectionView[];
-  selected?: ConnectionView;
-  now: number;
-  loading: boolean;
-  reload: () => void;
-}) {
-  const [filter, setFilter] = useState('');
-  const filtered = rows.filter((item) => item.name.toLowerCase().includes(filter.trim().toLowerCase()));
-  return (
-    <>
-      <Panel title="Connections" id="db-connections" actions={<RefreshButton busy={loading} onClick={reload} />}>
-        {rows.length > 1 && (
-          <label class="field db-filter">
-            Find a database
-            <input type="search" value={filter} onInput={(event) => setFilter(event.currentTarget.value)} />
-          </label>
-        )}
-        <DataTable
-          caption="Database connections"
-          rows={filtered}
-          stack
-          rowKey={(item) => item.id}
-          empty="No database matches that name."
-          columns={[
-            {
-              header: 'Name',
-              render: (item) => (
-                <a href={databaseLink(item.id)} aria-current={selected?.id === item.id ? 'true' : undefined}>
-                  {item.name}
-                </a>
-              ),
-            },
-            {
-              header: 'Access',
-              render: (item) => (isManaged(item) ? 'Direct' : <span title={serverAddress(item.url)}>Runner</span>),
-            },
-            { header: 'Status', render: (item) => <ConnectionStatus item={item} /> },
-            {
-              header: 'Catalog refreshed',
-              render: (item) => (item.lastRefreshedAt ? <Time value={item.lastRefreshedAt} now={now} /> : 'Never'),
-            },
-            {
-              header: 'Actions',
-              render: (item) => (
-                <div class="db-actions">
-                  <a href={databaseLink(item.id)} aria-label={`Manage ${item.name}`}>
-                    Manage
-                  </a>
-                  <a href={databaseLink(item.id, 'tools')} aria-label={`Tools for ${item.name}`}>
-                    Tools
-                  </a>
-                  <a href={databaseLink(item.id, 'playground')} aria-label={`Query ${item.name}`}>
-                    Query
-                  </a>
-                </div>
-              ),
-            },
-          ]}
-        />
-      </Panel>
-      {selected && <ManageConnection key={selected.id} connection={selected} reload={reload} />}
-    </>
-  );
-}
-
 function ManageConnection({ connection, reload }: { connection: ConnectionView; reload: () => void }) {
   const { client } = useConsole();
-  const { id, enabled, name } = connection;
+  const { id, enabled } = connection;
   const shell = useShellData();
   const now = useNow();
   const change = useChange();
@@ -267,7 +191,7 @@ function ManageConnection({ connection, reload }: { connection: ConnectionView; 
   };
   const busy = change.busy !== null;
   return (
-    <Panel title={name} id="database-settings" actions={<ConnectionStatus item={connection} />}>
+    <Panel title="Connection" id="database-settings">
       <Resource state={detail} now={now} label="database settings">
         {(data) => (
           <>
@@ -275,6 +199,12 @@ function ManageConnection({ connection, reload }: { connection: ConnectionView; 
               {data.managed
                 ? `${engineLabel(data.engine)} · Direct connection`
                 : `Private runner · ${serverAddress(connection.url)}`}
+              {connection.lastRefreshedAt ? (
+                <>
+                  {' · tools read '}
+                  <Time value={connection.lastRefreshedAt} now={now} />
+                </>
+              ) : null}
             </p>
             {data.managed &&
               data.engine &&
@@ -344,8 +274,7 @@ function ManageConnection({ connection, reload }: { connection: ConnectionView; 
         <ChangeOutcome {...change.last} success={(data) => connectionMessage(change.last?.label ?? '', data)} />
       )}
       <p class="meta">
-        Testing checks the connection. Run a reviewed tool in the{' '}
-        <a href={databaseLink(id, 'playground')}>Query Playground</a> to verify data access.
+        Testing checks the connection. Use <a href={databaseLink(id, 'playground')}>Try</a> to check that it reads data.
       </p>
     </Panel>
   );
@@ -358,7 +287,7 @@ export interface DatabaseContext {
   reload: () => void;
 }
 
-function Workspace({
+function DatabaseHome({
   connection,
   section,
   toolName,
@@ -379,35 +308,80 @@ function Workspace({
     catalog.reload();
     reload();
   }
+  const details = detail.last?.data;
+  const tools = catalog.last?.data.items;
+  const context = details && tools ? { connection, details, tools, reload: refresh } : null;
   return (
-    <Resource state={detail} label="database settings" now={now}>
-      {(details) => (
-        <Resource state={catalog} label="database tools" now={now}>
-          {({ items, nextOffset }) => {
-            const ctx = { connection, details, tools: items, reload: refresh };
-            return (
-              <>
-                {nextOffset !== null && (
-                  <p class="notice notice-warn">
-                    Showing the first {items.length} tools.{' '}
-                    <a href={href(`/connections/${segment(id)}`)}>View the complete catalog</a>
-                  </p>
-                )}
-                {section === 'schema' ? (
-                  <SchemaExplorer {...ctx} />
-                ) : section === 'playground' ? (
-                  <QueryPlayground {...ctx} toolName={toolName} />
-                ) : section === 'permissions' ? (
-                  <DatabasePermissions {...ctx} />
-                ) : (
-                  <PublishedTools {...ctx} toolName={toolName} />
-                )}
-              </>
-            );
-          }}
-        </Resource>
+    <>
+      <Resource state={detail} label="database settings" now={now}>
+        {(details) => (
+          <Resource state={catalog} label="database tools" now={now}>
+            {({ items, nextOffset }) => {
+              const ctx = { connection, details, tools: items, reload: refresh };
+              return (
+                <>
+                  {nextOffset !== null && (
+                    <p class="notice notice-warn">
+                      Showing the first {items.length} tools.{' '}
+                      <a href={href(`/connections/${segment(id)}`)}>View the complete catalog</a>
+                    </p>
+                  )}
+                  {section === 'playground' && <TryTool {...ctx} toolName={toolName} />}
+                  <PublishedTools {...ctx} toolName={section === 'playground' ? null : toolName} />
+                </>
+              );
+            }}
+          </Resource>
+        )}
+      </Resource>
+      <ManageConnection connection={connection} reload={refresh} />
+      <AdvancedViews connection={connection} context={context} section={section} />
+    </>
+  );
+}
+
+/** Schema, permissions and activity, closed until asked for; each reads only once it is shown. */
+function AdvancedViews({
+  connection,
+  context,
+  section,
+}: {
+  connection: ConnectionView;
+  context: DatabaseContext | null;
+  section: Section;
+}) {
+  const linked: Advanced | null = isAdvanced(section) ? section : null;
+  const [open, setOpen] = useState(linked !== null);
+  useEffect(() => {
+    if (!linked) return;
+    setOpen(true);
+    document.getElementById('db-advanced')?.scrollIntoView({ block: 'nearest' });
+  }, [linked]);
+  const view = linked ?? 'schema';
+  return (
+    <details class="db-advanced" id="db-advanced" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Advanced: schema, permissions and activity</summary>
+      {open && (
+        <>
+          <nav class="db-tabs" aria-label="Advanced database views">
+            {(Object.keys(ADVANCED) as Advanced[]).map((key) => (
+              <a key={key} href={databaseLink(connection.id, key)} aria-current={key === view ? 'page' : undefined}>
+                {ADVANCED[key]}
+              </a>
+            ))}
+          </nav>
+          {view === 'activity' ? (
+            <DatabaseActivity connection={connection} />
+          ) : !context ? (
+            <p class="meta">The database settings are not loaded yet.</p>
+          ) : view === 'permissions' ? (
+            <DatabasePermissions {...context} />
+          ) : (
+            <SchemaExplorer {...context} />
+          )}
+        </>
       )}
-    </Resource>
+    </details>
   );
 }
 
@@ -423,7 +397,7 @@ function DatabaseActivity({ connection }: { connection: ConnectionView }) {
   return (
     <>
       <div class="panel-head">
-        <h2>Activity &amp; Traces</h2>
+        <h2>Activity and traces</h2>
         <span class="meta">Last 24 hours</span>
         <RefreshButton
           busy={audit.loading || traces.loading}

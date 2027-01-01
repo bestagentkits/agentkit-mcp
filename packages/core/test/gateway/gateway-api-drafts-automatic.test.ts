@@ -271,9 +271,11 @@ describe('API drafts in Automatic mode', () => {
     expect(proposal.save.who).toContain('person');
     expect(saved.error.code).toBe('separation_of_duties');
     const byPerson = await t.h.api('POST', `/api-drafts/${draftId}/save`, t.consoleToken, proposal.save.body);
-    expect(new Set(Object.values(await t.states(byPerson.json.connection.id)))).toEqual(new Set(['quarantined']));
+    // With review on, only the reads run (ADR 0084): at the save and after the first key.
+    const mixed = new Set(['active', 'quarantined']);
+    expect(new Set(Object.values(await t.states(byPerson.json.connection.id)))).toEqual(mixed);
     await t.setKey(running);
-    expect(new Set(Object.values(await t.states(running)))).toEqual(new Set(['quarantined']));
+    expect(new Set(Object.values(await t.states(running)))).toEqual(mixed);
   });
 
   it('refuses a stale digest, a private destination and a token that can call tools', async () => {

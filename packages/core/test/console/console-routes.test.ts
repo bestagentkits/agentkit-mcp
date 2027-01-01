@@ -419,7 +419,7 @@ describe('console API proxy', () => {
     } = (await created.json()) as { connection: { id: string } };
     const base = `/${id}`;
     const path = `${base}/operations`;
-    const operation = { name: 'list_orders', method: 'GET', risk: 'read', path: '/orders' };
+    const operation = { name: 'list_orders', method: 'POST', risk: 'write', path: '/orders' };
     const body = { operations: [operation] };
     expect(await (await send('POST', `${path}?dryRun=true`, body)).json()).toMatchObject({ dryRun: true });
     expect(await (await send('GET', path)).json()).toMatchObject({ items: [] });
@@ -756,14 +756,38 @@ describe('console API proxy', () => {
 
     const widened = await req(h, 'POST', '/console/api/v1/profiles', {
       headers,
-      body: JSON.stringify({ name: 'default', tools: [], isDefault: true }),
+      body: JSON.stringify({ name: 'default', tools: [] }),
     });
     expect(widened.status).toBe(403);
     const pinned = await req(h, 'POST', '/console/api/v1/profiles', {
       headers,
-      body: JSON.stringify({ name: 'default', mode: 'direct', isDefault: true }),
+      body: JSON.stringify({ name: 'default', mode: 'direct' }),
     });
     expect(pinned.status).toBe(201);
+    // The owner's first profile is the default without the page asking for it.
+    expect(((await pinned.json()) as { profile: { isDefault: boolean } }).profile.isDefault).toBe(true);
+  });
+
+  it('never lets a page replace a restricted default profile with an unrestricted one', async () => {
+    const h = await createGatewayHarness(ON, {}, { consoleAssets: ASSETS });
+    const manage = await h.token(MANAGE, 'user-1', 'ak-cli');
+    const stored = await h.api('POST', '/profiles', manage, { name: 'narrow', tools: [], isDefault: true });
+    expect(stored.status).toBe(201);
+    const { cookie, csrf } = await signIn(h, manage);
+    const create = (body: unknown) =>
+      req(h, 'POST', '/console/api/v1/profiles', {
+        headers: { cookie, origin: ORIGIN, 'x-console-csrf': csrf, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    expect((await create({ name: 'wide', isDefault: true })).status).toBe(403);
+    const added = await create({ name: 'wide' });
+    expect(added.status).toBe(201);
+    expect(((await added.json()) as { profile: { isDefault: boolean } }).profile.isDefault).toBe(false);
+    const { items } = (await h.api('GET', '/profiles', manage)).json as {
+      items: { name: string; isDefault: boolean; tools: string[] | null }[];
+    };
+    expect(items.filter((item) => item.isDefault).map((item) => [item.name, item.tools])).toEqual([['narrow', []]]);
   });
 
   it('lets a page tighten the permission mode and never loosen it', async () => {

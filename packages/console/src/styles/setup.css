@@ -1,4 +1,4 @@
-/* The setup checklist: a numbered rail whose marker fills in as each step completes. */
+/* The first-run steps: a numbered rail whose marker fills in as each step completes. */
 .steps {
   counter-reset: step;
   list-style: none;
@@ -89,4 +89,17 @@
 
 .step-action:hover {
   text-decoration: underline;
+}
+
+.try-prompt pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.step-body .client-setup {
+  margin-top: var(--ak-space-3);
+}
+
+.more-client > summary {
+  cursor: pointer;
 }

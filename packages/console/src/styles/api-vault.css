@@ -327,9 +327,55 @@ button.ghost.vault-danger {
 }
 
 .vault-operations {
+  flex: 1;
+  min-height: 0;
   margin: 0;
   padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
   list-style: none;
+}
+
+/* The list stays in view and scrolls on its own, beside the chosen endpoint. */
+@media (min-width: 64.01rem) {
+  .vault-list {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    /* What is left under the page's header and intro, so the page itself has nothing to scroll. */
+    height: max(24rem, calc(100dvh - 19rem));
+  }
+}
+
+.vault-operations li {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-1);
+}
+
+.vault-filters {
+  display: flex;
+  gap: var(--ak-space-2);
+}
+
+.vault-filters select {
+  flex: 1;
+  min-width: 0;
+}
+
+.vault-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ak-space-2);
+}
+
+.vault-bulk label,
+.vault-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--ak-space-2);
 }
 
 .vault-operations button {
@@ -755,4 +801,81 @@ dialog.vault-editor {
   .vault-editor .filters > .field {
     width: 100%;
   }
+}
+
+.vault-send {
+  display: grid;
+  gap: 0.75rem;
+  margin-block: 1rem;
+}
+
+.vault-url code,
+.vault-headers dd {
+  overflow-wrap: anywhere;
+}
+
+.vault-field {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.vault-field input,
+.vault-field textarea {
+  inline-size: 100%;
+}
+
+.vault-field textarea {
+  font-family: var(--font-mono, monospace);
+  resize: vertical;
+}
+
+.vault-response {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.vault-response strong[data-ok="false"],
+.vault-problem {
+  color: var(--danger, #b42318);
+}
+
+.vault-response pre {
+  max-block-size: 24rem;
+  overflow: auto;
+}
+
+.vault-headers {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0.5rem 0 0;
+  font-size: 0.8125rem;
+}
+
+.vault-headers > div {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) 2fr;
+  gap: 0.5rem;
+}
+
+.vault-headers dd {
+  margin: 0;
+}
+
+.vault-enable {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 1rem 1rem;
+  padding: 1rem;
+  border: 1px solid currentcolor;
+  border-radius: 0.75rem;
+}
+
+.vault-enable ul {
+  max-block-size: 16rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  overflow-wrap: anywhere;
 }

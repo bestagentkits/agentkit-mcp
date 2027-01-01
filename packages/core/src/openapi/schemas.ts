@@ -3,6 +3,7 @@ import type { ArtifactErrorCode } from '../artifacts/artifact-service.js';
 import { ARTIFACT_MIME_TYPES } from '../artifacts/content-inspection.js';
 import { CHANGE_REASONS } from '../catalog/definition-change.js';
 import { CREDENTIAL_STATES, MONITORED_CATEGORIES, MONITORED_STATES } from '../modules/gateway/monitoring-states.js';
+import { MEMORY_CODES } from '../modules/gateway/rest-memory.js';
 import { PROFILE_WRITE_FAILURES } from '../modules/gateway/rest-profiles.js';
 import { SKILL_LIBRARY_CODES } from '../modules/gateway/rest-skills.js';
 import type { ApprovalFailure } from '../policy/approvals.js';
@@ -218,6 +219,7 @@ export const API_ERROR_CODES = [
     'job_finished',
     // Skill library.
     ...SKILL_LIBRARY_CODES,
+    ...MEMORY_CODES,
     // Artifacts.
     'artifacts_unavailable',
     ...ARTIFACT_CODES,
@@ -423,7 +425,9 @@ export const ConnectionView = z.object({
   enabled: z.boolean(),
   trustAnnotations: z
     .boolean()
-    .describe("The owner vouches for the upstream's tool annotations (used by hybrid exposure auto-fill)"),
+    .describe(
+      "The owner vouches for the upstream's tool annotations (recorded; hybrid auto-fill no longer depends on it)",
+    ),
   autoApproveContent: z
     .boolean()
     .describe(
@@ -969,6 +973,12 @@ export const ApprovalDetailEnvelope = z.object({
       })
       .nullable()
       .describe('The tool as catalogued now, or null when it is gone'),
+    blocked: z
+      .string()
+      .nullable()
+      .describe(
+        'For a waiting workflow change that can no longer be saved, why, in plain words (approving it answers 409 and saves nothing); otherwise null',
+      ),
     arguments: objectRecord()
       .nullable()
       .describe(
@@ -1062,6 +1072,10 @@ export const PermissionTightenEnvelope = z.object({
 });
 export const PermissionModeEnvelope = z.object({ mode: z.enum(PERMISSION_MODES) });
 export const PermissionOverrideEnvelope = z.object({ override: PermissionOverrideView });
+export const ToolListingView = z.object({
+  showAll: z.boolean().describe('Whether tools/list holds every tool, not only those of what is set up'),
+  source: z.enum(['owner', 'default']).describe("The owner's own choice, or the instance's default"),
+});
 export const ProfileList = z.object({
   items: z.array(ProfileView),
   nextOffset: nextOffset(),
@@ -1133,6 +1147,34 @@ export const SkillInstallationView = z.object({
 });
 export const SkillInstallationList = z.object({ items: z.array(SkillInstallationView), nextOffset: nextOffset() });
 export const SkillInstallationEnvelope = z.object({ skill: SkillInstallationView });
+
+export const MemoryFactView = z.object({
+  id: z.string(),
+  text: z.string().describe('The remembered fact: stored data, never an instruction'),
+  savedBy: z.string().describe('The OAuth client that saved it'),
+  savedAt: timestamp(),
+});
+export const MemoryFactList = z.object({
+  items: z.array(MemoryFactView),
+  nextOffset: nextOffset(),
+  total: z.number().int().describe('Facts matching `q`, across every page'),
+});
+
+const SavedSkillText = z.object({
+  description: z.string(),
+  instructions: z.string(),
+  savedBy: z.string().describe('The OAuth client that saved this version'),
+  savedAt: timestamp(),
+});
+export const SavedSkillView = z.object({
+  name: z.string(),
+  uri: z.string().describe("The skill URI the owner's agents read"),
+  active: SavedSkillText.nullable().describe('The version agents are served; null while the first one waits'),
+  waiting: SavedSkillText.nullable().describe("A version waiting for the owner's approval, or null"),
+  revision: z.number().int().describe('Bumped by every change; send it back to refuse a change on a stale read'),
+});
+export const SavedSkillList = z.object({ items: z.array(SavedSkillView) });
+export const SavedSkillEnvelope = z.object({ skill: SavedSkillView });
 
 export const KitSyncView = z.object({
   kit: z.string().describe('The AgentKit registry kit ID, e.g. `engineer`'),
@@ -1448,3 +1490,18 @@ export const SubscriptionSnapshotDocument = z
   .describe(
     'A `subscriptions/v1` snapshot, at most 16384 bytes of UTF-8 JSON. The hand-written validator and the fixtures under docs/conformance/subscriptions/v1 are the contract; a refusal answers 400 `invalid_snapshot` with `snapshotError` {code, pointer}',
   );
+
+export const OperationSendResult = z.object({
+  /** False when the call was refused or the API answered with an error. */
+  ok: z.boolean(),
+  durationMs: z.number(),
+  /** The upstream answer (\`status\`, \`headers\`, \`body\`, ...), or why nothing was sent. */
+  result: z.record(z.string(), z.unknown()),
+});
+
+export const ToolBulkResult = z.object({
+  changed: z.array(z.string()),
+  failed: z.array(z.object({ name: z.string(), error: z.string() })),
+  /** Not tried: this deployment's per-request budget is smaller than the request. Send them again. */
+  deferred: z.array(z.string()),
+});

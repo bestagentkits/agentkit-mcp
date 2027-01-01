@@ -110,7 +110,7 @@ describe('API Vault management tools', () => {
       name: 'billing',
       environment: { name: 'prod', baseUrl: REST_BASE_URL },
     });
-    const document = `curl ${REST_BASE_URL}/orders`;
+    const document = `curl -X POST ${REST_BASE_URL}/orders`;
     const preview = await call('api_import', { action: 'preview', collection: 'billing', format: 'curl', document });
     expect(preview.isError).toBe(false);
     const digest = preview.body.digest as string;

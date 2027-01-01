@@ -29,8 +29,10 @@ cleanup() {
   find "$work" -depth -delete
 }
 trap cleanup EXIT
-mkdir "$work/public" "$work/private"
-for user in transfer operations; do
+mkdir "$work/public" "$work/private" "$work/evidence"
+mkdir "$work/evidence/events"
+chmod 755 "$work/evidence" "$work/evidence/events"
+for user in transfer operations managed; do
   ssh-keygen -q -t ed25519 -f "$work/private/$user" -N ''
   mv "$work/private/$user.pub" "$work/public/"
 done
@@ -38,7 +40,7 @@ cp "$fixture/serve.sh" "$work/public/"
 cp "$runner" "$work/public/ssh-runner"
 docker network create --internal "$network" >/dev/null
 docker run --rm --pull never -d --network "$network" --name "$host" \
-  -v "$work/public:/fixture:ro" "$image" sh /fixture/serve.sh >/dev/null
+  -v "$work/evidence:/evidence" -v "$work/public:/fixture:ro" "$image" sh /fixture/serve.sh >/dev/null
 for i in {1..60}; do
   docker exec "$host" test -f /run/sshd.pid 2>/dev/null && break
   sleep .5
@@ -46,6 +48,6 @@ done
 docker exec "$host" test -f /run/sshd.pid
 ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$host")
 pin=$(docker exec "$host" ssh-keygen -lf /etc/agentkit/host.pub -E sha256 | awk '{print $2}')
-profile --network "$network" -e SSH_TEST_RESTORE="${SSH_TEST_RESTORE:-0}" \
-  -v "$work/private:/etc/agentkit:ro" -v "$runner:/ssh-runner:ro" \
+profile --network "$network" -e SSH_TEST_RECOVERY="${SSH_TEST_RECOVERY:-0}" -e SSH_TEST_RESTORE="${SSH_TEST_RESTORE:-0}" \
+  -v "$work/evidence:/evidence:ro" -v "$work/private:/etc/agentkit:ro" -v "$runner:/ssh-runner:ro" \
   -v "$fixture/example.json:/example.json:ro" -e SSH_FIXTURE="$ip:2222" -e SSH_FIXTURE_PIN="$pin"

@@ -573,6 +573,12 @@ describe('console sign-in for the subscription decision surface', () => {
       return done.headers.get('location');
     };
     expect(await signIn('/console/subscriptions/intents/si_abc')).toBe('/console/subscriptions/intents/si_abc');
+    // A signed-out owner lands on the form an agent's link filled in (ADR 0088), even a long one.
+    const prefilled = `/console/connections/new?${new URLSearchParams({
+      url: `https://mcp.example.com/${'a%20'.repeat(120)}?x=1&y=2`,
+      name: 'example',
+    })}`;
+    expect(await signIn(prefilled)).toBe(prefilled);
     for (const value of ['//evil.test/x', 'https://evil.test/console/x', '/console/api/v1/connections', '/elsewhere']) {
       expect(await signIn(value), value).toBe('/console');
     }
@@ -601,6 +607,35 @@ describe('console sign-in for the subscription decision surface', () => {
       `/console/${'a'.repeat(600)}`,
     ]) {
       expect(consoleReturnPath(value), String(value)).toBeNull();
+    }
+  });
+
+  it('keeps only the known, valid parameters of a page a link may fill', () => {
+    const kept: [string, string][] = [
+      ['/console/connections/new?url=https%3A%2F%2Fa.example%2Fmcp&name=a', 'url=https%3A%2F%2Fa.example%2Fmcp&name=a'],
+      ['/console/databases/new?engine=postgres&name=shop', 'engine=postgres&name=shop'],
+      ['/console/ssh?name=web-1', 'name=web-1'],
+      // Anything else is dropped: nothing a link says chooses trust, a write right or a pre-approval.
+      ['/console/ssh?name=web-1&write=true&preapprove=1&next=https://evil.test', 'name=web-1'],
+      ['/console/connections/new?name=a&trustAnnotations=true&autoApproveContent=true&kind=x', 'name=a'],
+      ['/console/databases/new?engine=oracle&name=Bad Name', ''],
+      ['/console/connections/new?url=javascript%3Aalert(1)', ''],
+      ['/console/connections/new?url=https%3A%2F%2Fuser%3Apw%40a.example', ''],
+      ['/console/connections/new?name=a&name=b', ''],
+    ];
+    for (const [value, query] of kept) {
+      const path = value.slice(0, value.indexOf('?'));
+      expect(consoleReturnPath(value), value).toBe(query ? `${path}?${query}` : path);
+    }
+    for (const value of [
+      '/console/connections?name=a',
+      '/console/connections/new/x?name=a',
+      '//evil.test/console/ssh?name=a',
+      '/console/../ssh?name=a',
+      '/console/ssh#?name=a',
+      `/console/ssh?name=a&pad=${'a'.repeat(1800)}`,
+    ]) {
+      expect(consoleReturnPath(value), value).toBeNull();
     }
   });
 });

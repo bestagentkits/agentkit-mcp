@@ -393,7 +393,7 @@ export function proposalView(proposal: Proposal, runsAtOnce: boolean) {
     },
     afterSave: atOnce
       ? 'The operations can be called at once by agents with mcp:invoke. If the API needs a key, ask for it with api_credential_request: a person enters it, and the operations keep running.'
-      : 'Every saved operation starts quarantined. A person approves each reviewed fingerprint from a client other than the drafting one; until then nothing can be called. Credentials are set in the console as environment credentials.',
+      : 'Saved reads run at once and writes start quarantined (a draft whose source read like an instruction quarantines everything). A person approves each reviewed fingerprint from a client other than the drafting one. Credentials are set in the console as environment credentials.',
   };
 }
 

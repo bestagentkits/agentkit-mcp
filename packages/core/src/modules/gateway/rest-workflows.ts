@@ -3,20 +3,15 @@ import * as z from 'zod/v4';
 import { durableCommit } from '../../audit/audit.js';
 import { type ApiContext, type ApiEnv, apiError, pageParams, readBody } from './rest-helpers.js';
 import { MAX_WORKFLOWS_PER_OWNER } from './workflow-limits.js';
-import {
-  allSteps,
-  type CheckedDefinition,
-  checkDefinition,
-  WorkflowBody,
-  WorkflowReplaceBody,
-  type WorkflowStep,
-} from './workflow-model.js';
+import { type CheckedDefinition, WorkflowBody, WorkflowReplaceBody, type WorkflowStep } from './workflow-model.js';
+import { checkWorkflow } from './workflow-save.js';
 import { skillName, workflowSkill } from './workflow-skill.js';
 import {
   createWorkflow,
   deleteWorkflow,
   getRun,
   getWorkflow,
+  listRevisions,
   listRuns,
   listWorkflows,
   type RunStep,
@@ -45,6 +40,22 @@ export const WorkflowList = z.object({
   nextOffset: z.number().int().nullable().describe('Offset of the next page, or null on the last page'),
 });
 export const WorkflowEnvelope = z.object({ workflow: WorkflowView });
+export const WorkflowRevisionList = z.object({
+  items: z.array(
+    z.object({
+      revision: z.number().int(),
+      name: z.string(),
+      description: z.string(),
+      inputs: z.record(z.string(), z.unknown()),
+      steps: z.array(z.unknown()),
+      deadlineMs: z.number().int().nullable(),
+      savedAt: timestamp(),
+      replacedAt: timestamp(),
+      replacedByClientId: z.string().describe('The client whose change replaced this definition'),
+    }),
+  ),
+  nextOffset: z.number().int().nullable().describe('Offset of the next page, or null on the last page'),
+});
 export const WorkflowSkillExport = z.object({
   name: z.string().describe('Skill name (Agent Skills format) derived from the workflow name'),
   skill: z.string().describe('SKILL.md text describing the workflow for agents; never holds a credential'),
@@ -133,34 +144,11 @@ export function runStepView(step: RunStep): z.infer<typeof WorkflowRunStepView> 
   return { ...step };
 }
 
-/**
- * Check a submitted definition: the save-time rules of `checkDefinition`, then that every step names
- * one of the owner's connections (by name or id) and a tool catalogued on it. Answers the 400 to send
- * otherwise; messages name paths, never values.
- */
+/** {@link checkWorkflow} for the caller; answers the 400 to send when the definition is refused. */
 async function checkBody(c: ApiContext, body: z.infer<typeof WorkflowBody>): Promise<CheckedDefinition | Response> {
-  const checked = checkDefinition(body);
-  if (!checked.ok) return apiError(c, 400, checked.code, checked.message);
   const { gateway, principal } = c.var;
-  const owner = principal.subject;
-  const connections = await gateway.connections.list(owner);
-  for (const step of allSteps(checked.definition)) {
-    const connection = connections.find((candidate) =>
-      step.connectionId === undefined ? candidate.name === step.server : candidate.id === step.connectionId,
-    );
-    if (!connection) {
-      return apiError(c, 400, 'invalid_target', `steps.${step.id}: names none of your connections`);
-    }
-    if (!(await gateway.catalog.get(owner, connection.id, step.tool))) {
-      return apiError(
-        c,
-        400,
-        'invalid_target',
-        `steps.${step.id}: the tool is not in that connection's catalog; refresh the connection first`,
-      );
-    }
-  }
-  return checked;
+  const checked = await checkWorkflow(gateway, principal.subject, body);
+  return checked.ok ? checked : apiError(c, 400, checked.code, checked.message);
 }
 
 /** Answer a store write: the workflow, or the matching refusal (audited when a cap or race refused it). */
@@ -238,6 +226,7 @@ export function registerWorkflowRoutes(api: Hono<ApiEnv>): void {
       checked,
       revision,
       gateway.now(),
+      principal.clientId,
       durableCommit(gateway.db, gateway.audit, principal, {
         action: 'gateway.workflow.update',
         outcome: 'success',
@@ -261,6 +250,26 @@ export function registerWorkflowRoutes(api: Hono<ApiEnv>): void {
       }),
     );
     return removed ? c.body(null, 204) : apiError(c, 404, 'not_found', 'No such workflow');
+  });
+
+  // Earlier definitions, so the owner sees what a change replaced; restore one with PUT.
+  api.get('/workflows/:id/revisions', async (c) => {
+    const page = pageParams(c);
+    if (page instanceof Response) return page;
+    const { gateway, principal } = c.var;
+    const id = c.req.param('id');
+    if (!(await getWorkflow(gateway.db, principal.subject, id)))
+      return apiError(c, 404, 'not_found', 'No such workflow');
+    const listed = await listRevisions(gateway.db, principal.subject, id, page);
+    return c.json({
+      items: listed.items.map(({ definition, ...revision }) => ({
+        ...revision,
+        inputs: definition.inputs,
+        steps: definition.steps,
+        deadlineMs: definition.deadlineMs ?? null,
+      })),
+      nextOffset: listed.nextOffset,
+    });
   });
 
   api.get('/workflows/:id/skill', async (c) => {

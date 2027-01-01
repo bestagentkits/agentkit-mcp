@@ -43,6 +43,9 @@ async function capabilitiesOf(built: Awaited<ReturnType<typeof createTestApp>>) 
   return { res, body, parsed: CapabilitiesDocument.strict().parse(body) };
 }
 
+/** Lists every tool, whatever the owner has set up (ADR 0086). */
+const LIST_ALL = { GATEWAY_LIST_ALL_TOOLS: 'true' };
+
 describe('capability registry', () => {
   it('is public: answers without a token even when AUTH_MODE is required', async () => {
     const built = await createTestApp();
@@ -211,7 +214,8 @@ describe('capability registry', () => {
 
   it('lists exactly the tools a caller holding every advertised scope sees over MCP', async () => {
     const built = await createTestApp(
-      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, UPSTREAM_REQUIRE_TOOL_APPROVAL: 'true' },
+      // Every tool is listed here: the registry names what the gateway serves, not what this owner set up.
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, UPSTREAM_REQUIRE_TOOL_APPROVAL: 'true', ...LIST_ALL },
       { db: openNodeSqlite(), modules: [createGatewayModule()] },
     );
     const { parsed } = await capabilitiesOf(built);
@@ -280,7 +284,7 @@ describe('capability registry', () => {
 
   it('hides gateway tools from a caller without their scope, matching the scopes it names', async () => {
     const built = await createTestApp(
-      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING },
+      { MODULES: 'gateway', DATA_ENCRYPTION_KEYS: KEYRING, ...LIST_ALL },
       { db: openNodeSqlite(), modules: [createGatewayModule()] },
     );
     const { parsed } = await capabilitiesOf(built);
@@ -341,13 +345,18 @@ describe('capability registry', () => {
     );
     const { body } = await capabilitiesOf(built);
     const client = await connectClient(built.fetchApp, await built.issuer.sign({ scope: 'skills:read' }));
-    const info = (await client.callTool({ name: 'server_info', arguments: {} })).structuredContent as Record<
+    const summary = (await client.callTool({ name: 'server_info', arguments: {} })).structuredContent as Record<
       string,
       unknown
     >;
+    const info = (await client.callTool({ name: 'server_info', arguments: { full: true } }))
+      .structuredContent as Record<string, unknown>;
     const listed = (await client.listTools()).tools.find((tool) => tool.name === 'server_info');
     await client.close();
     expect(info.capabilities).toEqual(body);
+    // The default answer is the short summary: the same fields without the registry.
+    const { capabilities: _registry, ...short } = info;
+    expect(summary).toEqual(short);
     // The registry is an open object in the output schema, so tools/list does not carry its schema.
     expect(listed?.outputSchema).toMatchObject({ properties: { capabilities: { type: 'object' } } });
     expect(JSON.stringify(listed?.outputSchema).length).toBeLessThan(1500);

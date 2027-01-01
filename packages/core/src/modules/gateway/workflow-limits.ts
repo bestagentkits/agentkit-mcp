@@ -7,6 +7,8 @@ import { DAY_MS, HOUR_MS, MINUTE_MS } from './limits.js';
 
 /** Most saved workflows one owner may hold. */
 export const MAX_WORKFLOWS_PER_OWNER = 50;
+/** Earlier definitions of one workflow kept after it was replaced, the newest first. */
+export const MAX_WORKFLOW_REVISIONS = 20;
 /** Most steps in one workflow, counting every step of every parallel group. */
 export const MAX_WORKFLOW_STEPS = 20;
 /** Most steps in one parallel group; they are also the most upstream calls one run makes at once. */

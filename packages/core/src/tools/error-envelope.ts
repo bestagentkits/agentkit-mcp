@@ -37,9 +37,9 @@ const RETRYABLE_CODES = new Set([
 
 /** Next steps for codes every interface answers the same way; a route or tool may give its own. */
 const REMEDIATIONS: Record<string, string> = {
-  insufficient_scope: 'Use a token that holds the scope this operation names.',
+  insufficient_scope: 'Sign in again from this client, approve the scope the message names, then repeat the request.',
   separation_of_duties:
-    'Ask the user to do this in the console, or use a management client whose token has mcp:manage without mcp:invoke and that did not make the change itself.',
+    'Ask the user to do this in the web console (/console), signed in as themselves: its sign-in cannot invoke tools and is not the client that asked. A management client needs a token with mcp:manage and without mcp:invoke.',
   invalid_token: 'Sign in again or mint a new access token.',
   rate_limited: 'Wait for retryAfter seconds, then repeat the request.',
   not_found: 'List the collection, operation, environment or version again and use an id it returns.',
@@ -63,8 +63,13 @@ export function isRetryableCode(code: string, status?: number): boolean {
   return status === 503 && code !== 'audit_unavailable';
 }
 
-/** The shared next step for `code`, when there is one. */
-export function remediationFor(code: string): string | undefined {
+/** The next step for `code`: a missing scope is named where the refusal says which one. */
+export function remediationFor(code: string, facts?: Record<string, unknown>): string | undefined {
+  if (code === 'insufficient_scope' && facts) {
+    const scopes = facts.scopes ?? facts.scope ?? facts.requiredScope;
+    const named = Array.isArray(scopes) ? scopes.join(' ') : typeof scopes === 'string' ? scopes : '';
+    if (named) return `Sign in again from this client, approve ${named}, then repeat the request.`;
+  }
   return REMEDIATIONS[code];
 }
 
@@ -87,7 +92,10 @@ export function envelopeOf(body: unknown, status?: number): ErrorEnvelope | null
   const code = nested ? nested.code : typeof outer.code === 'string' ? outer.code : outer.error;
   if (typeof code !== 'string') return null;
   const message = typeof source.message === 'string' ? source.message : code;
-  const remediation = typeof source.remediation === 'string' ? source.remediation : remediationFor(code);
+  const remediation =
+    typeof source.remediation === 'string'
+      ? source.remediation
+      : remediationFor(code, { ...(record(source.details) ?? {}), ...source });
   const retryable = typeof source.retryable === 'boolean' ? source.retryable : isRetryableCode(code, status);
   const extra = Object.fromEntries(Object.entries(source).filter(([key]) => !TOP_LEVEL.has(key)));
   const details = { ...(record(source.details) ?? {}), ...extra };
@@ -105,10 +113,18 @@ export function envelopeOf(body: unknown, status?: number): ErrorEnvelope | null
  * `code`, `retryable`, and `remediation` when the route gave none and one is known. Existing fields
  * (such as `retryAfter`) are kept, so older clients read the same body as before.
  */
-export function structuredErrorBody(body: Record<string, unknown>, status: number): Record<string, unknown> {
+export function structuredErrorBody(
+  body: Record<string, unknown>,
+  status: number,
+  /** The scopes a `WWW-Authenticate` challenge asks for, when the body does not carry them. */
+  challenged?: string,
+): Record<string, unknown> {
   const code = body.error;
   if (typeof code !== 'string') return body;
-  const remediation = typeof body.remediation === 'string' ? body.remediation : remediationFor(code);
+  const remediation =
+    typeof body.remediation === 'string'
+      ? body.remediation
+      : remediationFor(code, challenged ? { scope: challenged, ...body } : body);
   return {
     ...body,
     code,
@@ -135,7 +151,8 @@ export async function withStructuredError(response: Response): Promise<Response>
   if (!outer || typeof outer.error !== 'string' || typeof outer.message !== 'string') return response;
   const headers = new Headers(response.headers);
   headers.delete('content-length');
-  return new Response(JSON.stringify(structuredErrorBody(outer, response.status)), {
+  const challenged = /\bscope="([^"]*)"/.exec(headers.get('www-authenticate') ?? '')?.[1];
+  return new Response(JSON.stringify(structuredErrorBody(outer, response.status, challenged)), {
     status: response.status,
     statusText: response.statusText,
     headers,

@@ -49,6 +49,7 @@ export interface Endpoints {
   'POST /ssh/grants': { ok: true };
   'POST /ssh/revoke': { ok: true };
   'POST /ssh/decide': { ok: true };
+  'POST /ssh/preapprovals': { ok: true };
   'GET /tools': T.ToolCatalogList;
   'DELETE /connections/{id}': null;
   'GET /skills/library': T.SkillInstallationList;
@@ -63,6 +64,11 @@ export interface Endpoints {
   'GET /decisions/provider': T.DecisionProviderView;
   'PUT /decisions/provider': T.DecisionProviderView;
   'DELETE /decisions/provider': null;
+  'GET /memory/facts': T.MemoryFactList;
+  'DELETE /memory/facts/{factId}': null;
+  'GET /memory/skills': T.SavedSkillList;
+  'POST /memory/skills/{name}/approve': T.SavedSkillEnvelope;
+  'DELETE /memory/skills/{name}': T.SavedSkillEnvelope | null;
   'GET /capabilities': T.Capabilities;
   'GET /connections': T.ConnectionList;
   'POST /connections': T.ConnectionSetupResult;
@@ -73,6 +79,8 @@ export interface Endpoints {
   'GET /connections/{id}/health': T.HealthEnvelope;
   'GET /connections/{id}/tools': T.ToolList;
   'PATCH /connections/{id}/tools/{name}': T.ToolEnvelope;
+  'POST /connections/{id}/tools/bulk': T.ToolBulkResult;
+  'POST /connections/{id}/operations/{name}/send': T.OperationSendResult;
   'POST /connections/{id}/test': T.ConnectionTestResult;
   'POST /connections/{id}/refresh': T.RefreshResult;
   'POST /connections/{id}/oauth/start': T.OAuthStartResult;
@@ -86,6 +94,8 @@ export interface Endpoints {
   'GET /approvals': T.ApprovalList;
   'GET /approvals/{id}': T.ApprovalDetailEnvelope;
   'GET /policies': T.PolicyList;
+  'GET /tool-listing': T.ToolListingView;
+  'PUT /tool-listing': T.ToolListingView;
   'GET /permissions': T.PermissionsView;
   'GET /setup': T.SetupView;
   'POST /permissions/tighten': T.PermissionTightenEnvelope;
@@ -226,6 +236,11 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /decisions/provider',
   'PUT /decisions/provider',
   'DELETE /decisions/provider',
+  'GET /memory/facts',
+  'DELETE /memory/facts/{factId}',
+  'GET /memory/skills',
+  'POST /memory/skills/{name}/approve',
+  'DELETE /memory/skills/{name}',
   'GET /capabilities',
   'GET /ssh',
   'POST /ssh/pair',
@@ -233,6 +248,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'POST /ssh/grants',
   'POST /ssh/revoke',
   'POST /ssh/decide',
+  'POST /ssh/preapprovals',
   'GET /connections',
   'POST /connections',
   'POST /connections/import/preview',
@@ -242,6 +258,8 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /connections/{id}/health',
   'GET /connections/{id}/tools',
   'PATCH /connections/{id}/tools/{name}',
+  'POST /connections/{id}/tools/bulk',
+  'POST /connections/{id}/operations/{name}/send',
   'POST /connections/{id}/test',
   'POST /connections/{id}/refresh',
   'POST /connections/{id}/oauth/start',
@@ -255,6 +273,8 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /approvals',
   'GET /approvals/{id}',
   'GET /policies',
+  'GET /tool-listing',
+  'PUT /tool-listing',
   'GET /permissions',
   'GET /setup',
   'POST /permissions/tighten',

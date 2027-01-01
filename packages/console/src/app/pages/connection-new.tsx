@@ -1,16 +1,15 @@
-import type {
-  ConnectionSetupResult,
-  ConnectionView,
-  CredentialInput,
-  ImportApplyResult,
-  ImportItem,
-  ImportPreview,
-} from '@agentkit-mcp/core/console-api';
-import { useState } from 'preact/hooks';
-import { ChangeOutcome, DataTable, type InputEvent, KeyValues, Locked, Panel, Status } from '../components.js';
-import { holds, type Tone } from '../format.js';
-import { href, segment } from '../router.js';
+import type { ConnectionSetupResult, ConnectionView, CredentialInput } from '@agentkit-mcp/core/console-api';
+import { useEffect, useState } from 'preact/hooks';
+import { ChangeOutcome, type InputEvent, Locked, Panel } from '../components.js';
+import { headerValueFor, hostOf, nameFromUrl, uniqueName, withScheme } from '../connection-name.js';
+import { holds } from '../format.js';
+import { noteAdded } from '../just-added.js';
+import { takePrefill } from '../prefill.js';
+import { href, navigate, segment } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
+import { ImportConfig } from './connection-import.js';
+
+export { importOnly } from './connection-import.js';
 
 const MANAGE = 'mcp:manage';
 export const CONNECTION_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -27,17 +26,17 @@ export interface AddForm {
 /** Why the add form cannot be reviewed yet, or null. Only shapes are checked; the gateway decides. */
 export function addFormProblem(form: AddForm): string | null {
   if (!CONNECTION_NAME.test(form.name)) {
-    return 'The name must start with a lowercase letter and use only a-z, 0-9, "_" and "-" (at most 32 characters).';
+    return 'Start the name with a lowercase letter and use only a-z, 0-9, "_" and "-" (at most 32 characters).';
   }
   let url: URL;
   try {
     url = new URL(form.url);
   } catch {
-    return 'The URL must be an absolute https URL of the server’s Streamable HTTP endpoint.';
+    return 'Enter the server’s address, for example https://mcp.example.com/mcp.';
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'The URL must use https.';
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'The address must start with https://.';
   if (url.username || url.password || url.hash)
-    return 'Remove credentials and fragments from the URL. Use a header for secrets.';
+    return 'Remove the user name, password or # part from the address. A key goes in its own field below.';
   if (form.auth === 'database') {
     if (url.protocol !== 'https:' || url.search) return 'Use an HTTPS runner URL without query parameters.';
     if (!/^[A-Za-z0-9_-]{32,256}$/.test(form.headerValue)) return 'Enter the runner grant from your administrator.';
@@ -55,16 +54,6 @@ export function credentialOf(form: AddForm): CredentialInput {
   return form.auth === 'api_key'
     ? { type: 'api_key', headers: { [form.headerName]: form.headerValue } }
     : { type: 'none' };
-}
-
-const actionTone = (action: ImportItem['action']): Tone =>
-  action === 'create' ? 'ok' : action === 'skip' ? 'unknown' : 'error';
-
-/** The `only` list of an apply: omitted when every creatable entry is selected. */
-export function importOnly(items: readonly ImportItem[], selected: ReadonlySet<string>): string[] | undefined {
-  const creatable = items.filter((item) => item.action === 'create').map((item) => item.source);
-  const chosen = creatable.filter((source) => selected.has(source));
-  return chosen.length === creatable.length ? undefined : chosen;
 }
 
 const EMPTY: AddForm = { name: '', url: '', auth: 'none', headerName: 'Authorization', headerValue: '' };
@@ -89,6 +78,11 @@ export function initialConnection(name: string, url: string, headerName?: string
   return { ...EMPTY, name, url, ...(headerName ? { auth: 'api_key', headerName } : {}) };
 }
 
+/**
+ * Adding one server: its address is enough. The name follows the host until it is edited, a key is
+ * asked for only when the service needs one, and one button adds it and opens its page. A private
+ * database runner is added with the databases.
+ */
 export function AddOne({
   name = '',
   url = '',
@@ -101,427 +95,163 @@ export function AddOne({
   connections: ReturnType<typeof useExistingConnections>;
 }) {
   const { client } = useConsole();
-  const [form, setForm] = useState<AddForm>(() => initialConnection(name, url, headerName));
-  const rows = connections.result?.ok ? connections.result.data.items : [];
-  const existing = matchingConnection(rows, form.url);
-  const taken = rows.find((row) => row.name === form.name);
-  const duplicate = existing ?? taken;
-  const [reviewing, setReviewing] = useState(false);
+  const [form, setForm] = useState<AddForm>(() => initialConnection('', url, headerName));
+  const [edited, setEdited] = useState<string | null>(null);
   const change = useChange<ConnectionSetupResult>();
-  const problem = addFormProblem(form) ?? (taken ? 'This name is already in use. Choose another name.' : null);
-  const set = (patch: Partial<AddForm>) => {
-    setForm({ ...form, ...patch });
-    setReviewing(false);
+  const rows = connections.result?.ok ? connections.result.data.items : [];
+  const address = withScheme(form.url);
+  const host = hostOf(form.url);
+  const names = new Set(rows.map((row) => row.name));
+  const serverName = edited ?? uniqueName(name || nameFromUrl(form.url), names);
+  const existing = matchingConnection(rows, address);
+  const needsKey = headerName !== undefined;
+  const auth: AddForm['auth'] = needsKey || form.headerValue.trim() ? 'api_key' : 'none';
+  const sent: AddForm = {
+    ...form,
+    auth,
+    url: address,
+    name: serverName,
+    headerValue: headerValueFor(form.headerName, form.headerValue),
   };
+  const problem =
+    addFormProblem(sent) ?? (names.has(serverName) ? 'A server already has this name. Choose another name.' : null);
+  const set = (patch: Partial<AddForm>) => setForm({ ...form, ...patch });
 
-  const reviewed = reviewing && !problem ? new URL(form.url) : null;
   const submit = async () => {
-    const body = {
-      name: form.name,
-      url: form.url,
-      credential: credentialOf(form),
-      ...(form.auth === 'database' ? { kind: 'database' } : {}),
-    };
+    if (problem) return;
+    const body = { name: sent.name, url: sent.url, credential: credentialOf(sent) };
     // The secret leaves the page with this request; the form forgets it whatever the answer.
-    setForm({ ...form, headerValue: '' });
-    setReviewing(false);
+    set({ headerValue: '' });
     const result = await change.run('Add server', () => client.post('POST /connections', {}, body));
-    if (result?.ok) setForm(EMPTY);
-    connections.reload();
+    if (result?.ok) {
+      noteAdded(result.data);
+      navigate(href(`/connections/${segment(result.data.connection.id)}`));
+    } else connections.reload();
   };
 
   return (
     <Panel title="Add one server" id="add-one">
       <form
         aria-label="Add one server"
+        noValidate
         onSubmit={(event) => {
           event.preventDefault();
-          if (!problem) setReviewing(true);
+          void submit();
         }}
       >
-        <div class="filters">
-          <label class="field">
-            Name
-            <input
-              value={form.name}
-              required
-              maxLength={32}
-              autocomplete="off"
-              spellcheck={false}
-              onInput={(event: InputEvent) => set({ name: event.currentTarget.value })}
-            />
-          </label>
-          <label class="field field-wide">
-            {form.auth === 'database' ? 'Database runner HTTPS URL' : 'Streamable HTTP URL'}
-            <input
-              type="url"
-              value={form.url}
-              required
-              maxLength={2048}
-              autocomplete="off"
-              spellcheck={false}
-              onInput={(event: InputEvent) => set({ url: event.currentTarget.value })}
-            />
-          </label>
-          <label class="field">
-            Credential
-            <select
-              value={form.auth}
-              onChange={(event: InputEvent) =>
-                set({
-                  auth:
-                    event.currentTarget.value === 'database'
-                      ? 'database'
-                      : event.currentTarget.value === 'api_key'
-                        ? 'api_key'
-                        : 'none',
-                  headerValue: '',
-                })
-              }
-            >
-              <option value="none">None, or OAuth after adding</option>
-              <option value="api_key">One header (API key or token)</option>
-              <option value="database">Database runner</option>
-            </select>
-          </label>
-          {form.auth === 'database' ? (
-            <label class="field">
-              Runner grant
-              <input
-                type="password"
-                required
-                value={form.headerValue}
-                maxLength={4089}
-                autocomplete="off"
-                spellcheck={false}
-                onInput={(event: InputEvent) => set({ headerValue: event.currentTarget.value })}
-              />
-            </label>
-          ) : null}
-          {form.auth === 'api_key' ? (
+        <label class="field field-wide">
+          Server address
+          <input
+            type="text"
+            inputMode="url"
+            value={form.url}
+            required
+            maxLength={2048}
+            placeholder="https://mcp.example.com/mcp"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck={false}
+            onInput={(event: InputEvent) => set({ url: event.currentTarget.value })}
+          />
+        </label>
+        <p class="meta connects-to" role="status">
+          {host ? (
             <>
-              <label class="field">
-                Header name
-                <input
-                  value={form.headerName}
-                  maxLength={64}
-                  autocomplete="off"
-                  spellcheck={false}
-                  onInput={(event: InputEvent) => set({ headerName: event.currentTarget.value })}
-                />
-              </label>
-              <label class="field">
-                Header value
-                <input
-                  type="password"
-                  value={form.headerValue}
-                  maxLength={4096}
-                  autocomplete="off"
-                  spellcheck={false}
-                  onInput={(event: InputEvent) => set({ headerValue: event.currentTarget.value })}
-                />
-              </label>
+              Connects to <strong>{host}</strong>
             </>
-          ) : null}
-        </div>
-        {form.auth === 'database' ? (
-          <p class="notice">
-            Enter the grant for one tenant. Keep the database password on the runner. Query results travel through the
-            gateway to your agent. Review the allowed tools on the server’s page before use.
-          </p>
-        ) : (
+          ) : (
+            'Paste the address the service gives for MCP.'
+          )}
+        </p>
+        <label class="field">
+          Name
+          <input
+            value={serverName}
+            required
+            maxLength={32}
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck={false}
+            onInput={(event: InputEvent) => setEdited(event.currentTarget.value)}
+          />
+        </label>
+        <details class="add-key" open={needsKey}>
+          <summary>It needs a key or token</summary>
+          <label class="field">
+            Key or token
+            <input
+              type="password"
+              value={form.headerValue}
+              maxLength={4089}
+              autocomplete="off"
+              spellcheck={false}
+              onInput={(event: InputEvent) => set({ headerValue: event.currentTarget.value })}
+            />
+          </label>
+          <label class="field">
+            Sent in the header
+            <input
+              value={form.headerName}
+              maxLength={64}
+              autocomplete="off"
+              spellcheck={false}
+              onInput={(event: InputEvent) => set({ headerName: event.currentTarget.value })}
+            />
+          </label>
           <p class="meta">
-            The gateway seals the credential when it stores it and never returns it; nothing here shows it again. For
-            OAuth servers choose None, then authorize from the server’s page. For several headers,{' '}
-            <a href={href('/connections/new')}>import a client configuration</a>.
+            Leave the header as it is unless the service names another one. The key is sealed on the gateway and never
+            shown again. For several headers,{' '}
+            <a href={`${href('/connections/new')}#import-config`} data-native="true">
+              paste a configuration
+            </a>
+            .
           </p>
-        )}
-        {duplicate ? (
+        </details>
+        {existing ? (
           <p class="notice" role="status">
-            {existing ? 'This endpoint is already saved.' : 'A server uses this name.'}{' '}
-            <a href={href(`/connections/${segment(duplicate.id)}`)}>Manage {duplicate.name}</a>
-            {existing ? ' or choose another name for a separate account.' : null}
+            This address is already saved.{' '}
+            <a href={href(`/connections/${segment(existing.id)}`)}>Open {existing.name}</a> or add it again for a second
+            account.
           </p>
         ) : null}
         {connections.result && !connections.result.ok ? (
           <p class="meta">Could not check for servers you already have. Check Servers before adding.</p>
         ) : null}
-        {problem && (form.name || form.url) ? <p class="meta">{problem}</p> : null}
-        <button type="submit" disabled={problem !== null || change.busy !== null || connections.loading}>
-          Review
+        {problem && form.url ? <p class="meta">{problem}</p> : null}
+        <button
+          type="submit"
+          class="primary"
+          disabled={problem !== null || change.busy !== null || connections.loading}
+        >
+          {change.busy ? 'Adding…' : 'Add'}
         </button>
+        <span class="meta"> If the service asks you to sign in, you are offered that next.</span>
       </form>
-      {reviewed ? (
-        <section class="notice" aria-label="Review the new server">
-          <strong>Review before adding</strong>
-          <KeyValues
-            items={[
-              ['Name', <code>{form.name}</code>],
-              [
-                'Endpoint',
-                <code>
-                  {reviewed.origin}
-                  {reviewed.pathname}
-                  {reviewed.search ? ' (query hidden)' : ''}
-                </code>,
-              ],
-              [
-                'Credential',
-                form.auth === 'database' ? (
-                  'Database runner grant (hidden, sealed on the gateway)'
-                ) : form.auth === 'api_key' ? (
-                  <>
-                    one header, <code>{form.headerName}</code> (value hidden, sealed on the gateway)
-                  </>
-                ) : (
-                  'none'
-                ),
-              ],
-              ['Then', 'the gateway tests the server and reads its tool catalog once'],
-            ]}
-          />
-          <button type="button" class="primary" onClick={submit} disabled={change.busy !== null}>
-            Add server
-          </button>{' '}
-          <button type="button" onClick={() => setReviewing(false)}>
-            Edit
-          </button>
-        </section>
-      ) : null}
       {change.busy ? (
         <p class="meta" role="status">
-          Adding, testing and reading the catalog…
+          Adding the server, testing it and reading its tools…
         </p>
       ) : null}
-      {change.last ? (
-        <ChangeOutcome
-          label={change.last.label}
-          result={change.last.result}
-          success={(data) => (
-            <>
-              <Status tone={data.error ? 'warn' : 'ok'}>added</Status>{' '}
-              <a href={href(`/connections/${segment(data.connection.id)}`)}>{data.connection.name}</a>{' '}
-              {data.error
-                ? `was stored, but its first check failed (${data.error.code}): ${data.error.message}`
-                : `answered; ${data.catalog?.total ?? 0} tools catalogued, ${data.catalog?.quarantined ?? 0} waiting for review.`}
-              <p>
-                <a class="button" href={href(`/connections/${segment(data.connection.id)}`)}>
-                  Manage server and authorize OAuth
-                </a>
-              </p>
-              {(data.warnings ?? []).map((warning) => (
-                <div key={warning} class="meta">
-                  {warning}
-                </div>
-              ))}
-            </>
-          )}
-        />
+      {change.last && !change.last.result.ok ? (
+        <ChangeOutcome label={change.last.label} result={change.last.result} success={() => null} />
       ) : null}
     </Panel>
   );
 }
 
-function ImportItems({
-  items,
-  selected,
-  onToggle,
-}: {
-  items: readonly ImportItem[];
-  selected?: ReadonlySet<string>;
-  onToggle?: (source: string, on: boolean) => void;
-}) {
-  return (
-    <DataTable
-      caption="Servers in the configuration"
-      rows={items}
-      rowKey={(item) => item.source}
-      empty="The configuration lists no server."
-      columns={[
-        ...(selected && onToggle
-          ? [
-              {
-                header: 'Import',
-                render: (item: ImportItem) =>
-                  item.action === 'create' ? (
-                    <input
-                      type="checkbox"
-                      aria-label={`Import ${item.source}`}
-                      checked={selected.has(item.source)}
-                      onChange={(event: InputEvent) =>
-                        onToggle(item.source, (event.currentTarget as HTMLInputElement).checked)
-                      }
-                    />
-                  ) : null,
-              },
-            ]
-          : []),
-        { header: 'Entry', render: (item) => <code>{item.source}</code> },
-        {
-          header: 'Result',
-          render: (item) => (
-            <>
-              <Status tone={actionTone(item.action)}>{item.action}</Status>
-              {item.message ? <div class="meta">{item.message}</div> : null}
-            </>
-          ),
-        },
-        {
-          header: 'Server',
-          render: (item) =>
-            item.id ? (
-              <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>
-            ) : (
-              (item.name ?? <span class="meta">none</span>)
-            ),
-        },
-        { header: 'URL', render: (item) => (item.url ? <code>{item.url}</code> : <span class="meta">none</span>) },
-        {
-          header: 'Credential',
-          render: (item) =>
-            item.credential ? (
-              <>
-                {item.credential.type}
-                {item.credential.headerNames.length > 0 ? (
-                  <div class="meta">headers {item.credential.headerNames.join(', ')} (values hidden)</div>
-                ) : null}
-              </>
-            ) : (
-              <span class="meta">none</span>
-            ),
-        },
-        {
-          header: 'Notes',
-          render: (item) =>
-            item.warnings.length > 0 ? item.warnings.map((warning) => <div key={warning}>{warning}</div>) : null,
-        },
-      ]}
-    />
-  );
-}
-
-function ImportConfig() {
-  const { client } = useConsole();
-  const [config, setConfig] = useState('');
-  const [preview, setPreview] = useState<{ text: string; data: ImportPreview } | null>(null);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  const previewing = useChange<ImportPreview>();
-  const applying = useChange<ImportApplyResult>();
-
-  const runPreview = async () => {
-    const text = config;
-    const result = await previewing.run('Preview import', () =>
-      client.post('POST /connections/import/preview', {}, { config: text }),
-    );
-    if (result?.ok) {
-      setPreview({ text, data: result.data });
-      setSelected(new Set(result.data.items.filter((item) => item.action === 'create').map((item) => item.source)));
-      applying.clear();
-    } else setPreview(null);
-  };
-
-  const apply = async () => {
-    if (!preview) return;
-    const only = importOnly(preview.data.items, selected);
-    const body = { config: preview.text, ...(only ? { only } : {}) };
-    // The pasted configuration may carry header secrets; it leaves the page with this request.
-    setConfig('');
-    setPreview(null);
-    previewing.clear();
-    await applying.run('Import connections', () => client.post('POST /connections/import/apply', {}, body));
-  };
-
-  const current = preview && preview.text === config ? preview : null;
-  const chosen = current
-    ? current.data.items.filter((item) => item.action === 'create' && selected.has(item.source))
-    : [];
-
-  return (
-    <Panel title="Import a client configuration" id="import">
-      <p class="meta">
-        Paste the <code>mcpServers</code> (or VS Code <code>servers</code>) JSON of an MCP client. Only remote
-        Streamable HTTP servers can be imported; local commands are refused, because the gateway never runs commands.
-        Header values are sealed on the gateway and never shown again; the preview names headers only. The box is
-        cleared once you import.
-      </p>
-      <label class="field" for="import-config">
-        Configuration JSON
-      </label>
-      <textarea
-        id="import-config"
-        rows={8}
-        spellcheck={false}
-        autocomplete="off"
-        value={config}
-        maxLength={60_000}
-        onInput={(event) => setConfig((event.currentTarget as HTMLTextAreaElement).value)}
-      />
-      <div class="filters">
-        <button type="button" onClick={runPreview} disabled={config.trim() === '' || previewing.busy !== null}>
-          {previewing.busy ? 'Previewing…' : 'Preview'}
-        </button>
-      </div>
-      {previewing.last && !previewing.last.result.ok ? (
-        <ChangeOutcome label={previewing.last.label} result={previewing.last.result} success={() => null} />
-      ) : null}
-      {preview && !current ? (
-        <p class="meta" role="status">
-          The configuration changed since the preview; preview it again.
-        </p>
-      ) : null}
-      {current ? (
-        <>
-          <p class="meta">
-            {current.data.summary.create} to create, {current.data.summary.skip} skipped, {current.data.summary.refuse}{' '}
-            refused. The gateway checks everything again when you import.
-          </p>
-          <ImportItems
-            items={current.data.items}
-            selected={selected}
-            onToggle={(source, on) => {
-              const next = new Set(selected);
-              if (on) next.add(source);
-              else next.delete(source);
-              setSelected(next);
-            }}
-          />
-          <button
-            type="button"
-            class="primary"
-            onClick={apply}
-            disabled={chosen.length === 0 || applying.busy !== null}
-          >
-            Import {chosen.length} server{chosen.length === 1 ? '' : 's'}
-          </button>
-        </>
-      ) : null}
-      {applying.last ? (
-        <ChangeOutcome
-          label={applying.last.label}
-          result={applying.last.result}
-          success={(data) => (
-            <>
-              <p>
-                {data.summary.create} created, {data.summary.skip} skipped, {data.summary.refuse} refused. New servers
-                are pending: open each one and test it.
-              </p>
-              <ImportItems items={data.items} />
-            </>
-          )}
-        />
-      ) : null}
-      {applying.last && !applying.last.result.ok && applying.last.result.code === 'import_failed' ? (
-        <p class="meta">
-          Some servers may exist: <a href={href('/connections')}>check your servers</a> before importing again.
-        </p>
-      ) : null}
-    </Panel>
-  );
-}
-
-export function ConnectionNewPage() {
+export function ConnectionNewPage({ query }: { query: URLSearchParams }) {
   const connections = useExistingConnections();
   const { session } = useConsole();
+  const [prefill] = useState(() => takePrefill(query));
+  const given = query.has('url') ? query : prefill;
+  const url = (given.get('url') ?? '').slice(0, 2048);
+  const name = (given.get('name') ?? '').slice(0, 32);
+  // Older links to the runner form land on the database page's runner connector.
+  const runner = query.get('kind') === 'database-runner';
+  useEffect(() => {
+    if (runner) navigate(href('/databases/new', { engine: 'runner' }), true);
+  }, [runner]);
+  if (runner) return null;
   if (!holds(session.scopes, MANAGE)) {
     return (
       <>
@@ -530,6 +260,7 @@ export function ConnectionNewPage() {
       </>
     );
   }
+  const host = hostOf(url);
   return (
     <>
       <div class="panel-head">
@@ -543,8 +274,21 @@ export function ConnectionNewPage() {
         </a>
       </div>
       <div class="narrow-page">
-        <AddOne connections={connections} />
-        <ImportConfig />
+        {url ? (
+          <p class="notice notice-warn" role="note">
+            <span>
+              A link filled in this address. Add it only if you know <strong>{host ?? url}</strong>. Nothing is added
+              until you press Add.
+            </span>
+          </p>
+        ) : null}
+        <AddOne
+          key={`${url} ${name}`}
+          url={url}
+          name={CONNECTION_NAME.test(name) ? name : ''}
+          connections={connections}
+        />
+        <ImportConfig open={location.hash === '#import-config'} />
       </div>
     </>
   );

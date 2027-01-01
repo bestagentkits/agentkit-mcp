@@ -50,6 +50,13 @@ it('inspects metadata and publishes, rotates and revokes a sealed local source w
   expect(inspect.json.objects[0].fields.status).toBe('string');
   expect(JSON.stringify(inspect.json)).not.toContain('delivered');
   expect((await h.api('POST', '/databases/inspect', other, { source })).status).toBe(400);
+  const refused = await h.api('POST', '/databases/inspect', manager, {
+    source: { engine: 'postgres', url: 'postgres://db.example.invalid/shop' },
+  });
+  expect(refused.json.message).toMatch(/does not accept this connection URL/);
+  const trail = await auditRows(h, 'gateway.database.inspect');
+  expect(JSON.stringify(trail)).toContain('invalid_source');
+  expect(JSON.stringify(trail)).not.toContain('db.example.invalid');
   expect((await create({ ...input, tenant: undefined })).status).toBe(400);
   expect((await create({ ...input, roleOnly: true })).status).toBe(400);
   expect((await create({ ...input, objects: [{ ...object, fields: { extra: 'string' } }] })).status).toBe(400);

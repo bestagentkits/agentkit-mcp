@@ -2,9 +2,12 @@ import * as z from 'zod/v4';
 import { randomId } from '../../apivault/device/device-crypto.js';
 import type { AuditEvent } from '../../audit/audit.js';
 import type { Principal } from '../../auth/principal.js';
+import { canonicalJson } from '../../policy/canonical-json.js';
+import { sha256Hex } from '../../skillx/skill-tree.js';
 import { batchChanges, type SqlStatement } from '../../store/sql.js';
 import { createCredentialVault, parseKeyring } from '../../upstream/credential-vault.js';
 import type { ModuleServices } from '../module.js';
+import type { SshErrorCode } from './errors.js';
 
 export const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 const label = z
@@ -13,7 +16,8 @@ const label = z
   .min(1)
   .max(64)
   .regex(/^[^\p{Cc}\p{Cf}]+$/u);
-export const action = z.enum(['system.summary', 'disk.usage', 'service.status', 'service.restart']);
+const taskId = z.string().regex(/^task\.[a-zA-Z0-9_-]{1,48}$/);
+export const action = z.union([z.enum(['system.summary', 'disk.usage', 'service.status', 'service.restart']), taskId]);
 export const targetSchema = z
   .strictObject({
     targetId: id,
@@ -21,19 +25,43 @@ export const targetSchema = z
     os: label,
     environment: label,
     hostKey: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/),
-    roots: z.array(z.strictObject({ rootId: id, read: z.boolean(), write: z.boolean(), export: z.boolean() })).max(32),
-    actions: z.array(z.strictObject({ actionId: action, services: z.array(id).max(64).optional() })).max(8),
+    roots: z
+      .array(
+        z.strictObject({
+          rootId: id,
+          read: z.boolean(),
+          write: z.boolean(),
+          export: z.boolean(),
+          backend: z.literal('managed').optional(),
+          replace: z.boolean().optional(),
+        }),
+      )
+      .max(32),
+    taskDigests: z.record(taskId, z.string().regex(/^[0-9a-f]{64}$/)).optional(),
+    actions: z.array(z.strictObject({ actionId: action, services: z.array(id).max(64).optional() })).max(32),
   })
   .refine(
     (t) =>
       new Set(t.roots.map((r) => r.rootId)).size === t.roots.length &&
+      t.roots.every(
+        (r) =>
+          (r.read || r.write) &&
+          (!r.export || r.read) &&
+          (t.os.toLowerCase() === 'linux' || (t.os.toLowerCase() === 'windows' && r.backend === 'managed')) &&
+          (!r.replace || (r.backend === 'managed' && r.write && r.read)),
+      ) &&
+      t.actions.every(
+        (a) => !a.actionId.startsWith('task.') || (!a.services?.length && !!t.taskDigests?.[a.actionId]),
+      ) &&
+      Object.keys(t.taskDigests ?? {}).length === t.actions.filter((a) => a.actionId.startsWith('task.')).length &&
       new Set(t.actions.map((a) => a.actionId)).size === t.actions.length,
   );
 export const rights = z.strictObject({
-  actions: z.array(action).max(8),
+  actions: z.array(action).max(32),
   services: z.array(id).max(128).optional(),
   read: z.array(id).max(32),
   write: z.array(id).max(32),
+  replace: z.array(id).max(32).optional(),
   export: z.array(id).max(32),
 });
 export type Target = z.infer<typeof targetSchema>;
@@ -82,6 +110,29 @@ export interface Job {
   finished: number | null;
   answer: string | null;
   code: string | null;
+  /** The owner's standing approval this job was queued under, if any. */
+  preapproval: string | null;
+}
+export interface Preapproval {
+  id: string;
+  grant_id: string;
+  action_id: string;
+  service: string;
+  definition: string;
+  client: string;
+}
+/** Only an action the runner fully fixes can run without asking. Files never can. */
+export const preapprovableAction = z.union([z.literal('service.restart'), taskId]);
+export const preapprovable = (actionId: string) => preapprovableAction.safeParse(actionId).success;
+/**
+ * What a standing approval was given to. It covers the runner, the server, its pinned host key, the
+ * action, the service and, for a task, the digest of its programs; any difference asks again.
+ */
+export function definitionOf(runner: string, t: Target, actionId: string, service: string) {
+  const version = t.taskDigests?.[actionId] ?? '';
+  return sha256Hex(
+    canonicalJson(['ak-ssh-definition-v1', 1, runner, t.targetId, t.os, t.hostKey, actionId, service, version]),
+  );
 }
 export const targets = (r: { targets: string }): Target[] => JSON.parse(r.targets);
 export const actor = (owner: string, clientId: string): Principal => ({
@@ -93,13 +144,13 @@ export const actor = (owner: string, clientId: string): Principal => ({
 });
 export class SshError extends Error {
   constructor(
-    readonly code: string,
+    readonly code: SshErrorCode,
     readonly status: 400 | 403 | 404 | 409 | 413 | 503 = 400,
   ) {
     super(code);
   }
 }
-export function check(v: unknown, code = 'policy_denied', status: SshError['status'] = 403): asserts v {
+export function check(v: unknown, code: SshErrorCode = 'policy_denied', status: SshError['status'] = 403): asserts v {
   if (!v) throw new SshError(code, status);
 }
 export const activeGrant = `EXISTS (SELECT 1 FROM ssh_grants g JOIN ssh_runners r ON g.runner=r.id
@@ -184,12 +235,13 @@ export function receipt(j: Job) {
     clientId: j.client,
     tool: j.tool,
     ...(j.action_id ? { actionId: j.action_id } : {}),
-    decision: j.decision ? (j.status === 'denied' ? 'denied' : 'approved') : null,
+    decision: j.decision ? (j.preapproval ? 'preapproved' : j.status === 'denied' ? 'denied' : 'approved') : null,
     effect: j.effect,
     status: j.status,
     createdAt: j.created,
     decidedBy: j.decision,
     decidedAt: j.decided,
+    ...(j.preapproval ? { preApprovalId: j.preapproval } : {}),
     dispatchedAt: j.sent,
     finishedAt: j.finished,
     code: j.code,

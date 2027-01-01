@@ -3,7 +3,7 @@
 declare module 'node:fs' {
   export function mkdtempSync(prefix: string): string;
   export function rmSync(path: string, options?: { recursive?: boolean; force?: boolean }): void;
-  export function readdirSync(path: string): string[];
+  export function readdirSync(path: string, options?: { recursive: true; encoding: 'utf8' }): string[];
   export function readFileSync(path: string, encoding: 'utf8'): string;
   export function writeFileSync(path: string, data: string): void;
   export function symlinkSync(target: string, path: string): void;
@@ -63,4 +63,10 @@ declare module 'node:async_hooks' {
     run<R>(store: T, callback: () => R): R;
     getStore(): T | undefined;
   }
+}
+
+// Vite's raw import, as `apps/worker/test/wrangler-config.ts` reads the hosted settings.
+declare module '*?raw' {
+  const text: string;
+  export default text;
 }

@@ -30,9 +30,9 @@ export interface Approver {
   /** Only changes made through this client count; absent, the approver's own through any client. */
   clientId?: string;
   /**
-   * The gateway's own console client, when it has one: a person's hands, never an agent's. While
-   * another of their clients has a change waiting, the person may approve there, their own changes
-   * included, or the two could only ever wait for each other.
+   * The gateway's own console client, when it has one: a person's hands, never an agent's. The owner
+   * signed in there approves what they review, their own imports and edits included (ADR 0083); a
+   * person with one sign-in would otherwise have no way to approve what they brought in.
    */
   consoleClientId?: string;
 }
@@ -75,16 +75,15 @@ export function createEditLog(db: SqlDatabase) {
    */
   const mayApprove = (owner: string, connectionId: string, name: string, approver: Approver) => {
     const { subject, clientId, consoleClientId } = approver;
+    if (clientId !== undefined && clientId === consoleClientId && subject === owner) {
+      return { sql: 'true', params: [] as SqlValue[] };
+    }
     const parts = partsParams(owner, connectionId, name);
     const own = clientId === undefined ? 'e.subject = ?' : 'e.subject = ? AND e.client = ?';
     const self = clientId === undefined ? [subject] : [subject, clientId];
     const others = `NOT EXISTS (${UNREVIEWED} AND ${own}) AND (EXISTS (${UNREVIEWED}) OR NOT EXISTS (${LAST_BEFORE_HOLD} AND ${own}))`;
     const params = [...parts, ...self, ...parts, ...parts, HOLD_MARKERS.tool, HOLD_MARKERS.connection, ...self];
-    if (clientId === undefined || clientId !== consoleClientId) return { sql: `(${others})`, params };
-    return {
-      sql: `((${others}) OR EXISTS (${UNREVIEWED} AND e.subject = ? AND e.client <> ?))`,
-      params: [...params, ...parts, subject, clientId],
-    };
+    return { sql: `(${others})`, params };
   };
 
   return {

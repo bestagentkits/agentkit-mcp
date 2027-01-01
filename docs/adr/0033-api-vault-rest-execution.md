@@ -143,17 +143,15 @@ invocationId}`: `traceId` is the W3C trace id of the call (issued when telemetry
       (`separation_of_duties`) through a client that made any of them, not only the last, checked
       before and again in the approval's own statement: one token (an agent's management token in
       particular) can never both define and approve a request. The owner may approve their own
-      edits, only from a different client than the one that made them (for example an edit through
-      an agent's token or the API, approved in the console). Approvals are kept per operation, and
+      edits from a different client than the one that made them. Approvals are kept per operation, and
       an approval settles the shared credential or route only for the environment it was given in.
       While a device adds its own secret, the stored credential is no part of the operation. A
       manager's hold with nothing newer to review needs somebody else than the last editor to
-      lift it. The gateway's own
-      console (`CONSOLE_OAUTH_CLIENT_ID`) is a person's hands: while another client of the same
-      person has a change waiting in any part of the operation, that person may approve it there,
-      with what they changed there themselves; otherwise the two could only wait for each other.
-      The other client still cannot. Without a console client, when two clients of the owner both
-      changed what an operation is made of, a third has to approve it. A service principal can
+      lift it. The owner signed in to the
+      gateway's own console (the built-in sign-in's, or `CONSOLE_OAUTH_CLIENT_ID`) is a person's hands
+      and may approve any change, their own included ([ADR 0083](0083-import-intake-from-invoking-clients.md)).
+      Without a console client, when two clients of the owner both changed what an operation is made
+      of, a third has to approve it. A service principal can
       never approve.
     - _Invoke_: needs `mcp:invoke` and goes only through MCP; a call held for approval is decided
       by a person on another client than the requester.
@@ -219,7 +217,9 @@ connections are unaffected. Deleting a REST connection removes its operations an
   ([#169](https://github.com/bestagentkits/agentkit-mcp/issues/169)).
 - Separation of duties compares OAuth client ids: a person who holds two clients (for example
   two management tokens issued to the same console) can still edit with one and approve with the
-  other. It stops one token, and so one agent, from defining and approving the same request.
+  other. It stops one token, and so one agent, from defining and approving the same request. The
+  owner on the gateway's own console may approve their own changes
+  ([ADR 0083](0083-import-intake-from-invoking-clients.md)).
 - Partial echoes are caught only for runs of at least half of a credential value of 16 or more
   characters; a shorter fragment, or an encoding outside the listed ones (for example UTF-16 or
   compressed bytes), is not recognised.

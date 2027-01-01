@@ -11,6 +11,7 @@ import {
   issueTraceId,
   type SendMetrics,
 } from '../../apivault/execution-adapter.js';
+import { type CompiledProjection, compileProjection, isProjectionError } from '../../apivault/projection.js';
 import { parseSharedServerName, workspaceApprovalOwner } from '../../apivault/sharing-model.js';
 import type { AuditEvent } from '../../audit/audit.js';
 import { mayCallHost } from '../../auth/principal.js';
@@ -44,6 +45,7 @@ import { credentialSecrets, type UpstreamCredential } from '../../upstream/crede
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import { isOutcomeUnknown, UpstreamError } from '../../upstream/upstream-error.js';
 import { type CallHistoryFacts, recordCallHistory, resultPayload, resultStatus } from './api-history-record.js';
+import { enableOperationsUrl } from './api-vault-next.js';
 import {
   approvalAnswer,
   approvalInputRequired,
@@ -80,6 +82,7 @@ import { databaseDispatch, databaseOutcome } from './database.js';
 import { keptAnswer, SENT_AT_KEY, sealHeldCall } from './held-call.js';
 import { quarantinedTool } from './held-tool.js';
 import { BACKGROUND_CALL_TIMEOUT_MS, pendingApprovalsFull, REQUEST_CALL_TIMEOUT_MS } from './limits.js';
+import { type Delivery, deliver } from './mcp-result.js';
 import { enabledServer, isToolResult } from './meta-shared.js';
 import { stoppedResult } from './owner-stop.js';
 import { switchNotice } from './permission-notice.js';
@@ -131,8 +134,8 @@ export interface InvokeInput {
    */
   fresh?: boolean | undefined;
   /**
-   * The per-call controls of a REST operation call (ADR 0034): environment, projection and page.
-   * Refused for an MCP tool; joined to the digest an approval and a cached result bind.
+   * The per-call controls (ADR 0034): environment, projection and page. An MCP tool takes only
+   * `projection`; every control is joined to the digest an approval and a cached result bind.
    */
   rest?: RestCallControls | undefined;
   /** The caller's name for a call that writes, so a repeat is answered, not sent again (ADR 0057). */
@@ -190,8 +193,27 @@ export interface InvokeVia {
   workflowStep?: string;
   /** Never the caller coming back for an earlier identical call: another of its calls already took that one. */
   newCall?: boolean;
+  /**
+   * The owner pressed Send on the console (ADR 0085): a person is looking at these exact arguments, so
+   * a rule that asks for approval is answered by that, a Deny and a stop still refuse, the response
+   * carries every header, and nothing is read from or kept in the response cache.
+   */
+  byPerson?: true;
   /** The Code Mode run this call is an SDK call of (ADR 0042), recorded on its audit rows. */
   codeRun?: string;
+  /** Told when the call targets a database, before anything is read from it. */
+  onDatabase?: () => void;
+  /**
+   * Asked in a batch before anything is read from a database, whose read costs more than other
+   * calls: false refuses the item, so the batch stays within its query budget.
+   */
+  databaseRoom?: () => boolean;
+  /**
+   * The code making this call has read a database (ADR 0090), so its arguments and answer may hold
+   * database values: none is recorded, cached or stored, and a call a person must approve is refused
+   * instead of held.
+   */
+  holdsDatabaseValues?: true;
   /**
    * The id of the function call this call is nested in (ADR 0043): recorded on its audit rows only,
    * so the call correlates with its `gateway.function.call` row. It changes no check.
@@ -218,6 +240,37 @@ export interface InvokeVia {
     secrets: string[];
   };
 }
+
+/**
+ * The ways of calling that may read a database: the caller waits, and nothing read is stored. An
+ * allow-list: a way not marked here is refused, and a new field of {@link InvokeVia} does not compile
+ * until it is marked one way or the other.
+ */
+const DATABASE_WAYS: Record<keyof InvokeVia, boolean> = {
+  profile: true,
+  alias: true,
+  limitConsumed: true,
+  invocationId: true,
+  batchItem: true,
+  codeRun: true,
+  onDatabase: true,
+  databaseRoom: true,
+  holdsDatabaseValues: true,
+  detachable: true,
+  newCall: true,
+  sharedResumes: true,
+  view: false,
+  replayOf: false,
+  continued: false,
+  workflowStep: false,
+  byPerson: false,
+  functionCall: false,
+  detached: false,
+  unattended: false,
+};
+
+export const storesNothing = (via: InvokeVia): boolean =>
+  Object.entries(via).every(([way, set]) => set === undefined || DATABASE_WAYS[way as keyof InvokeVia] === true);
 
 /** Whether the tool only reads, by the owner's classification and by the server's own hint. */
 export const onlyReads = (tool: CatalogTool): boolean =>
@@ -306,7 +359,7 @@ export async function invokeTool(
     parentSpanId: chain ? chain.spanId : null,
   };
   try {
-    const result = await governedInvoke(
+    const answer = await governedInvoke(
       ctx,
       principal,
       input,
@@ -315,6 +368,11 @@ export async function invokeTool(
       requestTrace && callSpan ? traceUnder(requestTrace, callSpan) : requestTrace,
       ids,
     );
+    // Projected and cut here, on the way out, so the response cache and kept answers hold it whole. A
+    // call the gateway makes by itself only stores its answer: that is delivered when it is collected.
+    const stored = via.detached || via.continued;
+    const result =
+      ids.deliver && !stored && isUpstreamAnswer(answer) ? upstreamAnswer(deliver(answer, ids.deliver)) : answer;
     callSpan?.setAttribute('gateway.outcome', result.isError ? 'error' : 'success');
     callSpan?.end(result.isError ? 'error' : 'ok');
     return result;
@@ -335,6 +393,8 @@ interface CallIds {
   spanId: string | undefined;
   /** The chain's span, or null for a top-level call. */
   parentSpanId: string | null;
+  /** Set for an MCP answer that goes to a model rather than to code. */
+  deliver?: Delivery;
 }
 
 async function governedInvoke(
@@ -377,6 +437,7 @@ async function governedInvoke(
     ...(via.functionCall === undefined ? {} : { functionCall: via.functionCall }),
     ...(via.continued ? { continued: 'true' } : {}),
     ...(via.detached ? { background: 'true' } : {}),
+    ...(via.byPerson ? { sentBy: 'person' } : {}),
     ...(via.unattended ? { runId: via.unattended.runId, assignmentId: via.unattended.assignmentId } : {}),
   };
   // A REST call's history row (ADR 0036) is written with each of its audited outcomes once the
@@ -458,27 +519,30 @@ async function governedInvoke(
   const target = `${connection.id}/${input.tool}`;
   const { tool, hidden } = lookup;
   const database = connection.kind === 'database';
-  captureArguments = !database;
-  if (
-    database &&
-    (chain ||
-      via.unattended ||
-      via.batchItem ||
-      via.continued ||
-      via.replayOf ||
-      via.detached ||
-      via.workflowStep ||
-      via.codeRun ||
-      via.functionCall ||
-      via.view ||
-      input.background)
-  ) {
+  const tainted = via.holdsDatabaseValues === true;
+  captureArguments = !database && !tainted;
+  if (database) via.onDatabase?.();
+  if (database && via.databaseRoom?.() === false) {
+    await audit({ outcome: 'denied', target, detail: { connectionId: connection.id, reason: 'batch_query_budget' } });
+    return toolError(
+      'invalid_request',
+      'Not run: a database read costs more than other calls, and this batch leaves no room for it',
+      'Send fewer items in the batch with it, or call it alone with mcp_call_tool.',
+    );
+  }
+  // Database values are never stored (ADR 0078, ADR 0090): a batch and a Code Mode run the caller
+  // waits for keep nothing, while a workflow, function, background run or replay would have to.
+  if (database && (input.background || !storesNothing(via))) {
     await audit({
       outcome: 'denied',
       target,
       detail: { connectionId: connection.id, reason: 'database_interactive_only' },
     });
-    return toolError('policy_denied', 'Database operations require a foreground tool call');
+    return toolError(
+      'foreground_required',
+      'Database reads run only while you wait: a workflow, function or background run would have to store what they read',
+      `Call it with mcp_call_tool (server "${input.server}", tool "${input.tool}"), or in a mcp_run_code run without idempotencyKey or a long timeoutMs.`,
+    );
   }
   if (via.unattended && (shared || connection.id !== via.unattended.connectionId)) {
     await audit({ outcome: 'denied', target, detail: { connectionId: connection.id, reason: 'not_pinned_server' } });
@@ -491,7 +555,13 @@ async function governedInvoke(
       detail: { connectionId: connection.id, reason: hidden ?? 'tool_not_found' },
     });
     // The caller could find this tool but for its definition, so it learns why it cannot go on with it.
-    if (tool && hidden === SCHEMA_DRIFT) return quarantinedTool(tool);
+    if (tool && hidden === SCHEMA_DRIFT) {
+      const linked = connection.kind === 'rest' && !shared && ctx.config.consoleEnabled;
+      return quarantinedTool(
+        tool,
+        linked ? enableOperationsUrl(ctx.config.resourceUrl, connection.id, [tool.name]) : undefined,
+      );
+    }
     return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
   }
   if (database && (!onlyReads(tool) || !tool.description || tool.approvedFingerprint !== tool.fingerprint)) {
@@ -600,6 +670,9 @@ async function governedInvoke(
       !via.unattended && ownCall && callsAutomatically(principal, choice, ctx.config.permissionPreset, ctx.now());
     return decide({ subject: definitionOwner, action: 'invoke', tool: policyRow(tool), automatic }, rules);
   });
+  const asPerson = (ruled: Decision): Decision =>
+    via.byPerson && ruled.effect === 'approval_required' ? { ...ruled, effect: 'allow' } : ruled;
+  decision = asPerson(decision);
   // Before the rules' own answer, so an agent hears that everything stopped, not that one tool is denied.
   const refuseAsStopped = async () => {
     trace?.setOutcome('policy_denied');
@@ -616,8 +689,9 @@ async function governedInvoke(
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'device_route' } });
     return toolError('policy_denied', 'A run cannot use a device');
   }
-  // A read is safe to repeat, so it needs no key. An upstream that takes one is given its own.
-  const idempotencyKey = tool.risk === 'read' ? undefined : input.idempotencyKey;
+  // A read is safe to repeat, so it needs no key. An upstream that takes one is given its own. A key
+  // keeps the answer, so a database call and code that has read one never have one (ADR 0090).
+  const idempotencyKey = database || tainted || tool.risk === 'read' ? undefined : input.idempotencyKey;
   const keyProperty = idempotencyKey === undefined ? undefined : upstreamKeyProperty(tool.inputSchema);
   const callerArguments = input.arguments;
   let upstreamKey = keyProperty !== undefined && !isBlankKey(input.arguments[keyProperty]);
@@ -667,13 +741,44 @@ async function governedInvoke(
       return refused;
     }
   }
-  if (controls && connection.kind !== 'rest') {
+  if (connection.kind !== 'rest' && (controls?.environment !== undefined || controls?.page !== undefined)) {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'rest_controls_unsupported' } });
     return toolError(
       'invalid_arguments',
-      'environment, projection and page apply only to REST operations',
-      'Repeat the call without them.',
+      'environment and page apply only to REST operations',
+      'Repeat the call without them; projection works here.',
     );
+  }
+  // An MCP answer is filtered by the gateway (a REST one by its adapter), and only for a caller that
+  // reads it: code, a function or a workflow gets it whole and selects for itself. A wrong expression
+  // is refused before anything is asked or sent.
+  const scripted = !!(via.codeRun || via.functionCall || via.workflowStep || via.unattended);
+  if (connection.kind !== 'rest' && controls?.projection && scripted) {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'rest_controls_unsupported' } });
+    return toolError(
+      'invalid_arguments',
+      'In code, a function or a workflow, projection applies only to REST operations',
+      'Repeat the call without it and select the fields from the answer yourself.',
+    );
+  }
+  let projection: CompiledProjection | undefined;
+  if (connection.kind !== 'rest' && controls?.projection) {
+    try {
+      projection = compileProjection(controls.projection.syntax, controls.projection.expression);
+    } catch (error) {
+      if (!isProjectionError(error)) throw error;
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: error.code } });
+      return toolError(
+        error.code,
+        `The projection is refused: ${error.message}`,
+        'Fix it, or call without projection.',
+      );
+    }
+  }
+  if (connection.kind !== 'rest' && !scripted) {
+    // A declared write's answer is never cut, since asking again would repeat the write.
+    const cuttable = via.view === undefined && (detail.effect === 'read' || detail.effect === 'unknown');
+    ids.deliver = { projection, ...(cuttable ? { cut: { repeatable: detail.effect === 'read' } } : {}) };
   }
   // The controls change where the call goes and what comes back, so they join the digest: an
   // approval or a cached result for one environment, page or filter never serves another.
@@ -767,7 +872,8 @@ async function governedInvoke(
         controls,
         share: shareScope,
         argsDigest: digest,
-        noArtifacts: via.unattended !== undefined,
+        noArtifacts: via.unattended !== undefined || tainted,
+        allHeaders: via.byPerson,
       }),
     );
     if (!prepared.ok) {
@@ -794,6 +900,7 @@ async function governedInvoke(
       },
       rules,
     );
+    decision = asPerson(decision);
     if (decision.effect === 'deny') {
       trace?.setOutcome('policy_denied');
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
@@ -1012,6 +1119,7 @@ async function governedInvoke(
         ...(callKey === undefined ? {} : { key: callKey }),
         invocationId,
         alias: via.alias,
+        cut: ids.deliver?.cut,
       },
     );
     if (answer) {
@@ -1136,6 +1244,16 @@ async function governedInvoke(
         'approval_unavailable',
         `This call needs human approval (${decision.reason}), which a service principal cannot obtain`,
         approvalUnavailableHint(ctx, principal, decision.reason),
+      );
+    }
+    // Holding the call would store its arguments, which may be database values. A database call's
+    // own approval keeps only their digest.
+    if (tainted && !database) {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'approval_unavailable' } });
+      return toolError(
+        'approval_unavailable',
+        `This call needs human approval (${decision.reason}), and it is not held: this run read a database, so its arguments may hold database values`,
+        `Make this one call with mcp_call_tool (server "${input.server}", tool "${input.tool}"); it then asks for approval.`,
       );
     }
     // A repeat of a call that already waits adds no request.
@@ -1273,8 +1391,10 @@ async function governedInvoke(
   let cachePlan: CachePlan | null = null;
   if (
     !database &&
+    !tainted &&
     ctx.config.gatewayResponseCacheEnabled &&
     !via.unattended &&
+    !via.byPerson &&
     !shared &&
     decision.effect === 'allow' &&
     approvalId === undefined &&
@@ -1327,7 +1447,7 @@ async function governedInvoke(
         controls,
         share: shareScope,
         argsDigest: digest,
-        noArtifacts: via.unattended !== undefined,
+        noArtifacts: via.unattended !== undefined || tainted,
       }),
     );
     const changed = !fresh.ok
@@ -1497,6 +1617,8 @@ async function governedInvoke(
       );
     }
     via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
+    // Read from the answer as the runner gave it, before a projection narrows it.
+    const databaseFacts = database ? databaseOutcome(result) : {};
     if (database) {
       result = {
         ...result,
@@ -1536,7 +1658,8 @@ async function governedInvoke(
       const status = resultStatus(result);
       if (status !== undefined) history.status = status;
       // A member's call keeps no payload in the owner's history: its arguments are the member's.
-      if (!shared && !via.unattended) history.payload = { request: replayable, response: resultPayload(result) };
+      if (!shared && !via.unattended && !tainted)
+        history.payload = { request: replayable, response: resultPayload(result) };
       history.secrets = restCall.secrets;
     }
     await audit({
@@ -1548,7 +1671,7 @@ async function governedInvoke(
         durationMs,
         upstreamRequests: budget.used(),
         upstreamError: !!result.isError,
-        ...(database ? databaseOutcome(result) : {}),
+        ...databaseFacts,
         ...(cached ? { cache: cached.outcome } : {}),
       },
     });
@@ -1606,7 +1729,7 @@ async function governedInvoke(
       history.base.pages = metrics.pages;
       const status = (error as { status?: unknown }).status;
       if (typeof status === 'number') history.status = status;
-      if (!shared && !via.unattended) {
+      if (!shared && !via.unattended && !tainted) {
         history.payload = { request: replayable, response: { error: { code: failure.code } } };
       }
       history.secrets = restCall.secrets;

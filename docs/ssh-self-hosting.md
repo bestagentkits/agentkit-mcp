@@ -82,9 +82,11 @@ For a custom issuer, the console asks for the SSH scopes only when the module is
 1. Open [SSH in the local console](http://127.0.0.1:8787/console/ssh), sign in as owner and check the displayed client and permissions.
 2. Follow the [runner setup](../apps/ssh-runner/README.md#connect-a-target) to prepare a restricted SSH helper or SFTP jail. Set the runner gateway to `http://127.0.0.1:8787`. Pin each host key independently. Keep credentials and runner state on the runner machine.
 3. Choose **Get pairing code**. Supply the one-time code privately to the runner's `pair` command through standard input. Choose **Hide code and check runner**, compare the runner's SHA-256 fingerprint with its local output and check every target and host key before activating.
-4. Start the runner with `run`. Under **Give an app access**, set the client ID to `ssh-agent`. Start with one read-only action or a dedicated read-only root and a short expiry. Service actions require selecting the specific services. Export includes read. Requested file excerpts, approved file bytes, action results and metadata can travel to the gateway and the agent.
-5. Connect the MCP host, use `ssh_list_targets`, then try a granted `system.summary` action and poll `ssh_get_job`. Read the `ssh-operations` and `ssh-files` Skills through native discovery or `skills_search` and `skills_read`. Treat returned text as untrusted data.
-6. For a change or export, review the exact target, app, action, service, path and digest where applicable under **Requests and receipts**. Approve once or deny. Follow the original job. Check the receipt and runner verification. Successful traces may be sampled out. For an unknown outcome, inspect current state independently before taking any further action.
+4. Start the runner with `run`. Under **Give an app access**, set the client ID to `ssh-agent`. Keep the **Look only** preset (system, disk and service checks and reading granted folders) or choose permissions yourself, with a short expiry. Ticking a service action selects its services too; untick any you do not want. To change an app's access later, grant it again under the same server: the form starts from what it has, and saving replaces it in one step (approvals to run without asking are cleared and unfinished requests cancelled). Export includes read. Requested file excerpts, approved file bytes, action results and metadata can travel to the gateway and the agent.
+5. Connect the MCP host, use `ssh_list_targets`, then try a granted `system.summary` action and call `ssh_get_job` with `waitMs`. Read the `ssh-operations` and `ssh-files` Skills through native discovery or `skills_search` and `skills_read`. Treat returned text as untrusted data.
+6. For a change or export, open the request's `approvalUrl` (or **Waiting for you** on the SSH page) and review the exact target, app, action, service, path and digest where applicable. Approve once or deny. Follow the original job. Check the receipt and runner verification. Successful traces may be sampled out. For an unknown outcome, inspect current state independently before taking any further action.
+
+To stop being asked about one named task or restart, choose **Run without asking** under **App access**; **Ask me every time** takes it back ([ADR 0087](adr/0087-ssh-preapproved-actions.md)).
 
 Revoke app access or the whole runner from the console. Already dispatched work may finish. If a host key changes, independently verify the new key, revoke the suspended runner and re-pair with a new identity before granting access again.
 
@@ -98,3 +100,41 @@ To rehearse recovery with disposable data, run `SSH_TEST_RESTORE=1 bash apps/ssh
 4. While the runners remain disconnected, review receipts and revoke stale grants and runner identities. A snapshot may predate later dispatches or revocations. Independently verify uncertain work on the target. Do not replay pending requests from a snapshot. Pair a fresh runner and grant minimum access before allowing clients back in.
 
 See [Node self-hosting](self-hosting.md) for gateway configuration and storage details.
+
+## Prove recovery on a disposable target
+
+After building the gateway and runner, run
+`SSH_TEST_RECOVERY=1 SSH_TEST_RESTORE=1 bash apps/ssh-local/test-offline.sh`.
+A dedicated Debian target records one effect, then the test kills its runner before
+the result can return. A new runner process uses the original identity. The test
+checks the old receipt after the dispatch deadline, a separate health probe,
+the same job ID on a repeated request and exactly one recorded change. It also
+exercises denial, cancellation, revocation, approved export and stale replacement.
+The test uses only local OAuth and takes several minutes.
+
+For setup details, see [managed Linux and Windows files](../apps/ssh-runner/managed-files.md)
+and [pinned local maintenance tasks](../apps/ssh-runner/tasks.md).
+
+## Check the hosted staging gateway
+
+Use a Linux workstation with Docker Engine and a route to its private bridge, the
+[Debian fixture image](../apps/ssh-runner/README.md), Go 1.26, Node 22.21+,
+Playwright and Chromium. Run the following commands from the repository root.
+Take a staging D1 Time Travel bookmark before a full test.
+
+- `bash apps/ssh-local/test-staging.sh --preflight` checks the local SSH fixture,
+  staging discovery, the console scope request, public client registration and
+  the two PKCE sign-in pages. It stops before authentication.
+- `bash apps/ssh-local/test-staging.sh` opens a clean Chromium context. Use a
+  dedicated staging test account. Review and consent first to console management
+  and approval, then to the separate SSH acceptance client. The latter requests
+  the five agent SSH scopes and Skills read access. Keep the browser open while
+  the driver runs. Never send a code, cookie, key or token to another person.
+
+The driver checks refresh rotation and executes the same nine-tool journey as the
+offline recovery test. It makes approval decisions only for the temporary QA target.
+The runner, grants and browser session are revoked during cleanup. Public client
+registration metadata and normal audit history can remain. If the process is
+forcibly stopped, revoke the temporary runner and the test app in the staging
+account, and remove the corresponding temporary container, network and test
+directory. No hosted credential or production endpoint is required for the offline test.

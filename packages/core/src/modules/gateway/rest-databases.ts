@@ -30,17 +30,43 @@ const action = 'gateway.database.configure';
 function sameSource(previous: DatabaseSource, next: DatabaseSource) {
   if (previous.engine !== next.engine) return false;
   if (next.engine === 'sqlite' || next.engine === 'd1') return previous.url === next.url;
+  // The login and the driver options may change. The server, port and database may not.
   const destination = (value: string) => {
     const url = new URL(value);
-    url.username = '';
-    url.password = '';
-    return url.href;
+    const port = url.port || { 'mysql:': '3306', 'mongodb:': '27017', 'mongodb+srv:': '' }[url.protocol] || '5432';
+    const scheme = url.protocol === 'postgres:' ? 'postgresql:' : url.protocol;
+    return `${scheme}//${url.hostname.toLowerCase()}:${port}${url.pathname}`;
   };
   try {
     return destination(previous.url) === destination(next.url);
   } catch {
     return false;
   }
+}
+
+// The only text about a failed inspection that leaves the gateway. Driver messages never do.
+const inspectFailures: Record<string, string> = {
+  invalid_source: 'The gateway does not accept this connection URL. Check its host, database and options.',
+  query_timeout: 'The server did not answer within 5 seconds. Check the host, port and firewall.',
+  dns: 'The host name could not be resolved.',
+  network: 'The server did not accept the connection. Check the host, port and firewall.',
+  tls: 'The TLS connection failed: the certificate is not from a public authority, or the server has no TLS. sslmode=disable connects without TLS but sends the password unencrypted.',
+  auth: 'The server refused the username or password.',
+  database_missing: 'The server has no database with that name.',
+  permission: 'The login may not read the schema.',
+};
+
+/** A runtime reports a fixed reason and a short driver code. Anything else is ignored. */
+function inspectFailure(error: unknown) {
+  const { code, reason, driverCode } = (error ?? {}) as Record<string, unknown>;
+  const key = [reason, code].find((v): v is string => typeof v === 'string' && Object.hasOwn(inspectFailures, v));
+  return {
+    message: key ? inspectFailures[key] : undefined,
+    detail: {
+      ...(key ? { reason: key } : {}),
+      ...(typeof driverCode === 'string' && /^[A-Z0-9_]{1,48}$/.test(driverCode) ? { code: driverCode } : {}),
+    },
+  };
 }
 
 async function inspect(c: ApiContext, source: DatabaseSource) {
@@ -68,13 +94,18 @@ async function inspect(c: ApiContext, source: DatabaseSource) {
       detail: { ...detail, objects: data.objects.length },
     });
     return data;
-  } catch {
-    await gateway.audit.record(principal, { action: 'gateway.database.inspect', outcome: 'error', detail });
+  } catch (error) {
+    const failure = inspectFailure(error);
+    await gateway.audit.record(principal, {
+      action: 'gateway.database.inspect',
+      outcome: 'error',
+      detail: { ...detail, ...failure.detail },
+    });
     return apiError(
       c,
       400,
       'source_unavailable',
-      'Could not inspect the database. Check its address, TLS, login and read permissions.',
+      failure.message ?? 'Could not inspect the database. Check its address, TLS, login and read permissions.',
     );
   }
 }

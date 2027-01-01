@@ -21,11 +21,11 @@ func TestOpenSSH(t *testing.T) {
 	c := config{Gateway: "https://example.org", Targets: []target{{
 		manifest: manifest{
 			TargetID: "test", Environment: "test", OS: "Linux", Alias: "fixture", HostKey: pin,
-			Roots:   []root{{"inbox", true, true, true}},
+			Roots:   []root{{RootID: "inbox", Read: true, Write: true, Export: true}, fixtureRoot()},
 			Actions: []action{{"system.summary", nil}, {"disk.usage", nil}, {"service.status", []string{"demo"}}, {"service.restart", []string{"demo"}}},
 		},
 		Address: addr,
-		SFTP:    map[string]credential{"inbox": {User: "transfer", IdentityFile: "/test/transfer"}},
+		SFTP:    map[string]credential{"inbox": {User: "transfer", IdentityFile: "/test/transfer"}, "project": {User: "managed", IdentityFile: "/test/managed"}},
 		Helper:  &credential{User: "operations", IdentityFile: "/test/operations"},
 	}}}
 	cfg := filepath.Join(t.TempDir(), "runner.json")
@@ -43,6 +43,10 @@ func TestOpenSSH(t *testing.T) {
 		t.Fatalf("service manager absence not detected: %v", err)
 	}
 	target := c.Targets[0]
+	managed := target
+	managed.Roots = []root{fixtureRoot()}
+	managed.Actions = nil
+	checkManagedFiles(t, managed)
 	c.Targets[0].Actions = target.Actions[3:]
 	if err := c.preflight(t.Context()); err == nil || !strings.Contains(err.Error(), "policy_denied") {
 		t.Fatalf("restart policy denial not detected: %v", err)

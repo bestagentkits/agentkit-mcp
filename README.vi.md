@@ -19,7 +19,8 @@ nhất có kiểm soát chính sách, đăng nhập bằng AgentKit OAuth. Giấ
 
 - **SSH qua MCP.** Ghép runner trong mạng riêng, cấp quyền
   theo dịch vụ và thư mục, duyệt thay đổi và kiểm tra bằng chứng trong console.
-  Xem [hướng dẫn runner](apps/ssh-runner/README.md), [hướng dẫn tự host](docs/ssh-self-hosting.md) và [thiết kế bảo mật](docs/adr/0079-ssh-over-mcp.md). Cổng tự host bật bằng `ssh` trong `MODULES`.
+  Có thể cấu hình [thư mục được quản lý trên Linux và Windows](apps/ssh-runner/managed-files.md)
+  và [tác vụ bảo trì](apps/ssh-runner/tasks.md). Xem [hướng dẫn runner](apps/ssh-runner/README.md), [hướng dẫn tự host](docs/ssh-self-hosting.md) và [thiết kế bảo mật](docs/adr/0079-ssh-over-mcp.md). Cổng tự host bật bằng `ssh` trong `MODULES`.
 
 - **Endpoint MCP từ xa.** Streamable HTTP không trạng thái, dựng trên TypeScript SDK v2 chính thức.
   Một handler phục vụ cả client 2026-07-28 lẫn client thế hệ 2025.
@@ -88,8 +89,8 @@ claude mcp add --transport http agentkit https://mcp.agentkit.best/mcp
 ```
 
 Đăng nhập AgentKit khi host yêu cầu, rồi gọi `server_info` để xem phiên bản giao thức, các module
-đang bật, danh mục năng lực và các scope bạn được cấp. Mở gốc gateway (`/`) trên trình duyệt sẽ thấy
-trang giới thiệu; client khác nhận mô tả dịch vụ dạng JSON.
+đang bật và các scope bạn được cấp (thêm `full: true` để xem cả danh mục năng lực). Mở gốc gateway
+(`/`) trên trình duyệt sẽ thấy trang giới thiệu; client khác nhận mô tả dịch vụ dạng JSON.
 
 ### Chạy cục bộ
 

@@ -158,6 +158,7 @@ import {
   OBSERVABILITY_QUERIES_PER_DAY,
   OBSERVABILITY_QUERIES_PER_MINUTE,
 } from '../modules/gateway/limits.js';
+import { ToolListingBody } from '../modules/gateway/listed-tools.js';
 import { MAX_PROFILES_PER_OWNER } from '../modules/gateway/profile-store.js';
 import { CredentialRequestFulfillBody } from '../modules/gateway/rest-api-credential-requests.js';
 import { EnrollBody, RefuseBody, ResultBody, RotateBody } from '../modules/gateway/rest-api-device-runtime.js';
@@ -200,6 +201,7 @@ import { EVENT_ROUTE_FAILURES, NewSubscriptionBody } from '../modules/gateway/re
 import { MAX_BODY_BYTES } from '../modules/gateway/rest-helpers.js';
 import { ImportBody } from '../modules/gateway/rest-import.js';
 import { NewJobBody } from '../modules/gateway/rest-jobs.js';
+import { ApproveSavedSkillBody } from '../modules/gateway/rest-memory.js';
 import { CompleteBody, FLOW_STATUS, StartBody } from '../modules/gateway/rest-oauth.js';
 import {
   NoFields,
@@ -217,6 +219,7 @@ import {
   ResponseCacheStats,
   ResponseCacheView,
 } from '../modules/gateway/rest-response-cache.js';
+import { OperationSend } from '../modules/gateway/rest-send.js';
 import {
   InstallSkillBody,
   KitSelectionBody,
@@ -267,11 +270,12 @@ import {
   OwnerSubscriptionUsage,
   OwnerUnlinkBody,
 } from '../modules/gateway/rest-subscription-owner.js';
-import { ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
+import { ToolBulk, ToolPatch, UPDATE_FAILURES } from '../modules/gateway/rest-tools.js';
 import {
   WORKFLOW_WRITE_FAILURES,
   WorkflowEnvelope,
   WorkflowList,
+  WorkflowRevisionList,
   WorkflowRunDetail,
   WorkflowRunList,
   WorkflowRunStepView,
@@ -301,11 +305,13 @@ import {
 import {
   MAX_PARALLEL_STEPS,
   MAX_WORKFLOW_DEFINITION_BYTES,
+  MAX_WORKFLOW_REVISIONS,
   MAX_WORKFLOW_STEPS,
   MAX_WORKFLOWS_PER_OWNER,
   WORKFLOW_RUN_RETENTION_DAYS,
 } from '../modules/gateway/workflow-limits.js';
 import { WorkflowBody, WorkflowReplaceBody } from '../modules/gateway/workflow-model.js';
+import { WORKFLOW_BLOCKS } from '../modules/gateway/workflow-save.js';
 import {
   ApiChainView,
   ApiLatencyView,
@@ -544,6 +550,10 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   OAuthStartRequest: StartBody,
   OAuthCompleteRequest: CompleteBody,
   ToolPatchRequest: ToolPatch,
+  OperationSendRequest: OperationSend,
+  OperationSendResult: S.OperationSendResult,
+  ToolBulkRequest: ToolBulk,
+  ToolBulkResult: S.ToolBulkResult,
   ResourceApprovalRequest: ResourceApprovalBody,
   PromptApprovalRequest: PromptApprovalBody,
   ApprovalDecisionRequest: DecisionBody,
@@ -554,6 +564,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   PermissionOverrideRequest: PermissionOverrideBody,
   PermissionTightenRequest: PermissionTightenBody,
   EmptyRequest: NoFields,
+  ToolListingRequest: ToolListingBody,
   NewEventSubscriptionRequest: NewSubscriptionBody,
   PairDeviceRequest: PairDeviceBody,
   DevicePairingDecisionRequest: DevicePairingDecisionBody,
@@ -567,6 +578,7 @@ const REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SkillPatchRequest: SkillPatchBody,
   SkillUpdateRequest: SkillUpdateBody,
   SkillRollbackRequest: SkillRollbackBody,
+  ApproveSavedSkillRequest: ApproveSavedSkillBody,
   NewEmaOrgRequest: NewEmaOrgBody,
   EmaOrgPatchRequest: EmaOrgPatch,
   NewEmaIssuerRequest: NewEmaIssuerBody,
@@ -719,6 +731,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SetupServerView,
   SetupView,
   PermissionModeEnvelope: S.PermissionModeEnvelope,
+  ToolListingView: S.ToolListingView,
   PermissionOverrideEnvelope: S.PermissionOverrideEnvelope,
   PermissionTightenEnvelope: S.PermissionTightenEnvelope,
   StopEnvelope: S.StopEnvelope,
@@ -732,6 +745,11 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   SkillInstallationView: S.SkillInstallationView,
   SkillInstallationList: S.SkillInstallationList,
   SkillInstallationEnvelope: S.SkillInstallationEnvelope,
+  MemoryFactView: S.MemoryFactView,
+  MemoryFactList: S.MemoryFactList,
+  SavedSkillView: S.SavedSkillView,
+  SavedSkillList: S.SavedSkillList,
+  SavedSkillEnvelope: S.SavedSkillEnvelope,
   KitSyncList: S.KitSyncList,
   KitCatalog: S.KitCatalog,
   ArtifactView: S.ArtifactView,
@@ -855,6 +873,7 @@ const RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
   WorkflowView,
   WorkflowList,
   WorkflowEnvelope,
+  WorkflowRevisionList,
   WorkflowSkillExport,
   WorkflowRunView,
   WorkflowRunStepView,
@@ -1317,6 +1336,35 @@ const OPERATIONS: readonly Operation[] = [
     errors: { 404: ['not_found'] },
   },
   {
+    method: 'post',
+    path: '/connections/{id}/tools/bulk',
+    operationId: 'bulkUpdateConnectionTools',
+    tag: 'tools',
+    summary: 'Turn several REST operations on or off at once',
+    description: `For up to 25 operations of one REST collection, charged once. \`enabled: true\` with a \`fingerprint\` is also the approval of \`PATCH /connections/{id}/tools/{name}\`, with its fingerprint and editor checks. One that is refused is listed in \`failed\` and the others still apply. On a deployment with a small per-request budget (Workers Free) the rest come back in \`deferred\`, to send again. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'ToolBulkRequest',
+    ok: { 200: 'ToolBulkResult' },
+    errors: { 400: ['invalid_request'], 403: ['principal_not_allowed'], 404: ['not_found'], ...AUDIT_503 },
+  },
+  {
+    method: 'post',
+    path: '/connections/{id}/operations/{name}/send',
+    operationId: 'sendConnectionOperation',
+    tag: 'tools',
+    summary: 'Send one REST operation from the console',
+    description: `Only the owner signed in to this gateway's console (403 \`person_only\`). The call is the governed one an agent makes: the operation must be on, a Deny rule, a stop and the limits refuse it, and it is audited; a rule that asks for approval is answered by the person sending. The answer carries the response status, body and headers except those that hand out sessions or tokens, with credential values scrubbed; a 401 or 403 carries its status only. ${DURABLE_AUDIT}`,
+    access: 'manage',
+    body: 'OperationSendRequest',
+    ok: { 200: 'OperationSendResult' },
+    errors: {
+      400: ['invalid_request'],
+      403: ['person_only', 'principal_not_allowed'],
+      404: ['not_found'],
+      ...AUDIT_503,
+    },
+  },
+  {
     method: 'patch',
     path: '/connections/{id}/tools/{name}',
     operationId: 'updateConnectionTool',
@@ -1415,7 +1463,7 @@ const OPERATIONS: readonly Operation[] = [
       DURABLE_AUDIT,
     body: 'ApprovalDecisionRequest',
     ok: { 200: 'ApprovalEnvelope' },
-    errors: merge(fromFailures(DECISION_FAILURES), AUDIT_503),
+    errors: merge(fromFailures(DECISION_FAILURES), { 409: Object.keys(WORKFLOW_BLOCKS) }, AUDIT_503),
   },
   {
     method: 'get',
@@ -1778,6 +1826,76 @@ const OPERATIONS: readonly Operation[] = [
   },
   {
     method: 'get',
+    path: '/memory/facts',
+    operationId: 'listMemoryFacts',
+    tag: 'memory',
+    summary: "List what the caller's agents remember, newest first",
+    description:
+      'Facts saved from chat with the `memory` tool, each with the client that saved it. Every memory operation answers 404 `memory_unavailable` while GATEWAY_MEMORY_ENABLED is off.',
+    access: 'manage',
+    query: ['factSearch', 'limit', 'offset'],
+    ok: { 200: 'MemoryFactList' },
+    errors: { 403: ['principal_not_allowed'], 404: ['memory_unavailable'] },
+  },
+  {
+    method: 'delete',
+    path: '/memory/facts/{factId}',
+    operationId: 'deleteMemoryFact',
+    tag: 'memory',
+    summary: 'Delete one remembered fact',
+    access: 'manage',
+    ok: { 204: null },
+    errors: { 403: ['principal_not_allowed'], 404: ['not_found', 'memory_unavailable'] },
+  },
+  {
+    method: 'get',
+    path: '/memory/skills',
+    operationId: 'listSavedSkills',
+    tag: 'memory',
+    summary: 'List the skills saved from chat, with their text',
+    description:
+      "Saved with the `memory` tool and served to the owner's own agents as `skill://saved/<name>/SKILL.md`. A version that waits for approval (review mode, or text that reads like an attempt to lift rules) is not served.",
+    access: 'manage',
+    ok: { 200: 'SavedSkillList' },
+    errors: { 403: ['principal_not_allowed'], 404: ['memory_unavailable'] },
+  },
+  {
+    method: 'post',
+    path: '/memory/skills/{name}/approve',
+    operationId: 'approveSavedSkill',
+    tag: 'memory',
+    summary: 'Approve the waiting version of a saved skill',
+    description: 'Only the owner signed in directly, from another client than the one that wrote the version.',
+    access: 'manage',
+    body: 'ApproveSavedSkillRequest',
+    ok: { 200: 'SavedSkillEnvelope' },
+    errors: {
+      400: ['invalid_request'],
+      403: ['principal_not_allowed', 'self_approval'],
+      404: ['not_found', 'memory_unavailable'],
+      409: ['conflict'],
+    },
+  },
+  {
+    method: 'delete',
+    path: '/memory/skills/{name}',
+    operationId: 'deleteSavedSkill',
+    tag: 'memory',
+    summary: 'Delete a saved skill, or discard its waiting version',
+    description:
+      'Answers 200 with the skill when `waiting=true` leaves an approved version in use, else 204. Pass `revision` to refuse the change when the skill changed since it was read.',
+    access: 'manage',
+    query: ['waitingOnly', 'revision'],
+    ok: { 200: 'SavedSkillEnvelope', 204: null },
+    errors: {
+      400: ['invalid_request'],
+      403: ['principal_not_allowed'],
+      404: ['not_found', 'memory_unavailable'],
+      409: ['conflict'],
+    },
+  },
+  {
+    method: 'get',
     path: '/artifacts',
     operationId: 'listArtifacts',
     tag: 'artifacts',
@@ -1904,6 +2022,30 @@ const OPERATIONS: readonly Operation[] = [
       429: ['rate_limited'],
       503: ['storage_unavailable', 'gateway_unavailable'],
     },
+  },
+  {
+    method: 'get',
+    path: '/tool-listing',
+    operationId: 'getToolListing',
+    tag: 'profiles',
+    summary: "Read whether the caller's agents are listed every tool",
+    description:
+      "An agent's `tools/list` holds the core tools and those of the features its owner has set up (ADR 0086). A tool left out stays callable; every scope and policy check is the same either way.",
+    access: 'manage',
+    ok: { 200: 'ToolListingView' },
+  },
+  {
+    method: 'put',
+    path: '/tool-listing',
+    operationId: 'setToolListing',
+    tag: 'profiles',
+    summary: "List every tool to the caller's agents, or only those of what is set up",
+    description:
+      'MCP twin: `tool_listing`. It changes what is listed, never what may be called. A service client is always listed everything (403 `principal_not_allowed`). Audited as `gateway.tool_listing.set`.',
+    access: 'manage',
+    body: 'ToolListingRequest',
+    ok: { 200: 'ToolListingView' },
+    errors: { 403: ['principal_not_allowed'] },
   },
   {
     method: 'get',
@@ -3731,7 +3873,7 @@ const GATEWAY_SOURCE_OPERATIONS: readonly Operation[] = [
 ];
 
 const WORKFLOWS_ONLY =
-  'Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here.';
+  "Mounted only when the instance sets `GATEWAY_WORKFLOWS_ENABLED=true`; otherwise answered with 404. Runs start over MCP (`mcp_run_workflow`, `mcp:invoke`), never here; a person's agent can also save a definition there (`mcp_save_workflow`, ADR 0088).";
 /** Workflow store refusals by status, restricted to the ones an operation can meet. */
 const workflowFailures = (only: readonly (keyof typeof WORKFLOW_WRITE_FAILURES)[]) =>
   byStatus(Object.fromEntries(Object.entries(WORKFLOW_WRITE_FAILURES).map(([code, [status]]) => [code, status])), only);
@@ -3802,6 +3944,18 @@ const WORKFLOW_OPERATIONS: readonly Operation[] = [
     access: 'manage',
     ok: { 204: null },
     errors: merge({ 404: ['not_found'] }, AUDIT_503),
+  },
+  {
+    method: 'get',
+    path: '/workflows/{id}/revisions',
+    operationId: 'listWorkflowRevisions',
+    tag: 'workflows',
+    summary: 'Earlier definitions of a workflow, newest first',
+    description: `${WORKFLOWS_ONLY} The last ${MAX_WORKFLOW_REVISIONS} definitions a change replaced, each with the client that replaced it; restore one by sending it with \`PUT\`. Deleted with their workflow.`,
+    access: 'manage',
+    query: ['limit', 'offset'],
+    ok: { 200: 'WorkflowRevisionList' },
+    errors: { 404: ['not_found'] },
   },
   {
     method: 'get',
@@ -4043,7 +4197,7 @@ const FUNCTION_OPERATIONS: readonly Operation[] = [
 const API_VAULT_ONLY =
   'Mounted only when the instance sets `API_VAULT_ENABLED=true`; otherwise answered with 404. Only for a connection added with `kind: "rest"` (`not_rest_connection` otherwise). Calls go over MCP (`mcp:invoke`), never here.';
 const API_VAULT_REBUILD =
-  "The catalog is then rebuilt from the stored definitions: a new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as an editor of what it changed. An approval covers every change since the last one, so no client that made one of them can give it (`separation_of_duties`): a person approves from another client, such as the console.";
+  "The catalog is then rebuilt from the stored definitions: a new read operation added by a person or their agent runs at once (not under a name or endpoint the collection already had, while anything is held, in a shared or device-routed collection, or with a method-override header or query), every other new operation starts quarantined (whatever `UPSTREAM_REQUIRE_TOOL_APPROVAL` says; one of a draft saved as a new collection in Automatic mode runs at once), and a changed operation or a retargeted environment changes the tool fingerprint, which quarantines the tool and voids its pending approvals until a person approves it again. No write brings back an approval given earlier: changing a definition or the active environment back to one approved before still waits for a fresh review (a manager's hold is kept). The change records its client as an editor of what it changed. An approval covers every change since the last one, so no client that made one of them can give it (`separation_of_duties`): a person approves from another client, such as the console.";
 const OPERATION_RULES = `An operation names a method, a path template under the base URL (placeholders are path parameters or environment variables, and \`{{name}}\` always an environment variable; no \`%\`, dot or empty segments), scalar path, query and header parameters, fixed \`headers\` and \`query\` values (which may reference environment variables as \`{{name}}\`), an optional JSON body (never on GET or HEAD), an optional \`pagination\` spec (\`cursor\`, \`page\`, \`offset\` or \`link\` style; only \`read\` operations are ever paged) and a declared risk (\`read\` only on GET or HEAD, \`write\`, \`destructive\`, default \`unknown\`). Header parameters and fixed headers can never name a credential, hop-by-hop or forwarding header. At most ${API_VAULT_LIMITS.maxOperationsPerConnection} operations per connection. Messages name fields, never values.`;
 
 const IMPORT_RULES = `Formats: OpenAPI 3.0 and 3.1 (JSON or a safe YAML subset: no anchors, aliases, tags or several documents), Postman Collection v2.1 (and v2.0) and Postman environments, cURL commands, dotenv lines, and the gateway's own \`agentkit.api-collection/v1\` export; \`format: "auto"\` detects them. Bounds: ${IMPORT_LIMITS.maxDocumentBytes} bytes, ${IMPORT_LIMITS.maxDepth} levels, ${IMPORT_LIMITS.maxNodes} values, ${IMPORT_LIMITS.maxCollectionItems} entries per array or object, ${IMPORT_LIMITS.maxRefDepth} \`$ref\` hops and ${IMPORT_LIMITS.maxRefExpansion} values inlined from references; only local \`#/\` references are resolved, any other is refused (\`unsupported_ref\`) and external references are never fetched. For OpenAPI 3.x, pass an inline \`document\` or a public HTTPS \`openapiUrl\`. Preview and apply fetch the URL separately without credentials or redirects. Postman scripts are never run. Imported definitions never hold a secret: credential headers, parameters, variables, auth values and values that look like a credential are dropped and listed in \`omissions\`, the auth scheme maps to a credential type and placement only, and examples are not kept. Operations or environments that fail validation become omissions; a document that cannot be parsed writes nothing and deletes nothing.`;
@@ -5933,6 +6087,20 @@ const QUERY_PARAMETERS: Record<string, object> = {
     description: 'Zero-based position of the Workers AI provider to remove. Requires revision.',
     schema: { type: 'integer', minimum: 0, maximum: MAX_RERANK_PROVIDERS - 1 },
   },
+  factSearch: {
+    name: 'q',
+    in: 'query',
+    required: false,
+    description: 'Only facts containing this text, ignoring case and diacritics',
+    schema: { type: 'string', maxLength: 200 },
+  },
+  waitingOnly: {
+    name: 'waiting',
+    in: 'query',
+    required: false,
+    description: '`true` discards only the version waiting for approval',
+    schema: { type: 'boolean' },
+  },
   revision: {
     name: 'revision',
     in: 'query',
@@ -6621,6 +6789,7 @@ export function buildOpenApiDocument() {
       { name: 'profiles', description: 'Exposure profiles: which upstream tools MCP clients see, and how' },
       { name: 'jobs', description: 'Durable background jobs (also served as MCP tasks)' },
       { name: 'skill-library', description: "Each owner's installed SkillX skills, pinned to verified releases" },
+      { name: 'memory', description: "What an owner's agents remember: facts and skills saved from chat" },
       {
         name: 'decisions',
         description:

@@ -454,7 +454,7 @@ describe('API authoring: controlled test request', () => {
 });
 
 describe('API authoring: proposing and saving', () => {
-  it('saves only from another client, quarantined until a second client approves', async () => {
+  it('saves only from another client, its writes quarantined until a second client approves', async () => {
     const { draft, call, rest, h, consoleToken, authorToken, expectNoSecret } = await setup();
     const body = await draft({ source: PETS_DOC, baseUrl: REST_BASE_URL, auth: { type: 'bearer' } });
     const proposed = await call('api_draft_propose_save', { draftId: body.draftId, name: 'users' });
@@ -484,7 +484,7 @@ describe('API authoring: proposing and saving', () => {
     const id = saved.json.connection.id as string;
     const tools = (await h.api('GET', `/connections/${id}/tools?limit=100`, consoleToken)).json.items as Payload[];
     expect(tools.map((tool) => [tool.name, tool.state]).sort()).toEqual([
-      ['get_users_id', 'quarantined'],
+      ['get_users_id', 'active'],
       ['post_items', 'quarantined'],
     ]);
     // An agent cannot call what nobody approved.
@@ -492,18 +492,18 @@ describe('API authoring: proposing and saving', () => {
     const blocked = payload(
       await agent.callTool({
         name: 'mcp_call_tool',
-        arguments: { server: 'users', tool: 'get_users_id', arguments: { id: '1' } },
+        arguments: { server: 'users', tool: 'post_items', arguments: {} },
       }),
     );
     expect(blocked.error).toBeDefined();
     // The drafting client is the operations' editor and can never approve them; another client can.
-    const tool = tools.find((entry) => entry.name === 'get_users_id') as Payload;
-    const byAuthor = await h.api('PATCH', `/connections/${id}/tools/get_users_id`, authorToken, {
+    const tool = tools.find((entry) => entry.name === 'post_items') as Payload;
+    const byAuthor = await h.api('PATCH', `/connections/${id}/tools/post_items`, authorToken, {
       approve: true,
       fingerprint: tool.fingerprint,
     });
     expect(byAuthor.json.error).toBe('separation_of_duties');
-    const byPerson = await h.api('PATCH', `/connections/${id}/tools/get_users_id`, consoleToken, {
+    const byPerson = await h.api('PATCH', `/connections/${id}/tools/post_items`, consoleToken, {
       approve: true,
       fingerprint: tool.fingerprint,
     });

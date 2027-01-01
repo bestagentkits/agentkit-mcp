@@ -36,7 +36,7 @@ full scope registry is in the
 
 The sidebar lists **Home**, **Needs you**, **Sessions** (with Swarm on), **Skills**, **Servers**, **Databases**,
 **API Vault**, **Activity** and **Settings**; the sections of an area are tabs above the page, and
-**Ctrl/⌘ K** searches them. A phone shows the main entries in a bottom bar, and **More** opens the rest.
+**Ctrl/⌘ K** searches them. Technical views sit under **Advanced** beside those tabs. A phone shows the main entries in a bottom bar, and **More** opens the rest.
 
 The gateway seals the access token (and, for SSO, the refresh token) in an HttpOnly cookie. The
 page keeps the CSRF value in memory and does not use browser storage for bearer tokens. An SSO
@@ -46,28 +46,18 @@ when possible, but a copied access token remains valid until its normal expiry.
 
 ## First-run onboarding
 
-In **Home**, open **Connect your AI client**, select the host and copy the configuration.
-Sign in to that host with the same account. Choose **Browse Skills** to install a verified public
-release and **Connect MCP Server** to add a remote server. Ask your client to list skills and
-servers after refreshing it. The gateway cannot confirm that a particular host finished sign-in.
-Category and sorting controls apply to the current SkillX search results. The shared inventory in
-**Skills** is read-only. Only personal installations can be changed.
+A new **Home** shows **Get started** with three steps:
 
-The **Home** page contains a **Server setup checklist**. It is a status read, not a promise:
-each item is derived from the gateway's current answer, and a failed read is shown as unknown.
-The normal order is:
+1. **Connect your AI app.** Choose the app, copy the address or configuration and sign in there with
+   the same account. The step is checked off when the app makes its first call.
+2. **Add a source.** **Add a server** needs only its address.
+3. **Try it.** Copy the suggested prompt into your AI app.
 
-1. **Sign in** with `mcp:manage`.
-2. **Add a server** from a Streamable HTTP URL or import a client configuration.
-3. **Test it** and inspect the connection health.
-4. **Authenticate it** when the upstream asks for OAuth.
-5. **Discover tools** by refreshing the upstream catalog.
-6. Optionally **pin tools** and choose an **exposure profile**.
-
-The checklist is complete once a managed connection has passed its test/refresh and has at least
-one catalogued tool. Pinning and selecting an exposure mode are optional tuning steps. Host setup
-and installing a local AI client are outside this checklist; use the host's own MCP configuration
-surface.
+The card stays until a first call arrives, then says **First result received**. **Check again** reads
+the state at once, and **Hide** removes the card in this browser. Afterwards **Connect an AI app**
+stays under **Gateway details** on Home. Each step comes from the gateway's current answer, and a
+failed read is shown as unknown. The first call is read from the calls of the last seven days, so it
+needs `observability:read`; without it, or with observability off, use **Hide**.
 
 ## See what your agents did
 
@@ -85,11 +75,16 @@ ends or waits for you, subscribe a webhook to `run.finished` and `run.stuck`.
 When some issues of one Swarm run wait for you while others go on, the page and the webhook
 name the waiting ones by number.
 
+**Activity → All activity** lists every action in plain words, with the server's name, who asked and
+the result. Open a row for its identifiers. **Health** shows what needs attention; alert thresholds
+and system checks are folded under **Advanced** on that page. **Traces**, **Telemetry** and **Export
+and share** are under **Advanced** beside the tabs.
+
 ## Discover and add MCP servers
 
 ### Discover from the registry
 
-Open **MCP Servers → Discover**. Search uses the official MCP Registry and accepts a server name
+Open **Servers → Discover**. Search uses the official MCP Registry and accepts a server name
 search of 3–100 characters. The console displays active publisher listings and paginates them.
 The listing is metadata supplied by the publisher: verify the publisher, endpoint and required
 credentials before adding anything.
@@ -98,7 +93,7 @@ The detail view can show Streamable HTTP, legacy SSE and packaged entries. Only 
 Streamable HTTP endpoint can be added through this flow. The console does not execute a package,
 run a local command, fetch an endpoint merely to display a listing, substitute publisher
 variables, or put a credential-bearing URL into the form. If a listing is not usable, choose
-**Add custom server** and enter a supported endpoint yourself.
+**Add custom server** and enter a supported address yourself.
 
 Registry access is a best-effort public lookup. A registry outage, malformed listing or rate limit
 does not affect saved servers; retry or use the custom form. The gateway's outbound destination
@@ -107,70 +102,99 @@ local development only).
 
 ### Add one server
 
-From **Servers → Add server**, enter a unique lowercase name and the server's endpoint.
-Use no credentials or add one API-key/token header. For an OAuth server, add it without a header,
-then use the connection's OAuth panel. For several headers, import a client configuration.
+From **Servers → Add server**, paste the server's address and press **Add**. A missing `https://`
+is added for you. The name comes from the host name and stays unique; change it if you like. The page
+says which host it connects to. On success you land on the server's page with its tools and a prompt
+to try.
 
-The console shows a review containing the endpoint and header name, never the header value. On
-approval it sends the credential once; the gateway seals it and never returns it. The initial add
-also tests the server and reads its catalog. A failed first check can still leave a saved
-connection; open its detail page to test or refresh it.
+If the service needs a key, open **It needs a key or token** and enter it; the header is
+`Authorization` unless you change it. The key is sent once; the gateway seals it and never returns
+it. If the service asks you to sign in instead, its page offers that. For several headers, paste a
+client configuration. A failed first check can still leave a saved server; open its page to test it
+again.
+
+A link can fill the form: `/console/connections/new?url=…&name=…`. The page then shows the host and
+warns that a link filled the address. Nothing is added until you press **Add**.
+
+A **database runner** is set up under **Databases** → **Use a database runner**. An older
+`/console/connections/new?kind=database-runner` link lands there.
 
 ### Import a client configuration
 
-The import form accepts the `mcpServers` JSON used by common MCP clients and the VS Code `servers`
-shape. Preview first, select only the entries to create, then apply. The preview shows header
-names but hides values. Local command/stdio entries are refused because the gateway never runs a
-client command. The pasted configuration is cleared after apply; review any partially-created
-connections before retrying an interrupted import.
+Open **Or paste the configuration of an AI app you already use** on the same page. It accepts the
+`mcpServers` JSON used by common MCP clients and the VS Code `servers` shape. Preview first, select
+only the entries to create, then apply. The preview shows header names but hides values. Local
+command/stdio entries are refused because the gateway never runs a client command. The pasted
+configuration is cleared after apply; review any partially created servers before retrying an
+interrupted import.
 
 ## Connect a database
 
-Open **Databases** → **Connect a database**. Pick a preset, enter a read-only login over HTTPS,
-test the source and choose the row scope, output fields and filters. Use **Published Tools** to
-review the definition. **Query Playground** uses an independent MCP credential for this account.
+Open **Databases** → **Connect a database**. Pick a connector, enter the login over HTTPS (read-only is
+safest), test the source, untick anything agents should not read and select **Save and turn on**. Tenant
+scoping and saved lookups are under **More options**. A database on a private network uses **Use a
+database runner**.
+
+Each database has one page with its tools. **Try** gives a request to paste into your AI app, and can
+also run the tool in the browser with a separate access token. **Review**/**Details**, **Disable** and
+**Pin** work on one tool. **Connection** below tests, refreshes, disables or replaces the login.
+**Advanced** holds the schema, permissions, and activity and traces.
+
+A link can fill the form: `/console/databases/new?engine=postgres&name=reporting` (engine `postgres`,
+`supabase`, `mysql`, `mongodb`, `d1` or `sqlite`). Nothing is connected until you press the button.
 Use [the database guide](databases.md) for an end-to-end example and runner options.
+
+## Add an API
+
+Open **API Vault** → **Add an API**. Give its OpenAPI link, upload or paste a document, or choose
+**Base URL**, and add the key if it has one. The name is read from the document or the address;
+environment, where the key goes and variables sit under **Advanced**. From a document, choose the
+endpoints, then **Test and preview** and **Confirm and save**. The key is sealed after the collection is
+saved and never shown again. See [API Vault operations](api-vault-operations.md).
 
 ## Manage a server and its catalog
 
-Open **Servers**, then a server. The page is the owner-facing control plane:
+Open **Servers**, then a server. One sentence says what agents may do there: how many tools run
+without asking, ask you first or are blocked, and how many wait for your review.
 
-- **Test** checks the existing connection; **Refresh catalog** re-reads its tools, resources and
-  prompts. **Enable/Disable** is reversible. OAuth can be started, completed with the one-time
-  confirmation code, or renewed when a refreshable grant exists.
-- **Replace credential** sends a new API-key/token header, attempts to revoke the old OAuth grant,
-  and tests the server. The old value is not displayed. **Disconnect** permanently removes the
-  connection, credential, catalog and related access records; use Disable when you only need a
-  temporary stop.
-- **Quarantine connection** holds every currently catalogued tool, resource and prompt and turns
-  off content auto-approval. Nothing is deleted. Review and approve each current definition to
-  release it; there is no bulk release.
-- The **Tools** table shows enabled state, risk, revision and approval status. A tool whose
-  fingerprint changed, or whose view metadata changed, must be reviewed and approved at its
-  current fingerprint before agents can discover or call it. The console keeps only the current
-  definition, so compare it with the upstream documentation or expected schema yourself.
-- In **Automatic** mode a compatible change does not stop a tool. The table says **newer version
-  available**, agents keep using the version you approved, and **Use the newer version** on the tool's
-  page switches when you want.
-- Resources and prompts are reviewed separately. **MCP Apps** federation is a separate instance
-  and connection capability; turning it on can change tool fingerprints and require another
-  review.
+- **Test connection** checks the server; **Refresh catalog** re-reads its tools, resources and
+  prompts. **Disable** is reversible. A server that needs a sign-in shows **Sign in** on its page.
+- **Replace credential** sends a new API key or token, attempts to revoke the old OAuth grant, and
+  tests the server. The old value is not displayed. **Disconnect** permanently removes the server,
+  credential, catalog and related access records; use **Disable** for a temporary stop.
+- **Quarantine this server** holds every current tool, resource and prompt and turns off content
+  auto-approval. Nothing is deleted. Review and approve each current definition to release it; there
+  is no bulk release.
+- The tool list shows what each tool does when an agent calls it. A tool whose fingerprint changed,
+  or whose view metadata changed, must be reviewed and approved at its current fingerprint before
+  agents can discover or call it. The console keeps only the current definition, so compare it with
+  the upstream documentation yourself.
+- In **Automatic** mode a compatible change does not stop a tool. The list says **newer version
+  available**, agents keep using the version you approved, and **Use the newer version** on the
+  tool's page switches when you want.
+- Resources and prompts are reviewed separately.
 
-Use **Servers → All tools** for a cross-server view and a schema/example preview. The generated example
-is only a shape guide: it does not run a tool and may omit optional or nested values.
+**Advanced** on the same page holds what most people never change: exposure and rules, sign-in for a
+server that does not ask for one, technical details (protocol version, whether annotations are
+trusted) and **Server views in chat** (MCP Apps). The console can turn server views off, never on;
+they are experimental.
+
+Use **Servers → All tools** for a cross-server view and a schema and example preview. The generated
+example is only a shape guide: it does not run a tool and may omit optional or nested values.
 
 ## Control agent access
 
-The default exposure profile is `hybrid` when no stored profile exists. In **Exposure** on a server
-or tool, pin the tools that should remain direct and visible, unpin them, or choose `on_demand`,
+The default exposure profile is `hybrid` when no stored profile exists. Under **Advanced → Exposure
+and rules** on a server, or **Exposure** on a tool, pin the tools that should remain direct and visible, unpin them, or choose `on_demand`,
 `hybrid` or `direct`. The hybrid limit bounds the pinned/direct set. Profile edits include the
 revision that was read; a concurrent edit is rejected as a conflict and must be re-read before
 retrying.
 
-The console shows a preview of the owner's matching policies. This is not the final decision:
-instance rules, token scopes, connection/tool state and approval checks still run on every MCP
-request. The console does not add or remove policies, trust upstream annotations, change a
-connection's tool allow list, or grant `mcp:invoke` to the browser session.
+**Ask me before every tool here** and **Block every tool here** tighten one server at once. Running
+without asking again, or removing a rule, is done on your account page; the console links there. The
+rules shown are a preview, not the final decision: instance rules, token scopes, connection and tool
+state and approval checks still run on every MCP request. The console never trusts upstream
+annotations, changes a connection's tool allow list, or grants `mcp:invoke` to the browser session.
 
 **Stop all agents** is **Stop all** at the foot of the sidebar (on a phone, the stop button in the header). After one confirmation every
 new call of your agents is refused, and background tasks and Swarm runs end. A call already sent to a
@@ -212,6 +236,23 @@ unavailable, already-installed verified skills remain usable; new searches or up
 Refresh the skill list or reconnect the MCP client after changing the library. The MCP host still
 needs its own `skills:read` grant to read skills.
 
+## Memory
+
+**Skills → Memory** shows what your agents kept from chats. You can say "remember that we send
+invoices on the 5th" or "save how I like the weekly report as a skill" to any connected agent; your
+other agents can then use it.
+
+- **Skills saved from chat** shows each skill, which agent saved it and what it tells your agents.
+  A skill marked as waiting is not used until you choose **Approve**; **Home** and **Needs you** list
+  it too. That happens in review mode, or when the text asks agents to ignore rules or approvals. **Discard new version** keeps the version
+  already in use.
+- **Remembered facts** lists every fact with who saved it and when. Search by any word; accents are
+  not needed.
+- **Delete** removes an entry for good.
+
+Changes need `mcp:manage` without `mcp:invoke`. Passwords and keys are never kept. The page says so
+when the operator has turned memory off.
+
 ## Follow Swarm runs
 
 **Swarm** is in the menu only while the operator runs AgentKit Swarm. Costs are simulated for now:
@@ -231,9 +272,10 @@ Where the gateway has no model of its own, as on the hosted gateway today, conne
    too, with how much is used. The agents of the run share it. When it is used up the work ends and what
    was saved is kept; to go on, ask for a new run with a higher limit.
 3. Your agent asks you first only when a run would pass a limit you set, or when little of the day
-   or month is left. The request appears under **Waiting for your approval** with its repository and issue, its limit,
-   its time limit and its privacy. For code, **Base commit** shows the exact starting point and **Checks requested**
-   shows what each agent should verify. Choose **Approve** or **Decline**, then tell your agent to go ahead. The
+   or month is left. The request appears under **Waiting for your approval** with its goal, repository
+   and issue, cost limit and what it may do. **Plan, limits and other details** holds the rest: the time
+   limit, privacy, model, **Base commit** (the exact starting point) and **Checks requested** (what each
+   agent should verify). Choose **Approve** or **Decline**, then tell your agent to go ahead. The
    approval is for exactly the terms shown and changes no limit. It ends when you lower one of your limits, or one for the app that asked.
 4. Open the run for each agent’s activity, the timeline and the result. **Metered** shows the cost
    of measured usage. **Simulated charge** stays within your limit even when the measured cost exceeds it.
@@ -279,10 +321,11 @@ Where the gateway has no model of its own, as on the hosted gateway today, conne
    the run **Preview open**. The app is made by the agent and not reviewed, and it may send out what it shows:
    do not enter passwords in it. It closes by itself when the agent finishes or waits. Only you can open it.
 5. **Pause**, **Resume** and raising the limit of a run act at once. **Stop this run**, **Stop this app** and
-   **Stop everything** ask once, because a stopped run cannot continue. Stopping an app ends its runs and
+   **Stop all** ask once, because a stopped run cannot continue. A session without `mcp:manage` sees
+   **Stop everything** on the Swarm pages in place of **Stop all**. Stopping an app ends its runs and
    keeps it from starting new ones, even while it is still signed in, until you choose **Allow again** under
    **Stopped apps**. It also no longer sees the results of its earlier runs; you still do. Stopping
-   everything also takes back approvals no agent used yet, and no run starts until you choose **Allow new
+   all also takes back approvals no agent used yet, and no run starts until you choose **Allow new
    runs again**. Signing an app out elsewhere does not end its runs.
 
 If the page shows **GitHub**, your agents can also work on your code. Choose **Connect GitHub** once and
@@ -334,8 +377,11 @@ job to stop further work. The agent cannot mark the draft ready or merge it.
 
 ## What to do when something is unavailable
 
-- **Locked page:** sign in with the scope named by the page. Do not add `mcp:invoke` to a browser
+- **Locked page:** press **Sign in with AgentKit to manage this**. With a pasted token, sign out and
+  sign in with one that holds the scope named under **Details**. Do not add `mcp:invoke` to a browser
   token; the console intentionally refuses tokens with that agent authority.
+- **A failed action:** the message says what happened and what to do next; status and error codes are
+  under **Details**.
 - **Unavailable feature:** ask the operator to enable the corresponding module/flag and issue the
   advertised scope. No UI state is inferred while the feature is off.
 - **Unknown/offline/stale data:** retry or inspect the server's health and last-read time. The

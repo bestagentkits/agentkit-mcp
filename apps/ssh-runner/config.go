@@ -53,10 +53,12 @@ type credential struct {
 }
 
 type root struct {
-	RootID string `json:"rootId"`
-	Read   bool   `json:"read"`
-	Write  bool   `json:"write"`
-	Export bool   `json:"export"`
+	RootID  string `json:"rootId"`
+	Read    bool   `json:"read"`
+	Write   bool   `json:"write"`
+	Export  bool   `json:"export"`
+	Backend string `json:"backend,omitempty"`
+	Replace bool   `json:"replace,omitempty"`
 }
 
 type action struct {
@@ -65,13 +67,14 @@ type action struct {
 }
 
 type manifest struct {
-	TargetID    string   `json:"targetId"`
-	Alias       string   `json:"alias"`
-	Environment string   `json:"environment"`
-	OS          string   `json:"os"`
-	HostKey     string   `json:"hostKey"`
-	Roots       []root   `json:"roots"`
-	Actions     []action `json:"actions"`
+	TaskDigests map[string]string `json:"taskDigests,omitempty"`
+	TargetID    string            `json:"targetId"`
+	Alias       string            `json:"alias"`
+	Environment string            `json:"environment"`
+	OS          string            `json:"os"`
+	HostKey     string            `json:"hostKey"`
+	Roots       []root            `json:"roots"`
+	Actions     []action          `json:"actions"`
 }
 
 // Keep anything needed to locate and access a host out of the registration payload.
@@ -127,10 +130,8 @@ func loadConfig(file string) (config, error) {
 		if !id.MatchString(t.TargetID) || targets[t.TargetID] || !label(t.Alias) || !label(t.Environment) {
 			return c, errInvalid
 		}
-		// Windows reparse points and jail boundaries require a separate
-		// containment model. Windows currently supports only the fixed helper.
 		osType := strings.ToLower(t.OS)
-		if (osType != "linux" && osType != "windows") || (osType == "windows" && len(t.Roots) > 0) || len(t.Roots) > 32 {
+		if (osType != "linux" && osType != "windows") || len(t.Roots) > 32 {
 			return c, errInvalid
 		}
 		targets[t.TargetID] = true
@@ -162,11 +163,15 @@ func loadConfig(file string) (config, error) {
 		}
 		for _, r := range t.Roots {
 			v := t.SFTP[r.RootID]
-			if !id.MatchString(r.RootID) || (!r.Read && !r.Write) || (r.Export && !r.Read) || !register(&v) {
+			if !r.valid(osType) || !register(&v) {
 				return c, errInvalid
 			}
 			t.SFTP[r.RootID] = v
 		}
+		if len(t.Actions) > 32 {
+			return c, errInvalid
+		}
+		tasks := 0
 		seen := map[string]bool{}
 		for _, a := range t.Actions {
 			if seen[a.ActionID] {
@@ -190,8 +195,14 @@ func loadConfig(file string) (config, error) {
 					services[svc] = true
 				}
 			default:
-				return c, errInvalid
+				if !taskID.MatchString(a.ActionID) || len(a.Services) != 0 || !versionDigest.MatchString(t.TaskDigests[a.ActionID]) {
+					return c, errInvalid
+				}
+				tasks++
 			}
+		}
+		if len(t.TaskDigests) != tasks {
+			return c, errInvalid
 		}
 	}
 	c.revision = hex.EncodeToString(revision.Sum(nil))

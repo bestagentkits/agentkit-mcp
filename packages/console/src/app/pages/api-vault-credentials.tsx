@@ -107,14 +107,15 @@ function CredentialDialog({
           ) : null}
           {type === 'protocol' ? (
             <p class="meta">
-              Use an enabled protocol with one of these types <code>{PROTOCOL_CREDENTIAL_TYPES.join(', ')}</code>.
+              Paste the sign-in settings as JSON, with a <code>type</code> of{' '}
+              <code>{PROTOCOL_CREDENTIAL_TYPES.join(', ')}</code>.
             </p>
           ) : null}
           <label class="field" key={type}>
             {type === 'basic'
               ? 'Password'
               : type === 'protocol'
-                ? 'Protocol JSON'
+                ? 'Sign-in settings (JSON)'
                 : type === 'api_key'
                   ? 'API key'
                   : 'Bearer token'}
@@ -134,8 +135,8 @@ function CredentialDialog({
           </p>
         ) : null}
         <p class="meta">
-          The gateway seals the value and will never show it again. Saving cancels outstanding call approvals. A change
-          in how the credential is sent can require another review.
+          The value is locked away and never shown again. Saving cancels calls still waiting for your approval. If the
+          way the key is sent changes, check the endpoints again.
         </p>
         <div class="vault-foot">
           <button type="button" onClick={close}>
@@ -235,9 +236,7 @@ export function VaultCredentials({
                 </p>
                 <p class="row-sub">
                   <code class="vault-url">{row.baseUrl}</code>
-                  {row.credentialQuery
-                    ? `Query parameter · ${row.credentialQuery}`
-                    : 'Header or protocol authentication'}
+                  {row.credentialQuery ? `Query parameter · ${row.credentialQuery}` : 'Sent in a header'}
                 </p>
                 {row.needsCredential ? (
                   <p class="row-sub">The stored key belongs to another host and will not be sent here.</p>

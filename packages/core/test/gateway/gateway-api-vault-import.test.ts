@@ -196,6 +196,13 @@ describe('API Vault import: a new collection from a document', () => {
     expect(preview.json.digest).toMatch(/^[0-9a-f]{64}$/);
     // A read-only preview: no row, version or change record anywhere.
     expect(await h.counts()).toEqual(before);
+    // The dry run says both what starts switched on (the new GET) and what stays off (the writes).
+    const dry = await h.api('POST', '/connections/rest-import/apply?dryRun=true', h.manager, {
+      document: billingSpec(),
+      name: 'billing',
+      digest: preview.json.digest,
+    });
+    expect(dry.json.effects).toEqual(expect.arrayContaining(['operations_quarantined', 'reads_enabled']));
 
     const applied = await h.api('POST', '/connections/rest-import/apply', h.manager, {
       document: billingSpec(),
@@ -278,8 +285,13 @@ describe('API Vault import: a new collection from a document', () => {
     });
     expect(set.status).toBe(200);
     expect(set.json.catalog).toBeDefined();
-    // The credential's placement joins the fingerprint: the operations wait for a new approval.
-    expect((await h.toolList(id)).map((tool) => tool.state)).toEqual(['quarantined', 'quarantined', 'quarantined']);
+    // The credential's placement joins the fingerprint: writes wait for a new approval, reads keep running.
+    const after = (await h.toolList(id)).map((tool) => [tool.name, tool.state]).sort();
+    expect(after).toEqual([
+      ['create_item', 'quarantined'],
+      ['delete_item', 'quarantined'],
+      ['get_user', 'active'],
+    ]);
     await h.approveAll(id);
     await h.setMode(id, 'get_user', 'auto');
     const answer = await h.call('get_user', { id: '42' });
@@ -466,7 +478,7 @@ describe('API Vault import: resync into an existing collection', () => {
       create_item: 'active',
       create_item_v2: 'quarantined',
       get_user: 'quarantined',
-      list_invoices: 'quarantined',
+      list_invoices: 'active',
     });
     // The credential survived the import.
     const [environment] = (await h.api('GET', `/connections/${id}/environments`, h.manager)).json.items as Payload[];

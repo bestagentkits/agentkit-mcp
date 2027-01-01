@@ -15,27 +15,54 @@ export function mongoPlan(q: DatabaseRead) {
   };
   return { filter, projection };
 }
+/**
+ * Keeps only the options that cannot redirect the connection or read local files (`proxyHost`,
+ * `tlsCAFile` and the like). Providers add harmless ones to copied URLs, so the rest are dropped.
+ */
+export function mongoTarget(input: string) {
+  const url = new URL(input);
+  const given = new Map([...url.searchParams].map(([key, value]) => [key.toLowerCase(), value]));
+  const kept = new URLSearchParams();
+  for (const key of ['authSource', 'replicaSet', 'directConnection']) {
+    const value = given.get(key.toLowerCase());
+    if (value) kept.set(key, value);
+  }
+  const mechanism = given.get('authmechanism');
+  if (mechanism && /^SCRAM-SHA-(1|256)$/.test(mechanism)) kept.set('authMechanism', mechanism);
+  url.search = kept.toString();
+  const flag = (key: string) => given.get(key)?.toLowerCase();
+  const tls = flag('tls') ?? flag('ssl');
+  const insecure = flag('tlsinsecure') === 'true';
+  return {
+    url,
+    tls: tls === 'false' ? false : tls === 'true' ? true : !['127.0.0.1', '[::1]'].includes(url.hostname),
+    skipCertificate: insecure || flag('tlsallowinvalidcertificates') === 'true',
+    skipHostname: insecure || flag('tlsallowinvalidhostnames') === 'true',
+  };
+}
+
 export async function mongo(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
-  const url = new URL(source.url);
+  const { url, tls, skipCertificate, skipHostname } = mongoTarget(source.url);
   if (
     !['mongodb:', 'mongodb+srv:'].includes(url.protocol) ||
     !url.hostname ||
     url.hash ||
-    !/^\/[a-zA-Z0-9_-]+$/.test(url.pathname) ||
-    [...url.searchParams.keys()].some((key) => !['authSource', 'replicaSet', 'directConnection'].includes(key))
+    !/^\/[a-zA-Z0-9_-]+$/.test(url.pathname)
   )
     throw new DatabaseError('invalid_source');
   // The driver initializes random state on import. Workers must do that inside a request.
   const { MongoClient } = await import('mongodb');
   signal.throwIfAborted();
-  const client = new MongoClient(source.url, {
+  const client = new MongoClient(url.href, {
     maxPoolSize: 1,
     retryReads: false,
     retryWrites: false,
     serverSelectionTimeoutMS: TIMEOUT,
     connectTimeoutMS: TIMEOUT,
     socketTimeoutMS: TIMEOUT,
-    tls: !['127.0.0.1', '[::1]'].includes(url.hostname),
+    tls,
+    ...(tls && skipCertificate ? { tlsAllowInvalidCertificates: true } : {}),
+    ...(tls && skipHostname ? { tlsAllowInvalidHostnames: true } : {}),
     monitorCommands: false,
     ...(source.access?.lookup ? { lookup: source.access.lookup } : {}),
     ...(source.access && url.protocol === 'mongodb:' ? { directConnection: true } : {}),
@@ -82,7 +109,7 @@ async function mongoMetadata(client: MongoClient, signal: AbortSignal) {
   try {
     let seen = 0;
     for await (const { name } of collections) {
-      if (++seen > 32 || rows.length >= 512) break;
+      if (++seen > 32 || rows.length >= 2048) break;
       if (!/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(name)) continue;
       const cursor = db
         .collection(name)

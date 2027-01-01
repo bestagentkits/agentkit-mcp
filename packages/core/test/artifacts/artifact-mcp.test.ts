@@ -86,7 +86,8 @@ describe('artifact MCP tools', () => {
     const offTools = (await (await off.h.mcp(off.agent)).listTools()).tools.map((tool) => tool.name);
     expect(offTools.filter((name) => name.startsWith('artifact_'))).toEqual([]);
 
-    const on = await setup();
+    // Every tool listed: which of them an owner's own listing holds depends on their setup (ADR 0086).
+    const on = await setup({ GATEWAY_LIST_ALL_TOOLS: 'true' });
     const names = (await (await on.h.mcp(on.agent)).listTools()).tools.map((tool) => tool.name);
     expect(names.filter((name) => name.startsWith('artifact_')).sort()).toEqual([
       'artifact_create_upload',

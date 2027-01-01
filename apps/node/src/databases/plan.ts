@@ -43,12 +43,18 @@ export class DatabaseError extends Error {
       | 'result_too_large'
       | 'query_failed'
       | 'source_busy',
+    /** Fixed words for the owner's setup form and audit trail, never driver text. */
+    readonly reason?: string,
+    readonly driverCode?: string,
   ) {
     super(code);
   }
 }
 
 export const MAX_BYTES = 128 * 1024;
+/** Schema discovery: up to 256 tables, the gateway's schema limit, at 32 columns each. */
+export const MAX_DISCOVERED_OBJECTS = 256;
+export const MAX_METADATA_ROWS = MAX_DISCOVERED_OBJECTS * 32;
 export const TIMEOUT = 5000;
 const identifier = (key: string) =>
   /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key);

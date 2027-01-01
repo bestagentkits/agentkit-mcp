@@ -137,7 +137,7 @@ describe('API Vault pages', () => {
       items: [{ id: 'h1', operation: 'get_user', outcome: 'success', status: 200, environment: null }],
       dropped: 1,
     });
-    expect(effectText('approvals_voided')).toMatch(/voids/);
+    expect(effectText('approvals_voided')).toMatch(/cancels approvals/);
     expect(effectText('something_new')).toBe('something_new');
   });
 

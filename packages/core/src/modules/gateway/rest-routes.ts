@@ -6,6 +6,7 @@ import { stoppedAt } from '../../policy/owner-stop.js';
 import { withStructuredError } from '../../tools/error-envelope.js';
 import type { ModuleServices } from '../module.js';
 import { type GatewayContext, GatewayUnavailableError } from './context.js';
+import { registerToolListingRoutes } from './listed-tools.js';
 import type { RetentionWindows } from './observability-tools.js';
 import { mayStop } from './owner-stop.js';
 import { registerCredentialRequestRoutes } from './rest-api-credential-requests.js';
@@ -33,12 +34,14 @@ import { registerFunctionRoutes } from './rest-functions.js';
 import { type ApiEnv, apiError, auditUnavailable, refuseIfInvoker, refuseIfMutationLimited } from './rest-helpers.js';
 import { registerImportRoutes } from './rest-import.js';
 import { registerJobRoutes } from './rest-jobs.js';
+import { registerMemoryRoutes } from './rest-memory.js';
 import { registerMonitoringRoutes } from './rest-monitoring.js';
 import { registerOAuthPublicRoutes, registerOAuthRoutes } from './rest-oauth.js';
 import { registerObservabilityRoutes } from './rest-observability.js';
 import { registerPermissionRoutes, STOP_PATH } from './rest-permissions.js';
 import { registerProfileRoutes } from './rest-profiles.js';
 import { purgeAfterManagementChange, registerResponseCacheRoutes } from './rest-response-cache.js';
+import { registerSendRoute } from './rest-send.js';
 import { registerSetupRoutes } from './rest-setup.js';
 import { registerSkillLibraryRoutes } from './rest-skills.js';
 import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js';
@@ -74,8 +77,14 @@ export async function managementGate(c: Context<ApiEnv>, next: Next): Promise<Re
   // Separation of duties: any change made with a token that can also invoke tools is refused, so
   // an agent can neither lift controls on its own calls nor undo ones a person set.
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
-    const refused = await refuseIfInvoker(c, `gateway.api.${c.req.method.toLowerCase()}`, new URL(c.req.url).pathname);
-    if (refused) return refused;
+    if (!isImportIntake(c)) {
+      const refused = await refuseIfInvoker(
+        c,
+        `gateway.api.${c.req.method.toLowerCase()}`,
+        new URL(c.req.url).pathname,
+      );
+      if (refused) return refused;
+    }
     if (!(await isFirstStop(c))) {
       const limited = await refuseIfMutationLimited(c);
       if (limited) return limited;
@@ -89,9 +98,23 @@ export async function managementGate(c: Context<ApiEnv>, next: Next): Promise<Re
 }
 
 /**
+ * The one change a token with `mcp:invoke` may make (ADR 0083): bring a document in as a new
+ * collection. Its writes start quarantined until a person approves them from another client; its
+ * reads run at once, so such a token can call them (an accepted risk, ADR 0084). The create route
+ * refuses credentials from such a token. Importing into an existing collection is still refused.
+ */
+function isImportIntake(c: Context<ApiEnv>): boolean {
+  return (
+    c.req.method === 'POST' &&
+    c.var.principal.kind !== 'service' &&
+    /\/connections\/rest-import\/(preview|apply)$/.test(c.req.path)
+  );
+}
+
+/**
  * The JSON management API under `/api/v1`. Every route needs a valid Bearer token for this
  * resource with `mcp:manage`, and acts only on the token subject's own rows. Changes (any method
- * but GET) also need a token without `mcp:invoke`. The read-only diagnostics under
+ * but GET) also need a token without `mcp:invoke` (except {@link isImportIntake}). The read-only diagnostics under
  * `/api/v1/observability` have their own `observability:read` gate and are mounted first, as are
  * the subscription routes under `/api/v1/subscriptions` (`SUBSCRIPTIONS_ENABLED`).
  */
@@ -138,9 +161,11 @@ export function registerGatewayRoutes(
   registerPermissionRoutes(api);
   registerSetupRoutes(api);
   registerProfileRoutes(api);
+  registerToolListingRoutes(api);
   registerJobRoutes(api);
   registerArtifactRoutes(api);
   registerSkillLibraryRoutes(api, services);
+  registerMemoryRoutes(api, services);
   registerDecisionRoutes(api, services);
   if (services.config.ema) registerEmaRoutes(api, services.config.ema);
   // MCP Events stay unmounted (404) unless the operator turns them on.
@@ -156,6 +181,7 @@ export function registerGatewayRoutes(
   // REST connection operations and environments stay unmounted (404) unless turned on (ADR 0033).
   if (services.config.apiVaultEnabled) {
     registerApiVaultRoutes(api);
+    registerSendRoute(api);
     // Import, export formats and versions of REST collections (ADR 0035).
     registerImportVersionRoutes(api);
     // Their call history and Auto/Ask/Deny modes (ADR 0036), under the same flag.

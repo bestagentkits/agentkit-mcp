@@ -36,3 +36,26 @@ Node also supports administrator-registered owner-specific SQLite snapshots. The
 guide](../database-direct-adapters.md) describes the limits. Returning to a release without
 direct support requires disabling these connections first and keeping the isolated runner
 for any reads that should remain available.
+
+## Amendment: ports, TLS modes and logins
+
+The first release limited ports to a few per engine, refused every URL option but
+`sslmode=require` and required a password. Real provider strings failed on all three.
+Any port and any `sslmode` are now accepted, unknown URL options are ignored without reaching
+a driver, and the login is the owner's choice. A port list added little protection: the
+destination must still be a public address, only the signed-in owner can inspect a source and
+errors carry no network detail. An owner who asks for an unverified or unencrypted connection
+gets one, with a warning in the console; a URL that says nothing stays verified. Reads remain
+fixed, read-only operations, so a read-write login adds no write tool. It does raise what a
+stolen keyring or a driver flaw could do, which is why a read-only login stays recommended.
+
+## Amendment: a ready preset for direct setup
+
+Ticking every field and then approving each tool kept owners from a first result. For direct
+connections the console now preselects up to 32 tables, leaving out backup or scratch tables and
+fields whose names look like passwords, tokens or keys, and preselects every row the login can
+read. **Save and turn on** creates the connection and then approves its tools by fingerprint, with
+the same owner session and route as a manual approval. The gateway rules do not change: new tools
+still arrive quarantined, so API and MCP callers approve on their own, and a failed approval
+leaves the tool off. Runner connections keep manual review, because their definitions come from
+another machine. The name filter is a convenience, not a boundary: database grants and views are.

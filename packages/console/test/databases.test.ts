@@ -2,6 +2,7 @@ import type { ConnectionView, ToolDetail } from '@agentkit-mcp/core/console-api'
 import { describe, expect, it, vi } from 'vitest';
 import { equalityFilters, runDatabaseRead } from '../src/app/database-query.js';
 import {
+  ADVANCED,
   canRun,
   databaseLink,
   databaseSection,
@@ -10,8 +11,9 @@ import {
   namedObjects,
   operationNameValid,
   projectedFields,
-  SECTIONS,
 } from '../src/app/databases.js';
+import { startingPreset } from '../src/app/pages/database-setup-model.js';
+import { ADD_PATH, DATABASE_ADD_PATH, keepPrefill, takePrefill } from '../src/app/prefill.js';
 import { parseRoute } from '../src/app/router.js';
 
 const connection = {
@@ -48,14 +50,7 @@ describe('Databases', () => {
     expect(parseRoute('/console/databases')).toEqual({ page: 'databases' });
     expect(parseRoute('/console/databases/new')).toEqual({ page: 'database_new' });
     expect(parseRoute('/console/databases/other')).toEqual({ page: 'not_found' });
-    expect(Object.values(SECTIONS)).toEqual([
-      'Connections',
-      'Schema Explorer',
-      'Query Playground',
-      'Published Tools',
-      'Permissions',
-      'Activity & Traces',
-    ]);
+    expect(Object.keys(ADVANCED)).toEqual(['schema', 'permissions', 'activity']);
     expect(databaseSection('toString')).toBe('connections');
     expect(databaseSection('activity')).toBe('activity');
     expect(databaseLink('id&1', 'playground', 'one&two')).toBe(
@@ -210,5 +205,38 @@ describe('one-shot MCP reads', () => {
       expect(result.kind).toBe('error');
       expect(JSON.stringify(result)).not.toContain('private value');
     }
+  });
+
+  it('starts setup on the connector a link asks for, falling back to the runner', () => {
+    expect(startingPreset(['postgres', 'supabase'], 'supabase').preset.label).toBe('Supabase');
+    expect(startingPreset(['postgres'], null).preset.label).toBe('PostgreSQL');
+    expect(startingPreset(['postgres'], 'oracle').preset.label).toBe('PostgreSQL');
+    expect(startingPreset(['postgres'], 'runner')).toMatchObject({ preset: { engine: 'runner' }, unavailable: null });
+    expect(startingPreset(['postgres'], 'mysql')).toMatchObject({
+      preset: { engine: 'runner' },
+      unavailable: 'MySQL',
+    });
+  });
+
+  it('keeps a filled link through sign-in for its own page only, once', () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('window', {
+      sessionStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => stored.set(key, value),
+        removeItem: (key: string) => stored.delete(key),
+      },
+    });
+    const none = new URLSearchParams();
+    keepPrefill(DATABASE_ADD_PATH, '?engine=mysql&name=reporting', 1000);
+    expect(takePrefill(none, DATABASE_ADD_PATH, 2000).get('name')).toBe('reporting');
+    expect(takePrefill(none, DATABASE_ADD_PATH, 2000).get('name')).toBeNull();
+    keepPrefill(DATABASE_ADD_PATH, '?engine=mysql', 1000);
+    expect(takePrefill(none, ADD_PATH, 2000).get('engine')).toBeNull();
+    keepPrefill(ADD_PATH, '?url=mcp.example.test', 1000);
+    expect(takePrefill(none, ADD_PATH, 1000 + 16 * 60_000).get('url')).toBeNull();
+    keepPrefill('/console/settings', '?name=x', 1000);
+    expect(stored.size).toBe(0);
+    vi.unstubAllGlobals();
   });
 });

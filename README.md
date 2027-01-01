@@ -18,7 +18,9 @@ OAuth sign-in. Apache-2.0.
 ## Key features
 
 - **SSH over MCP.** Pair a private runner, grant an agent specific services and
-  directories, approve changes in the console and inspect what was verified. See the
+  directories, approve changes in the console and inspect what was verified.
+  Configure [managed files on Linux and Windows](apps/ssh-runner/managed-files.md) or
+  [named maintenance tasks](apps/ssh-runner/tasks.md). See the
   [runner guide](apps/ssh-runner/README.md), [self-hosted guide](docs/ssh-self-hosting.md) and [security contract](docs/adr/0079-ssh-over-mcp.md). A self-hosted gateway turns it on with `ssh` in `MODULES`.
 
 - **Remote MCP endpoint.** Stateless Streamable HTTP on the official TypeScript SDK v2. One handler
@@ -104,8 +106,9 @@ Add the endpoint as a remote MCP server (Streamable HTTP). In Claude Code:
 claude mcp add --transport http agentkit https://mcp.agentkit.best/mcp
 ```
 
-Sign in with AgentKit when your host asks, then call `server_info` to see the protocol versions,
-enabled modules, capability registry and your granted scopes. Opening the gateway root (`/`) in a
+Sign in with AgentKit when your host asks, then say what you want done; the agent finds a tool with
+`mcp_search_tools` and calls it. `server_info` shows the protocol versions, enabled modules and your
+granted scopes (`full: true` adds the capability registry). Opening the gateway root (`/`) in a
 browser shows shortcuts to Skills, MCPs, APIs, Databases, SSH and Agents over MCP. Agents
 describes the
 [AgentKit Swarm preview](docs/swarm.md). Other clients get a JSON service description.

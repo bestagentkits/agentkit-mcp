@@ -88,7 +88,7 @@ export interface GatewayConfig {
   backgroundCallsEnabled: boolean;
   /**
    * `GATEWAY_WORKFLOWS_ENABLED`: saved gateway workflows (ADR 0030): the `/api/v1/workflows` routes,
-   * the `mcp_list_workflows` and `mcp_run_workflow` meta-tools and their run history. Off by default;
+   * the `mcp_list_workflows`, `mcp_run_workflow` and `mcp_save_workflow` meta-tools (ADR 0088) and their run history. Off by default;
    * needs the `gateway` module. Off means no routes (404), no tools and no run writes.
    */
   gatewayWorkflowsEnabled: boolean;
@@ -116,6 +116,12 @@ export interface GatewayConfig {
    */
   gatewayResponseCacheEnabled: boolean;
   /**
+   * `GATEWAY_LIST_ALL_TOOLS`: the instance's default of the "show all tools" switch (ADR 0086). Off
+   * by default: a person's agent is listed the core tools and those of the features that person has
+   * set up. An owner's own choice (`tool_listing`, `PUT /api/v1/tool-listing`) wins over it.
+   */
+  gatewayListAllTools: boolean;
+  /**
    * `GATEWAY_CODE_MODE_ENABLED`: Code Mode (ADR 0042). Serves `mcp_run_code`, which runs the caller's
    * TypeScript or JavaScript in a QuickJS WebAssembly sandbox whose only way out is a broker SDK
    * (each call its own governed `invokeTool` call), and `mcp_code_types`, the TypeScript declarations
@@ -123,6 +129,11 @@ export interface GatewayConfig {
    * tool is listed or callable and nothing else changes.
    */
   gatewayCodeModeEnabled: boolean;
+  /**
+   * `GATEWAY_MEMORY_ENABLED`: remembered facts and skills saved from chat (ADR 0089): the `memory` tool,
+   * the saved skills each owner's agents read, and the `/memory` management routes. On by default; set `false` only to switch it off. Served only with the `gateway` module.
+   */
+  memoryEnabled: boolean;
   /**
    * `GATEWAY_SANDBOX_RUNS_PER_OWNER`: Code Mode and function runs one owner may hold at once on one
    * gateway instance (1 to 16, default 1), so no owner can take the instance's sandbox capacity from
@@ -649,6 +660,8 @@ export function parseConfig(env: Record<string, string | undefined>, defaults: {
     gatewayMonitoringEnabled: parseBoolean(env, 'GATEWAY_MONITORING_ENABLED'),
     gatewayResponseCacheEnabled: parseBoolean(env, 'GATEWAY_RESPONSE_CACHE_ENABLED'),
     gatewayCodeModeEnabled: parseBoolean(env, 'GATEWAY_CODE_MODE_ENABLED'),
+    gatewayListAllTools: parseBoolean(env, 'GATEWAY_LIST_ALL_TOOLS'),
+    memoryEnabled: parseBoolean(env, 'GATEWAY_MEMORY_ENABLED', true),
     gatewaySandboxRunsPerOwner: parseBoundedInteger(env, 'GATEWAY_SANDBOX_RUNS_PER_OWNER', 1, 16, 'runs'),
     apiVaultEnabled: parseBoolean(env, 'API_VAULT_ENABLED'),
     apiVaultSharingEnabled: parseBoolean(env, 'API_VAULT_SHARING_ENABLED'),

@@ -150,6 +150,13 @@ interface Answer {
 const outcomeOf = (code: string) => (DENY_CODES.has(code) ? 'deny' : 'error');
 
 /** Replace what differs between two seeded gateways by construction: ids, times and durations. */
+/** The advice MCP adds after a change (`nextSteps`) is not part of the contract the interfaces share. */
+function withoutAdvice(body: unknown): unknown {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return body;
+  const { nextSteps: _advice, ...rest } = body as Record<string, unknown>;
+  return rest;
+}
+
 function normalize(value: unknown): unknown {
   if (typeof value === 'string') {
     return value
@@ -534,8 +541,8 @@ describe('API Vault interface parity contract', () => {
           retryable: first.answer.retryable,
         });
         if (first.answer.outcome === 'allow') {
-          expect(normalize(other.answer.body), `${other.name} body equals ${first.name}`).toEqual(
-            normalize(first.answer.body),
+          expect(normalize(withoutAdvice(other.answer.body)), `${other.name} body equals ${first.name}`).toEqual(
+            normalize(withoutAdvice(first.answer.body)),
           );
         }
       }

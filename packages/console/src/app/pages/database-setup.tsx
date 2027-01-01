@@ -15,7 +15,9 @@ import {
   portsFor,
   presets,
   type Source,
+  startingPreset,
   type ToolGrant,
+  tlsWarning,
 } from './database-setup-model.js';
 
 interface SetupActions {
@@ -23,16 +25,25 @@ interface SetupActions {
   onCreated: (id: string) => void;
 }
 
+/** What a link put in the form. */
+interface Prefill {
+  engine?: string | null;
+  name?: string;
+  linked?: boolean;
+}
+
 function safeFailure(failure: Failure, inspect = false) {
   // Database and proxy errors can contain a DSN. Only display fixed recovery instructions.
   if (failure.kind === 'rate_limited') return 'Too many requests. Wait a minute and try again.';
   if (failure.kind === 'denied') return 'Your account cannot make this change. Check your management permissions.';
   if (failure.status === 409)
-    return 'The name is taken or the connection changed. Refresh Connections and check before trying again.';
+    return 'The name is taken or the connection changed. Refresh Databases and check before trying again.';
   if (!inspect && outcomeUnknown(failure))
-    return 'The gateway did not confirm the change. Check Connections before trying again.';
+    return 'The gateway did not confirm the change. Check Databases before trying again.';
+  // The gateway words this one itself from a fixed list, so it is safe to show.
+  if (failure.code === 'source_unavailable') return failure.message;
   if (failure.code === 'invalid_source' || inspect)
-    return 'Could not read this schema. Check the endpoint, credentials, network access and read permissions.';
+    return 'Could not read this schema. Check the endpoint, credentials, network access and read permissions. Only if the server has no TLS or a self-signed certificate, paste its URL with sslmode=disable or sslmode=prefer; the login can then be read on the network.';
   return 'The gateway could not save these settings. Check your connection details and access choices.';
 }
 
@@ -79,7 +90,7 @@ function SourceInputs({
           {input('Account ID', 'account', '32 characters')}
           {input('Database ID', 'database', 'Database UUID')}
         </div>
-        {input('D1 Read token', 'password', '', true)}
+        {input('D1 API token', 'password', '', true)}
       </>
     );
   if (engine === 'runner')
@@ -107,11 +118,13 @@ function SourceInputs({
       {form.byUrl ? (
         <>
           {input('Connection URL', 'url', 'Paste the full connection string', true)}
+          {input('Database (if the URL has none)', 'database', 'reporting', false, true)}
           <p class="meta">
             {engine === 'mongodb'
-              ? 'Use one hostname and include the database name. Only authSource is accepted as an option.'
-              : 'Include the database name. Only sslmode=require is accepted as an option.'}
+              ? 'Use one hostname or an SRV URL. TLS is on unless the URL says tls=false.'
+              : 'Any port and sslmode work. Without sslmode, the certificate is verified.'}
           </p>
+          {tlsWarning(form.url) && <p class="notice">{tlsWarning(form.url)}</p>}
         </>
       ) : (
         <>
@@ -120,11 +133,20 @@ function SourceInputs({
             {ports.length > 0 && (
               <label class="field">
                 Port
-                <select value={form.port} onChange={(e: InputEvent) => change({ port: e.currentTarget.value })}>
+                <input
+                  value={form.port}
+                  inputMode="numeric"
+                  list="db-source-ports"
+                  maxLength={5}
+                  required
+                  autocomplete="off"
+                  onInput={(e: InputEvent) => change({ port: e.currentTarget.value })}
+                />
+                <datalist id="db-source-ports">
                   {ports.map((port) => (
-                    <option key={port}>{port}</option>
+                    <option key={port} value={port} />
                   ))}
-                </select>
+                </datalist>
               </label>
             )}
           </div>
@@ -133,8 +155,8 @@ function SourceInputs({
             {engine === 'mongodb' && input('Authentication database (optional)', 'authSource', 'admin', false, true)}
           </div>
           <div class="db-setup-pair">
-            {input('Username', 'username', 'report_reader')}
-            {input('Password', 'password', '', true)}
+            {input('Username', 'username', 'report_reader', false, engine === 'mongodb')}
+            {input('Password', 'password', '', true, true)}
           </div>
         </>
       )}
@@ -328,7 +350,7 @@ function CredentialStep({
                 <span>
                   {runner
                     ? 'Only the runner grant goes to the gateway. Use a separate grant per tenant.'
-                    : 'The gateway checks your schema now and seals your connection when you save. Use a read-only credential. For a private network, choose Database runner.'}
+                    : 'The gateway checks your schema now and seals your connection when you save. Any login works and reads stay read-only; a read-only login is safest. For a private network, choose Database runner.'}
                 </span>
               </p>
             </>
@@ -349,15 +371,22 @@ function CredentialStep({
   );
 }
 
-function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines: string[] }) {
+function SetupWizard({
+  engines,
+  engine = null,
+  name: given = '',
+  linked = false,
+  onCreated,
+  onCancel,
+}: SetupActions & Prefill & { engines: string[] }) {
   const { client } = useConsole();
-  const [selected, setSelected] = useState(
-    () => presets.find((p) => engines.includes(p.engine) || p.engine === 'runner') as Preset,
-  );
-  const [name, setName] = useState('');
+  const [start] = useState(() => startingPreset(engines, engine));
+  const [selected, setSelected] = useState(start.preset);
+  const [name, setName] = useState(given);
   // Keep the source off screen for the field-selection step. Drop it after the one save attempt.
   const [tested, setTested] = useState<{ source: Source; objects: InspectedObject[] }>();
   const [error, setError] = useState('');
+  const [stillOff, setStillOff] = useState<{ id: string; empty: boolean }>();
   const save = useChange<{ connection: { id: string } }>();
   const panel = useRef<HTMLDivElement>(null);
   const previous = useRef(false);
@@ -371,21 +400,68 @@ function SetupWizard({ engines, onCreated, onCancel }: SetupActions & { engines:
     }
     previous.current = !!tested;
   }, [tested]);
+  // The owner just chose what these tools read, so approve them instead of asking again for each one.
+  // Anything that fails here stays off and waits in the database's tool list.
+  async function turnOn(id: string) {
+    const listed = await client.get('GET /connections/{id}/tools', { id }, { limit: 100 });
+    if (!listed.ok) return 'off';
+    // An empty catalog means the refresh after saving failed; there is nothing to approve yet.
+    if (!listed.data.items.length) return 'empty';
+    let allOn = true;
+    for (const { name: tool, fingerprint, state } of listed.data.items) {
+      if (state !== 'quarantined') continue;
+      const approved = await client.patch(
+        'PATCH /connections/{id}/tools/{name}',
+        { id, name: tool },
+        { approve: true, fingerprint },
+      );
+      allOn &&= approved.ok;
+    }
+    return allOn ? 'on' : 'off';
+  }
   async function submit(grant: ToolGrant) {
     if (!tested || save.busy) return;
     const body = { name, source: tested.source, ...grant };
-    const response = await save.run('Saving…', () => client.post('POST /databases', {}, body));
+    let tools: 'on' | 'off' | 'empty' = 'on';
+    const response = await save.run('Saving…', async () => {
+      const created = await client.post('POST /databases', {}, body);
+      if (created.ok) tools = await turnOn(created.data.connection.id);
+      return created;
+    });
     if (!response) return;
     setTested(undefined);
-    if (response.ok) onCreated(response.data.connection.id);
-    else setError(safeFailure(response));
+    if (!response.ok) setError(safeFailure(response));
+    else if (tools === 'on') onCreated(response.data.connection.id);
+    else setStillOff({ id: response.data.connection.id, empty: tools === 'empty' });
   }
+  if (stillOff)
+    return (
+      <div class="db-setup">
+        <p role="alert" class="notice">
+          {stillOff.empty
+            ? 'The connection is saved, but its tools could not be loaded. Refresh the catalog on the database page.'
+            : 'The connection is saved, but some tools are still off. Approve them in its tool list.'}
+        </p>
+        <button type="button" class="primary" onClick={() => onCreated(stillOff.id)}>
+          Open the database
+        </button>
+      </div>
+    );
   return (
     <div ref={panel} class="db-setup">
       {error && (
         <p role="alert" class="notice">
           {error}
         </p>
+      )}
+      {!tested && linked && (
+        <p class="notice notice-warn" role="note">
+          A link filled in this form. Nothing is connected until you press{' '}
+          {selected.engine === 'runner' ? 'Review runner' : 'Test connection'}.
+        </p>
+      )}
+      {!tested && start.unavailable && engines.length > 0 && selected.engine === 'runner' && (
+        <p class="notice">This gateway cannot connect to {start.unavailable} directly. A database runner can.</p>
       )}
       {tested ? (
         <FieldAccess
@@ -424,7 +500,7 @@ function InsecureContext() {
   );
 }
 
-export function DatabaseSetup(actions: SetupActions) {
+export function DatabaseSetup(actions: SetupActions & Prefill) {
   const { client } = useConsole();
   const capabilities = useResource(() => client.get('GET /databases/capabilities'), [client]);
   if (window.isSecureContext === false) return <InsecureContext />;
@@ -490,9 +566,7 @@ export function DatabaseRotate({
       aria-label="Replace database credential"
     >
       <fieldset class="db-setup-fields" disabled={!!save.busy}>
-        <p class="meta">
-          Enter the same {preset.label} target with a new read-only credential. Review the tools again after saving.
-        </p>
+        <p class="meta">Enter the same {preset.label} target with a new login. Review the tools again after saving.</p>
         <SourceInputs
           preset={preset}
           form={form}

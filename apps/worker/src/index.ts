@@ -143,6 +143,7 @@ export interface Env {
   MCP_EVENTS_ENABLED?: string;
   /** `true` serves saved gateway workflows: `/api/v1/workflows`, `mcp_list_workflows` and `mcp_run_workflow` (needs `MODULES=gateway`); off when unset. */
   GATEWAY_WORKFLOWS_ENABLED?: string;
+  GATEWAY_LIST_ALL_TOOLS?: string;
   /** `true` serves REST APIs as governed connections: `kind: "rest"`, their operation and environment routes (needs `MODULES=gateway`); off when unset. */
   API_VAULT_ENABLED?: string;
   /** `true` lets owners share REST collections into workspaces with roles and limits: `/api/v1/api-workspaces` and `S_<workspace>_<share>` servers (needs `API_VAULT_ENABLED`); off when unset. */
@@ -377,6 +378,7 @@ function appFor(env: Env): Promise<App> {
     Boolean(env.BACKGROUND_CALLS),
     env.GATEWAY_BACKGROUND_CALLS_ENABLED,
     env.GATEWAY_WORKFLOWS_ENABLED,
+    env.GATEWAY_LIST_ALL_TOOLS,
     env.API_VAULT_ENABLED,
     env.API_VAULT_SHARING_ENABLED,
     env.API_VAULT_DEVICE_ENABLED,

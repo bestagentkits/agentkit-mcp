@@ -1,8 +1,10 @@
 import type { Hono } from 'hono';
 import * as z from 'zod/v4';
-import { durableCommit } from '../../audit/audit.js';
+import type { Approver } from '../../apivault/edit-log.js';
+import { AuditWriteError, durableCommit } from '../../audit/audit.js';
 import { managedTools } from '../../catalog/managed-tools.js';
 import { TOOL_RISKS } from '../../policy/risk.js';
+import { SIGNIN_CONSOLE_CLIENT_ID } from '../../signin/config.js';
 import { notFound, ownedConnection } from './rest-connections.js';
 import {
   type ApiContext,
@@ -13,6 +15,7 @@ import {
   refuseServicePrincipal,
 } from './rest-helpers.js';
 import { refusedReview, reviewOperation } from './rest-operation-review.js';
+import { runBudgetFor } from './run-budget.js';
 import { toolDetail } from './views.js';
 
 export const ToolPatch = z
@@ -77,6 +80,46 @@ async function refuseReview(
   return apiError(c, status, reason, message);
 }
 
+/** The most operations one bulk approval takes, to stay within one request's database budget. */
+export const BULK_APPROVE_MAX = 25;
+
+export const ToolBulk = z
+  .object({
+    /** Turn the listed operations on or off. */
+    enabled: z.boolean(),
+    tools: z
+      .array(
+        z
+          .object({
+            name: z.string().min(1).max(128),
+            /** With `enabled: true`: the reviewed fingerprint of one still waiting for approval. */
+            fingerprint: z.string().min(1).max(80).optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(BULK_APPROVE_MAX),
+  })
+  .strict();
+
+/** Worst-case D1 queries of one approval, to size a bulk request to the deployment's budget. */
+const APPROVAL_QUERIES = 15;
+
+/**
+ * Who asks to approve. The console client (the built-in sign-in's, or `CONSOLE_OAUTH_CLIENT_ID`)
+ * counts only for a person signed in directly, never a delegated actor (ADR 0083).
+ */
+export function approverOf(c: ApiContext): Approver {
+  const { gateway, principal } = c.var;
+  const { config } = gateway;
+  const consoleClientId = config.signin ? SIGNIN_CONSOLE_CLIENT_ID : config.consoleOAuthClientId;
+  return {
+    subject: principal.subject,
+    clientId: principal.clientId,
+    ...(principal.kind === 'user' && consoleClientId ? { consoleClientId } : {}),
+  };
+}
+
 /** Catalog routes; mounted behind the `mcp:manage` gate, owner-scoped. */
 export function registerToolRoutes(api: Hono<ApiEnv>): void {
   api.get('/tools', async (c) => {
@@ -99,6 +142,87 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     if (!connection) return notFound(c);
     const { items, nextOffset } = await c.var.gateway.catalog.list(c.var.principal.subject, connection.id, page);
     return c.json({ items: items.map(toolDetail), nextOffset });
+  });
+
+  // Turn many REST operations on or off in one `api_mutation` charge. Turning on one that waits
+  // for approval is that approval, with the PATCH's own fingerprint check, editor check and audit.
+  api.post('/connections/:id/tools/bulk', async (c) => {
+    const { gateway, principal } = c.var;
+    const body = await readBody(c, ToolBulk);
+    if (body instanceof Response) return body;
+    const approves = body.enabled && body.tools.some((tool) => tool.fingerprint !== undefined);
+    if (approves && principal.kind === 'service') {
+      return refuseServicePrincipal(
+        c,
+        'gateway.tool.update',
+        'A service principal cannot approve tool definitions; a person must review and approve them',
+        { target: c.req.param('id') },
+      );
+    }
+    const connection = await ownedConnection(c);
+    if (!connection) return notFound(c);
+    if (connection.kind !== 'rest') {
+      return apiError(c, 400, 'invalid_request', 'Bulk changes are for REST collections only');
+    }
+    const approver = approverOf(c);
+    // A long-lived process (Node) has no per-request ceiling; a Worker has its plan's, also when it
+    // has a background runner.
+    const budget = gateway.longLived
+      ? Number.POSITIVE_INFINITY
+      : runBudgetFor(gateway.config.scheduledRunBudget).queries;
+    const cap = Math.max(1, Math.floor(budget / APPROVAL_QUERIES));
+    const changed: string[] = [];
+    const failed: { name: string; error: string }[] = [];
+    // The same refusal evidence as the single approval, so bulk is no quieter way to try.
+    const refuse = async (name: string, reason: keyof typeof UPDATE_FAILURES) => {
+      await refuseReview(c, connection.id, name, reason);
+      failed.push({ name, error: reason });
+    };
+    const change = async (tool: (typeof body.tools)[number]) => {
+      const { name } = tool;
+      const fingerprint = body.enabled ? tool.fingerprint : undefined;
+      const review =
+        fingerprint === undefined ? null : await reviewOperation(c, connection, name, fingerprint, approver);
+      if (review && !review.ok) {
+        await refuse(name, review.reason);
+        return;
+      }
+      const result = await gateway.catalog.update(
+        principal.subject,
+        connection.id,
+        name,
+        {
+          enabled: body.enabled,
+          ...(review?.ok ? { approve: true, expectedFingerprint: fingerprint as string, ...review.patch } : {}),
+        },
+        durableCommit(gateway.db, gateway.audit, principal, {
+          action: 'gateway.tool.update',
+          outcome: 'success',
+          target: `${connection.id}/${name}`,
+          detail: { enabled: body.enabled, approved: review !== null },
+        }),
+      );
+      if (result.ok) changed.push(name);
+      else {
+        await refuse(
+          name,
+          result.reason === 'guard_failed' ? await refusedReview(c, connection, name, approver) : result.reason,
+        );
+      }
+    };
+    const batch = body.tools.slice(0, cap);
+    for (const [index, tool] of batch.entries()) {
+      try {
+        await change(tool);
+      } catch (error) {
+        // Before anything committed, the failure answers for the whole request. After that, say
+        // what was applied rather than "nothing was".
+        if (changed.length === 0 || !(error instanceof AuditWriteError)) throw error;
+        failed.push(...batch.slice(index).map((rest) => ({ name: rest.name, error: 'audit_unavailable' })));
+        break;
+      }
+    }
+    return c.json({ changed, failed, deferred: body.tools.slice(cap).map((tool) => tool.name) });
   });
 
   api.patch('/connections/:id/tools/:name', async (c) => {
@@ -126,11 +250,7 @@ export function registerToolRoutes(api: Hono<ApiEnv>): void {
     // sends since the last approval cannot approve it, so one token can never both define and approve a
     // request. The same person through another client can: another person's edit (a workspace editor's,
     // ADR 0039) through a client of the same id is not this approver's own.
-    const approver = {
-      subject: principal.subject,
-      clientId: principal.clientId,
-      ...(gateway.config.consoleOAuthClientId ? { consoleClientId: gateway.config.consoleOAuthClientId } : {}),
-    };
+    const approver = approverOf(c);
     const review =
       body.approve && connection.kind === 'rest'
         ? await reviewOperation(c, connection, name, body.fingerprint as string, approver)

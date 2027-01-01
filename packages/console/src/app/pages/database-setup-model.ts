@@ -15,14 +15,14 @@ export const presets: Preset[] = [
     label: 'PostgreSQL',
     engine: 'postgres',
     port: 5432,
-    hint: 'Use a reporting login with SELECT on the views you want to share in the public schema.',
+    hint: 'Use a login with SELECT on the views you want to share in the public schema. Read-only is safest.',
   },
-  { label: 'MySQL', engine: 'mysql', port: 3306, hint: 'Use a read-only login for a MySQL 8 database.' },
+  { label: 'MySQL', engine: 'mysql', port: 3306, hint: 'Connect a MySQL 8 database. A read-only login is safest.' },
   {
     label: 'MongoDB',
     engine: 'mongodb',
     port: 27017,
-    hint: 'Use one host and a read-only database user. For an Atlas SRV endpoint, choose MongoDB Atlas.',
+    hint: 'Use one host. A read-only database user is safest. For an Atlas SRV endpoint, choose MongoDB Atlas.',
   },
   { label: 'SQLite', engine: 'sqlite', hint: 'Use the filename of a read-only snapshot registered by your operator.' },
   {
@@ -31,12 +31,12 @@ export const presets: Preset[] = [
     port: 5432,
     database: 'postgres',
     host: 'db.project-ref.supabase.co',
-    hint: 'Use the PostgreSQL details in Connect and a dedicated reader. The transaction pooler uses port 6543.',
+    hint: 'Use the PostgreSQL details in Connect, ideally with a dedicated reader. The transaction pooler uses port 6543.',
   },
   {
     label: 'Cloudflare D1',
     engine: 'd1',
-    hint: 'Find these IDs in the D1 dashboard. Use a D1 Read token scoped to your account.',
+    hint: 'Find these IDs in the D1 dashboard. A D1 Read token scoped to your account is safest.',
   },
   {
     label: 'Neon',
@@ -44,28 +44,28 @@ export const presets: Preset[] = [
     port: 5432,
     database: 'neondb',
     host: 'ep-name.region.aws.neon.tech',
-    hint: 'Copy the host from Connect and choose a read-only role for this branch.',
+    hint: 'Copy the host from Connect and choose a role for this branch.',
   },
   {
     label: 'Amazon RDS / Aurora PostgreSQL',
     engine: 'postgres',
     port: 5432,
     host: 'reader.region.rds.amazonaws.com',
-    hint: 'Use a TLS-enabled reporting endpoint with a read-only PostgreSQL login.',
+    hint: 'Use a TLS-enabled reporting endpoint. A read-only login is safest.',
   },
   {
     label: 'Amazon RDS / Aurora MySQL',
     engine: 'mysql',
     port: 3306,
     host: 'reader.region.rds.amazonaws.com',
-    hint: 'Use a TLS-enabled reporting endpoint with a read-only MySQL login.',
+    hint: 'Use a TLS-enabled reporting endpoint. A read-only login is safest.',
   },
   {
     label: 'PlanetScale MySQL',
     engine: 'mysql',
     port: 3306,
     host: 'region.connect.psdb.cloud',
-    hint: 'Create a read-only password for the selected branch and copy the connection details.',
+    hint: 'Create a password for the selected branch and copy the connection details.',
   },
   {
     label: 'TiDB Cloud',
@@ -79,7 +79,7 @@ export const presets: Preset[] = [
     engine: 'mongodb',
     srv: true,
     host: 'cluster.name.mongodb.net',
-    hint: 'Choose Connect, then Drivers. Use the cluster hostname with the SRV protocol and a read-only user.',
+    hint: 'Choose Connect, then Drivers. Use the cluster hostname with the SRV protocol.',
   },
   {
     label: 'Database runner',
@@ -110,10 +110,41 @@ const mysqlPorts = ['3306', '3307', '4000'];
 export const portsFor = ({ engine, srv }: Preset) =>
   engine === 'mongodb' ? (srv ? [] : ['27017']) : engine === 'mysql' ? mysqlPorts : pgPorts;
 
-const hostPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+const hostPattern =
+  /^(?:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}|(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d))$/i;
 const validName = /^[a-zA-Z0-9_-]{1,63}$/;
 const databaseId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-const invalidURL = 'Use a complete connection URL with a read-only user, password, host and database.';
+const invalidURL =
+  'Use a connection URL such as scheme://user:password@host:port/database. Percent-encode #, / and ? in the password.';
+const sslModes = [
+  'disable',
+  'disabled',
+  'allow',
+  'prefer',
+  'preferred',
+  'no-verify',
+  'require',
+  'required',
+  'verify-ca',
+  'verify_ca',
+  'verify-full',
+  'verify_identity',
+];
+const validPort = (port: string) => /^[0-9]{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+
+/** A short warning when a pasted URL turns certificate checks off. Never blocks the connection. */
+export function tlsWarning(url: string) {
+  const query = url.toLowerCase().split('?')[1] ?? '';
+  if (/(^|&)(sslmode=disabled?|ssl-mode=disabled|ssl=(false|0)|tls=false)(&|$)/.test(query))
+    return 'This URL turns encryption off. The password and results cross the network in plain text.';
+  if (
+    /(^|&)(ssl-?mode=(allow|prefer|preferred|no-verify)|sslaccept=accept_invalid_certs|tls(insecure|allowinvalidcertificates)=true)(&|$)/.test(
+      query,
+    )
+  )
+    return 'This URL does not require a verified certificate. Someone on the network path could read the password.';
+  return '';
+}
 
 export function directSource(preset: Preset, form: Credentials): Check<Source> {
   const { engine } = preset;
@@ -131,7 +162,7 @@ export function directSource(preset: Preset, form: Credentials): Check<Source> {
       !databaseId.test(database) ||
       !/^[\x21-\x7e]{1,4096}$/.test(form.password.trim())
     )
-      return { error: 'Check the 32-character account ID, database UUID and D1 Read token.' };
+      return { error: 'Check the 32-character account ID, database UUID and D1 API token.' };
     return {
       value: {
         engine,
@@ -150,25 +181,32 @@ export function directSource(preset: Preset, form: Credentials): Check<Source> {
       const host = form.host.trim();
       if (!hostPattern.test(host))
         return { error: 'Enter just the database hostname, without a protocol, port or path.' };
-      if (!form.username.trim() || !form.password || !database)
-        return { error: 'Enter the database, username and password.' };
-      if (!preset.srv && !portsFor(preset).includes(form.port))
-        return { error: 'Choose a supported port for this connector.' };
-      const port = preset.srv ? '' : `:${form.port}`;
-      const user = encodeURIComponent(form.username.trim());
-      const pass = encodeURIComponent(form.password);
+      const name = form.username.trim();
+      if (!database) return { error: 'Enter the database name.' };
+      if (!name && (!mongo || form.password)) return { error: 'Enter the username.' };
+      if (!preset.srv && !validPort(form.port.trim())) return { error: 'Enter a port from 1 to 65535.' };
+      const port = preset.srv ? '' : `:${Number(form.port.trim())}`;
+      const password = form.password ? `:${encodeURIComponent(form.password)}` : '';
+      const login = name ? `${encodeURIComponent(name)}${password}@` : '';
       const search = mongo
         ? form.authSource
           ? `?authSource=${encodeURIComponent(form.authSource.trim())}`
           : ''
         : '?sslmode=require';
-      input = `${scheme}://${user}:${pass}@${host}${port}/${encodeURIComponent(database)}${search}`;
+      input = `${scheme}://${login}${host}${port}/${encodeURIComponent(database)}${search}`;
     }
     const url = new URL(input);
+    // Copied strings often end at the host. Take the name from the database field then.
+    if (database && (url.pathname === '' || url.pathname === '/')) {
+      url.pathname = `/${encodeURIComponent(database)}`;
+      // Without a path MongoDB signs in against `admin`. Keep that when adding one.
+      if (mongo && url.username && !url.searchParams.has('authSource'))
+        url.searchParams.set('authSource', form.authSource.trim() || 'admin');
+    }
     if (
       !schemeList.includes(url.protocol) ||
-      !url.username ||
-      !url.password ||
+      (!url.username && (!mongo || url.password)) ||
+      url.port === '0' ||
       url.hostname.length > 253 ||
       !hostPattern.test(url.hostname) ||
       [url.username, url.password, url.pathname].some((s) => /\p{Cc}/u.test(decodeURIComponent(s))) ||
@@ -180,19 +218,17 @@ export function directSource(preset: Preset, form: Credentials): Check<Source> {
     if (url.protocol === 'mongodb+srv:') {
       if (url.port || !url.hostname.toLowerCase().endsWith('.mongodb.net'))
         return { error: 'Use an Atlas SRV hostname ending in .mongodb.net without a port.' };
-    } else if (url.port && !portsFor({ ...preset, srv: false }).includes(url.port))
-      return { error: 'Use a supported database port. Switch to individual fields to see the choices.' };
+    }
     if (mongo) {
-      if (
-        !validName.test(url.pathname.slice(1)) ||
-        (url.search && !/^\?authSource=[a-zA-Z0-9_-]{1,63}$/.test(url.search))
-      )
-        return {
-          error:
-            'MongoDB requires a database name and only supports the authSource option. Use individual fields to set it.',
-        };
-    } else if (url.search && url.search !== '?sslmode=require')
-      return { error: 'Only sslmode=require is supported in a SQL URL. You can enter individual fields instead.' };
+      if (!validName.test(url.pathname.slice(1))) return { error: 'Enter a database name of letters, digits, _ or -.' };
+      const authSource = url.searchParams.get('authSource');
+      if (authSource !== null && !validName.test(authSource))
+        return { error: 'The authentication database is a name of up to 63 letters, digits, _ or -.' };
+    } else {
+      const mode = url.searchParams.get('sslmode') ?? url.searchParams.get('ssl-mode');
+      if (mode !== null && !sslModes.includes(mode.toLowerCase()))
+        return { error: 'Use sslmode disable, allow, prefer, require, verify-ca or verify-full, or leave it out.' };
+    }
     return { value: { engine, url: url.href } };
   } catch {
     return { error: invalidURL };
@@ -210,7 +246,7 @@ export interface SelectedObject extends InspectedObject {
 
 export function initialAccess() {
   return {
-    roleOnly: false,
+    roleOnly: true,
     tenantField: '',
     tenant: '',
     objects: [] as SelectedObject[],
@@ -235,7 +271,80 @@ export type ToolGrant = {
   }[];
 } & ({ roleOnly: true } | { tenantField: string; tenant: string });
 
-/** An explicit per-field choice is required for every column that may be returned or used in a filter. */
+// Matched against the name in snake_case. A convenience for the preset, not a boundary.
+const sensitive = new RegExp(
+  [
+    'pass(word|wd|phrase|code|port)|(^|_)(pass|pw)(_|$)|pwd|secret|credential|hash|salt|mnemonic|seed_?phrase',
+    'token(?!s)|^tokens$|(api|access|refresh|auth|session|bearer|reset|push|device|recovery|id|verify|invitation)_?tokens',
+    '(api|access|auth|signing|encryption|session|master|license|private)_?key|private_?pem|session_?id',
+    '(^|_)(keys?|otps?|totp|mfa|cvv|cvc|ssn|pins?|sid|jwt|dsn|iban|pan|pem|cookie|bearer|authorization)(_|$)',
+    'bank_?account|account_?number|routing_?number|credit_?card|cc_?number|tax_?id|security_?answer',
+    '(recovery|backup|reset|verification|invite)_?codes?|magic_?link|card_?number|national_?id',
+    'conn(ection)?_?(str|string|url|uri)|(database|db)_?url|webhook_?url',
+  ].join('|'),
+);
+const isSensitive = (name: string) => sensitive.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase());
+const leftover = /^_|(^|_)(bak|backup|tmp|temp|old)(_|\d|$)/i;
+export const MAX_OBJECTS = 32;
+/** The gateway reads at most 64 KiB per request; leave room for the login and the tools. */
+const MAX_SELECTION_BYTES = 48_000;
+
+/** Fields offered for a table. The tenant field is private; password-like fields start off. */
+export function fieldsOf(object: InspectedObject, tenantField: string) {
+  const names = Object.keys(object.fields).filter((f) => f.toLowerCase() !== tenantField.toLowerCase());
+  return { all: names, safe: names.filter((f) => !isSensitive(f)) };
+}
+
+/** A whole table: every field that is not password-like, returned and usable as an exact filter. */
+export function wholeObject(object: InspectedObject, tenantField: string): SelectedObject | undefined {
+  const fields = Object.fromEntries(fieldsOf(object, tenantField).safe.map((f) => [f, object.fields[f]])) as Fields;
+  return Object.keys(fields).length ? { name: object.name, fields, filters: { ...fields } } : undefined;
+}
+
+/** The ready-to-save preset: every table except backups and scratch copies, up to the connection limit. */
+export function defaultSelection(objects: InspectedObject[], tenantField: string): SelectedObject[] {
+  return objects
+    .filter((o) => !leftover.test(o.name) && (!tenantField || o.fields[tenantField] === 'string'))
+    .flatMap((o) => wholeObject(o, tenantField) ?? [])
+    .reduce<SelectedObject[]>(addWithin, []);
+}
+
+/** Adds a table only while the connection still has room for it. */
+function addWithin(picked: SelectedObject[], next: SelectedObject) {
+  const all = [...picked, next];
+  return all.length <= MAX_OBJECTS && JSON.stringify(all).length <= MAX_SELECTION_BYTES ? all : picked;
+}
+
+/** A change of row scope keeps what the owner unticked: it only ever removes from the selection. */
+export function scopedSelection(selected: SelectedObject[], objects: InspectedObject[], tenantField: string) {
+  if (!tenantField) return selected;
+  const without = (fields: Fields) =>
+    Object.fromEntries(Object.entries(fields).filter(([f]) => f.toLowerCase() !== tenantField.toLowerCase())) as Fields;
+  return selected.flatMap((s) => {
+    if (objects.find((o) => o.name === s.name)?.fields[tenantField] !== 'string') return [];
+    const fields = without(s.fields);
+    return Object.keys(fields).length ? [{ ...s, fields, filters: without(s.filters) }] : [];
+  });
+}
+
+/** Adds the preset's other tables and leaves the fields already chosen as they are. */
+export function selectAll(selected: SelectedObject[], objects: InspectedObject[], tenantField: string) {
+  const rest = objects.filter((o) => !selected.some((s) => s.name === o.name));
+  return defaultSelection(rest, tenantField).reduce<SelectedObject[]>(addWithin, selected);
+}
+
+/** One checkbox per field: what agents can read they can also filter on. */
+export function toggleShared(objects: SelectedObject[], object: InspectedObject, field: string) {
+  const selected = objects.find((x) => x.name === object.name);
+  const on = !!selected && Object.hasOwn(selected.fields, field);
+  let next = objects;
+  for (const mode of ['fields', 'filters'] as const) {
+    const has = Object.hasOwn(next.find((x) => x.name === object.name)?.[mode] ?? {}, field);
+    if (has === on) next = toggleField(next, object, field, mode);
+  }
+  return next;
+}
+
 export function toggleField(
   objects: SelectedObject[],
   object: InspectedObject,
@@ -257,9 +366,11 @@ export function toolGrant(engine: Engine, access: Access): Check<ToolGrant> {
   const { objects, tenantField, tenant, roleOnly, lookup, limit, operation } = access;
   if (!roleOnly && (!tenantField || !tenant.trim()))
     return {
-      error: 'Select a tenant field and enter the tenant value, or explicitly allow all rows the role can read.',
+      error: 'Enter the tenant value, or switch back to all rows.',
     };
-  if (!objects.length || objects.length > 32) return { error: 'Choose fields from 1 to 32 tables or collections.' };
+  if (!objects.length || objects.length > MAX_OBJECTS) return { error: 'Choose 1 to 32 tables or collections.' };
+  if (JSON.stringify(objects).length > MAX_SELECTION_BYTES)
+    return { error: 'That is too many fields for one connection. Untick a few tables.' };
   for (const obj of objects) {
     const projected = Object.keys(obj.fields);
     const filters = Object.keys(obj.filters);
@@ -302,4 +413,16 @@ export function toolGrant(engine: Engine, access: Access): Check<ToolGrant> {
   tools.push(engine === 'mongodb' ? 'db_find' : 'db_select');
   if (engine === 'mongodb' && access.aggregate) tools.push('db_aggregate');
   return { value: { ...scope, objects, tools, operations: [] } };
+}
+
+/**
+ * The connector the form starts on: the one a link asks for, else the first usable one. A connector
+ * this gateway cannot dial itself starts on the database runner, and says which one was asked for.
+ */
+export function startingPreset(engines: readonly string[], wanted: string | null) {
+  const usable = (preset: Preset) => preset.engine === 'runner' || engines.includes(preset.engine);
+  const asked = presets.find((preset) => preset.engine === wanted);
+  if (!asked) return { preset: presets.find(usable) as Preset, unavailable: null };
+  if (usable(asked)) return { preset: asked, unavailable: null };
+  return { preset: presets.find((preset) => preset.engine === 'runner') as Preset, unavailable: asked.label };
 }

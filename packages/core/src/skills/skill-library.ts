@@ -9,6 +9,7 @@
  */
 import type { ArtifactStorage } from '../artifacts/storage.js';
 import type { Principal } from '../auth/verifier.js';
+import { SAVED_SKILL_PUBLISHER } from '../memory/skills.js';
 import type { SkillxClient } from '../skillx/client.js';
 import { DigestCache } from '../skillx/digest-cache.js';
 import { SkillxError } from '../skillx/errors.js';
@@ -152,6 +153,10 @@ function checkIdentity(identity: string): void {
       'AgentKit kit skills are not installed one by one: they are synced for each person who owns the kit (see /api/v1/skills/library/kits)',
       403,
     );
+  }
+  if (identity.startsWith(`@${SAVED_SKILL_PUBLISHER}/`)) {
+    // `skill://saved/...` is where skills saved from chat are served.
+    throw new SkillLibraryError('invalid_request', `The publisher name "${SAVED_SKILL_PUBLISHER}" is reserved`, 400);
   }
   try {
     checkPublisher(identity, 'skillx');

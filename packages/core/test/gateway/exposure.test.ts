@@ -281,19 +281,31 @@ describe('resolveExposure', () => {
     expect(await s.aliases()).toEqual(['srv__read_b']);
   });
 
-  it("never auto-fills a tool that is read only by the upstream's own hint, but lists it when pinned", async () => {
+  it('auto-fills a used hinted read that runs without approval, never an unused or a held one', async () => {
     const s = await setup();
-    await s.catalog([{ name: 'hinted', annotations: READ }, { name: 'verified' }]);
+    await s.catalog([
+      { name: 'hinted', annotations: READ },
+      { name: 'verified' },
+      { name: 'unused', annotations: READ },
+    ]);
     await s.verifiedRead('verified');
+    expect(await s.aliases()).toEqual([]);
     await s.use('hinted', 9);
     await s.use('verified', 1);
-    // The hinted read runs without approval, yet its own claim cannot earn it a listing.
+    // The connection's annotations are not trusted: the owner's own use earns the listing.
+    expect(await s.aliases()).toEqual(['srv__hinted', 'srv__verified']);
+    await s.db
+      .prepare(
+        "INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES ('p1', ?, 'tool', ?, 'invoke', 'approve', 1)",
+      )
+      .bind(OWNER, `${s.connection.id}/hinted`)
+      .run();
     expect(await s.aliases()).toEqual(['srv__verified']);
     await s.useProfile({ pinned: [`${s.connection.id}/hinted`] });
     expect(await s.aliases()).toEqual(['srv__hinted', 'srv__verified']);
   });
 
-  it('auto-fills a hinted read of a connection whose annotations the owner trusts', async () => {
+  it('merges the used reads of every connection by use', async () => {
     const s = await setup();
     const other = await s.ctx.connections.add(OWNER, {
       name: 'other',
@@ -306,11 +318,6 @@ describe('resolveExposure', () => {
     await s.use('hinted', 5);
     await s.use('verified', 1);
     for (let i = 0; i < 3; i += 1) await s.ctx.catalog.recordUse(OWNER, other.id, 'hinted');
-    expect(await s.aliases()).toEqual(['srv__verified']);
-    await s.ctx.connections.update(OWNER, s.connection.id, { trustAnnotations: true });
-    // Trusted and untrusted candidates merge by use; the untrusted connection's hinted read stays out.
-    expect(await s.aliases()).toEqual(['srv__hinted', 'srv__verified']);
-    await s.ctx.connections.update(OWNER, other.id, { trustAnnotations: true });
     expect(await s.aliases()).toEqual(['srv__hinted', 'other__hinted', 'srv__verified']);
   });
 

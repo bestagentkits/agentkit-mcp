@@ -42,10 +42,10 @@ export function artifactIdOfUri(uri: string): string | undefined {
   return ARTIFACT_ID.test(id) ? id : undefined;
 }
 
-export const ArtifactIdArg = z.string().regex(ARTIFACT_ID).describe('Artifact id from artifact_list');
-const Filename = z.string().min(1).max(255).describe('File name, without any path');
-const MimeType = z.enum(ARTIFACT_MIME_TYPES).describe('Declared type; the bytes are checked against it');
-const TtlSeconds = z.number().int().min(300).max(604_800).describe('Retention after finalize; defaults to 24 hours');
+export const ArtifactIdArg = z.string().regex(ARTIFACT_ID);
+const Filename = z.string().min(1).max(255);
+const MimeType = z.enum(ARTIFACT_MIME_TYPES);
+const TtlSeconds = z.number().int().min(300).max(604_800);
 
 /** The tool result of an artifact: its metadata as JSON plus a link to its first-party resource. */
 export function artifactResult(view: ArtifactView, extra: Record<string, unknown> = {}): CallToolResult {
@@ -116,7 +116,7 @@ export function registerArtifactTools(
       {
         title: 'List artifacts',
         description:
-          'List the artifacts this client created (uploaded or pulled files), newest first, with status and size. Bytes are never returned here.',
+          'List uploaded or pulled files.\n\nThe artifacts this client created, newest first, with status and size. Bytes are never returned here.',
         inputSchema: z
           .object({
             limit: z.number().int().min(1).max(100).default(25),
@@ -146,14 +146,11 @@ export function registerArtifactTools(
       {
         title: 'Get an artifact',
         description:
-          'Metadata of one artifact and a resource link to it. With includeDownload, also a short-lived download target (URL plus the Artifact-Intent header to send) for a ready artifact; quarantined artifacts are never served.',
+          'A file’s metadata; includeDownload adds a 5-minute link anyone holding it can use.\n\nAlso a resource link to the artifact. The download target (URL plus the Artifact-Intent header to send) is for a ready artifact; quarantined artifacts are never served.',
         inputSchema: z
           .object({
             artifactId: ArtifactIdArg,
-            includeDownload: z
-              .boolean()
-              .default(false)
-              .describe('Also issue a 5-minute download target; it authorizes anyone holding it'),
+            includeDownload: z.boolean().default(false),
           })
           .strict(),
         annotations: DISCOVERY_ANNOTATIONS,
@@ -184,17 +181,16 @@ export function registerArtifactTools(
     {
       title: 'Create an artifact upload',
       description:
-        'Reserve an artifact and get a 15-minute upload target: PUT the exact bytes to its URL with its Artifact-Intent header, then call artifact_finalize. Executables are refused; archives, markup and type mismatches are quarantined.',
+        'Get an upload URL; PUT the bytes with its Artifact-Intent header, then artifact_finalize.\n\nReserves an artifact and answers a 15-minute upload target. filename has no path; size is the exact byte count; mimeType is checked against the bytes, and so is sha256 (lowercase hex) on upload and finalize; ttlSeconds is the retention after finalize (default 24 hours). Executables are refused; archives, markup and type mismatches are quarantined.',
       inputSchema: z
         .object({
           filename: Filename,
           mimeType: MimeType,
-          size: z.number().int().min(0).describe('Exact size in bytes'),
+          size: z.number().int().min(0),
           sha256: z
             .string()
             .regex(/^[0-9a-f]{64}$/)
-            .optional()
-            .describe('Lowercase hex SHA-256 of the bytes, checked on upload and finalize'),
+            .optional(),
           ttlSeconds: TtlSeconds.optional(),
         })
         .strict(),
@@ -217,7 +213,7 @@ export function registerArtifactTools(
     {
       title: 'Finalize an artifact upload',
       description:
-        'Verify an uploaded artifact (size, SHA-256 and content type) and settle it as ready or quarantined. Calling it again answers the settled artifact.',
+        'Verify an upload.\n\nChecks size, SHA-256 and content type and settles the artifact as ready or quarantined. Calling it again answers the settled artifact.',
       inputSchema: z.object({ artifactId: ArtifactIdArg }).strict(),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },

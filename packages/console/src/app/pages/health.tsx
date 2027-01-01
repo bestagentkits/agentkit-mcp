@@ -179,44 +179,9 @@ export function HealthPage() {
       </div>
       {outage.notices}
       <div class="flat">
-        <Panel title="Health snapshot" id="snapshot">
-          <Section outage={outage} state={snapshot} now={now} label="health snapshot">
-            {(data) => {
-              const view = readSnapshot(data);
-              if (!view) return <p class="meta">The snapshot answer could not be read; its state is unknown.</p>;
-              return (
-                <>
-                  <KeyValues
-                    items={[
-                      ['Checked', <Time value={view.checkedAt} now={now} />],
-                      [
-                        'Liveness',
-                        <Status tone={signalTone(view.liveness?.status ?? 'unknown')}>
-                          {view.liveness?.status ?? 'unknown'}
-                        </Status>,
-                      ],
-                      [
-                        'Readiness',
-                        <Status tone={signalTone(view.readiness?.status ?? 'unknown')}>
-                          {view.readiness?.status ?? 'unknown'}
-                        </Status>,
-                      ],
-                      [
-                        'Your functions',
-                        <Status tone={signalTone(view.functionalStatus)}>{view.functionalStatus}</Status>,
-                      ],
-                    ]}
-                  />
-                  <SignalTable caption="Your gateway functions" rows={view.functional} now={now} />
-                  <SignalTable caption="This gateway instance (not specific to you)" rows={view.instance} now={now} />
-                </>
-              );
-            }}
-          </Section>
-        </Panel>
         <Panel title="Attention inbox" id="inbox">
           {actions.allowed ? null : (
-            <p class="meta">Acknowledging and resolving incidents needs a session with mcp:manage.</p>
+            <p class="meta">This sign-in can only look; acknowledging and resolving needs more permission.</p>
           )}
           <IncidentActionOutcome change={actions.change} />
           <Section outage={outage} state={incidents} now={now} label="incidents">
@@ -230,49 +195,87 @@ export function HealthPage() {
             )}
           </Section>
         </Panel>
-        <AttentionRules rules={rules} outage={outage} />
-        <Panel title="Recording and servers" id="recording">
-          <Section outage={outage} state={health} now={now} label="health">
-            {(data) => (
-              <>
-                <KeyValues
-                  items={[
-                    ['Checked', <Time value={data.checkedAt} now={now} />],
-                    ['Gateway', <Status tone="ok">{data.server.status}</Status>],
-                    ['Dropped security records', String(data.recording.droppedSecurityRecords)],
-                    ['Dropped diagnostic records', String(data.recording.droppedDiagnosticRecords)],
-                    ['Counting since', <Time value={data.recording.since} now={now} />],
-                    ['Audit retention', `${data.recording.auditRetentionDays} days`],
-                  ]}
-                />
-                <p class="meta">Recording counts belong to the process that answered, not to the whole deployment.</p>
-                <DataTable
-                  stack
-                  caption="Server health"
-                  rows={data.connections.items}
-                  rowKey={(item) => item.id}
-                  empty="No servers yet."
-                  columns={[
-                    {
-                      header: 'Server',
-                      render: (item) => <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>,
-                    },
-                    {
-                      header: 'Status',
-                      render: (item) => (
-                        <Status tone={item.healthy ? 'ok' : connectionTone(item.status, item.enabled)}>
-                          {item.enabled && item.healthy ? 'Healthy' : serverStatus(item)}
-                        </Status>
-                      ),
-                    },
-                    { header: 'Refresh failures', numeric: true, render: (item) => String(item.refreshFailures) },
-                    { header: 'Last refreshed', render: (item) => <Time value={item.lastRefreshedAt} now={now} /> },
-                  ]}
-                />
-              </>
-            )}
-          </Section>
-        </Panel>
+        <details class="health-advanced">
+          <summary>Advanced: alert thresholds and system checks</summary>
+          <AttentionRules rules={rules} outage={outage} />
+          <Panel title="Recording and servers" id="recording">
+            <Section outage={outage} state={health} now={now} label="health">
+              {(data) => (
+                <>
+                  <KeyValues
+                    items={[
+                      ['Checked', <Time value={data.checkedAt} now={now} />],
+                      ['Gateway', <Status tone="ok">{data.server.status}</Status>],
+                      ['Dropped security records', String(data.recording.droppedSecurityRecords)],
+                      ['Dropped diagnostic records', String(data.recording.droppedDiagnosticRecords)],
+                      ['Counting since', <Time value={data.recording.since} now={now} />],
+                      ['Audit retention', `${data.recording.auditRetentionDays} days`],
+                    ]}
+                  />
+                  <p class="meta">Recording counts belong to the process that answered, not to the whole deployment.</p>
+                  <DataTable
+                    stack
+                    caption="Server health"
+                    rows={data.connections.items}
+                    rowKey={(item) => item.id}
+                    empty="No servers yet."
+                    columns={[
+                      {
+                        header: 'Server',
+                        render: (item) => <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>,
+                      },
+                      {
+                        header: 'Status',
+                        render: (item) => (
+                          <Status tone={item.healthy ? 'ok' : connectionTone(item.status, item.enabled)}>
+                            {item.enabled && item.healthy ? 'Healthy' : serverStatus(item)}
+                          </Status>
+                        ),
+                      },
+                      { header: 'Refresh failures', numeric: true, render: (item) => String(item.refreshFailures) },
+                      { header: 'Last refreshed', render: (item) => <Time value={item.lastRefreshedAt} now={now} /> },
+                    ]}
+                  />
+                </>
+              )}
+            </Section>
+          </Panel>
+          <Panel title="Health snapshot" id="snapshot">
+            <Section outage={outage} state={snapshot} now={now} label="health snapshot">
+              {(data) => {
+                const view = readSnapshot(data);
+                if (!view) return <p class="meta">The snapshot answer could not be read; its state is unknown.</p>;
+                return (
+                  <>
+                    <KeyValues
+                      items={[
+                        ['Checked', <Time value={view.checkedAt} now={now} />],
+                        [
+                          'Liveness',
+                          <Status tone={signalTone(view.liveness?.status ?? 'unknown')}>
+                            {view.liveness?.status ?? 'unknown'}
+                          </Status>,
+                        ],
+                        [
+                          'Readiness',
+                          <Status tone={signalTone(view.readiness?.status ?? 'unknown')}>
+                            {view.readiness?.status ?? 'unknown'}
+                          </Status>,
+                        ],
+                        [
+                          'Your functions',
+                          <Status tone={signalTone(view.functionalStatus)}>{view.functionalStatus}</Status>,
+                        ],
+                      ]}
+                    />
+                    <SignalTable caption="Your gateway functions" rows={view.functional} now={now} />
+                    <SignalTable caption="This gateway instance (not specific to you)" rows={view.instance} now={now} />
+                  </>
+                );
+              }}
+            </Section>
+          </Panel>
+        </details>
       </div>
     </>
   );

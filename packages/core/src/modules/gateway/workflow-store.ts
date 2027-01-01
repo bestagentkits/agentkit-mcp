@@ -9,6 +9,7 @@ import {
   ABANDONED_BACKGROUND_RUN_AFTER_MS,
   ABANDONED_RUN_AFTER_MS,
   MAX_RUNS_PER_OWNER,
+  MAX_WORKFLOW_REVISIONS,
   MAX_WORKFLOWS_PER_OWNER,
   WORKFLOW_PURGE_LIMIT,
   WORKFLOW_RUN_RETENTION_MS,
@@ -17,7 +18,8 @@ import type { WorkflowDefinition } from './workflow-model.js';
 
 /**
  * Storage of saved workflows, their runs and their redacted step history (migration
- * `0038_gateway_workflows`). Every query filters on the owner, except the scheduled retention purge,
+ * `0038_gateway_workflows`), and of their earlier definitions and the changes that wait for the owner
+ * (migration `0099_gateway_workflow_review`). Every query filters on the owner, except the scheduled retention purge,
  * which removes expired rows of every owner and reads none of their values.
  */
 
@@ -29,6 +31,8 @@ export interface StoredWorkflow {
   revision: number;
   createdAt: number;
   updatedAt: number;
+  /** The client whose agent wrote this definition; null when a person owns it (ADR 0088). */
+  agentClientId: string | null;
 }
 
 interface WorkflowRow {
@@ -39,6 +43,7 @@ interface WorkflowRow {
   revision: number;
   created_at: number;
   updated_at: number;
+  agent_client: string | null;
 }
 
 function workflowOf(row: WorkflowRow): StoredWorkflow {
@@ -50,10 +55,11 @@ function workflowOf(row: WorkflowRow): StoredWorkflow {
     revision: row.revision,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    agentClientId: row.agent_client ?? null,
   };
 }
 
-const WORKFLOW_COLUMNS = 'id, name, description, definition, revision, created_at, updated_at';
+const WORKFLOW_COLUMNS = 'id, name, description, definition, revision, created_at, updated_at, agent_client';
 
 export async function listWorkflows(
   db: SqlDatabase,
@@ -115,14 +121,16 @@ export async function createWorkflow(
   fields: WorkflowFields,
   now: number,
   commit: ChangeCommit,
+  agentClientId: string | null = null,
 ): Promise<WorkflowWriteResult> {
   const id = crypto.randomUUID();
   await commit(
     [
       db
         .prepare(
-          `INSERT INTO gateway_workflows (owner, id, name, description, definition, revision, created_at, updated_at)
-           SELECT ?, ?, ?, ?, ?, 1, ?, ?
+          `INSERT INTO gateway_workflows
+             (owner, id, name, description, definition, revision, created_at, updated_at, agent_client)
+           SELECT ?, ?, ?, ?, ?, 1, ?, ?, ?
            WHERE NOT EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND name = ?)
              AND (SELECT COUNT(*) FROM gateway_workflows WHERE owner = ?) < ?`,
         )
@@ -134,6 +142,7 @@ export async function createWorkflow(
           JSON.stringify(fields.definition),
           now,
           now,
+          agentClientId,
           owner,
           fields.name,
           owner,
@@ -153,8 +162,9 @@ export async function createWorkflow(
 
 /**
  * Replace a workflow's name, description and definition, raising its revision. With `revision`, the
- * update applies only to that revision (409 `conflict` otherwise). A run blocked on the earlier
- * revision can no longer be resumed.
+ * update applies only to that revision (409 `conflict` otherwise). The replaced definition is kept
+ * with the client `by` whose change replaced it. A run blocked on the earlier revision can no longer
+ * be resumed.
  */
 export async function replaceWorkflow(
   db: SqlDatabase,
@@ -163,7 +173,9 @@ export async function replaceWorkflow(
   fields: WorkflowFields,
   revision: number | undefined,
   now: number,
+  by: string,
   commit: ChangeCommit,
+  agentClientId: string | null = null,
 ): Promise<WorkflowWriteResult> {
   const current = await getWorkflow(db, owner, id);
   if (!current) return { ok: false, reason: 'not_found' };
@@ -172,9 +184,20 @@ export async function replaceWorkflow(
   const next = current.revision + 1;
   await commit(
     [
+      // Kept before the update, under the same conditions, so it is stored exactly when that applies.
       db
         .prepare(
-          `UPDATE gateway_workflows SET name = ?, description = ?, definition = ?, revision = ?, updated_at = ?
+          `INSERT OR REPLACE INTO gateway_workflow_revisions
+             (owner, workflow_id, revision, name, description, definition, saved_at, replaced_at, replaced_by_client)
+           SELECT owner, id, revision, name, description, definition, updated_at, ?, ? FROM gateway_workflows
+           WHERE owner = ? AND id = ? AND revision = ?
+             AND NOT EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND name = ? AND id <> ?)`,
+        )
+        .bind(now, by, owner, id, current.revision, owner, fields.name, id),
+      db
+        .prepare(
+          `UPDATE gateway_workflows
+           SET name = ?, description = ?, definition = ?, revision = ?, updated_at = ?, agent_client = ?
            WHERE owner = ? AND id = ? AND revision = ?
              AND NOT EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND name = ? AND id <> ?)`,
         )
@@ -184,6 +207,7 @@ export async function replaceWorkflow(
           JSON.stringify(fields.definition),
           next,
           now,
+          agentClientId,
           owner,
           id,
           current.revision,
@@ -191,13 +215,16 @@ export async function replaceWorkflow(
           fields.name,
           id,
         ),
+      db
+        .prepare('DELETE FROM gateway_workflow_revisions WHERE owner = ? AND workflow_id = ? AND revision < ?')
+        .bind(owner, id, next - MAX_WORKFLOW_REVISIONS),
     ],
     {
       guard: {
         sql: 'EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND id = ? AND revision = ?)',
         params: [owner, id, next],
       },
-      applied: (results) => batchChanges(results[0]) > 0,
+      applied: (results) => batchChanges(results[1]) > 0,
       detail: { workflowId: id, name: fields.name, revision: next, steps: stepCount(fields.definition) },
     },
   );
@@ -225,16 +252,164 @@ export async function deleteWorkflow(
         )
         .bind(owner, owner, id),
       db.prepare('DELETE FROM gateway_workflow_runs WHERE owner = ? AND workflow_id = ?').bind(owner, id),
+      db.prepare('DELETE FROM gateway_workflow_revisions WHERE owner = ? AND workflow_id = ?').bind(owner, id),
       db.prepare('DELETE FROM gateway_workflows WHERE owner = ? AND id = ?').bind(owner, id),
     ],
     {
       guard: { sql: 'EXISTS (SELECT 1 FROM gateway_workflows WHERE owner = ? AND id = ?)', params: [owner, id] },
       before: true,
-      applied: (rows) => batchChanges(rows[2]) > 0,
+      applied: (rows) => batchChanges(rows[3]) > 0,
       detail: { workflowId: id },
     },
   );
-  return batchChanges(results[2]) > 0;
+  return batchChanges(results[3]) > 0;
+}
+
+/** An earlier definition of a workflow, as it was until a change replaced it. */
+export interface WorkflowRevision {
+  revision: number;
+  name: string;
+  description: string;
+  definition: WorkflowDefinition;
+  savedAt: number;
+  replacedAt: number;
+  replacedByClientId: string;
+}
+
+/** The earlier definitions of one workflow that are still kept, newest first. */
+export async function listRevisions(
+  db: SqlDatabase,
+  owner: string,
+  workflowId: string,
+  page: { limit: number; offset: number },
+): Promise<{ items: WorkflowRevision[]; nextOffset: number | null }> {
+  const { results } = await db
+    .prepare(
+      `SELECT revision, name, description, definition, saved_at, replaced_at, replaced_by_client
+       FROM gateway_workflow_revisions WHERE owner = ? AND workflow_id = ? ORDER BY revision DESC LIMIT ? OFFSET ?`,
+    )
+    .bind(owner, workflowId, page.limit + 1, page.offset)
+    .all<
+      Pick<WorkflowRow, 'revision' | 'name' | 'description' | 'definition'> & {
+        saved_at: number;
+        replaced_at: number;
+        replaced_by_client: string;
+      }
+    >();
+  return {
+    items: results.slice(0, page.limit).map((row) => ({
+      revision: row.revision,
+      name: row.name,
+      description: row.description,
+      definition: JSON.parse(row.definition) as WorkflowDefinition,
+      savedAt: row.saved_at,
+      replacedAt: row.replaced_at,
+      replacedByClientId: row.replaced_by_client,
+    })),
+    nextOffset: results.length > page.limit ? page.offset + page.limit : null,
+  };
+}
+
+/** A change an agent saved that waits for the owner: what it stores once its approval is granted. */
+export interface WorkflowProposal extends WorkflowFields {
+  /** The workflow it replaces and the revision it was written against; null and 0 for a new one. */
+  baseId: string | null;
+  baseRevision: number;
+  clientId: string;
+  approvalId: string;
+}
+
+interface ProposalRow {
+  name: string;
+  description: string;
+  definition: string;
+  base_id: string | null;
+  base_revision: number;
+  client_id: string;
+  approval_id: string;
+}
+
+/** The change waiting under this workflow name, or null. */
+export async function getProposal(db: SqlDatabase, owner: string, name: string): Promise<WorkflowProposal | null> {
+  const row = await db
+    .prepare(
+      `SELECT name, description, definition, base_id, base_revision, client_id, approval_id
+       FROM gateway_workflow_proposals WHERE owner = ? AND name = ?`,
+    )
+    .bind(owner, name)
+    .first<ProposalRow>();
+  return row
+    ? {
+        name: row.name,
+        description: row.description,
+        definition: JSON.parse(row.definition) as WorkflowDefinition,
+        baseId: row.base_id,
+        baseRevision: row.base_revision,
+        clientId: row.client_id,
+        approvalId: row.approval_id,
+      }
+    : null;
+}
+
+/**
+ * Keep one waiting change per workflow name, replacing an earlier one, and drop the owner's changes
+ * whose approval can no longer be granted or used.
+ */
+export async function saveProposal(
+  db: SqlDatabase,
+  owner: string,
+  proposal: WorkflowProposal,
+  now: number,
+): Promise<void> {
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM gateway_workflow_proposals WHERE owner = ? AND approval_id NOT IN
+           (SELECT id FROM approvals WHERE owner = ? AND status IN ('pending', 'approved') AND expires_at > ?)`,
+      )
+      .bind(owner, owner, now),
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO gateway_workflow_proposals
+           (owner, name, description, definition, base_id, base_revision, client_id, approval_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        owner,
+        proposal.name,
+        proposal.description,
+        JSON.stringify(proposal.definition),
+        proposal.baseId,
+        proposal.baseRevision,
+        proposal.clientId,
+        proposal.approvalId,
+        now,
+      ),
+  ]);
+}
+
+export async function dropProposal(db: SqlDatabase, owner: string, name: string, approvalId: string): Promise<void> {
+  await db
+    .prepare('DELETE FROM gateway_workflow_proposals WHERE owner = ? AND name = ? AND approval_id = ?')
+    .bind(owner, name, approvalId)
+    .run();
+}
+
+/** The names of the changes a person can still decide, with the approval each one waits on. */
+export async function waitingProposals(
+  db: SqlDatabase,
+  owner: string,
+  now: number,
+): Promise<{ name: string; approvalId: string }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT p.name, p.approval_id FROM gateway_workflow_proposals p
+       JOIN approvals a ON a.owner = p.owner AND a.id = p.approval_id
+       WHERE p.owner = ? AND a.status = 'pending' AND a.expires_at > ? ORDER BY p.name`,
+    )
+    .bind(owner, now)
+    .all<{ name: string; approval_id: string }>();
+  return results.map((row) => ({ name: row.name, approvalId: row.approval_id }));
 }
 
 function stepCount(definition: WorkflowDefinition): number {

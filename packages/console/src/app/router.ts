@@ -7,6 +7,7 @@ export type Route =
   | { page: 'discover' }
   | { page: 'store' }
   | { page: 'library' }
+  | { page: 'memory' }
   | { page: 'overview' }
   | { page: 'audit' }
   | { page: 'traces' }
@@ -22,7 +23,7 @@ export type Route =
   | { page: 'connection'; id: string }
   | { page: 'swarm_cloudflare' }
   | { page: 'api_vault' }
-  | { page: 'api_collection'; id: string }
+  | { page: 'api_collection'; id: string; enable?: string }
   | { page: 'api_credential_request'; id: string }
   | { page: 'approvals' }
   | { page: 'devices' }
@@ -57,12 +58,14 @@ export const areaHome = (pathname: string): string | undefined => AREA_HOMES[pat
 /** Parse a console pathname. Unknown paths are `not_found`, never another page. */
 export function parseRoute(pathname: string): Route {
   const path = pathname.replace(/\/+$/, '');
-  if (path === `${BASE}/ssh`) return { page: 'ssh' };
+  // The second is the approval link an agent is handed for one request.
+  if (path === `${BASE}/ssh` || /^\/console\/ssh\/requests\/[^/]+$/.test(path)) return { page: 'ssh' };
   if (path === `${BASE}/tools`) return { page: 'tools' };
   if (path === `${BASE}/settings/permission`) return { page: 'permission' };
   if (path === `${BASE}/discover`) return { page: 'discover' };
   if (path === `${BASE}/skills/store`) return { page: 'store' };
   if (path === `${BASE}/skills/library`) return { page: 'library' };
+  if (path === `${BASE}/memory`) return { page: 'memory' };
   if (path === BASE) return { page: 'overview' };
   if (!path.startsWith(`${BASE}/`)) return { page: 'not_found' };
   const parts = path
@@ -106,6 +109,11 @@ export function parseRoute(pathname: string): Route {
       return { page: 'api_credential_request', id: third };
     }
     if (second && parts.length === 2) return { page: 'api_collection', id: second };
+    // The link an agent gives the owner to switch operations on: `writes`, or names joined by `~`.
+    // It is a path, not a query, so it survives signing in first.
+    if (second && third === 'enable' && parts[3] && parts.length === 4) {
+      return { page: 'api_collection', id: second, enable: parts[3] };
+    }
   }
   if (first === 'approvals' && parts.length === 1) return { page: 'approvals' };
   if (first === 'swarm') {
