@@ -563,6 +563,71 @@ describe('upstream MCP Apps federation', () => {
     expect(clients[0]?.getServerCapabilities()?.extensions?.[APPS_FEDERATION_EXTENSION_ID]).toBeUndefined();
   });
 
+  // The qualified host stays listed; `*` adds every other MCP Apps host.
+  const ANY = { ...ON, MCP_APPS_FEDERATION_CLIENTS: `${HOST},*` };
+  const STANDARD = { [APPS_EXTENSION_ID]: { mimeTypes: [APP_MIME_TYPE] } };
+
+  /** `_meta.ui.visibility` of every listed tool, by name. */
+  async function visibilities(client: Client): Promise<Record<string, unknown>> {
+    const tools = (await client.listTools()).tools;
+    return Object.fromEntries(
+      tools.map((tool) => [tool.name, (tool._meta as { ui?: { visibility?: unknown } } | undefined)?.ui?.visibility]),
+    );
+  }
+
+  it('serves a generic MCP Apps host when any host is allowed, keeping each view to its own server', async () => {
+    const h = await setup(ANY);
+    const chat = await connect(h, await h.token(AGENT, 'user-1', 'chatgpt'), STANDARD);
+    const linked = await links(chat);
+    expect(Object.keys(linked).sort()).toEqual(['alpha__echo', 'alpha__fails', 'beta__echo', 'beta__fails']);
+    const read = await chat.readResource({ uri: linked.alpha__echo as string });
+    expect((read.contents[0] as { text: string }).text).toBe(html('A'));
+    const seen = await visibilities(chat);
+    // Gateway tools, which run other tools and change settings, are the model's alone.
+    for (const name of ['mcp_call_tool', 'mcp_list_tools', 'server_info', 'memory']) {
+      if (name in seen) expect(seen[name], name).toEqual(['model']);
+    }
+    expect(seen.mcp_call_tool).toEqual(['model']);
+    expect(seen.alpha__echo).toEqual(['app', 'model']);
+    expect(seen.alpha__plain).toBeUndefined();
+    // It declared no vendor extension, so none is advertised to it.
+    expect(chat.getServerCapabilities()?.extensions?.[APPS_FEDERATION_EXTENSION_ID]).toBeUndefined();
+  });
+
+  it('marks the tools of a server without views model-only for a generic host, and no qualified listing', async () => {
+    const h = await setup(ANY, { optedIn: false });
+    await optIn(h, h.manager, h.alphaId);
+    const chat = await connect(h, await h.token(AGENT, 'user-1', 'claude'), STANDARD);
+    expect(Object.keys(await links(chat)).sort()).toEqual(['alpha__echo', 'alpha__fails']);
+    const seen = await visibilities(chat);
+    expect(seen.beta__echo).toEqual(['model']);
+    expect(seen.beta__plain).toEqual(['model']);
+    expect(seen.alpha__plain).toBeUndefined();
+    // The qualified host scopes calls itself, so its listing stays as it was.
+    expect((await visibilities(h.host)).beta__plain).toBeUndefined();
+    // A host without MCP Apps sees no view and no marking.
+    const plain = await connect(h, await h.token(AGENT, 'user-1', 'claude'), {});
+    expect(await links(plain)).toEqual({});
+    expect((await visibilities(plain)).mcp_call_tool).toBeUndefined();
+  });
+
+  it('marks nothing while no connection is opted in', async () => {
+    const h = await setup(ANY, { optedIn: false });
+    const chat = await connect(h, await h.token(AGENT, 'user-1', 'chatgpt'), STANDARD);
+    expect(await links(chat)).toEqual({});
+    expect(Object.values(await visibilities(chat)).every((value) => value === undefined)).toBe(true);
+  });
+
+  it('lists a view tool in hybrid mode for a host that renders views, before it was ever used', async () => {
+    const h = await setup(ANY);
+    await h.db.prepare("UPDATE exposure_profiles SET mode = 'hybrid'").run();
+    const chat = await connect(h, await h.token(AGENT, 'user-1', 'chatgpt'), STANDARD);
+    expect(Object.keys(await links(chat)).sort()).toEqual(['alpha__echo', 'alpha__fails', 'beta__echo', 'beta__fails']);
+    const plain = await connect(h, await h.token(AGENT, 'user-1', 'chatgpt'), {});
+    const names = (await plain.listTools()).tools.map((tool) => tool.name);
+    expect(names.filter((name) => name.includes('__'))).toEqual([]);
+  });
+
   it('changes nothing with the flag off: no view catalogued, linked, served or enforced, fingerprints unchanged', async () => {
     const h = await setup({ MCP_APPS_ENABLED: 'true' });
     const { results } = await h.db

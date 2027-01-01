@@ -77,7 +77,7 @@ These are off by default on a self-hosted instance. The hosted columns show what
 | Account and Contributor modules                                     | `MODULES=account,contributor` |   off   |    off     |
 | Enterprise-Managed Authorization (not yet verified with a real IdP) | `EMA_ENABLED`                 |   off   |    off     |
 
-¹ No host is qualified yet (`MCP_APPS_FEDERATION_CLIENTS` is empty), so no upstream view is catalogued or served.
+¹ Served to MCP Apps hosts (`MCP_APPS_FEDERATION_CLIENTS` is `*`), only for connections whose owner turned views on ([ADR 0026](docs/adr/0026-upstream-mcp-apps-federation.md#generic-hosts-2027-01-01)).
 
 The production configuration enables planning, skills, connected reads and live progress. Sign in again
 to grant Swarm access. New work requires a configured model. The hosted console includes a dedicated production GitHub App.

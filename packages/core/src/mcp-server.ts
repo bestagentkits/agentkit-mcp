@@ -8,11 +8,13 @@ import type {
   ServerContext,
 } from '@modelcontextprotocol/server';
 import { McpServer, type McpServerOptions, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
-import { refuseViewCallsToGatewayTools } from './apps/apps-federation.js';
+import { ANY_APPS_HOST, refuseViewCallsToGatewayTools, serveViewIsolation } from './apps/apps-federation.js';
 import { serveMcpApps } from './apps/mcp-apps.js';
 import { type Principal, principalOf } from './auth/verifier.js';
 import type { Capabilities } from './capabilities.js';
 import type { GatewayConfig } from './config.js';
+import { META_SERVER } from './modules/gateway/direct-tools.js';
+import { UPSTREAM_VIEW_URI_PREFIX } from './modules/gateway/upstream-views.js';
 import {
   type ChangeFeed,
   type DynamicContentSource,
@@ -234,6 +236,11 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools, listOwnTools);
   // Leave out of the listing what the owner has not set up yet; every tool stays callable.
   serveListedTools(server, unlisted);
+  // A generic MCP Apps host does not scope an upstream view's calls: the listing does it (ADR 0026).
+  if (deps.config.mcpAppsFederationClients.includes(ANY_APPS_HOST)) {
+    const keys = { viewPrefix: UPSTREAM_VIEW_URI_PREFIX, serverKey: META_SERVER };
+    serveViewIsolation(server, deps.config, principal, keys);
+  }
   // Last of all: every listed object schema carries `properties`, which ChatGPT requires of each tool.
   serveObjectSchemaProperties(server);
   return server;

@@ -248,6 +248,27 @@ async function directRows(db: SqlDatabase, owner: string, connectionIds: readonl
   return results;
 }
 
+/** Most view-linked tools listed for their views beyond what the profile's mode lists. */
+const MAX_VIEW_TOOLS = 20;
+
+/**
+ * The tools of these connections that link an MCP Apps view. Reads the same index as
+ * {@link directRows}, so at most the exposable rows of the connections their owner turned views on for.
+ */
+async function viewRows(db: SqlDatabase, owner: string, connectionIds: readonly string[]) {
+  if (connectionIds.length === 0) return [];
+  const { results } = await db
+    .prepare(
+      `SELECT ${COLUMNS} FROM catalog_tools t
+       WHERE t.connection_id IN (SELECT value FROM json_each(?)) AND t.owner = ? AND t.enabled = 1 AND t.state = 'active'
+         AND json_extract(t.input_schema, '$.type') = 'object' AND json_extract(t.ui_view, '$.resourceUri') IS NOT NULL
+       ORDER BY t.connection_id, t.name LIMIT ?`,
+    )
+    .bind(JSON.stringify(connectionIds), owner, MAX_VIEW_TOOLS)
+    .all<ExposureRow>();
+  return results;
+}
+
 /** A hybrid candidate with the usage columns its ranking merges on. */
 interface UsedRow extends ExposureRow {
   use_count: number;
@@ -410,6 +431,7 @@ export async function resolveExposure(
   ctx: GatewayContext,
   owner: string,
   reserved: ReadonlySet<string> = new Set(),
+  { views = false }: { views?: boolean } = {},
 ): Promise<Exposure> {
   const profile = await ctx.profiles.effective(owner);
   if (profile.mode === 'on_demand') return { profile, direct: [] };
@@ -436,7 +458,7 @@ export async function resolveExposure(
   const slack = rules.filter((rule) => rule.level === 'tool').length;
   const limit = profile.mode === 'direct' ? MAX_DIRECT_TOOLS : profile.hybridLimit;
   const wanted = limit + pins.length + slack;
-  const [pinnedRows, restRows] = await Promise.all([
+  const [pinnedRows, restRows, linkedRows] = await Promise.all([
     rowsByReference(ctx.db, owner, pins),
     profile.mode === 'hybrid'
       ? limit <= pins.length
@@ -445,6 +467,15 @@ export async function resolveExposure(
       : profile.tools === null
         ? directRows(ctx.db, owner, [...names.keys()], wanted)
         : rowsByReference(ctx.db, owner, referencePairs(profile.tools, names)),
+    // A request that renders views also lists the tools that have one: a host learns a view from the
+    // listing, so a tool reached only through `mcp_call_tool` would never show it.
+    views
+      ? viewRows(
+          ctx.db,
+          owner,
+          [...names.keys()].filter((id) => federated.has(id)),
+        )
+      : Promise.resolve([]),
   ]);
   const keep = (tool: ExposedTool) => exposable(owner, profile, rules, tool);
   const byReference = new Map(pinnedRows.map((row) => [`${row.connection_id}/${row.name}`, toExposedTool(row)]));
@@ -453,10 +484,12 @@ export async function resolveExposure(
   let rest = restRows.map(toExposedTool).filter((tool) => !chosen.has(reference(tool)) && keep(tool));
   if (profile.mode === 'hybrid') rest = rest.filter((tool) => autoFillable(owner, rules, tool));
   else if (profile.tools !== null) rest.sort(byConnectionAndName);
+  const listed = new Set([...pinned, ...rest].slice(0, limit).map(reference));
+  const linked = linkedRows.map(toExposedTool).filter((tool) => !listed.has(reference(tool)) && keep(tool));
   // A view link is listed only while its connection is opted in now: a refresh that loaded the
   // connection before an opt-out may still have catalogued one (ADR 0026).
-  const selected = [...pinned, ...rest]
-    .slice(0, limit)
+  const selected = [...[...pinned, ...rest].slice(0, limit), ...linked]
+    .slice(0, MAX_DIRECT_TOOLS)
     .map((tool) => (tool.view && !federated.has(tool.connectionId) ? { ...tool, view: null } : tool));
   return { profile, direct: await withAliases(ctx.db, owner, selected, names, reserved, keep) };
 }
