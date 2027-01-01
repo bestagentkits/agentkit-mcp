@@ -4,8 +4,8 @@ import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
-import type { CatalogTool, VisibleTool } from '../../catalog/index.js';
-import { capText, policyRow, searchCatalog, visibleTools } from '../../catalog/index.js';
+import type { CatalogSummary, CatalogTool, VisibleSummary } from '../../catalog/index.js';
+import { capText, inputSchemasOf, policyRow, searchCatalog, visibleSummaries } from '../../catalog/index.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
 import { CALL_TOOL, READ_TOOL } from '../../tools/own-tools.js';
 import { DESCRIBE_TOOL, fullToolDefinition, summary, unlistedOwnTools } from '../../tools/tool-listing.js';
@@ -198,7 +198,7 @@ export function registerDiscoveryTools(
         const store = createApiVaultStore(ctx.db, ctx.now);
         // The tag filter narrows the candidates like the authorization filter, before ranking.
         const tagged = tags ? await store.operationsTagged(owner, tags) : null;
-        let extra: VisibleTool[] = await sharedVisibleTools(ctx, targets);
+        let extra = await sharedVisibleTools(ctx, targets, visibleSummaries);
         if (tags && extra.length > 0) {
           const sharedTagged = new Set<string>();
           for (const shareOwner of new Set(targets.map((target) => target.access.share.owner))) {
@@ -208,7 +208,7 @@ export function registerDiscoveryTools(
         }
         // One server, or a tag only API operations have, leaves the gateway's own tools out.
         const own = name === undefined && !tags ? await unlistedOwnTools(server, request) : [];
-        const hits = await searchCatalog<VisibleTool | OwnEntry>(ctx.db, owner, query, {
+        const hits = await searchCatalog<VisibleSummary | OwnEntry>(ctx.db, owner, query, {
           limit,
           filter: (tool) =>
             (tagged === null || tagged.has(`${tool.connectionId}/${tool.name}`)) &&
@@ -220,6 +220,11 @@ export function registerDiscoveryTools(
           extraOnly: sharedOnly,
         });
         const reads = await knownReads(ctx, owner, targets, hits);
+        // Only a tool that can be called now gets its schema; a stale one is inspected first.
+        const callable = hits
+          .slice(0, CALLABLE_HITS)
+          .flatMap((hit) => ('own' in hit || hit.tool.state !== 'active' ? [] : [hit.tool]));
+        const schemas = await inputSchemasOf(ctx.db, callable);
         const results = hits.map((hit, rank) => {
           if ('own' in hit) return ownHit(hit.own, hit.score, rank < CALLABLE_HITS);
           const shown = {
@@ -227,9 +232,9 @@ export function registerDiscoveryTools(
             score: hit.score,
             callWith: reads(hit.tool) ? READ_TOOL : CALL_TOOL,
           };
-          // Only a tool that can be called now; a stale one is inspected first.
-          if (rank >= CALLABLE_HITS || hit.tool.state !== 'active') return shown;
-          const inputSchema = compactSearchSchema(hit.tool.inputSchema);
+          const schema = schemas.get(hit.tool);
+          if (!schema) return shown;
+          const inputSchema = compactSearchSchema(schema);
           return { ...shown, fingerprint: hit.tool.fingerprint, ...(inputSchema ? { inputSchema } : {}) };
         });
         if (hits.some((hit) => !('own' in hit))) return jsonResult({ results });
@@ -273,7 +278,7 @@ export function registerDiscoveryTools(
         if (sharingOn(ctx) && parseSharedServerName(name)) {
           const target = await resolveSharedServer(ctx, principal, name);
           if (!target) return notFound(name);
-          const shared = await sharedVisibleTools(ctx, [target]);
+          const shared = await sharedVisibleTools(ctx, [target], visibleSummaries);
           return jsonResult({
             tools: shared.slice(offset, offset + limit).map((entry) => toolSummary(entry.tool, entry.connectionName)),
             nextOffset: offset + limit < shared.length ? offset + limit : null,
@@ -283,7 +288,7 @@ export function registerDiscoveryTools(
         const connection = await enabledServer(ctx, owner, name, profile);
         if (isToolResult(connection)) return connection;
         const filter = await discoverFilter(ctx.db, owner);
-        const tools = (await visibleTools(ctx.db, owner, connection.id)).filter(
+        const tools = (await visibleSummaries(ctx.db, owner, connection.id)).filter(
           (entry) => profileAllowsTool(profile, entry.tool.connectionId, entry.tool.name) && filter(entry.tool),
         );
         return jsonResult({
@@ -395,8 +400,8 @@ async function knownReads(
   ctx: GatewayContext,
   owner: string,
   targets: readonly SharedTarget[],
-  hits: readonly (VisibleTool | OwnEntry)[],
-): Promise<(tool: CatalogTool) => boolean> {
+  hits: readonly (VisibleSummary | OwnEntry)[],
+): Promise<(tool: CatalogSummary) => boolean> {
   if (!hits.some((hit) => !('own' in hit) && hit.tool.risk === 'read')) return () => false;
   const connections = new Map(
     [...(await ctx.connections.list(owner)), ...targets.map((target) => target.connection)].map((connection) => [

@@ -81,8 +81,9 @@ Estimated tokens (characters / 4) of `tools/list` with the hosted flags of `apps
 - A call by alias is rare now, so audit rows say `via: direct` less often.
 - The change counter of ADR 0086 still moves when a setup fact first appears; a client may re-read a
   list that did not change. No data or schema changes.
-- Search reads every visible catalog row of the owner. That holds for thousands of operations, not for
-  hundreds of thousands; narrowing it in the database is tracked in [#597](https://github.com/bestagentkits/agentkit-mcp/issues/597).
+- Search and listing read a narrow row of every visible tool, without its schemas, since ranking and
+  policies need each one; only the best hits load theirs. That holds for tens of thousands of
+  operations. More than that needs a stored full-text index.
 
 ## Alternatives
 

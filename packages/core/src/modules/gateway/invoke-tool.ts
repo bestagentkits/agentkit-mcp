@@ -16,7 +16,7 @@ import { parseSharedServerName, workspaceApprovalOwner } from '../../apivault/sh
 import type { AuditEvent } from '../../audit/audit.js';
 import { mayCallHost } from '../../auth/principal.js';
 import type { Principal } from '../../auth/verifier.js';
-import { type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
+import { type CatalogSummary, type CatalogTool, markCatalogStale, policyRow } from '../../catalog/index.js';
 import { logFailure } from '../../observability/log-line.js';
 import {
   APPROVED_USE_MS,
@@ -278,7 +278,7 @@ export const storesNothing = (via: InvokeVia): boolean =>
   Object.entries(via).every(([way, set]) => set === undefined || DATABASE_WAYS[way as keyof InvokeVia] === true);
 
 /** Whether the tool only reads, by the owner's classification and by the server's own hint. */
-export const onlyReads = (tool: CatalogTool): boolean =>
+export const onlyReads = (tool: CatalogSummary): boolean =>
   toolRisk(policyRow(tool)).risk === 'read' && toolEffect(tool.annotations, tool.risk) === 'read';
 
 /**
@@ -287,7 +287,7 @@ export const onlyReads = (tool: CatalogTool): boolean =>
  * this server's annotations. A server's own unverified claim is not enough.
  */
 export const knownRead = (
-  tool: CatalogTool,
+  tool: CatalogSummary,
   connection: Pick<UpstreamConnection, 'kind' | 'trustAnnotations'>,
 ): boolean =>
   onlyReads(tool) && (connection.kind !== 'mcp' || connection.trustAnnotations || !toolRisk(policyRow(tool)).hinted);

@@ -1,5 +1,12 @@
 import type { PendingUpdate } from '../../catalog/catalog-model.js';
-import { type CatalogTool, capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, policyRow } from '../../catalog/index.js';
+import {
+  type CatalogSummary,
+  type CatalogTool,
+  capText,
+  MAX_DESCRIPTION_CHARS,
+  MAX_TITLE_CHARS,
+  policyRow,
+} from '../../catalog/index.js';
 import type { Approval } from '../../policy/approvals.js';
 import { decide, type PolicyRule } from '../../policy/evaluate.js';
 import type { SqlDatabase } from '../../store/sql.js';
@@ -44,7 +51,7 @@ export function visibleText(tool: CatalogTool) {
 }
 
 /** Compact listing entry; titles and descriptions are untrusted upstream text and truncated. */
-export function toolSummary(tool: CatalogTool, server: string) {
+export function toolSummary(tool: CatalogSummary, server: string) {
   return {
     server,
     tool: tool.name,
@@ -162,7 +169,7 @@ export function approvalView(approval: Approval) {
  * A predicate telling whether the owner's `discover` policies let a tool be seen. Rules are loaded
  * once, so search and listing filter before ranking without one query per tool.
  */
-export async function discoverFilter(db: SqlDatabase, owner: string): Promise<(tool: CatalogTool) => boolean> {
+export async function discoverFilter(db: SqlDatabase, owner: string): Promise<(tool: CatalogSummary) => boolean> {
   const { results } = await db
     .prepare("SELECT id, level, target, action, effect FROM policies WHERE owner = ? AND action = 'discover'")
     .bind(owner)
