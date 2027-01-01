@@ -115,7 +115,7 @@ export function useOnboarding(generation: number) {
     steps,
     source: probe?.name,
     connected: list
-      ? String(list.items.filter((item) => item.enabled && item.status === 'connected').length) +
+      ? String(list.items.filter((item) => !item.kind && item.enabled && item.status === 'connected').length) +
         (list.nextOffset !== null ? ' on first page' : '')
       : connections.loading
         ? undefined

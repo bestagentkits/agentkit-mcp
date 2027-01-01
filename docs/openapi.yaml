@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "AgentKit MCP management API"
   version: "1.0.0"
-  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public`, `swarm`, `swarm-owner` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding `mcp:invoke`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's `api_mutation` limit (`x-rate-limit-buckets`), except a device's snapshot submission, which is paced per device grant. Operations tagged `subscription-devices` follow the same rules; their decision routes also list the scopes they refuse in `x-forbidden-scopes`.\n\nOperations tagged `api-vault-device` need a bearer access token for this gateway's resource holding `api-vault:device`, issued to a person (`user`), and every route but the key listing an `AK-Device-Proof` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking `mcp:manage`.\n\nOperations tagged `swarm` and `swarm-owner` need a bearer access token holding the scopes in `x-required-scopes` or one of the scopes for the selected action in `x-action-scopes`. An agent reaches only the runs its own client and session started. Only a person signed in at the console, with a token holding none of `x-forbidden-scopes`, approves spending, and only one on the account page raises or removes a limit.\n\nRequest bodies are limited to 65536 bytes. Errors use the `ErrorEnvelope` `{error, code, message, remediation, retryable}` (the shape MCP tool errors and batch items carry under `error`); `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
+  description: "The REST management API of the AgentKit MCP gateway, versioned by path (`/api/v1`). Adding an operation, a field or an error code is not a breaking change; clients ignore unknown response fields.\n\nOperations tagged `observability` need a bearer access token for this gateway's resource holding `observability:read` instead, are read-only and answer only the token subject's own diagnostics. Operations tagged `tenant-diagnostics` and `operator-diagnostics` need `observability:tenant` and `observability:operator` respectively, are read-only, and answer only to a person the instance names for that view.\n\nEvery operation tagged other than `capabilities`, `observability`, `tenant-diagnostics`, `operator-diagnostics`, `subscriptions`, `oauth-public`, `ema-public`, `swarm`, `swarm-owner` and `artifact-transfers` needs a bearer access token for this gateway's resource (audience `MCP_RESOURCE_URL`) holding `mcp:manage`, and acts only on the token subject's own data. Changes (POST, PUT, PATCH, DELETE) are refused with `separation_of_duties` when the token also holds `mcp:invoke` (`x-forbidden-scopes`) and are rate limited per owner (`x-rate-limit-buckets`).\n\nOperations tagged `subscriptions` need a bearer access token for this gateway's resource holding the scopes in `x-required-scopes`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding `mcp:invoke`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's `api_mutation` limit (`x-rate-limit-buckets`), except a device's snapshot submission, which is paced per device grant. Operations tagged `subscription-devices` follow the same rules; their decision routes also list the scopes they refuse in `x-forbidden-scopes`.\n\nOperations tagged `api-vault-device` need a bearer access token for this gateway's resource holding `api-vault:device`, issued to a person (`user`), and every route but the key listing an `AK-Device-Proof` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking `mcp:manage`.\n\nOperations tagged `swarm` and `swarm-owner` need a bearer access token holding the scopes in `x-required-scopes` or one of the scopes for the selected action in `x-action-scopes`. An agent reaches only the runs its own client and session started. Only a person signed in at the console, with a token holding none of `x-forbidden-scopes`, approves spending, and only one on the account page raises or removes a limit.\n\nRequest bodies are limited to 65536 bytes unless an operation allows more (creating a direct database takes 1 MiB, API imports their own limit). Errors use the `ErrorEnvelope` `{error, code, message, remediation, retryable}` (the shape MCP tool errors and batch items carry under `error`); `x-error-codes` lists the codes each response can carry, and docs/auth-contract.md explains them."
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -2344,7 +2344,7 @@ paths:
       tags:
         - tools
       summary: "Search the caller's cached tool definitions across connections"
-      description: "Includes held, disabled and stale tools. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests."
+      description: "Includes held, disabled and stale tools; an API operation and a database query are tools of a `rest` or `database` connection, so `kind=mcp` leaves them out. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2364,6 +2364,16 @@ paths:
             type: string
             minLength: 1
             maxLength: 64
+        - name: kind
+          in: query
+          required: false
+          description: "Only connections of this kind (`rest` is a REST collection)"
+          schema:
+            type: string
+            enum:
+              - mcp
+              - rest
+              - database
         - name: risk
           in: query
           required: false
@@ -6558,7 +6568,7 @@ paths:
       tags:
         - profiles
       summary: "Read whether the caller's agents are listed every tool"
-      description: "An agent's `tools/list` holds the core tools and those of the features its owner has set up (ADR 0086). A tool left out stays callable; every scope and policy check is the same either way."
+      description: "An agent's `tools/list` holds a fixed set of core tools and what its owner pinned (ADR 0091). A tool left out is found with `mcp_search_tools` and stays callable; every scope and policy check is the same either way."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -6598,7 +6608,7 @@ paths:
       operationId: setToolListing
       tags:
         - profiles
-      summary: "List every tool to the caller's agents, or only those of what is set up"
+      summary: "List every tool to the caller's agents, or only the core"
       description: "MCP twin: `tool_listing`. It changes what is listed, never what may be called. A service client is always listed everything (403 `principal_not_allowed`). Audited as `gateway.tool_listing.set`."
       security:
         - bearerAuth:
@@ -31229,6 +31239,99 @@ paths:
       x-forbidden-scopes:
         - "swarm:run"
         - "mcp:invoke"
+  /swarm/github/repositories:
+    get:
+      operationId: listSwarmGitHubRepositories
+      tags:
+        - swarm-owner
+      summary: "List the repositories the connected GitHub account can push to and the App is installed on"
+      description: "Only with `SWARM_GITHUB_ENABLED`. Asks GitHub each time. Archived repositories and suspended installations are left out. Follow `next` until it is null. Shares the lookup limit of 60 a minute and 1,000 a UTC day per owner."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          description: "`next` of the previous page; leave it out to read from the start"
+          schema:
+            type: string
+            pattern: "^\\d{1,6}\\.\\d{1,6}$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmGitHubRepositories"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `coding_unavailable`, `github_not_connected`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - coding_unavailable
+            - github_not_connected
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - github_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - swarm_repository_lookup
   /swarm/github/connect:
     post:
       operationId: connectSwarmGitHub
@@ -35556,6 +35659,43 @@ components:
         - available
         - account
       additionalProperties: false
+    SwarmGitHubRepositories:
+      type: object
+      properties:
+        repositories:
+          type: array
+          items:
+            type: object
+            properties:
+              repositoryId:
+                type: integer
+              repository:
+                type: string
+                description: owner/name
+              private:
+                type: boolean
+              ready:
+                type: boolean
+                description: "False while the installation still has to accept a permission of the App"
+            required:
+              - repositoryId
+              - repository
+              - private
+              - ready
+            additionalProperties: false
+        next:
+          description: "Send it as `cursor` to read on; a page can be empty before the end"
+          type:
+            - string
+            - "null"
+        connectAgain:
+          description: "Connect GitHub again to also list the repositories of organizations"
+          type: boolean
+          const: true
+      required:
+        - repositories
+        - next
+      additionalProperties: false
     SwarmGitHubSignIn:
       type: object
       properties:
@@ -36281,7 +36421,7 @@ components:
           type: boolean
         trustAnnotations:
           type: boolean
-          description: "The owner vouches for the upstream's tool annotations (recorded; hybrid auto-fill no longer depends on it)"
+          description: "The owner vouches for the upstream's tool annotations (what is listed does not depend on it). `mcp_read_tool` runs a tool annotated as a read only when this is on"
         autoApproveContent:
           type: boolean
           description: "Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)"
@@ -36791,8 +36931,7 @@ components:
               format: uuid
               pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
             objects:
-              minItems: 1
-              maxItems: 32
+              maxItems: 256
               type: array
               items:
                 type: object
@@ -36827,6 +36966,10 @@ components:
                   - fields
                   - filters
                 additionalProperties: false
+            allTables:
+              description: "Read any table the login can read, including ones added later. No object list or saved lookup."
+              type: boolean
+              const: true
             operations:
               maxItems: 64
               type: array
@@ -38887,7 +39030,7 @@ components:
       properties:
         showAll:
           type: boolean
-          description: "Whether tools/list holds every tool, not only those of what is set up"
+          description: "Whether tools/list holds every gateway tool, not only the fixed core that reaches the others"
         source:
           type: string
           enum:
@@ -39011,7 +39154,7 @@ components:
           type: array
           items:
             type: string
-          description: "`<connectionId>/<toolName>` tools hybrid mode always exposes"
+          description: "`<connectionId>/<toolName>` tools hybrid mode lists. An API operation or database query is never listed, pinned or not (ADR 0091)"
         revision:
           type: integer
           description: "Raised by every change (0 for the built-in default); send it back to refuse a change on a stale read"
@@ -43813,6 +43956,9 @@ components:
                     type:
                       - string
                       - "null"
+                  connectionName:
+                    description: "Current name of the connection or share; absent once removed or no longer shared with you"
+                    type: string
                   tool:
                     description: "Scrubbed and neutralized tool name; null when none was resolved"
                     type:
@@ -44154,6 +44300,9 @@ components:
                 type:
                   - string
                   - "null"
+              connectionName:
+                description: "Current name of the connection or share; absent once removed or no longer shared with you"
+                type: string
               tool:
                 description: "Scrubbed and neutralized tool name; null when none was resolved"
                 type:
@@ -54723,8 +54872,7 @@ components:
       type: object
       properties:
         objects:
-          minItems: 1
-          maxItems: 32
+          maxItems: 256
           type: array
           items:
             type: object
@@ -54759,6 +54907,10 @@ components:
               - fields
               - filters
             additionalProperties: false
+        allTables:
+          description: "Read any table the login can read, including ones added later. No object list or saved lookup."
+          type: boolean
+          const: true
         operations:
           maxItems: 64
           type: array
@@ -60293,7 +60445,7 @@ components:
                 pattern: "^[a-z][a-z0-9_]{0,63}$"
             - type: "null"
         pinned:
-          description: "Shared operations listed as direct tools for members who may call them"
+          description: "Kept for compatibility: an API operation is never listed as a tool; members find and call it through the gateway tools"
           maxItems: 20
           type: array
           items:
@@ -60463,7 +60615,7 @@ components:
                 pattern: "^[a-z][a-z0-9_]{0,63}$"
             - type: "null"
         pinned:
-          description: "Shared operations listed as direct tools for members who may call them"
+          description: "Kept for compatibility: an API operation is never listed as a tool; members find and call it through the gateway tools"
           maxItems: 20
           type: array
           items:

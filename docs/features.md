@@ -102,9 +102,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
   upstream MCP servers. Upstream credentials are sealed with AES-256-GCM and never shown again, and
   every upstream request goes through an SSRF-safe fetch (HTTPS only, DNS-over-HTTPS check, private
   and metadata addresses refused, this instance's own hosts including `ALLOWED_HOSTS` refused,
-  credentialed cross-origin redirects refused). Agents use six
-  meta-tools and four discovery and routing tools instead of loading every upstream tool, plus the upstream tools their exposure
-  profile lists directly (see **Exposure profiles** below):
+  credentialed cross-origin redirects refused). An agent is listed
+  a fixed core of tools that finds, describes, reads and calls everything else, however many servers,
+  API endpoints, databases and modules there are, plus the tools its owner pinned (see **Exposure
+  profiles** below):
   - `mcp_list_servers`, `mcp_search_tools` (BM25, 5 hits unless `limit` asks for up to 25), `mcp_list_tools`,
     `mcp_get_tool` need `mcp:discover`. For such a caller `tools/list` shows the gateway's own tools in
     short: summary descriptions, compact input schemas, no output schemas. `mcp_get_tool` with `tool`
@@ -114,12 +115,21 @@ turns them on; anything marked "off by default" does nothing until an operator e
     `mcp_call_tool` can follow the search directly; a hit that is held for review, or whose schema
     stays too large, is read with `mcp_get_tool`. An empty server, tool or search answer says what
     to do next in `next`, with the console page in `consoleUrl` where the console is on;
-  - **Only what is set up is listed** ([ADR 0086](adr/0086-list-what-the-owner-set-up.md)): a
-    person's agent is listed the core, what starts each feature and what that leads to, and the tools
-    of what the owner has set up (a server or API collection, a first held call, incident or
-    diagnostic share and so on). Every other tool stays callable under the same checks, `server_info`
-    names them, and "show all tools" lists them: `tool_listing` in chat, the console's Settings page,
+  - **A fixed core is listed** ([ADR 0091](adr/0091-a-fixed-core-of-tools.md)): a person's agent is
+    listed `server_info`, `skills_search`, `skills_read`, `mcp_search_tools`, `mcp_get_tool`,
+    `mcp_read_tool`, `mcp_call_tool`, `mcp_list_servers` and, where the instance serves them,
+    `mcp_get_call_result`, `mcp_add_server`, `mcp_run_code`, `memory` and `artifact_upload`. Every
+    other tool of every module (SSH, Swarm, API Vault, workflows, logs and so on) is found with
+    `mcp_search_tools` and run with `mcp_read_tool` or `mcp_call_tool` by passing `tool` and
+    `arguments` without `server`. The call meets that tool's own scope, validation, rate limit and
+    audit, and calling it by its own name still works. `server_info` names the tools left out, and
+    "show all tools" lists them: `tool_listing` in chat, the console's Settings page,
     `PUT /api/v1/tool-listing`, or `GATEWAY_LIST_ALL_TOOLS` as the instance's default;
+  - **`mcp_read_tool`** is `mcp_call_tool` for reads alone. It carries `readOnlyHint: true`, so a host
+    need not ask before each call, and refuses with `not_read_only` any tool not known to only read: a
+    gateway tool needs its own `readOnlyHint`, an API operation or database query its declared class,
+    and a server's tool `trustAnnotations`. Each search hit names the one to use
+    in `callWith`;
   - `mcp_diagnose` (also `mcp:discover`) says before a long run whether it can start: pass the
     `tools` it will call or a saved `workflow`, or nothing to check every enabled server. It answers
     everything that is missing at once (an ended sign-in, a missing or refused key, a server that is
@@ -275,20 +285,22 @@ turns them on; anything marked "off by default" does nothing until an operator e
     - `on_demand` lists only the meta-tools.
     - `direct` also lists every exposable tool, pinned tools first and the rest by connection and
       name, at most 200.
-    - `hybrid` is the default. It also lists at most `hybridLimit` tools (default 20, at most 50):
-      the pinned tools of any risk first, then, most used first, tools the owner has used through
-      the gateway that are read-only and that the owner's policy runs without approval. An
-      upstream's own `readOnlyHint` counts here ([ADR 0086](adr/0086-list-what-the-owner-set-up.md)).
+    - `hybrid` is the default. It also lists the pinned tools, whatever their risk, at most
+      `hybridLimit` (default 20, at most 50).
+    - An API operation or a database query is never listed in any mode, pinned or not: a collection
+      can hold hundreds. It is found and called by argument; a call by its old alias still works.
+      A request that renders upstream MCP Apps views also lists, beyond `hybridLimit`, up to 20
+      view-linked tools of the connections opted into views, whatever their use or risk
+      ([ADR 0026](adr/0026-upstream-mcp-apps-federation.md#generic-hosts-2027-01-01)).
       Without a stored profile every owner gets this built-in hybrid default (all connections, no
-      pins), so a new owner sees only the meta-tools until they use a read, pin a tool or switch to
-      `direct`.
+      pins), so a new owner sees only the core until they pin a tool or switch to `direct`.
     - A tool is listed only while it is in the profile, enabled, neither quarantined nor stale,
       has an object input schema, is not hidden by a `discover` deny and is not denied for
       `invoke`. The profile also scopes `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`,
       `mcp_get_tool` and `mcp_call_tool`; a left-out tool answers like a missing one.
     - A tool its upstream marks app-only for MCP Apps (`_meta.ui.visibility` without `"model"`) is
-      never catalogued: the gateway forwards no upstream view, so the tool is not listed, searched
-      or callable through it, and a stored one is removed at the connection's next refresh.
+      never catalogued: an app-only tool is not forwarded, so it is not listed, searched
+      or callable through the gateway, and a stored one is removed at the connection's next refresh.
     - Listed tools need both `mcp:discover` and `mcp:invoke`. Each is named
       `<connection>__<tool>`, for example `github__search_issues`. A name with characters outside
       `[A-Za-z0-9_-]`, longer than 64 characters, ambiguous at the `__` split or whose alias would
@@ -311,11 +323,11 @@ turns them on; anything marked "off by default" does nothing until an operator e
       the gateway resolves, or to the one the host echoes in `_meta["best.agentkit/fingerprint"]`.
       To repeat an `approval_required` call, use `mcp_call_tool` with the `approvalId`, or the alias
       with `_meta["best.agentkit/approvalId"]`.
-    - The list is computed per request: 1 D1 query in `on_demand`, 4 in `direct` and 5 with pins or
-      in `hybrid` (profile, connections, policies, pins, catalog), plus one when a hashed
-      alias is listed (to find tools sharing it). Each catalog read is a bounded, index-ordered
-      query: at most the listing bound, or that bound per connection for a hybrid profile that
-      covers only some connections, never the catalog size, with no outbound fetch. A call reads
+    - The list is computed per request: 1 D1 query in `on_demand`, 4 in `hybrid`
+      with pins and in `direct`, and 5 in `direct` with pins (profile, connections, policies, pins,
+      catalog), plus one when a hashed
+      alias is listed (to find tools sharing it), and one for a request that renders upstream views. Each catalog read is a bounded, index-ordered
+      query: at most the listing bound, never the catalog size, with no outbound fetch. A call reads
       only its own tool by index.
     - On the 2026-07-28 era, a caller holding `mcp:discover` is offered `tools.listChanged: true`
       and receives `notifications/tools/list_changed` on a `subscriptions/listen` stream. The
@@ -327,11 +339,10 @@ turns them on; anything marked "off by default" does nothing until an operator e
       - Opening a stream counts against the owner's `listen` rate limit (30 an hour, across every
         instance), and an owner may hold at most 4 open streams per runtime instance.
       - A stream ends at its token's expiry at the latest and re-verifies the token every 10 checks.
-      - A hybrid profile re-ranked by later use is not signalled.
       - The 2025 era advertises `listChanged: false`: with no session and `GET` answered `405`, it
         has no stream to carry notifications. Those hosts see a changed list the next time they
         list tools.
-    - A call that reached the upstream counts as one use of the tool for hybrid ranking.
+    - A call that reached the upstream counts as one use of the tool.
   - Tools whose definition (name, title, description, schemas or annotations) changes upstream are
     quarantined until the owner approves the new version. In Automatic mode a compatible change (new
     wording, a new optional field; never one that could break a call or declares more risk) stops
@@ -793,7 +804,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   connection with `kind: "rest"`: an environment (public HTTPS base URL and non-secret variables), a
   sealed `bearer`, `basic` or `api_key` credential (in a header or one query parameter) and
   operations (method, `{param}` path template, path, query and header parameters, a JSON body and a
-  declared risk of `read`, `write` or `destructive`). Each operation becomes a catalogued tool, so
+  declared risk of `read`, `write` or `destructive`). Each operation becomes a catalog entry, never a listed MCP tool, so
   agents find it with `mcp_search_tools` and call it with `mcp_call_tool` under the same policies,
   approvals, rate limits, argument checks and audit as an MCP tool. The tool fingerprint covers the
   method, path, parameters, base URL, environment and secret reference: editing an operation or
@@ -1126,7 +1137,8 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
     in `instructions`. The checks share the space for instructions with those directions and the quoted issue.
     Look at the agent's report for what passed, failed or was skipped and why.
   - With `SWARM_GITHUB_ENABLED` (off by default) a person connects GitHub once on the console's Swarm
-    page. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
+    page. Settings → GitHub App then lists the repositories that account can push to where the App is
+    installed, asked of GitHub each time. A coding request then names only `owner/name` and, if wanted, issues and a base branch;
     the gateway finds the commit and checks that this person may push there, again when the run
     starts. Not connected, the agent gets a link to pass on. A successful coding run opens
     one draft pull request for each issue; connecting GitHub is the consent for it, and disconnecting ends coding runs
@@ -1288,8 +1300,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   official ext-apps host bridge (`AppBridge`) in headless Chromium, and
   `node scripts/apps-host-smoke.mjs` renders them in a fake host. See [ADR 0024](adr/0024-gateway-owned-mcp-apps.md).
 - Upstream MCP Apps views (with `MCP_APPS_FEDERATION_ENABLED=true` as well, off by default): views of
-  connected servers' model-visible tools reach only the hosts the operator qualified
-  (`MCP_APPS_FEDERATION_CLIENTS`, empty by default), and only for connections their owner opted in
+  connected servers' model-visible tools reach only the hosts `MCP_APPS_FEDERATION_CLIENTS` allows
+  (qualified client ids, or `*` for any MCP Apps host; empty by default), and only for connections
+  their owner opted in
   (`PATCH /api/v1/connections/{id}` with `{"appsFederation": true}`, or the console's connection
   detail; off by default), as opaque per-owner handles read under every check; app-only upstream
   tools stay hidden. See [ADR 0026](adr/0026-upstream-mcp-apps-federation.md).

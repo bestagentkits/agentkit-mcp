@@ -1,18 +1,20 @@
-import type { McpServer, ServerContext } from '@modelcontextprotocol/server';
+import type { McpServer, ServerContext, Tool } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { createApiVaultStore } from '../../apivault/store.js';
 import { hasScope, SCOPES } from '../../auth/scopes.js';
 import type { Principal } from '../../auth/verifier.js';
-import type { CatalogTool, VisibleTool } from '../../catalog/index.js';
-import { policyRow, searchCatalog, visibleTools } from '../../catalog/index.js';
+import type { CatalogSummary, CatalogTool, VisibleSummary } from '../../catalog/index.js';
+import { capText, inputSchemasOf, policyRow, searchCatalog, visibleSummaries } from '../../catalog/index.js';
 import { evaluatePolicy } from '../../policy/evaluate.js';
-import { DESCRIBE_TOOL, fullToolDefinition } from '../../tools/tool-listing.js';
+import { CALL_TOOL, READ_TOOL } from '../../tools/own-tools.js';
+import { DESCRIBE_TOOL, fullToolDefinition, summary, unlistedOwnTools } from '../../tools/tool-listing.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
 import { enableOperationsUrl } from './api-vault-next.js';
 import { canAddServer } from './chat-tools.js';
 import type { GatewayContext } from './context.js';
 import { quarantinedTool } from './held-tool.js';
+import { knownRead } from './invoke-tool.js';
 import {
   consoleLink,
   DISCOVERY_ANNOTATIONS,
@@ -34,6 +36,9 @@ import {
 } from './sharing-access.js';
 import { compactSearchSchema, discoverFilter, toolSummary, visibleText } from './views.js';
 
+/** What kind of thing a server is, in the words the console uses. */
+const KINDS = { mcp: 'mcp', rest: 'api', database: 'database' } as const;
+
 const ToolSummary = z.object({
   server: z.string(),
   tool: z.string(),
@@ -45,6 +50,8 @@ const ToolSummary = z.object({
 
 /** How many of the best hits carry what a call needs, so a search can be followed by the call. */
 const CALLABLE_HITS = 3;
+/** Longest description of a gateway tool in a search hit. */
+const MAX_OWN_DESCRIPTION = 500;
 
 /** Where to go when discovery has nothing to show. */
 const NEXT = {
@@ -89,10 +96,18 @@ export function registerDiscoveryTools(
     {
       title: 'List connected MCP servers',
       description:
-        'List connected servers.\n\nYour enabled upstream MCP servers. Search their tools with mcp_search_tools.',
+        'List connected servers, API collections and databases.\n\n' +
+        'kind says which each one is. None of their tools is listed by itself: search them with mcp_search_tools.',
       inputSchema: z.object({}).strict(),
       outputSchema: z.object({
-        servers: z.array(z.object({ name: z.string(), status: z.string(), lastRefreshedAt: z.number().nullable() })),
+        servers: z.array(
+          z.object({
+            name: z.string(),
+            kind: z.enum(['mcp', 'api', 'database']),
+            status: z.string(),
+            lastRefreshedAt: z.number().nullable(),
+          }),
+        ),
         ...NEXT,
       }),
       annotations: DISCOVERY_ANNOTATIONS,
@@ -113,6 +128,7 @@ export function registerDiscoveryTools(
           )
           .map((connection) => ({
             name: connection.name,
+            kind: KINDS[connection.kind],
             status: connection.status,
             lastRefreshedAt: connection.lastRefreshedAt,
           }));
@@ -120,6 +136,7 @@ export function registerDiscoveryTools(
         for (const target of shared) {
           servers.push({
             name: target.name,
+            kind: KINDS.rest,
             status: target.connection.status,
             lastRefreshedAt: target.connection.lastRefreshedAt,
           });
@@ -134,15 +151,17 @@ export function registerDiscoveryTools(
   server.registerTool(
     'mcp_search_tools',
     {
-      title: 'Search upstream tools',
+      title: 'Search tools',
       description:
-        'Search connected tools; top hits carry inputSchema and fingerprint.\n\n' +
-        `Pass them to mcp_call_tool. query is keywords, matched by BM25 over name and description; server is a name from mcp_list_servers${apiVault ? ' (a REST collection is one too); tags keeps the REST operations with all of them' : ''}. The top ${CALLABLE_HITS} hits carry a compact input schema; for another hit, a schema too large to include, or the full definition, use mcp_get_tool. Finding a tool does not grant permission to call it.`,
+        'Search every tool you can use: connected tools, API endpoints, databases and this gateway’s own. Call a hit with the tool its callWith names.\n\n' +
+        `The gateway lists only a few tools; the rest are found here. A hit without server is a gateway tool: call it with tool and arguments alone. Top hits carry inputSchema and fingerprint to pass on. query is keywords, matched by BM25 over name and description; server is a name from mcp_list_servers${apiVault ? ' (a REST collection is one too); tags keeps the REST operations with all of them' : ''}. The top ${CALLABLE_HITS} hits carry a compact input schema; for another hit, a schema too large to include, or the full definition, use mcp_get_tool. Finding a tool does not grant permission to call it.`,
       inputSchema: searchInput,
       outputSchema: z.object({
         results: z.array(
           ToolSummary.extend({
+            server: z.string().optional().describe('Absent for one of this gateway’s own tools'),
             score: z.number(),
+            callWith: z.enum([READ_TOOL, CALL_TOOL]),
             fingerprint: z.string().optional().describe('Pass it to mcp_call_tool'),
             inputSchema: z.record(z.string(), z.unknown()).optional(),
           }),
@@ -151,7 +170,7 @@ export function registerDiscoveryTools(
       }),
       annotations: DISCOVERY_ANNOTATIONS,
     },
-    (input) =>
+    (input, request) =>
       guarded(async () => {
         const { query, server: name, limit } = input;
         const tags = apiVault ? (input as { tags?: string[] }).tags : undefined;
@@ -179,7 +198,7 @@ export function registerDiscoveryTools(
         const store = createApiVaultStore(ctx.db, ctx.now);
         // The tag filter narrows the candidates like the authorization filter, before ranking.
         const tagged = tags ? await store.operationsTagged(owner, tags) : null;
-        let extra: VisibleTool[] = await sharedVisibleTools(ctx, targets);
+        let extra = await sharedVisibleTools(ctx, targets, visibleSummaries);
         if (tags && extra.length > 0) {
           const sharedTagged = new Set<string>();
           for (const shareOwner of new Set(targets.map((target) => target.access.share.owner))) {
@@ -187,7 +206,9 @@ export function registerDiscoveryTools(
           }
           extra = extra.filter((entry) => sharedTagged.has(`${entry.tool.connectionId}/${entry.tool.name}`));
         }
-        const hits = await searchCatalog(ctx.db, owner, query, {
+        // One server, or a tag only API operations have, leaves the gateway's own tools out.
+        const own = name === undefined && !tags ? await unlistedOwnTools(server, request) : [];
+        const hits = await searchCatalog<VisibleSummary | OwnEntry>(ctx.db, owner, query, {
           limit,
           filter: (tool) =>
             (tagged === null || tagged.has(`${tool.connectionId}/${tool.name}`)) &&
@@ -195,18 +216,35 @@ export function registerDiscoveryTools(
             reachable(tool.connectionId) &&
             discoverable(tool),
           ...(connectionId ? { connectionId } : {}),
-          extra,
+          extra: [...extra, ...own.map((tool) => ({ tool: ownText(tool), connectionName: '', own: tool }))],
           extraOnly: sharedOnly,
         });
+        const reads = await knownReads(ctx, owner, targets, hits);
+        // Only a tool that can be called now gets its schema; a stale one is inspected first.
+        const callable = hits
+          .slice(0, CALLABLE_HITS)
+          .flatMap((hit) => ('own' in hit || hit.tool.state !== 'active' ? [] : [hit.tool]));
+        const schemas = await inputSchemasOf(ctx.db, callable);
         const results = hits.map((hit, rank) => {
-          const summary = { ...toolSummary(hit.tool, hit.connectionName), score: hit.score };
-          // Only a tool that can be called now; a stale one is inspected first.
-          if (rank >= CALLABLE_HITS || hit.tool.state !== 'active') return summary;
-          const inputSchema = compactSearchSchema(hit.tool.inputSchema);
-          return { ...summary, fingerprint: hit.tool.fingerprint, ...(inputSchema ? { inputSchema } : {}) };
+          if ('own' in hit) return ownHit(hit.own, hit.score, rank < CALLABLE_HITS);
+          const shown = {
+            ...toolSummary(hit.tool, hit.connectionName),
+            score: hit.score,
+            callWith: reads(hit.tool) ? READ_TOOL : CALL_TOOL,
+          };
+          const schema = schemas.get(hit.tool);
+          if (!schema) return shown;
+          const inputSchema = compactSearchSchema(schema);
+          return { ...shown, fingerprint: hit.tool.fingerprint, ...(inputSchema ? { inputSchema } : {}) };
         });
-        if (results.length > 0) return jsonResult({ results });
+        if (hits.some((hit) => !('own' in hit))) return jsonResult({ results });
         const connected = (await ctx.connections.list(owner)).length > 0;
+        if (results.length > 0) {
+          if (connected || targets.length > 0) return jsonResult({ results });
+          // Gateway tools may be all the caller needs; connecting something is the next step if not.
+          const start = noServers(ctx, principal, false, apiVault);
+          return jsonResult({ results, ...start, next: `If none of these fits: ${start.next}` });
+        }
         return jsonResult({
           results,
           ...(connected || targets.length > 0
@@ -240,7 +278,7 @@ export function registerDiscoveryTools(
         if (sharingOn(ctx) && parseSharedServerName(name)) {
           const target = await resolveSharedServer(ctx, principal, name);
           if (!target) return notFound(name);
-          const shared = await sharedVisibleTools(ctx, [target]);
+          const shared = await sharedVisibleTools(ctx, [target], visibleSummaries);
           return jsonResult({
             tools: shared.slice(offset, offset + limit).map((entry) => toolSummary(entry.tool, entry.connectionName)),
             nextOffset: offset + limit < shared.length ? offset + limit : null,
@@ -250,7 +288,7 @@ export function registerDiscoveryTools(
         const connection = await enabledServer(ctx, owner, name, profile);
         if (isToolResult(connection)) return connection;
         const filter = await discoverFilter(ctx.db, owner);
-        const tools = (await visibleTools(ctx.db, owner, connection.id)).filter(
+        const tools = (await visibleSummaries(ctx.db, owner, connection.id)).filter(
           (entry) => profileAllowsTool(profile, entry.tool.connectionId, entry.tool.name) && filter(entry.tool),
         );
         return jsonResult({
@@ -326,6 +364,55 @@ export function registerDiscoveryTools(
         );
       }),
   );
+}
+
+/** One of this gateway's own tools among the candidates of a search. */
+interface OwnEntry {
+  tool: { name: string; description: string | null };
+  connectionName: string;
+  own: Tool;
+}
+
+/** Ranked by title and summary: the long detail of a gateway tool would match almost any query. */
+const ownText = (tool: Tool) => ({
+  name: tool.name,
+  description: `${tool.title ?? ''} ${summary(tool.description ?? '')}`,
+});
+
+/** A gateway tool as a search hit. */
+function ownHit(tool: Tool, score: number, callable: boolean) {
+  const { readOnlyHint, destructiveHint } = tool.annotations ?? {};
+  const inputSchema = callable ? compactSearchSchema(tool.inputSchema) : undefined;
+  return {
+    tool: tool.name,
+    title: tool.title ?? null,
+    description: capText(tool.description ?? '', MAX_OWN_DESCRIPTION),
+    risk: readOnlyHint ? 'read' : destructiveHint ? 'destructive' : 'write',
+    state: 'active',
+    score,
+    callWith: readOnlyHint ? READ_TOOL : CALL_TOOL,
+    ...(inputSchema ? { inputSchema } : {}),
+  };
+}
+
+/** Which of the connected tools found are known to only read; asks for the connections only when one may. */
+async function knownReads(
+  ctx: GatewayContext,
+  owner: string,
+  targets: readonly SharedTarget[],
+  hits: readonly (VisibleSummary | OwnEntry)[],
+): Promise<(tool: CatalogSummary) => boolean> {
+  if (!hits.some((hit) => !('own' in hit) && hit.tool.risk === 'read')) return () => false;
+  const connections = new Map(
+    [...(await ctx.connections.list(owner)), ...targets.map((target) => target.connection)].map((connection) => [
+      connection.id,
+      connection,
+    ]),
+  );
+  return (tool) => {
+    const connection = connections.get(tool.connectionId);
+    return connection !== undefined && knownRead(tool, connection);
+  };
 }
 
 /** The next step when the caller has no server to use: none connected, or none available to it. */

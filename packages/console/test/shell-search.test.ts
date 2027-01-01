@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { slugName } from '../src/app/pages/api-vault-name.js';
-import { matching, namedCommands } from '../src/app/shell/command.js';
+import { matching, namedCommands, toolCommands } from '../src/app/shell/command.js';
 import type { ShellData } from '../src/app/shell/data.js';
 import { searchKeys, sessionMark } from '../src/app/shell/sidebar.js';
 
@@ -41,6 +41,19 @@ describe('what the palette finds by name', () => {
     expect(matching(commands, 'api.example').map(({ label }) => label)).toEqual(['store-api']);
     expect(matching(commands, 'nothing like it')).toEqual([]);
     expect(matching(commands, '')).toHaveLength(3);
+  });
+});
+
+describe('the tools the palette finds', () => {
+  it('shows an API endpoint as one, in its collection, after the real tools', () => {
+    const found = [
+      { name: 'get_order', connectionId: 'b', connection: 'store-api' },
+      { name: 'send_invoice', connectionId: 'a', connection: 'billing' },
+    ] as Parameters<typeof toolCommands>[0];
+    expect(toolCommands(found, data).map(({ group, label }) => [group, label])).toEqual([
+      ['Tools', 'send_invoice'],
+      ['API endpoints', 'get_order'],
+    ]);
   });
 });
 

@@ -92,14 +92,15 @@ export async function readCappedBytes(request: Request, limit: number): Promise<
 export async function parseBody<T extends z.ZodType>(
   c: Context,
   schema: T,
+  maxBytes = MAX_BODY_BYTES,
 ): Promise<{ ok: true; data: z.infer<T> } | ({ ok: false } & BodyRefusal)> {
-  const text = await readCappedText(c.req.raw, MAX_BODY_BYTES);
+  const text = await readCappedText(c.req.raw, maxBytes);
   if (text === null) {
     return {
       ok: false,
       status: 413,
       error: 'payload_too_large',
-      message: `Request body exceeds ${MAX_BODY_BYTES} bytes`,
+      message: `Request body exceeds ${maxBytes} bytes`,
     };
   }
   let raw: unknown;
@@ -131,8 +132,12 @@ export function validateBody<T extends z.ZodType>(
 }
 
 /** Parse a bounded JSON body against a zod schema, or return a 400/413 Response. */
-export async function readBody<T extends z.ZodType>(c: Context, schema: T): Promise<z.infer<T> | Response> {
-  const body = await parseBody(c, schema);
+export async function readBody<T extends z.ZodType>(
+  c: Context,
+  schema: T,
+  maxBytes?: number,
+): Promise<z.infer<T> | Response> {
+  const body = await parseBody(c, schema, maxBytes);
   return body.ok ? body.data : apiError(c, body.status, body.error, body.message);
 }
 

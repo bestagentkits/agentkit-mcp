@@ -116,9 +116,8 @@ export interface GatewayConfig {
    */
   gatewayResponseCacheEnabled: boolean;
   /**
-   * `GATEWAY_LIST_ALL_TOOLS`: the instance's default of the "show all tools" switch (ADR 0086). Off
-   * by default: a person's agent is listed the core tools and those of the features that person has
-   * set up. An owner's own choice (`tool_listing`, `PUT /api/v1/tool-listing`) wins over it.
+   * `GATEWAY_LIST_ALL_TOOLS`: the instance's default of the "show all tools" switch (ADR 0091). Off
+   * by default: a person's agent is listed a fixed core of tools and what that person pinned. An owner's own choice (`tool_listing`, `PUT /api/v1/tool-listing`) wins over it.
    */
   gatewayListAllTools: boolean;
   /**
@@ -259,14 +258,14 @@ export interface GatewayConfig {
   mcpAppsEnabled: boolean;
   /**
    * `MCP_APPS_FEDERATION_ENABLED`: federate upstream MCP Apps views of model-visible tools (ADR 0026,
-   * Option C) to qualified hosts: a 2026-07-28 request from an allowlisted OAuth client that declares
-   * both `io.modelcontextprotocol/ui` and `best.agentkit/apps-federation`. Off by default; needs
+   * Option C) to the hosts `mcpAppsFederationClients` allows, on 2026-07-28 requests. Off by default; needs
    * `MCP_APPS_ENABLED`. Off means no upstream view is catalogued, linked or served.
    */
   mcpAppsFederationEnabled: boolean;
   /**
    * `MCP_APPS_FEDERATION_CLIENTS`: OAuth client ids of the hosts qualified for upstream views, comma
-   * separated. Empty by default, which serves upstream views to nobody. Needs
+   * separated, each also declaring `best.agentkit/apps-federation`; `*` adds any MCP Apps host.
+   * Empty by default, which serves upstream views to nobody. Needs
    * `MCP_APPS_FEDERATION_ENABLED`.
    */
   mcpAppsFederationClients: string[];

@@ -27,7 +27,7 @@ describe('gateway meta-tools: scope gating', () => {
     expect(discoverTools).toEqual(expect.arrayContaining(GATEWAY_TOOLS.slice(0, 4)));
     expect(discoverTools).not.toContain('mcp_call_tool');
     const invoke = await h.mcp(await h.token('mcp:invoke'));
-    expect((await names(invoke)).filter((n) => n.startsWith('mcp_'))).toEqual(['mcp_call_tool']);
+    expect((await names(invoke)).filter((n) => n.startsWith('mcp_'))).toEqual(['mcp_call_tool', 'mcp_read_tool']);
     const skillsOnly = await h.mcp(await h.token('skills:read'));
     expect((await names(skillsOnly)).filter((n) => n.startsWith('mcp_'))).toEqual([]);
     const annotations = Object.fromEntries((await discover.listTools()).tools.map((t) => [t.name, t.annotations]));
@@ -69,7 +69,7 @@ describe('gateway meta-tools: discovery', () => {
     expect(denied.status).toBe(201);
     const agent = await h.mcp(await h.token(AGENT));
     const search = payload(await agent.callTool({ name: 'mcp_search_tools', arguments: { query: 'pull requests' } }));
-    expect(search.results).toEqual([]);
+    expect(search.results.filter((hit: { server?: string }) => hit.server !== undefined)).toEqual([]);
     const get = await agent.callTool({
       name: 'mcp_get_tool',
       arguments: { server: 'upstream', tool: 'search_pull_requests' },

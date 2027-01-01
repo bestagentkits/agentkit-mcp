@@ -47,13 +47,20 @@ function ReadData({ data }: { data: Data }) {
   if (Array.isArray(data.objects)) {
     const objects = strings(data.objects);
     return (
-      <DataTable
-        caption="Approved objects"
-        rows={objects}
-        rowKey={(name) => name}
-        empty="No objects returned."
-        columns={[{ header: 'Object', render: (name) => <code>{name}</code> }]}
-      />
+      <>
+        <DataTable
+          caption="Approved objects"
+          rows={objects}
+          rowKey={(name) => name}
+          empty="No objects returned."
+          columns={[{ header: 'Object', render: (name) => <code>{name}</code> }]}
+        />
+        {typeof data.next === 'string' && (
+          <p class="meta">
+            More tables follow <code>{data.next}</code>.
+          </p>
+        )}
+      </>
     );
   }
   if (typeof data.object === 'string')
@@ -229,7 +236,7 @@ function RunRead({
           </label>
           <p class="meta">
             Use a separate token with <code>mcp:discover</code> and <code>mcp:invoke</code>. It is cleared on
-            submission. Your dashboard session cannot run tools.
+            submission. Your dashboard session cannot run queries.
           </p>
         </div>
       </fieldset>
@@ -273,7 +280,7 @@ export function SchemaExplorer(props: DatabaseContext) {
   const { connection, details, tools, reload } = props;
   const names = details.objects?.map((object) => object.name) ?? namedObjects(tools);
   const [chosen, setChosen] = useState('');
-  const name = names.includes(chosen) ? chosen : (names[0] ?? '');
+  const name = details.allTables ? chosen.trim() : names.includes(chosen) ? chosen : (names[0] ?? '');
   const object = details.objects?.find((item) => item.name === name);
   const saved = tools.filter(
     (tool) =>
@@ -288,6 +295,15 @@ export function SchemaExplorer(props: DatabaseContext) {
     <>
       <Panel title="Schema" id="db-schema" actions={<RefreshButton busy={false} onClick={reload} />}>
         {names.length > 0 && <ObjectPicker names={names} value={name} select={setChosen} />}
+        {details.allTables && (
+          <>
+            <p class="meta">This connection shares every table its login can read, including new ones.</p>
+            <label class="field">
+              Table name
+              <input value={chosen} maxLength={63} onInput={(event) => setChosen(event.currentTarget.value)} />
+            </label>
+          </>
+        )}
         {details.tenantField && (
           <p class="meta">
             The runner applies the tenant filter on <code>{details.tenantField}</code> to every read.
@@ -297,7 +313,7 @@ export function SchemaExplorer(props: DatabaseContext) {
           <ColumnTable fields={object.fields} filters={object.filters} />
         ) : (
           <p class="meta">
-            Only metadata in the runner’s catalog is visible here. Use an approved discovery tool below for live
+            Only metadata in the runner’s catalog is visible here. Use an approved discovery query below for live
             details.
           </p>
         )}
@@ -312,7 +328,7 @@ export function SchemaExplorer(props: DatabaseContext) {
               empty=""
               columns={[
                 {
-                  header: 'Tool',
+                  header: 'Query',
                   render: (item) => <a href={databaseLink(connection.id, 'tools', item.name)}>{item.name}</a>,
                 },
                 {
@@ -335,7 +351,7 @@ export function SchemaExplorer(props: DatabaseContext) {
         {tool && connection.enabled ? (
           <>
             <label class="field">
-              Discovery tool
+              Discovery query
               <select value={tool.name} onChange={(event) => setQuery(event.currentTarget.value)}>
                 {live.map((t) => (
                   <option key={t.name} value={t.name}>
@@ -355,7 +371,7 @@ export function SchemaExplorer(props: DatabaseContext) {
         ) : (
           <p>
             Enable this connection and approve <code>db_describe</code> or <code>db_list_objects</code> in{' '}
-            <a href={databaseLink(connection.id, 'tools')}>the tool list</a> to inspect live metadata.
+            <a href={databaseLink(connection.id, 'tools')}>the query list</a> to inspect live metadata.
           </p>
         )}
       </Panel>
@@ -426,6 +442,8 @@ function StandardQuery(props: ReadContext) {
   const [object, setObject] = useState(names[0] ?? '');
   const [fields, setFields] = useState<string[]>([]);
   const [manual, setManual] = useState('');
+  const [search, setSearch] = useState('');
+  const [after, setAfter] = useState('');
   const [filter, setFilter] = useState('');
   const [limit, setLimit] = useState('50');
   const current = details.objects?.find((item) => item.name === object);
@@ -440,7 +458,9 @@ function StandardQuery(props: ReadContext) {
         .filter(Boolean);
   const args = metadata
     ? tool.name === 'db_list_objects'
-      ? {}
+      ? details.allTables
+        ? { ...(search ? { search } : {}), ...(after ? { after } : {}) }
+        : {}
       : object
         ? { object }
         : null
@@ -460,6 +480,24 @@ function StandardQuery(props: ReadContext) {
             setFilter('');
           }}
         />
+      )}
+      {details.allTables && tool.name === 'db_list_objects' && (
+        <div class="filters">
+          <label class="field">
+            Name contains
+            <input value={search} maxLength={63} onInput={(event) => setSearch(event.currentTarget.value)} />
+          </label>
+          <label class="field">
+            List names after
+            <input value={after} maxLength={255} onInput={(event) => setAfter(event.currentTarget.value)} />
+          </label>
+        </div>
+      )}
+      {names.length === 0 && tool.name !== 'db_list_objects' && (
+        <label class="field">
+          Table name
+          <input required value={object} maxLength={63} onInput={(event) => setObject(event.currentTarget.value)} />
+        </label>
       )}
       {!metadata && (
         <>
@@ -543,7 +581,7 @@ export function TryTool(props: DatabaseContext & { toolName: string | null }) {
   const ready = tool && connection.enabled && canRun(tool) ? tool : null;
   return (
     <Panel
-      title={tool ? `Try ${tool.name}` : 'Try a tool'}
+      title={tool ? `Try ${tool.name}` : 'Try a query'}
       id="db-try"
       actions={<a href={databaseLink(connection.id, 'tools')}>Close</a>}
     >

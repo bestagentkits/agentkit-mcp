@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Opt-in, local-only conformance run. Requires Docker, Bash and the installed workspace.
+# Conformance run, locally and in CI. Requires Docker, Bash and the installed workspace.
 # Containers share only synthetic data, have no host mounts and publish ephemeral loopback ports.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

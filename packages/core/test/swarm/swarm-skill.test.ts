@@ -23,6 +23,7 @@ import { PROBLEM_CODES, SWARM_FAILURE_CODES } from '../../src/swarm/failure.js';
 import { DEFAULT_RETENTION, SWARM_LIMITS } from '../../src/swarm/limits.js';
 import { inputsFor, PreviewInput, StartInput } from '../../src/swarm/terms.js';
 import type { WireTask } from '../../src/tasks/mcp-tasks.js';
+import { CALL_TOOL, SEARCH_TOOL } from '../../src/tools/own-tools.js';
 import { SKILL_COMPAT_TOOL_NAMES, scoreSkill, sha256Hex } from '../../src/tools/skill-compat-tools.js';
 import { memoryR2Bucket } from '../artifacts/artifact-fixtures.js';
 import { createGatewayHarness, KEYRING, payload } from '../gateway/gateway-harness.js';
@@ -166,6 +167,9 @@ async function vocabulary(): Promise<Set<string>> {
     SCOPES.mcpInvoke,
     SCOPES.skillsRead,
     ...SKILL_COMPAT_TOOL_NAMES,
+    // How an agent reaches a tool its listing leaves out.
+    SEARCH_TOOL,
+    CALL_TOOL,
   ]);
   for (const tool of tools) {
     if (!/^(swarm|artifact)_|^server_info$|^decisions_route$/.test(tool.name)) continue;

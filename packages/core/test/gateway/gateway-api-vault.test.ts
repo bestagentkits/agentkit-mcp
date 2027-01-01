@@ -506,7 +506,8 @@ describe('API Vault: REST connections', () => {
     })) as CallResult;
     expect(result.isError).toBe(true);
     const search = payload(await agent.callTool({ name: 'mcp_search_tools', arguments: { query: 'user' } }));
-    expect(search.results).toEqual([]);
+    // Only the gateway's own tools, which name no server, can match.
+    expect(search.results.filter((hit: Payload) => hit.server !== undefined)).toEqual([]);
     expect(h.rest.count()).toBe(0);
   });
 

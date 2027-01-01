@@ -156,3 +156,25 @@ it('requires a human management principal and supports a deliberate role-only re
   });
   expect(result.structuredContent).toMatchObject({ meta: { returned: 2 } });
 });
+
+it('saves one connection that holds every table of a large schema', { timeout: 60000 }, async ({ onTestFinished }) => {
+  const { root, cleanup } = prepare();
+  onTestFinished(cleanup);
+  const columns = Array.from({ length: 20 }, (_, i) => `reporting_column_${i}`);
+  const database = new DatabaseSync(join(root, createHash('sha256').update('user-1').digest('hex'), 'orders.sqlite'));
+  database.exec('DROP TABLE orders');
+  for (let i = 0; i < 145; i++) database.exec(`CREATE TABLE t${i}(${columns.map((name) => `${name} TEXT`).join(',')})`);
+  database.close();
+  const h = await createGatewayHarness({}, { databaseRuntime: nodeDatabaseRuntime(root) });
+  const manager = await h.token('mcp:manage', 'user-1', 'console');
+  const inspect = await h.api('POST', '/databases/inspect', manager, { source });
+  const objects = inspect.json.objects.map((o: { name: string; fields: object }) => ({ ...o, filters: o.fields }));
+  expect(objects).toHaveLength(145);
+  const body = { name: 'shop', source, objects, roleOnly: true, tools: ['db_list_objects', 'db_select'] };
+  expect(JSON.stringify(body).length).toBeGreaterThan(64 * 1024);
+  const added = await h.api('POST', '/databases', manager, body);
+  expect(added.status, added.json.message).toBe(201);
+  expect(added.json.connection.status).toBe('connected');
+  const view = await h.api('GET', `/databases/${added.json.connection.id}`, manager);
+  expect(view.json.objects).toHaveLength(145);
+});

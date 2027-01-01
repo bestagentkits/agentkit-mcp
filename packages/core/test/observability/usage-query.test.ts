@@ -616,6 +616,54 @@ describe('usage cost attribution', () => {
 });
 
 describe('usage isolation and caps', () => {
+  it("names the owner's connection on every tool row, in the report and in the drilldown", async () => {
+    const { db, service } = await setup();
+    const connection = (id: string, owner: string, name: string) =>
+      db
+        .prepare(
+          `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at)
+           VALUES (?, ?, ?, 'https://up.test/mcp', 'none', 'connected', 1, 1, 1)`,
+        )
+        .bind(id, owner, name)
+        .run();
+    await connection('conn-1', 'user-1', 'github');
+    // Another owner's connection never lends its name.
+    await connection('conn-2', 'user-2', 'theirs');
+    await insert(db, [call('echo', 'success'), call('other', 'success', { connectionId: 'conn-2' })]);
+    const window = { since: SINCE, until: UNTIL };
+    for (const items of [
+      (await service.report('user-1', window)).tools.items,
+      (await service.tools('user-1', window)).items,
+    ]) {
+      expect(items.find((row) => row.tool === 'echo')?.connectionName).toBe('github');
+      expect(items.find((row) => row.tool === 'other')).not.toHaveProperty('connectionName');
+    }
+  });
+
+  it('names a shared connection by its share, only while the caller is in the workspace', async () => {
+    const { db, service } = await setup();
+    await db
+      .prepare(
+        `INSERT INTO api_workspace_shares (id, workspace_id, owner, connection_id, name, limits, created_at, updated_at)
+         VALUES ('s1', 'w1', 'user-2', 'conn-1', 'billing', '{}', 1, 1)`,
+      )
+      .run();
+    await insert(db, [call('echo', 'success')]);
+    const window = { since: SINCE, until: UNTIL };
+    const name = async () => [
+      (await service.report('user-1', window)).tools.items[0]?.connectionName,
+      (await service.tools('user-1', window)).items[0]?.connectionName,
+    ];
+    expect(await name()).toEqual([undefined, undefined]);
+    await db
+      .prepare(
+        `INSERT INTO api_workspace_members (workspace_id, subject, roles, added_by, created_at, updated_at)
+         VALUES ('w1', 'user-1', '["caller"]', 'user-2', 1, 1)`,
+      )
+      .run();
+    expect(await name()).toEqual(['billing', 'billing']);
+  });
+
   it('never mixes another owner into figures, breakdowns or comparisons', async () => {
     const { db, service } = await setup();
     await insert(db, [

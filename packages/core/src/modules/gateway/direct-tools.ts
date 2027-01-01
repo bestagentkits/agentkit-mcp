@@ -3,7 +3,7 @@ import { controlsFromMeta } from '../../apivault/call-controls.js';
 import { parseSharedServerName } from '../../apivault/sharing-model.js';
 import { federationRequest, viewMarker } from '../../apps/apps-federation.js';
 import type { Principal } from '../../auth/verifier.js';
-import { capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, policyRow } from '../../catalog/index.js';
+import { capText, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS } from '../../catalog/index.js';
 import { withObjectProperties } from '../../tools/tool-listing.js';
 import { toolError } from '../../tools/tool-results.js';
 import { stripHiddenCharacters } from '../../upstream/upstream-error.js';
@@ -13,7 +13,7 @@ import { ALIAS_SEPARATOR, type DirectTool, resolveDirectCall, resolveExposure, t
 import { invokeTool } from './invoke-tool.js';
 import { guarded } from './meta-shared.js';
 import { consumeToolCall } from './rate-limit.js';
-import { holds, memberSharedServers, sharedVisibleTools, sharingOn } from './sharing-access.js';
+import { sharingOn } from './sharing-access.js';
 import { checkViewCall, listedViewMeta } from './upstream-views.js';
 
 /** `_meta` keys on a direct tool definition and, optionally, on a `tools/call` request for it. */
@@ -145,7 +145,8 @@ export function boundedDefinitions(
  * `list` resolves the effective profile's exposure for this request (at most 5 bounded D1 queries;
  * see `resolveExposure`). `call` first consumes the per-owner call limit, then resolves the alias by
  * index lookups of that one tool (see `resolveDirectCall`): any exposable tool of the profile
- * resolves, not only the ones the mode lists, and the alias of a tool never depends on listing
+ * resolves, not only the ones the mode lists (an API operation or database read, which is never
+ * listed, included, so a host's older list keeps working), and the alias of a tool never depends on listing
  * order, pins or usage. The call then runs the governed path of `mcp_call_tool` ({@link invokeTool})
  * pinned to the resolved fingerprint or, when the host echoes it in `_meta`, to the one it listed. A
  * host that cannot set `_meta` repeats an `approval_required` call through `mcp_call_tool`, which
@@ -156,15 +157,11 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
   return {
     async list(reserved, request) {
       const ctx = await load();
-      const { profile, direct: own } = await resolveExposure(ctx, owner, reserved);
-      // Operations a workspace pinned for its callers (ADR 0039), resolved live like every listing.
-      const direct =
-        profile.mode === 'on_demand' || !sharingOn(ctx)
-          ? own
-          : [...own, ...(await sharedPins(ctx, principal, reserved))];
+      // Upstream views are linked only for a request of a host that may render them (ADR 0026).
+      const rendersViews = federationRequest(ctx.config, principal, request);
+      const { direct } = await resolveExposure(ctx, owner, reserved, { views: rendersViews });
       const views = new Map<string, Record<string, unknown>>();
-      // Upstream views are linked only for a qualified host's request (ADR 0026); no query is added.
-      if (federationRequest(ctx.config, principal, request)) {
+      if (rendersViews) {
         for (const entry of direct) {
           const view = await listedViewMeta(owner, entry);
           if (view) views.set(entry.alias, view);
@@ -262,42 +259,4 @@ function sharedAliasParts(alias: string): { server: string; tool: string } | nul
   const server = alias.slice(0, at);
   if (!parseSharedServerName(server)) return null;
   return { server, tool: alias.slice(at + ALIAS_SEPARATOR.length) };
-}
-
-/**
- * The pinned operations of every share the caller may call now, as direct tools: only plain
- * aliases (a shared alias is never hashed) that no reserved name takes.
- */
-async function sharedPins(
-  ctx: GatewayContext,
-  principal: Principal,
-  reserved: ReadonlySet<string>,
-): Promise<DirectTool[]> {
-  const targets = (await memberSharedServers(ctx, principal)).filter(
-    (target) => holds(target.access, 'caller') && target.access.share.pinned.length > 0,
-  );
-  const out: DirectTool[] = [];
-  for (const entry of await sharedVisibleTools(ctx, targets)) {
-    const target = targets.find((candidate) => candidate.name === entry.connectionName);
-    if (!target?.access.share.pinned.includes(entry.tool.name)) continue;
-    const alias = await toolAlias(entry.connectionName, entry.tool.name);
-    if (alias !== `${entry.connectionName}${ALIAS_SEPARATOR}${entry.tool.name}` || reserved.has(alias)) continue;
-    const { tool } = entry;
-    out.push({
-      alias,
-      connectionName: entry.connectionName,
-      tool: {
-        connectionId: tool.connectionId,
-        name: tool.name,
-        title: tool.title,
-        description: tool.description,
-        inputSchema: tool.inputSchema,
-        annotations: tool.annotations,
-        view: null,
-        fingerprint: tool.fingerprint,
-        row: policyRow(tool),
-      },
-    });
-  }
-  return out;
 }

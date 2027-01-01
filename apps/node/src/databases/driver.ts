@@ -6,6 +6,7 @@ import {
   type DatabaseResult,
   type DatabaseSource,
   finish,
+  type MetadataRequest,
   TIMEOUT,
   validatePlan,
 } from './plan.js';
@@ -15,7 +16,7 @@ export { DatabaseError, type DatabaseRead, type DatabaseResult, type DatabaseSou
 
 const active = new Map<string, number>();
 
-async function execute(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+async function execute(source: DatabaseSource, q: DatabaseRead | MetadataRequest | null, signal: AbortSignal) {
   switch (source.engine) {
     case 'postgres':
     case 'supabase':
@@ -45,8 +46,12 @@ export async function readDatabase(
   });
 }
 
-export async function inspectMetadata(source: DatabaseSource, signal: AbortSignal) {
-  return withDatabase(source, signal, (combined) => execute(source, null, combined));
+export async function inspectMetadata(
+  source: DatabaseSource,
+  signal: AbortSignal,
+  request: MetadataRequest | null = null,
+) {
+  return withDatabase(source, signal, (combined) => execute(source, request, combined));
 }
 
 async function withDatabase<T>(

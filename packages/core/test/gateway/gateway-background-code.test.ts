@@ -372,9 +372,8 @@ describe('a long run that is started again', () => {
 
   it('is not offered a key that would protect nothing', async () => {
     const h = await setup({ GATEWAY_BACKGROUND_CALLS_ENABLED: 'false' });
-    const { tools } = await h.agent.listTools();
     for (const name of ['mcp_run_code', 'mcp_call_function']) {
-      const tool = tools.find((entry) => entry.name === name) as Payload;
+      const tool = payload(await h.agent.callTool({ name: 'mcp_get_tool', arguments: { tool: name } }));
       expect(Object.keys(tool.inputSchema.properties)).not.toContain('idempotencyKey');
       const args = name === 'mcp_run_code' ? { code: 'return 1;' } : { name: 'job' };
       const refused = await h.agent.callTool({ name, arguments: { ...args, idempotencyKey: 'k' } });

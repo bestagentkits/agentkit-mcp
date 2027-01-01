@@ -3,7 +3,7 @@ import { ChangeOutcome, Panel, Resource, useNow } from '../components.js';
 import { useChange, useConsole, useResource } from '../state.js';
 
 /**
- * The "show all tools" switch (ADR 0086). It changes only which tools an assistant is listed, never
+ * The "show all tools" switch (ADR 0091). It changes only which tools an assistant is listed, never
  * what it may do or what waits for approval.
  */
 export function ToolListingPanel() {
@@ -42,8 +42,9 @@ export function ToolListingPanel() {
               </label>
             </p>
             <p class="meta">
-              Off, your assistant sees only the tools for what you have set up, so it picks the right one more easily.
-              Either way, what it may do and what waits for your approval stay the same.
+              Off, your assistant sees a few core tools and uses them to find and run all the others, so chats start
+              lighter and it picks the right one more easily. Either way, what it may do and what waits for your
+              approval stay the same.
             </p>
           </>
         )}

@@ -114,11 +114,11 @@ afterEach(() => {
 
 describe('api_call_batch', () => {
   it('is offered only to an invoking token, and only with API_VAULT_ENABLED', async () => {
-    const { h, agent } = await setup();
+    const { h, agent } = await setup({ ...ON, GATEWAY_LIST_ALL_TOOLS: 'true' });
     expect(await toolNames(agent)).toContain('api_call_batch');
     const manager = await h.mcp(await h.token(MANAGE, 'user-1', 'console'));
     expect(await toolNames(manager)).not.toContain('api_call_batch');
-    const off = await createGatewayHarness({});
+    const off = await createGatewayHarness({ GATEWAY_LIST_ALL_TOOLS: 'true' });
     expect(await toolNames(await off.mcp(await off.token(AGENT)))).not.toContain('api_call_batch');
   });
 
@@ -273,8 +273,8 @@ describe('api_call_batch', () => {
 
   it('refuses on Workers Free a batch that could exceed the query budget, before running any item', async () => {
     const s = await setup();
-    const tool = (await s.agent.listTools()).tools.find((entry) => entry.name === 'api_call_batch');
-    expect(tool?.description).toContain('Run up to 3 mcp_call_tool calls');
+    const tool = payload(await s.agent.callTool({ name: 'mcp_get_tool', arguments: { tool: 'api_call_batch' } }));
+    expect(tool.description).toContain('Run up to 3 mcp_call_tool calls');
     const before = s.queries();
     const four = await s.agent.callTool({
       name: 'api_call_batch',
@@ -300,8 +300,8 @@ describe('api_call_batch', () => {
 
   it('runs up to ten items on Workers Paid', async () => {
     const s = await setup(PAID);
-    const tool = (await s.agent.listTools()).tools.find((entry) => entry.name === 'api_call_batch');
-    expect(tool?.description).toContain(`Run up to ${MAX_BATCH_CALLS} mcp_call_tool calls`);
+    const tool = payload(await s.agent.callTool({ name: 'mcp_get_tool', arguments: { tool: 'api_call_batch' } }));
+    expect(tool.description).toContain(`Run up to ${MAX_BATCH_CALLS} mcp_call_tool calls`);
     const answer = await s.batch(Array.from({ length: 10 }, (_, i) => s.item('get_user', { id: String(i) })));
     expect(answer.summary).toMatchObject({ total: 10, ok: 10 });
     expect(s.rest.count()).toBe(10);

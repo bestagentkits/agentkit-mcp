@@ -6,6 +6,7 @@ import type { RestEnvironment } from '../../apivault/model.js';
 import type { ApiProtocol } from '../../apivault/protocols/protocol-flags.js';
 import { parseRestCredential } from '../../apivault/rest-credential.js';
 import { connectionSecretRef, createApiVaultStore } from '../../apivault/store.js';
+import { federationLive } from '../../apps/apps-federation.js';
 import { durableCommit, recordWithChange } from '../../audit/audit.js';
 import type { Principal } from '../../auth/verifier.js';
 import {
@@ -82,7 +83,7 @@ export const NewConnectionBody = z
 export const ConnectionPatch = z
   .object({
     enabled: z.boolean().optional(),
-    // The owner vouches for the upstream's tool annotations (hybrid auto-fill only).
+    // The owner vouches for the upstream's tool annotations (they then count as known reads).
     trustAnnotations: z.boolean().optional(),
     // New resources, resource templates and prompts of this upstream are served without approval.
     autoApproveContent: z.boolean().optional(),
@@ -365,7 +366,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         { target: id },
       );
     }
-    // Serving an upstream's views to a qualified host is the owner's choice; turning it off stays open.
+    // Serving an upstream's views to a host is the owner's choice; turning it off stays open.
     if (principal.kind === 'service' && body.data.appsFederation === true) {
       return refuseServicePrincipal(
         c,
@@ -553,7 +554,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
     }
     // A changed view opt-in takes effect through a refresh right away while federation is on: the
     // catalog keeps or drops the view links, and the response shows which tools now wait for approval.
-    const refreshViews = federationChanged && gateway.config.mcpAppsFederationEnabled && connection.enabled;
+    const refreshViews = federationChanged && federationLive(gateway.config) && connection.enabled;
     if (!credential && !refreshViews) return c.json({ connection: connectionView(connection) });
     const answer = await testAndRefresh(c, connection);
     return c.json(losing ? { ...answer, warnings: [...(answer.warnings ?? []), losing] } : answer);

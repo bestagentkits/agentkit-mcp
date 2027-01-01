@@ -1,4 +1,5 @@
 import { refreshRestConnection, testRestConnection } from '../../apivault/rest-connection-ops.js';
+import { federationLive } from '../../apps/apps-federation.js';
 import type { Principal } from '../../auth/verifier.js';
 import { catalogItemStatements, MAX_CATALOG_ITEMS_PER_LIST } from '../../catalog/catalog-items.js';
 import type { RefreshSummary } from '../../catalog/index.js';
@@ -417,7 +418,7 @@ export async function refreshConnection(
             },
           }),
       // Upstream MCP Apps view links (ADR 0026): the instance flag and the owner's opt-in for this connection.
-      views: ctx.config.mcpAppsFederationEnabled && connection.appsFederation,
+      views: federationLive(ctx.config) && connection.appsFederation,
     });
     const updated = await ctx.connections.update(connection.owner, connection.id, {
       status: 'connected',

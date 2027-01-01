@@ -3,6 +3,8 @@ import { type CatalogRow, toCatalogTool } from './catalog-model.js';
 
 interface Filters {
   connectionId?: string | undefined;
+  /** Only tools of connections of this kind. */
+  kind?: string | undefined;
   risk?: string | undefined;
   state?: string | undefined;
   q?: string | undefined;
@@ -23,6 +25,10 @@ export async function managedTools(db: SqlDatabase, owner: string, filters: Filt
       conditions.push(`t.${column} = ?`);
       args.push(value);
     }
+  }
+  if (filters.kind) {
+    conditions.push('c.kind = ?');
+    args.push(filters.kind);
   }
   if (filters.q) {
     // Literal substring matching keeps SQL wildcard characters useful in tool and field names.

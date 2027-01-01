@@ -65,7 +65,7 @@ export async function smokeDatabases({ page, chooseTheme, check, mint }) {
   await page.getByRole('combobox', { name: /^Rows agents can read/ }).selectOption('tenant_id');
   await page.getByLabel('Tenant value', { exact: true }).fill('north');
   await activate(button('Saved lookup'));
-  await page.getByLabel('Tool name', { exact: true }).fill('order_status');
+  await page.getByLabel('Query name', { exact: true }).fill('order_status');
   await activate(button('Fields of orders'));
   await page.getByLabel('Return orders.status').check();
   await page.getByLabel('Filter orders.ref').check();

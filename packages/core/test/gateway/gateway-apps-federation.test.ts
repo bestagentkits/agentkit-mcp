@@ -2,7 +2,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { type ReadResourceResult, ResourceNotFoundError } from '@modelcontextprotocol/server';
 import { describe, expect, it } from 'vitest';
 import { APP_URI_PREFIX } from '../../src/apps/app-views.js';
-import { APPS_FEDERATION_EXTENSION_ID, META_VIEW } from '../../src/apps/apps-federation.js';
+import { APPS_FEDERATION_EXTENSION_ID, isolateViews, META_VIEW } from '../../src/apps/apps-federation.js';
 import { APP_MIME_TYPE, APPS_EXTENSION_ID } from '../../src/apps/mcp-apps.js';
 import { toolFingerprint } from '../../src/catalog/fingerprint.js';
 import { MAX_VIEW_META_BYTES } from '../../src/catalog/upstream-view.js';
@@ -563,6 +563,96 @@ describe('upstream MCP Apps federation', () => {
     expect(clients[0]?.getServerCapabilities()?.extensions?.[APPS_FEDERATION_EXTENSION_ID]).toBeUndefined();
   });
 
+  // The qualified host stays listed; `*` adds every other MCP Apps host.
+  const ANY = { ...ON, MCP_APPS_FEDERATION_CLIENTS: `${HOST},*` };
+  const STANDARD = { [APPS_EXTENSION_ID]: { mimeTypes: [APP_MIME_TYPE] } };
+
+  /** `_meta.ui.visibility` of every listed tool, by name. */
+  async function visibilities(client: Client): Promise<Record<string, unknown>> {
+    const tools = (await client.listTools()).tools;
+    return Object.fromEntries(
+      tools.map((tool) => [tool.name, (tool._meta as { ui?: { visibility?: unknown } } | undefined)?.ui?.visibility]),
+    );
+  }
+
+  it('serves a generic MCP Apps host when any host is allowed, keeping each view to its own server', async () => {
+    const h = await setup(ANY);
+    const chat = await connect(h, await h.token(AGENT, 'user-1', 'chatgpt'), STANDARD);
+    const linked = await links(chat);
+    expect(Object.keys(linked).sort()).toEqual(['alpha__echo', 'alpha__fails', 'beta__echo', 'beta__fails']);
+    const read = await chat.readResource({ uri: linked.alpha__echo as string });
+    expect((read.contents[0] as { text: string }).text).toBe(html('A'));
+    const seen = await visibilities(chat);
+    // Gateway tools, which run other tools and change settings, are the model's alone.
+    for (const name of ['mcp_call_tool', 'mcp_list_tools', 'server_info', 'memory']) {
+      if (name in seen) expect(seen[name], name).toEqual(['model']);
+    }
+    expect(seen.mcp_call_tool).toEqual(['model']);
+    expect(seen.alpha__echo).toEqual(['app', 'model']);
+    expect(seen.alpha__plain).toBeUndefined();
+    // It declared no vendor extension, so none is advertised to it.
+    expect(chat.getServerCapabilities()?.extensions?.[APPS_FEDERATION_EXTENSION_ID]).toBeUndefined();
+  });
+
+  it('marks the tools of a server without views model-only for a generic host, and no qualified listing', async () => {
+    const h = await setup(ANY, { optedIn: false });
+    await optIn(h, h.manager, h.alphaId);
+    const chat = await connect(h, await h.token(AGENT, 'user-1', 'claude'), STANDARD);
+    expect(Object.keys(await links(chat)).sort()).toEqual(['alpha__echo', 'alpha__fails']);
+    const seen = await visibilities(chat);
+    expect(seen.beta__echo).toEqual(['model']);
+    expect(seen.beta__plain).toEqual(['model']);
+    expect(seen.alpha__plain).toBeUndefined();
+    // The qualified host scopes calls itself, so its listing stays as it was.
+    expect((await visibilities(h.host)).beta__plain).toBeUndefined();
+    // A host without MCP Apps sees no view and no marking.
+    const plain = await connect(h, await h.token(AGENT, 'user-1', 'claude'), {});
+    expect(await links(plain)).toEqual({});
+    expect((await visibilities(plain)).mcp_call_tool).toBeUndefined();
+  });
+
+  it('keeps a tool listed for apps only out of the model’s listing, and a qualified client as one', () => {
+    const ui = (visibility?: string[], server?: string, resourceUri?: string) => ({
+      name: `${server ?? 'gateway'}-${visibility?.join('-') ?? 'default'}`,
+      _meta: {
+        ...(server ? { [META_SERVER]: server } : {}),
+        ui: { ...(visibility ? { visibility } : {}), ...(resourceUri ? { resourceUri } : {}) },
+      },
+    });
+    const viewed = ui(undefined, 'alpha', `${UPSTREAM_VIEW_URI_PREFIX}alpha/x`);
+    const listed = isolateViews([viewed, ui(['app']), ui()], UPSTREAM_VIEW_URI_PREFIX, META_SERVER);
+    expect(listed.map((tool) => [tool.name, tool._meta.ui.visibility])).toEqual([
+      ['alpha-default', undefined],
+      ['gateway-default', ['model']],
+    ]);
+  });
+
+  it('serves nothing to a qualified client that declares another revision, even where any host is allowed', async () => {
+    const h = await setup(ANY);
+    const other = await connect(h, await h.token(AGENT, 'user-1', HOST), {
+      ...DECLARED,
+      [APPS_FEDERATION_EXTENSION_ID]: { revision: '1999-01-01' },
+    });
+    expect(await links(other)).toEqual({});
+  });
+
+  it('marks nothing while no connection is opted in', async () => {
+    const h = await setup(ANY, { optedIn: false });
+    const chat = await connect(h, await h.token(AGENT, 'user-1', 'chatgpt'), STANDARD);
+    expect(await links(chat)).toEqual({});
+    expect(Object.values(await visibilities(chat)).every((value) => value === undefined)).toBe(true);
+  });
+
+  it('lists a view tool in hybrid mode for a host that renders views, before it was ever used', async () => {
+    const h = await setup(ANY);
+    await h.db.prepare("UPDATE exposure_profiles SET mode = 'hybrid'").run();
+    const chat = await connect(h, await h.token(AGENT, 'user-1', 'chatgpt'), STANDARD);
+    expect(Object.keys(await links(chat)).sort()).toEqual(['alpha__echo', 'alpha__fails', 'beta__echo', 'beta__fails']);
+    const plain = await connect(h, await h.token(AGENT, 'user-1', 'chatgpt'), {});
+    const names = (await plain.listTools()).tools.map((tool) => tool.name);
+    expect(names.filter((name) => name.includes('__'))).toEqual([]);
+  });
+
   it('changes nothing with the flag off: no view catalogued, linked, served or enforced, fingerprints unchanged', async () => {
     const h = await setup({ MCP_APPS_ENABLED: 'true' });
     const { results } = await h.db
@@ -744,6 +834,22 @@ describe('upstream MCP Apps federation: the owner opt-in per connection', () => 
       .bind(off.alphaId)
       .all<{ ui_view: string | null }>();
     expect(results.every((row) => row.ui_view === null)).toBe(true);
+  });
+
+  it('holds no tool and reports nothing while the flag is on and no host is qualified', async () => {
+    const none = await setup({ MCP_APPS_ENABLED: 'true', MCP_APPS_FEDERATION_ENABLED: 'true' }, { optedIn: false });
+    const stored = await none.api('PATCH', `/connections/${none.alphaId}`, none.manager, { appsFederation: true });
+    expect(stored.status).toBe(200);
+    expect(stored.json.catalog).toBeUndefined();
+    const refreshed = await none.api('POST', `/connections/${none.alphaId}/refresh`, none.manager);
+    expect(refreshed.status).toBe(200);
+    const { results } = await none.db
+      .prepare('SELECT state, ui_view FROM catalog_tools WHERE connection_id = ?')
+      .bind(none.alphaId)
+      .all<{ state: string; ui_view: string | null }>();
+    expect(results.every((row) => row.ui_view === null && row.state === 'active')).toBe(true);
+    const capabilities = (await none.api('GET', '/capabilities', none.manager)).json.extensions as Payload[];
+    expect(capabilities.find((entry) => entry.id === APPS_FEDERATION_EXTENSION_ID)?.enabled).toBe(false);
   });
 });
 

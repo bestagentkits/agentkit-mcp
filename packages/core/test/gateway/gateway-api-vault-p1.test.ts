@@ -727,7 +727,8 @@ describe('API Vault P1: discovery and execution', () => {
     });
     expect(profile.status).toBe(201);
     const listed = (await h.agent.listTools()).tools.map((tool) => tool.name);
-    expect(listed).toContain('billing__get_user');
+    // Pinning an operation lists nothing (ADR 0091): only its alias keeps working.
+    expect(listed).not.toContain('billing__get_user');
     const first = await h.agent.callTool({ name: 'billing__get_user', arguments: { id: '1' } });
     expect(payload(first)).toMatchObject({ status: 200, body: { id: '1' } });
     // Direct calls take the REST controls in _meta.

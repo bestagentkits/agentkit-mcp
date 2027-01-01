@@ -74,7 +74,11 @@ if (!token) {
       headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
     });
-    if (res.status !== 401) return 'served anonymously';
+    if (res.status !== 401) {
+      // EXPECT_AS names a deployment that requires sign-in: serving without a token is a failure there.
+      assert(!expectAs, `status ${res.status} without a token`);
+      return 'served anonymously';
+    }
     assert(
       (res.headers.get('www-authenticate') ?? '').includes('resource_metadata='),
       'missing resource_metadata challenge',
@@ -98,7 +102,7 @@ for (const mode of signInRequired ? [] : ['legacy', 'auto']) {
     const era = client.getDiscoverResult() ? 'modern' : 'legacy';
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
-    for (const required of ['server_info', 'server_health', 'skills_search', 'skills_read']) {
+    for (const required of ['server_info', 'skills_search', 'skills_read']) {
       assert(names.includes(required), `missing tool ${required}`);
     }
     const info = await client.callTool({ name: 'server_info', arguments: {} });

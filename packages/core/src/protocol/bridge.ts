@@ -62,7 +62,7 @@ export const PROTOCOL_BRIDGE: readonly BridgeRule[] = [
     clientEras: ALL,
     upstreamEras: ALL,
     description:
-      'Rebuilt for the client: free text scrubbed and capped, x-mcp-header annotations, outputSchema, icons, execution (task support) and the upstream _meta dropped, annotations reduced to the cautionary hints, and the gateway provenance _meta added. A tool its upstream marks app-only (MCP Apps _meta.ui.visibility present without "model") is never catalogued, so it is not listed, searched, routed or callable, and a call by its name is refused as an unknown tool. With MCP_APPS_FEDERATION_ENABLED, a qualified host\'s 2026-07-28 request also sees an upstream view link translated to an opaque gateway handle in _meta.ui (ADR 0026).',
+      'Rebuilt for the client: free text scrubbed and capped, x-mcp-header annotations, outputSchema, icons, execution (task support) and the upstream _meta dropped, annotations reduced to the cautionary hints, and the gateway provenance _meta added. A tool its upstream marks app-only (MCP Apps _meta.ui.visibility present without "model") is never catalogued, so it is not listed, searched, routed or callable, and a call by its name is refused as an unknown tool. With MCP_APPS_FEDERATION_ENABLED, a served host\'s 2026-07-28 request also sees an upstream view link translated to an opaque gateway handle in _meta.ui (ADR 0026).',
     evidence: ['packages/core/test/gateway/direct-tools.test.ts', MIXED_ERA_TEST, APP_ONLY_TEST, APPS_FEDERATION_TEST],
   },
   {

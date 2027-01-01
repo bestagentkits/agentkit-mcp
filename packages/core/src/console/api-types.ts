@@ -175,6 +175,7 @@ export type {
   TranscriptTodo as SwarmTodoView,
 } from '@agentkit-mcp/swarm';
 export type { GitHubView as SwarmGitHubView } from '../swarm/github-access.js';
+export type { GitHubRepositories as SwarmGitHubRepositories } from '../swarm/github-connection.js';
 export type SwarmProvidersView = z.infer<typeof import('../swarm/providers.js').SwarmProviders>;
 export type {
   ApprovalView as SwarmApprovalView,
@@ -187,4 +188,5 @@ export type {
   RunView as SwarmRunView,
 } from '../swarm/service.js';
 export type { TriggerQuote as SwarmTriggerQuote, TriggerView as SwarmTriggerView } from '../swarm/triggers/service.js';
+export { isSecretField } from '../upstream/secret-fields.js';
 export type { SkillCatalog } from './skill-catalog.js';

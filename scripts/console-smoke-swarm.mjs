@@ -364,6 +364,19 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       returned.length === 2 && page.url() === `${origin}/console/swarm/github`,
       'after connecting, the address holds nothing GitHub sent',
     );
+    await page.getByRole('heading', { name: 'Repositories (13)' }).waitFor();
+    const listedRows = page.locator('.swarm-repositories li');
+    await page.getByRole('searchbox', { name: 'Search repositories' }).fill('project-13');
+    check((await listedRows.count()) === 1, 'the connected account sees its repositories and can find one by name');
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await page.getByRole('combobox', { name: 'Owner' }).selectOption('smoke-organization');
+    check((await listedRows.count()) === 1, 'the repositories of one owner can be shown alone');
+    await page.getByRole('combobox', { name: 'Visibility' }).selectOption('private');
+    check(
+      (await listedRows.count()) === 0 && (await page.getByText('No repository matches.').isVisible()),
+      'filters that match nothing say so',
+    );
+    await page.getByRole('button', { name: 'Clear filters' }).click();
     await shoot('swarm-github-connected');
     await page.reload();
     await page.getByText('Connected as smoke-person', { exact: false }).waitFor();

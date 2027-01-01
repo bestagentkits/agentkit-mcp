@@ -1,6 +1,6 @@
 # API Vault: setup and operations
 
-How to turn on API Vault (REST collections as governed MCP tools), add a collection, approve it,
+How to turn on API Vault (REST collections that agents call through the gateway’s fixed MCP tools), add a collection, approve it,
 share it, watch it and roll it back, and how to run reusable functions over it. The decisions behind each step are in ADRs
 [0033](adr/0033-api-vault-rest-execution.md) to [0039](adr/0039-api-vault-sharing-and-limits.md);
 the request and answer shapes are in the [OpenAPI contract](openapi.yaml) under the `api-vault`

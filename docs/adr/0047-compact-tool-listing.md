@@ -3,6 +3,7 @@
 Status: accepted on 2026-12-17 by the owner-directed run that qualified the API Vault beta (#166).
 The owner set the target (initial discovery under 2,000 tokens) and chose to change the product
 rather than the target. The owner may revise any decision below.
+[ADR 0091](0091-a-fixed-core-of-tools.md) replaced the tools listed; each is still listed in short.
 
 ## Context
 

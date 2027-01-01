@@ -29,7 +29,7 @@ export function WorkspaceSummary({
     60000,
   );
   const catalog = useResource(
-    manage ? () => client.get('GET /tools', {}, { state: 'active', limit: 25 }) : null,
+    manage ? () => client.get('GET /tools', {}, { kind: 'mcp', state: 'active', limit: 25 }) : null,
     [manage, generation],
     60000,
   );

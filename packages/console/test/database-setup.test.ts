@@ -153,8 +153,10 @@ describe('database setup', () => {
     const safe = { id: 'string', input_tokens: 'number' };
     expect(picked).toEqual([{ name: 'users', fields: safe, filters: safe }]);
     expect(toolGrant('postgres', { ...initialAccess(), objects: picked }).value).toHaveProperty('roleOnly', true);
-    const many = Array.from({ length: 40 }, (_, i) => ({ name: `t${i}`, fields }));
-    expect(defaultSelection(many, '')).toHaveLength(32);
+    const many = Array.from({ length: 300 }, (_, i) => ({ name: `t${i}`, fields }));
+    expect(defaultSelection(many.slice(0, 145), '')).toHaveLength(145);
+    expect(defaultSelection(many, '')).toHaveLength(256);
+    expect(selectAll([], [{ name: '_bak_users', fields }], '')).toHaveLength(1);
     expect(defaultSelection([object], 'tenant_id')[0]?.fields).not.toHaveProperty('tenant_id');
     const one = toggleShared([], object, 'status');
     expect(one).toEqual([{ name: 'orders', fields: { status: 'string' }, filters: { status: 'string' } }]);

@@ -295,8 +295,8 @@ describe('compact tool listing: served', () => {
 });
 
 describe('compact tool listing: who is described', () => {
-  it('never describes a tool the caller is not listed', async () => {
-    const { h, agent } = await setup(ALL_ON);
+  it('never describes a tool the caller may not call', async () => {
+    const { h, agent } = await setup({ ...ALL_ON, GATEWAY_LIST_ALL_TOOLS: 'true' });
     const listed = new Set((await agent.listTools()).tools.map((tool) => tool.name));
     const manager = await h.mcp(await h.token('mcp:manage mcp:discover', 'user-1', 'console2'));
     const managerOnly = (await manager.listTools()).tools

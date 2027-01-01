@@ -56,6 +56,10 @@ export const MAX_BYTES = 128 * 1024;
 export const MAX_DISCOVERED_OBJECTS = 256;
 export const MAX_METADATA_ROWS = MAX_DISCOVERED_OBJECTS * 32;
 export const TIMEOUT = 5000;
+/** One page of table names when a connection shares every table. */
+export const TABLE_PAGE = 100;
+/** Live metadata for all-tables connections: one page of names, or one table's columns. */
+export type MetadataRequest = { list: { search: string; after: string; column?: string } } | { describe: string };
 const identifier = (key: string) =>
   /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key);
 

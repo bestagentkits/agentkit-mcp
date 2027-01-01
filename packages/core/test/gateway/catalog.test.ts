@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   type Catalog,
   createCatalog,
+  inputSchemasOf,
   MAX_DESCRIPTION_CHARS,
   MAX_TITLE_CHARS,
   rankBm25,
@@ -230,6 +231,9 @@ describe('BM25 search', () => {
       fields: [{ text, weight: 1 }],
     }));
     expect(rankBm25(docs, 'search issues', (a, b) => a - b).map((hit) => hit.item)).toEqual([0, 3]);
+    // Filler words of a request do not match; a query of nothing else is taken as it is.
+    expect(rankBm25(docs, 'an issue of my code', (a, b) => a - b).map((hit) => hit.item)).toEqual([3, 1]);
+    expect(rankBm25(docs, 'by', (a, b) => a - b).map((hit) => hit.item)).toEqual([0]);
     expect(rankBm25(docs, '   ', (a, b) => a - b)).toEqual([]);
   });
 
@@ -255,5 +259,30 @@ describe('BM25 search', () => {
     await db.prepare("UPDATE upstream_connections SET enabled = 0 WHERE id = 'c1'").run();
     expect(await searchCatalog(db, 'alice', 'issue')).toEqual([]);
     expect(await searchCatalog(db, 'alice', 'issue', { filter: () => false })).toEqual([]);
+  });
+
+  it('ranks a large catalog without reading its schemas, which only the best hits need', async () => {
+    const many = Array.from({ length: 2_000 }, (_, n) => def(`op_${n}`, n % 500 === 0 ? 'Refund an order' : 'Other'));
+    await catalog.refresh('alice', 'c1', many);
+    const read: string[] = [];
+    const watched: SqlDatabase = {
+      ...db,
+      prepare: (sql) => {
+        read.push(sql);
+        return db.prepare(sql);
+      },
+    };
+    const hits = await searchCatalog(watched, 'alice', 'refund order');
+    expect(hits.map((hit) => hit.tool.name)).toEqual(['op_0', 'op_1000', 'op_1500', 'op_500']);
+    expect(read).toHaveLength(1);
+    expect(read[0]).not.toMatch(/\*|schema|pending_definition/);
+
+    const found = hits.map((hit) => hit.tool);
+    const [first, second] = found as [(typeof found)[0], (typeof found)[0]];
+    const schemas = await inputSchemasOf(watched, [first, { ...second, fingerprint: 'sha256:older' }]);
+    expect(read).toHaveLength(2);
+    expect(schemas.get(first)).toEqual((await catalog.get('alice', 'c1', 'op_0'))?.inputSchema);
+    // A definition replaced since the search goes with no schema.
+    expect(schemas.size).toBe(1);
   });
 });

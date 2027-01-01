@@ -45,6 +45,7 @@ import {
   type LimitRepository,
   purgeGitHubSignIns,
 } from './github-access.js';
+import type { GitHubRepositories } from './github-connection.js';
 import { type AccessLoss, accessUnchanged, revokeInstallation } from './github-installation.js';
 import { createHandover } from './handover.js';
 import { type RunBilling, SimulatedLedger } from './ledger.js';
@@ -2273,6 +2274,16 @@ export function createSwarmService(deps: SwarmServiceDeps) {
         ...(offered.ciFix && { fixesChecks: true as const }),
         ...(web?.ok && web.reviewFeedback && { reviewFeedback: true as const }),
       });
+    },
+
+    /** Authorize before metering, as for the lookup on the account page. */
+    async githubRepositoriesReader(
+      principal: Principal | undefined,
+    ): Promise<SwarmResult<(cursor: string | null) => Promise<SwarmResult<GitHubRepositories>>>> {
+      const viewer = deciderGate(principal);
+      if ('ok' in viewer) return refused(principal, 'github.read', viewer);
+      if (!github) return notFound('connection');
+      return ok((cursor: string | null) => github.repositories(viewer.owner, cursor));
     },
 
     async connectGitHub(

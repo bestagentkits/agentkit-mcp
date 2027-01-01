@@ -27,8 +27,8 @@ export interface UpstreamConnection {
   status: ConnectionStatus;
   enabled: boolean;
   /**
-   * The owner vouches for this upstream's tool annotations, so a tool it marks `readOnlyHint` may
-   * fill a hybrid listing. Never changes policy, approvals or drift quarantine.
+   * The owner vouches for this upstream's tool annotations, so `mcp_read_tool` runs a tool it marks
+   * `readOnlyHint`. Never changes policy, approvals or drift quarantine.
    */
   trustAnnotations: boolean;
   /**

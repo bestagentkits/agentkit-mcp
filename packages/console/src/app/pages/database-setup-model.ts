@@ -1,3 +1,4 @@
+import { isSecretField } from '@agentkit-mcp/core/console-api';
 /** Only this page handles the direct credential. Its model is never persisted or sent to the router. */
 export type Engine = 'postgres' | 'supabase' | 'mysql' | 'mongodb' | 'd1' | 'sqlite';
 export interface Preset {
@@ -250,6 +251,8 @@ export function initialAccess() {
     tenantField: '',
     tenant: '',
     objects: [] as SelectedObject[],
+    /** Share every table, including later ones, instead of the ticked list. */
+    allTables: false,
     lookup: false,
     operation: '',
     limit: 1,
@@ -259,6 +262,7 @@ export function initialAccess() {
 }
 export type Access = ReturnType<typeof initialAccess>;
 export type ToolGrant = {
+  allTables?: true;
   objects: SelectedObject[];
   tools: string[];
   operations: {
@@ -271,28 +275,15 @@ export type ToolGrant = {
   }[];
 } & ({ roleOnly: true } | { tenantField: string; tenant: string });
 
-// Matched against the name in snake_case. A convenience for the preset, not a boundary.
-const sensitive = new RegExp(
-  [
-    'pass(word|wd|phrase|code|port)|(^|_)(pass|pw)(_|$)|pwd|secret|credential|hash|salt|mnemonic|seed_?phrase',
-    'token(?!s)|^tokens$|(api|access|refresh|auth|session|bearer|reset|push|device|recovery|id|verify|invitation)_?tokens',
-    '(api|access|auth|signing|encryption|session|master|license|private)_?key|private_?pem|session_?id',
-    '(^|_)(keys?|otps?|totp|mfa|cvv|cvc|ssn|pins?|sid|jwt|dsn|iban|pan|pem|cookie|bearer|authorization)(_|$)',
-    'bank_?account|account_?number|routing_?number|credit_?card|cc_?number|tax_?id|security_?answer',
-    '(recovery|backup|reset|verification|invite)_?codes?|magic_?link|card_?number|national_?id',
-    'conn(ection)?_?(str|string|url|uri)|(database|db)_?url|webhook_?url',
-  ].join('|'),
-);
-const isSensitive = (name: string) => sensitive.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase());
 const leftover = /^_|(^|_)(bak|backup|tmp|temp|old)(_|\d|$)/i;
-export const MAX_OBJECTS = 32;
-/** The gateway reads at most 64 KiB per request; leave room for the login and the tools. */
-const MAX_SELECTION_BYTES = 48_000;
+export const MAX_OBJECTS = 256;
+/** The gateway takes a definition of up to 1 MiB; leave room for the login and the tools. */
+const MAX_SELECTION_BYTES = 900_000;
 
 /** Fields offered for a table. The tenant field is private; password-like fields start off. */
 export function fieldsOf(object: InspectedObject, tenantField: string) {
   const names = Object.keys(object.fields).filter((f) => f.toLowerCase() !== tenantField.toLowerCase());
-  return { all: names, safe: names.filter((f) => !isSensitive(f)) };
+  return { all: names, safe: names.filter((f) => !isSecretField(f)) };
 }
 
 /** A whole table: every field that is not password-like, returned and usable as an exact filter. */
@@ -327,10 +318,12 @@ export function scopedSelection(selected: SelectedObject[], objects: InspectedOb
   });
 }
 
-/** Adds the preset's other tables and leaves the fields already chosen as they are. */
+/** Adds every other table, backups included, and leaves the fields already chosen as they are. */
 export function selectAll(selected: SelectedObject[], objects: InspectedObject[], tenantField: string) {
-  const rest = objects.filter((o) => !selected.some((s) => s.name === o.name));
-  return defaultSelection(rest, tenantField).reduce<SelectedObject[]>(addWithin, selected);
+  return objects
+    .filter((o) => !selected.some((s) => s.name === o.name))
+    .flatMap((o) => wholeObject(o, tenantField) ?? [])
+    .reduce<SelectedObject[]>(addWithin, selected);
 }
 
 /** One checkbox per field: what agents can read they can also filter on. */
@@ -363,12 +356,19 @@ export function toggleField(
 }
 
 export function toolGrant(engine: Engine, access: Access): Check<ToolGrant> {
-  const { objects, tenantField, tenant, roleOnly, lookup, limit, operation } = access;
+  const { allTables, objects, tenantField, tenant, roleOnly, lookup, limit, operation } = access;
   if (!roleOnly && (!tenantField || !tenant.trim()))
     return {
       error: 'Enter the tenant value, or switch back to all rows.',
     };
-  if (!objects.length || objects.length > MAX_OBJECTS) return { error: 'Choose 1 to 32 tables or collections.' };
+  if (allTables && !lookup) {
+    const scope = roleOnly ? { roleOnly: true as const } : { tenantField, tenant };
+    const tools = ['db_list_objects', 'db_describe', engine === 'mongodb' ? 'db_find' : 'db_select'];
+    if (engine === 'mongodb' && access.aggregate) tools.push('db_aggregate');
+    return { value: { ...scope, allTables: true, objects: [], tools, operations: [] } };
+  }
+  if (!objects.length || objects.length > MAX_OBJECTS)
+    return { error: `Choose 1 to ${MAX_OBJECTS} tables or collections.` };
   if (JSON.stringify(objects).length > MAX_SELECTION_BYTES)
     return { error: 'That is too many fields for one connection. Untick a few tables.' };
   for (const obj of objects) {

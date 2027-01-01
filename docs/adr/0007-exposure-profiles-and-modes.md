@@ -3,6 +3,7 @@
 Status: proposed. Records a decision already implemented; the owner accepts or revises it. It
 settles the default exposure mode left open by [ADR 0004](0004-meta-tool-exposure-and-governed-invocation.md)
 and the management meta-tools question left open by [ADR 0005](0005-separation-of-duties.md).
+[ADR 0091](0091-a-fixed-core-of-tools.md) changed what `hybrid` lists: the pinned tools alone.
 
 ## Context
 

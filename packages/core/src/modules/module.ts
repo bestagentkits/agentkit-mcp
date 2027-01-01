@@ -75,10 +75,9 @@ export interface ModuleServices {
   endStoppedWork?: ((owner: string) => Promise<void>) | undefined;
 }
 
-/** Tools left out of one listing together, and what lists them. */
+/** One module's tools that a listing leaves out. */
 export interface UnlistedGroup {
-  group: string;
-  unlockedBy: string;
+  module: string;
   tools: readonly string[];
 }
 
@@ -213,14 +212,22 @@ export interface GatewayModule {
    */
   registerTools?(server: McpServer, services: ModuleServices, principal: Principal | undefined): void;
   /**
-   * The groups of registered tools this principal's `tools/list` leaves out for now, or undefined
-   * when its listing is complete. The tools stay registered and callable. Must not do I/O itself;
-   * the returned function reads the state, once per request.
+   * What this module's tools are about, in a few words ("SSH hosts"), shown in the description of
+   * `mcp_search_tools` so an agent knows what it can search for. Defaults to the module's id.
    */
-  unlistedTools?(
-    services: ModuleServices,
-    principal: Principal | undefined,
-  ): (() => Promise<readonly UnlistedGroup[]>) | undefined;
+  area?: string;
+  /**
+   * The few registered tools every person's `tools/list` holds. Every other tool of the module stays
+   * callable by name and is found with `mcp_search_tools` (ADR 0091). Most modules name none: a tool
+   * belongs here only when nearly every task needs it or a host has to fill its arguments itself.
+   */
+  coreTools?: readonly string[];
+  /**
+   * For the module that serves search and calls: whether this principal's `tools/list` holds every
+   * tool rather than the core, or undefined for a principal that is always listed every tool. Must
+   * not do I/O itself; the returned function reads the state, once per request.
+   */
+  listsEveryTool?(services: ModuleServices, principal: Principal | undefined): (() => Promise<boolean>) | undefined;
   /** Per-request dynamic tools for this principal, or undefined for none. Must not do I/O itself. */
   dynamicTools?(services: ModuleServices, principal: Principal | undefined): DynamicToolSource | undefined;
   /**

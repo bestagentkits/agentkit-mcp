@@ -1319,9 +1319,9 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'tools',
     summary: "Search the caller's cached tool definitions across connections",
     description:
-      'Includes held, disabled and stale tools. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests.',
+      'Includes held, disabled and stale tools; an API operation and a database query are tools of a `rest` or `database` connection, so `kind=mcp` leaves them out. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests.',
     access: 'manage',
-    query: ['toolSearch', 'connectionId', 'toolRisk', 'toolState', 'toolLimit', 'offset'],
+    query: ['toolSearch', 'connectionId', 'connectionKind', 'toolRisk', 'toolState', 'toolLimit', 'offset'],
     ok: { 200: 'ToolCatalogList' },
   },
   {
@@ -2030,7 +2030,7 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'profiles',
     summary: "Read whether the caller's agents are listed every tool",
     description:
-      "An agent's `tools/list` holds the core tools and those of the features its owner has set up (ADR 0086). A tool left out stays callable; every scope and policy check is the same either way.",
+      "An agent's `tools/list` holds a fixed set of core tools and what its owner pinned (ADR 0091). A tool left out is found with `mcp_search_tools` and stays callable; every scope and policy check is the same either way.",
     access: 'manage',
     ok: { 200: 'ToolListingView' },
   },
@@ -2039,7 +2039,7 @@ const OPERATIONS: readonly Operation[] = [
     path: '/tool-listing',
     operationId: 'setToolListing',
     tag: 'profiles',
-    summary: "List every tool to the caller's agents, or only those of what is set up",
+    summary: "List every tool to the caller's agents, or only the core",
     description:
       'MCP twin: `tool_listing`. It changes what is listed, never what may be called. A service client is always listed everything (403 `principal_not_allowed`). Audited as `gateway.tool_listing.set`.',
     access: 'manage',
@@ -6761,7 +6761,7 @@ export function buildOpenApiDocument() {
         `Operations tagged \`subscriptions\` need a bearer access token for this gateway's resource holding the scopes in \`x-required-scopes\`; the subscription access service also checks the principal kind and the owner's grant to the token's client and session on every call. They are not refused for holding \`${SCOPES.mcpInvoke}\`: asking for access is how an agent reaches the owner, and the owner decides on a trusted surface. Their changes are charged to the owner's \`api_mutation\` limit (\`x-rate-limit-buckets\`), except a device's snapshot submission, which is paced per device grant. Operations tagged \`subscription-devices\` follow the same rules; their decision routes also list the scopes they refuse in \`x-forbidden-scopes\`.`,
         `Operations tagged \`api-vault-device\` need a bearer access token for this gateway's resource holding \`${SCOPES.apiVaultDevice}\`, issued to a person (\`user\`), and every route but the key listing an \`AK-Device-Proof\` header: an Ed25519 signature of the device's current key over the method, path, device, key, time, a single-use nonce and the body digest (ADR 0041). They are never refused for lacking \`${SCOPES.mcpManage}\`.`,
         `Operations tagged \`swarm\` and \`swarm-owner\` need a bearer access token holding the scopes in \`x-required-scopes\` or one of the scopes for the selected action in \`x-action-scopes\`. An agent reaches only the runs its own client and session started. Only a person signed in at the console, with a token holding none of \`x-forbidden-scopes\`, approves spending, and only one on the account page raises or removes a limit.`,
-        `Request bodies are limited to ${MAX_BODY_BYTES} bytes. Errors use the \`ErrorEnvelope\` \`{error, code, message, remediation, retryable}\` (the shape MCP tool errors and batch items carry under \`error\`); \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
+        `Request bodies are limited to ${MAX_BODY_BYTES} bytes unless an operation allows more (creating a direct database takes 1 MiB, API imports their own limit). Errors use the \`ErrorEnvelope\` \`{error, code, message, remediation, retryable}\` (the shape MCP tool errors and batch items carry under \`error\`); \`x-error-codes\` lists the codes each response can carry, and docs/auth-contract.md explains them.`,
       ].join('\n\n'),
       license: { name: 'Apache-2.0', identifier: 'Apache-2.0' },
     },
