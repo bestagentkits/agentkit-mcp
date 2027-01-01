@@ -285,9 +285,9 @@ const sensitive = new RegExp(
 );
 const isSensitive = (name: string) => sensitive.test(name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase());
 const leftover = /^_|(^|_)(bak|backup|tmp|temp|old)(_|\d|$)/i;
-export const MAX_OBJECTS = 32;
-/** The gateway reads at most 64 KiB per request; leave room for the login and the tools. */
-const MAX_SELECTION_BYTES = 48_000;
+export const MAX_OBJECTS = 256;
+/** The gateway takes a definition of up to 1 MiB; leave room for the login and the tools. */
+const MAX_SELECTION_BYTES = 900_000;
 
 /** Fields offered for a table. The tenant field is private; password-like fields start off. */
 export function fieldsOf(object: InspectedObject, tenantField: string) {
@@ -327,10 +327,12 @@ export function scopedSelection(selected: SelectedObject[], objects: InspectedOb
   });
 }
 
-/** Adds the preset's other tables and leaves the fields already chosen as they are. */
+/** Adds every other table, backups included, and leaves the fields already chosen as they are. */
 export function selectAll(selected: SelectedObject[], objects: InspectedObject[], tenantField: string) {
-  const rest = objects.filter((o) => !selected.some((s) => s.name === o.name));
-  return defaultSelection(rest, tenantField).reduce<SelectedObject[]>(addWithin, selected);
+  return objects
+    .filter((o) => !selected.some((s) => s.name === o.name))
+    .flatMap((o) => wholeObject(o, tenantField) ?? [])
+    .reduce<SelectedObject[]>(addWithin, selected);
 }
 
 /** One checkbox per field: what agents can read they can also filter on. */
@@ -368,7 +370,8 @@ export function toolGrant(engine: Engine, access: Access): Check<ToolGrant> {
     return {
       error: 'Enter the tenant value, or switch back to all rows.',
     };
-  if (!objects.length || objects.length > MAX_OBJECTS) return { error: 'Choose 1 to 32 tables or collections.' };
+  if (!objects.length || objects.length > MAX_OBJECTS)
+    return { error: `Choose 1 to ${MAX_OBJECTS} tables or collections.` };
   if (JSON.stringify(objects).length > MAX_SELECTION_BYTES)
     return { error: 'That is too many fields for one connection. Untick a few tables.' };
   for (const obj of objects) {

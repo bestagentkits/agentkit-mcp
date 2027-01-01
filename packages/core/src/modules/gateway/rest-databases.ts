@@ -8,6 +8,7 @@ import {
   CreateDatabase,
   DatabaseSchema,
   InspectDatabase,
+  MAX_DATABASE_DEFINITION_BYTES,
   ManagedDatabase,
   RotateDatabase,
 } from '../../upstream/managed-database.js';
@@ -112,7 +113,7 @@ async function inspect(c: ApiContext, source: DatabaseSource) {
 
 function prepare(c: ApiContext, input: unknown) {
   const result = ManagedDatabase.safeParse(input);
-  if (!result.success || JSON.stringify(result.data).length > 65536) return invalid(c);
+  if (!result.success || JSON.stringify(result.data).length > MAX_DATABASE_DEFINITION_BYTES) return invalid(c);
   const credential = internalCredential(result.data);
   try {
     // Validate a real catalog and reject unknown objects, mismatched types and grants before storage.
@@ -235,7 +236,7 @@ export function registerDatabaseRoutes(api: Hono<ApiEnv>) {
     const { gateway, principal } = c.var;
     if (principal.kind !== 'user')
       return refuseServicePrincipal(c, action, 'Only a signed-in owner can set up a database');
-    const body = await readBody(c, CreateDatabase);
+    const body = await readBody(c, CreateDatabase, MAX_DATABASE_DEFINITION_BYTES);
     if (body instanceof Response) return body;
     const { name, ...definition } = body;
     const scope = budgetScope(principal);
