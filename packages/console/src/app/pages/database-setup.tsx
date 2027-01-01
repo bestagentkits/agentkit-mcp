@@ -566,7 +566,9 @@ export function DatabaseRotate({
       aria-label="Replace database credential"
     >
       <fieldset class="db-setup-fields" disabled={!!save.busy}>
-        <p class="meta">Enter the same {preset.label} target with a new login. Review the queries again after saving.</p>
+        <p class="meta">
+          Enter the same {preset.label} target with a new login. Review the queries again after saving.
+        </p>
         <SourceInputs
           preset={preset}
           form={form}
