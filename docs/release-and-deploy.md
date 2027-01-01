@@ -7,7 +7,7 @@
 - CI runs lint, a Worker bundle and the tests of the packages a pull request touches; pushes to
   `dev` and `main` run the full suite and the secret scan, then release in the same workflow, so a
   release only follows a fully green push. The tests run as parallel jobs, including `go vet` and
-  `go test` of the SSH runner; [`scripts/test-changed.mjs`](../scripts/test-changed.mjs) owns which
+  `go test` of the SSH runner and the database drivers against real servers; [`scripts/test-changed.mjs`](../scripts/test-changed.mjs) owns which
   job runs what, and [`ci.yml`](../.github/workflows/ci.yml) must list every share.
 - `pnpm deploy:staging` deploys to `staging.mcp.agentkit.best` and refuses any other route.
   `pnpm smoke:staging` checks the live endpoint with a real MCP client. Pushes to `dev` deploy

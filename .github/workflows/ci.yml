@@ -111,6 +111,10 @@ jobs:
           REQUIRE_NATIVE_PARSER: "1"
           GOTOOLCHAIN: auto
         run: node scripts/test-changed.mjs --group "$GROUP" --shard "$SHARD" $SCOPE
+      # Real PostgreSQL, MySQL and MongoDB in throwaway containers.
+      - name: Database drivers against real servers
+        if: matrix.group == 'rest' && contains(steps.plan.outputs.packages, '@agentkit-mcp/node')
+        run: bash apps/node/test/databases/fixtures.sh
 
   # The one result the release waits for.
   checks:

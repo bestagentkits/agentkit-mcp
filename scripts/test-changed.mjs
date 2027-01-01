@@ -134,7 +134,8 @@ const selected = selectPackages()
   .filter((name) => !group || (group.name ? name === group.name : !named.has(name)));
 
 if (values.plan) {
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `run=${selected.length > 0}\n`);
+  if (process.env.GITHUB_OUTPUT)
+    appendFileSync(process.env.GITHUB_OUTPUT, `run=${selected.length > 0}\npackages=${selected.join(' ')}\n`);
   console.log(selected.length ? `Will test: ${selected.join(', ')}` : 'Nothing to test here.');
   process.exit(0);
 }
