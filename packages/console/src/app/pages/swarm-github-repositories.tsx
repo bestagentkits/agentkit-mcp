@@ -86,7 +86,18 @@ export function GitHubRepositoryList({ busy: leaving, onConnectAgain }: Props) {
   const shown = narrowRepositories(found, narrowing);
   const narrowed = narrowing.search.trim() !== '' || narrowing.owner !== '' || narrowing.visibility !== '';
   // A chosen owner stays in the list while it is read again.
-  const owners = [...new Set([...found.map(ownerOf), ...(narrowing.owner ? [narrowing.owner] : [])])].sort();
+  const owners = [...new Set([...found.map(ownerOf), ...(narrowing.owner ? [narrowing.owner] : [])])].sort((a, b) =>
+    a.localeCompare(b, 'en', { sensitivity: 'base' }),
+  );
+  const searchBox = useRef<HTMLInputElement>(null);
+  const filtering = narrowed && found.length > 0;
+  // Pages that were not read yet may hold more matches.
+  const count =
+    shown.length > 0
+      ? `Showing ${shown.length} of ${found.length}${next === null ? '' : '+'}.`
+      : next === null
+        ? 'No repository matches.'
+        : 'No match in the repositories read so far.';
   return (
     <div class="swarm-repositories">
       <div class="swarm-repositories-head">
@@ -98,6 +109,7 @@ export function GitHubRepositoryList({ busy: leaving, onConnectAgain }: Props) {
       {found.length > 0 || narrowed ? (
         <div class="filters">
           <input
+            ref={searchBox}
             type="search"
             aria-label="Search repositories"
             placeholder="Search repositories"
@@ -142,13 +154,20 @@ export function GitHubRepositoryList({ busy: leaving, onConnectAgain }: Props) {
           ))}
         </ul>
       ) : null}
-      {narrowed && found.length > 0 ? (
-        <p class="meta" aria-live="polite">
-          {shown.length === 0 ? 'No repository matches. ' : `Showing ${shown.length} of ${found.length}. `}
-          <button type="button" onClick={() => setNarrowing(EVERYTHING)}>
-            Clear filters
-          </button>
-        </p>
+      {/* Always on the page, so that a screen reader hears the count change. */}
+      <p class="meta" aria-live="polite">
+        {filtering ? count : ''}
+      </p>
+      {filtering ? (
+        <button
+          type="button"
+          onClick={() => {
+            setNarrowing(EVERYTHING);
+            searchBox.current?.focus();
+          }}
+        >
+          Clear filters
+        </button>
       ) : null}
       <p role="status">
         {busy
