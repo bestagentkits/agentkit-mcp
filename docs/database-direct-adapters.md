@@ -45,7 +45,7 @@ A failed test says which step failed (host name, connection, TLS, login, databas
 
 Inspection returns object names, field names and scalar types to the owner. SQL inspection reads the schema. MongoDB computes field names and BSON types on the server from up to eight documents in each of up to 32 collections, considering the first 64 keys per document, up to 2,048 fields in all. It omits ambiguous, unsupported and all-null fields. Empty collections or fields absent from this sample may be missing. Document values stay at the source during inspection.
 
-SQL discovery considers up to 8,192 columns and returns up to 256 objects with 32 fields each. The owner can select up to 32 objects per connection. Use ASCII names of up to 63 characters starting with a letter or underscore. Avoid reserved JavaScript property names and case collisions. Supported types are string, number and boolean. Use a reporting view to expose nested data, ObjectIds or large integers as text. SQL fixed decimals in PostgreSQL and MySQL stay as text.
+SQL discovery considers up to 8,192 columns and returns up to 256 objects with 32 fields each. One connection can hold all 256. Use ASCII names of up to 63 characters starting with a letter or underscore. Avoid reserved JavaScript property names and case collisions. Supported types are string, number and boolean. Use a reporting view to expose nested data, ObjectIds or large integers as text. SQL fixed decimals in PostgreSQL and MySQL stay as text.
 
 Every connection has a row scope. The console presets **All rows this login can see** (the database role only); change it under **More options**.
 

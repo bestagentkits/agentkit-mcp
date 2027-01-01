@@ -5,9 +5,11 @@ Option D on 2026-12-08, and the open questions were answered on 2026-12-11
 ([decisions on #84](https://github.com/bestagentkits/agentkit-mcp/issues/84), recorded below).
 Option C is implemented on the gateway side behind `MCP_APPS_FEDERATION_ENABLED`, off by default,
 with an empty client allowlist, and per connection only once its owner opts it in (see
-[Implementation](#implementation)). The flag is turned on
-anywhere only once the [go/no-go criteria](#gono-go-criteria) are met with an exact commit. This is
-the gateway half of a joint decision with the AgentKit client host work.
+[Implementation](#implementation)). On 2027-01-01 the owner turned the flag on for the hosted gateway and chose to serve views to
+generic MCP Apps hosts such as ChatGPT and Claude, before the [go/no-go criteria](#gono-go-criteria)
+are met (see [Generic hosts](#generic-hosts-2027-01-01)). Staging first; production follows with its
+next release. Qualifying a host, which is what those criteria are for, is the gateway half of a joint
+decision with the AgentKit client host work.
 
 ## Context
 
@@ -293,7 +295,8 @@ one connection's app-only tools for minutes.
 
 ## Non-goals
 
-- Serving upstream views to generic MCP Apps hosts that do not declare the federation capability.
+- Serving upstream views to generic MCP Apps hosts that do not declare the federation capability
+  (reversed by the owner on 2027-01-01, see [Generic hosts](#generic-hosts-2027-01-01)).
 - The 2025-11-25 era.
 - Rendering, sandboxing, CSP enforcement or AppBridge code in the gateway. The host owns them.
 - Fetching arbitrary URLs, rewriting HTML, injecting credentials, or a public or shared view cache.
@@ -478,3 +481,43 @@ context.
 
 A no-go leaves Option A in place. Nothing in this record is carried out automatically, and no
 implementation, release or deployment follows from it without the owner's decision.
+
+## Generic hosts (2027-01-01)
+
+Owner decision, on a card that stated the cost: a view of an enabled server may ask to call another
+server's tool. `MCP_APPS_FEDERATION_CLIENTS=*` serves any 2026-07-28 client that declares
+`io.modelcontextprotocol/ui` with `text/html;profile=mcp-app`, still only for connections whose owner
+opted in. The hosted gateway sets it; the code default stays empty. This supersedes, for generic
+hosts only, the rule above that a host without per-connection call scoping gets no upstream view.
+
+A generic host neither scopes nor marks a view's calls, so the gateway narrows them through the one
+rule the MCP Apps specification obliges every host to enforce (a host must refuse a view's call to a
+tool without `"app"`; not verified in any live host): when a listing links an upstream view, every
+tool outside the servers whose views it links, gateway tools included, is listed with
+`_meta.ui.visibility: ["model"]`, and a tool listed for apps only is left out. A qualified client
+that declares the vendor extension is still served as one, or not at all on another revision. In
+`hybrid` mode the listing also includes up to 20 view-linked tools of opted-in connections, because a
+host learns a view from the listing. An `on_demand` profile lists no direct tool and so no view.
+
+Accepted residual risks, each resting on the host or on the owner's policies:
+
+- A view can ask to call the direct tools of another server whose view is listed too; visibility is
+  per tool, not per view. Policy, approvals, limits and audit apply as to the model's calls, so under
+  the automatic permission preset a write runs.
+- A host that ignores visibility, or forwards a view's call to a name the listing does not carry,
+  is not stopped by the gateway, and the call cannot be told from the model's.
+- Resources have no visibility: a host that relays a view's `resources/read` lets it read what the
+  owner's model could read.
+- A view may send `ui/message` as the user, or `ui/update-model-context`. A host that adds them to
+  the conversation, with or without asking, lets a view steer the model into any tool, which no
+  visibility prevents. A generic host does not promise to treat view output as untrusted or to call
+  nothing on mount.
+- For these owners, the gateway's own views (ADR 0024) cannot call tools in a generic host.
+- Hosts are not qualified for sandboxing, and the extension stays `verified: false`. Whether ChatGPT
+  declares the MCP Apps capability on each request is unverified; if no view shows there, check that
+  first.
+
+Rollback: remove `*` from `MCP_APPS_FEDERATION_CLIENTS`. Views stop being served at once. With no
+other client listed, the next catalog refresh also drops the view links, so the fingerprints of the
+tools that had one change back and each waits for one re-approval, as when
+`MCP_APPS_FEDERATION_ENABLED` is turned off.

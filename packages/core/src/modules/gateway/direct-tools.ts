@@ -156,15 +156,16 @@ export function directToolSource(principal: Principal, load: () => Promise<Gatew
   return {
     async list(reserved, request) {
       const ctx = await load();
-      const { profile, direct: own } = await resolveExposure(ctx, owner, reserved);
+      // Upstream views are linked only for a request of a host that may render them (ADR 0026).
+      const rendersViews = federationRequest(ctx.config, principal, request);
+      const { profile, direct: own } = await resolveExposure(ctx, owner, reserved, { views: rendersViews });
       // Operations a workspace pinned for its callers (ADR 0039), resolved live like every listing.
       const direct =
         profile.mode === 'on_demand' || !sharingOn(ctx)
           ? own
           : [...own, ...(await sharedPins(ctx, principal, reserved))];
       const views = new Map<string, Record<string, unknown>>();
-      // Upstream views are linked only for a qualified host's request (ADR 0026); no query is added.
-      if (federationRequest(ctx.config, principal, request)) {
+      if (rendersViews) {
         for (const entry of direct) {
           const view = await listedViewMeta(owner, entry);
           if (view) views.set(entry.alias, view);

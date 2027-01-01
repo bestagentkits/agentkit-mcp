@@ -75,6 +75,10 @@
         // Serves the eight read-only gateway-owned MCP Apps views on the 2026-07-28 era (ADR 0024),
         // so a shipping MCP Apps host can be checked against staging.
         "MCP_APPS_ENABLED": "true",
+        // Upstream MCP Apps views (ADR 0026). "*" serves them to any MCP Apps host, ChatGPT and
+        // Claude included, for the servers their owner turned views on for.
+        "MCP_APPS_FEDERATION_ENABLED": "true",
+        "MCP_APPS_FEDERATION_CLIENTS": "*",
         // Serves the observability tools and /api/v1/observability and advertises observability:read
         // (ADR 0019); the authorization server must issue the scope first.
         "OBSERVABILITY_ENABLED": "true",
@@ -195,6 +199,10 @@
         "MCP_TASKS_ENABLED": "true",
         "MCP_EVENTS_ENABLED": "true",
         "MCP_APPS_ENABLED": "true",
+        // Upstream MCP Apps views (ADR 0026). "*" serves them to any MCP Apps host, ChatGPT and
+        // Claude included, for the servers their owner turned views on for.
+        "MCP_APPS_FEDERATION_ENABLED": "true",
+        "MCP_APPS_FEDERATION_CLIENTS": "*",
         "OBSERVABILITY_ENABLED": "true",
         "CONSOLE_ENABLED": "true",
         // Public PKCE client registered at https://agentkit.best for the console sign-in

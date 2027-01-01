@@ -279,6 +279,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
       the pinned tools of any risk first, then, most used first, tools the owner has used through
       the gateway that are read-only and that the owner's policy runs without approval. An
       upstream's own `readOnlyHint` counts here ([ADR 0086](adr/0086-list-what-the-owner-set-up.md)).
+      A request that renders upstream MCP Apps views also lists, beyond `hybridLimit`, up to 20
+      view-linked tools of the connections opted into views, whatever their use or risk
+      ([ADR 0026](adr/0026-upstream-mcp-apps-federation.md#generic-hosts-2027-01-01)).
       Without a stored profile every owner gets this built-in hybrid default (all connections, no
       pins), so a new owner sees only the meta-tools until they use a read, pin a tool or switch to
       `direct`.
@@ -287,8 +290,8 @@ turns them on; anything marked "off by default" does nothing until an operator e
       `invoke`. The profile also scopes `mcp_list_servers`, `mcp_search_tools`, `mcp_list_tools`,
       `mcp_get_tool` and `mcp_call_tool`; a left-out tool answers like a missing one.
     - A tool its upstream marks app-only for MCP Apps (`_meta.ui.visibility` without `"model"`) is
-      never catalogued: the gateway forwards no upstream view, so the tool is not listed, searched
-      or callable through it, and a stored one is removed at the connection's next refresh.
+      never catalogued: an app-only tool is not forwarded, so it is not listed, searched
+      or callable through the gateway, and a stored one is removed at the connection's next refresh.
     - Listed tools need both `mcp:discover` and `mcp:invoke`. Each is named
       `<connection>__<tool>`, for example `github__search_issues`. A name with characters outside
       `[A-Za-z0-9_-]`, longer than 64 characters, ambiguous at the `__` split or whose alias would
@@ -313,7 +316,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
       with `_meta["best.agentkit/approvalId"]`.
     - The list is computed per request: 1 D1 query in `on_demand`, 4 in `direct` and 5 with pins or
       in `hybrid` (profile, connections, policies, pins, catalog), plus one when a hashed
-      alias is listed (to find tools sharing it). Each catalog read is a bounded, index-ordered
+      alias is listed (to find tools sharing it), and one for a request that renders upstream views. Each catalog read is a bounded, index-ordered
       query: at most the listing bound, or that bound per connection for a hybrid profile that
       covers only some connections, never the catalog size, with no outbound fetch. A call reads
       only its own tool by index.
@@ -1289,8 +1292,9 @@ true`), and no tool performs them. No tool takes a user id or `viewAs`.
   official ext-apps host bridge (`AppBridge`) in headless Chromium, and
   `node scripts/apps-host-smoke.mjs` renders them in a fake host. See [ADR 0024](adr/0024-gateway-owned-mcp-apps.md).
 - Upstream MCP Apps views (with `MCP_APPS_FEDERATION_ENABLED=true` as well, off by default): views of
-  connected servers' model-visible tools reach only the hosts the operator qualified
-  (`MCP_APPS_FEDERATION_CLIENTS`, empty by default), and only for connections their owner opted in
+  connected servers' model-visible tools reach only the hosts `MCP_APPS_FEDERATION_CLIENTS` allows
+  (qualified client ids, or `*` for any MCP Apps host; empty by default), and only for connections
+  their owner opted in
   (`PATCH /api/v1/connections/{id}` with `{"appsFederation": true}`, or the console's connection
   detail; off by default), as opaque per-owner handles read under every check; app-only upstream
   tools stay hidden. See [ADR 0026](adr/0026-upstream-mcp-apps-federation.md).

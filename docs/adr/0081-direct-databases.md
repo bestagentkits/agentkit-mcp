@@ -52,10 +52,13 @@ stolen keyring or a driver flaw could do, which is why a read-only login stays r
 ## Amendment: a ready preset for direct setup
 
 Ticking every field and then approving each tool kept owners from a first result. For direct
-connections the console now preselects up to 32 tables, leaving out backup or scratch tables and
+connections the console now preselects the tables, leaving out backup or scratch tables and
 fields whose names look like passwords, tokens or keys, and preselects every row the login can
 read. **Save and turn on** creates the connection and then approves its tools by fingerprint, with
 the same owner session and route as a manual approval. The gateway rules do not change: new tools
 still arrive quarantined, so API and MCP callers approve on their own, and a failed approval
 leaves the tool off. Runner connections keep manual review, because their definitions come from
 another machine. The name filter is a convenience, not a boundary: database grants and views are.
+
+A connection holds up to 256 tables, as many as discovery returns, with a 1 MiB definition; the
+earlier limit of 32 left most of a real schema out. **Select all** includes backup tables too.

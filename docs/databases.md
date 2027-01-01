@@ -15,7 +15,7 @@ open **More**. Existing runner connections appear here too.
    Check [supported endpoints and runtime requirements](database-direct-adapters.md) first.
    Choose **Database runner** for private networks, hosted SQLite or to keep credentials outside
    the gateway.
-2. Select **Test connection**. Step 2 arrives ready: up to 32 tables are ticked (backup and
+2. Select **Test connection**. Step 2 arrives ready: your tables are ticked (backup and
    scratch tables and password- or token-like fields stay off), agents read every row the login
    can see, and **Save and turn on** publishes and approves the read tools. For the narrow example
    below open **More options**, choose tenant `tenant_id` with value `north`, choose **Saved
