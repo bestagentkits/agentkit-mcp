@@ -41,8 +41,11 @@ export function record(value: unknown, allowed?: string[]): Record<string, unkno
   return value as Record<string, unknown>;
 }
 
-function list<T>(value: unknown, parse: (item: unknown) => T, min = 1): T[] {
-  check(Array.isArray(value) && value.length >= min && value.length <= 64);
+/** Every table discovery can return fits one configuration. */
+const MAX_OBJECTS = 256;
+
+function list<T>(value: unknown, parse: (item: unknown) => T, min = 1, max = 64): T[] {
+  check(Array.isArray(value) && value.length >= min && value.length <= max);
   return value.map(parse);
 }
 
@@ -70,8 +73,8 @@ function parseFields(value: unknown, tenantField: string, min: number): Fields {
   return fields;
 }
 
-export function names(value: unknown, min = 1): string[] {
-  return unique(list(value, identifier, min));
+export function names(value: unknown, min = 1, max = 64): string[] {
+  return unique(list(value, identifier, min, max));
 }
 
 export function limit(value: unknown): number {
@@ -104,14 +107,19 @@ export function parseConfig(value: unknown, allowRoleOnly = false): RunnerConfig
   // Standalone runners and portable imports must always have a tenant field.
   const roleOnly = allowRoleOnly && config.tenantField === undefined;
   const tenantField = roleOnly ? '' : identifier(config.tenantField);
-  const objects = list(config.objects, (item) => {
-    const object = record(item, ['name', 'fields', 'filters']);
-    const fields = parseFields(object.fields, tenantField, 1);
-    const filters = parseFields(object.filters === undefined ? {} : object.filters, tenantField, 0);
-    for (const key of Object.keys(filters)) check(!Object.hasOwn(fields, key) || filters[key] === fields[key]);
-    unique([...new Set([...Object.keys(fields), ...Object.keys(filters)])].map((key) => key.toLowerCase()));
-    return { name: identifier(object.name), fields, filters };
-  });
+  const objects = list(
+    config.objects,
+    (item) => {
+      const object = record(item, ['name', 'fields', 'filters']);
+      const fields = parseFields(object.fields, tenantField, 1);
+      const filters = parseFields(object.filters === undefined ? {} : object.filters, tenantField, 0);
+      for (const key of Object.keys(filters)) check(!Object.hasOwn(fields, key) || filters[key] === fields[key]);
+      unique([...new Set([...Object.keys(fields), ...Object.keys(filters)])].map((key) => key.toLowerCase()));
+      return { name: identifier(object.name), fields, filters };
+    },
+    1,
+    MAX_OBJECTS,
+  );
   unique(objects.map((o) => o.name.toLowerCase()));
   const operations = list(
     config.operations === undefined ? [] : config.operations,
@@ -158,7 +166,7 @@ export function parseConfig(value: unknown, allowRoleOnly = false): RunnerConfig
         !tenant.includes('\0'),
     );
     const tools = names(grant.tools);
-    const visible = names(grant.objects === undefined ? [] : grant.objects, 0);
+    const visible = names(grant.objects === undefined ? [] : grant.objects, 0, MAX_OBJECTS);
     check(visible.every((name) => objects.some((o) => o.name === name)));
     check(
       tools.every((name) => (builtins.includes(name) ? visible.length > 0 : operations.some((op) => op.name === name))),
