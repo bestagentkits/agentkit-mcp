@@ -285,7 +285,7 @@ function CredentialStep({
                 Connect <strong>{name}</strong> to <code>{new URL(form.url).origin}</code> with this grant?
               </p>
               <p class="meta">
-                The gateway seals the grant. Your database password stays on the runner. Review each tool before it can
+                The gateway seals the grant. Your database password stays on the runner. Review each query before it can
                 run.
               </p>
               <button
@@ -439,8 +439,8 @@ function SetupWizard({
       <div class="db-setup">
         <p role="alert" class="notice">
           {stillOff.empty
-            ? 'The connection is saved, but its tools could not be loaded. Refresh the catalog on the database page.'
-            : 'The connection is saved, but some tools are still off. Approve them in its tool list.'}
+            ? 'The connection is saved, but its queries could not be loaded. Refresh the catalog on the database page.'
+            : 'The connection is saved, but some queries are still off. Approve them in its query list.'}
         </p>
         <button type="button" class="primary" onClick={() => onCreated(stillOff.id)}>
           Open the database
@@ -566,7 +566,7 @@ export function DatabaseRotate({
       aria-label="Replace database credential"
     >
       <fieldset class="db-setup-fields" disabled={!!save.busy}>
-        <p class="meta">Enter the same {preset.label} target with a new login. Review the tools again after saving.</p>
+        <p class="meta">Enter the same {preset.label} target with a new login. Review the queries again after saving.</p>
         <SourceInputs
           preset={preset}
           form={form}

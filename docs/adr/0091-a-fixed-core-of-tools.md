@@ -38,7 +38,7 @@ That row is an index entry. It never had to be a tool a client sees.
 4. **Reads and writes keep separate callers.** `mcp_read_tool` carries `readOnlyHint: true`; folding a
    write into it would let a host run the write unasked. So it refuses, before anything is sent, a
    tool that is not known to only read: a gateway tool needs `readOnlyHint: true`, an API operation or
-   database query its declared class, and a server's tool the owner's class or `trustAnnotations`. A
+   database query its declared class, and a server's tool `trustAnnotations`. A
    server's own unverified hint is not enough. Search names the caller to use in `callWith`.
 5. **An API operation or a database query is never listed**, in any exposure mode, pinned or not. Its
    old alias (`<connection>__<operation>`) stays callable for clients that cached it. Existing pins are

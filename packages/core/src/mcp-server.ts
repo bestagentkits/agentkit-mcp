@@ -251,14 +251,22 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   if (adapterDeps.apps && ctx.era !== 'legacy') serveMcpApps(server, { principal, registered: staticTools });
   // Progressive disclosure (ADR 0047): where mcp_get_tool can serve the full definitions, the
   // gateway's own tools are listed compactly. Installed last so it compacts the final listing.
-  if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools, listOwnTools, core);
+  if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools, listOwnTools, unlisted);
   // List the core only; every other tool stays callable and is found by search.
   serveListedTools(server, unlisted, (id) => {
     const module = enabled.find((candidate) => candidate.id === id);
     return module && (module.area ?? module.id);
   });
   // A caller tool given no server runs the gateway tool it names, past every wrapper above.
-  serveOwnToolCalls(server, staticTools, reads);
+  serveOwnToolCalls(server, staticTools, reads, async (tool) => {
+    if (!principal) return;
+    await runtime.services.audit.record(principal, {
+      action: 'gateway.tool.invoke',
+      outcome: 'denied',
+      target: tool,
+      detail: { reason: 'not_read_only' },
+    });
+  });
   // A generic MCP Apps host does not scope an upstream view's calls: the listing does it (ADR 0026).
   if (deps.config.mcpAppsFederationClients.includes(ANY_APPS_HOST)) {
     const keys = { viewPrefix: UPSTREAM_VIEW_URI_PREFIX, serverKey: META_SERVER };

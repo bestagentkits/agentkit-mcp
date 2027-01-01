@@ -91,7 +91,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     title: 'APIs over MCP',
     items: [
       {
-        name: 'Your REST APIs as MCP tools',
+        name: 'Your REST APIs, ready for agents',
         description:
           'Import a REST API from OpenAPI (JSON or YAML), Postman or cURL, review it, and let agents discover and call its operations through the same policy, approvals and audit trail as any other tool.',
       },
@@ -441,7 +441,7 @@ export const USE_CASES: readonly UseCase[] = [
   {
     icon: 'api',
     audience: 'Builders with their own APIs',
-    title: 'Your APIs become your tools',
+    title: 'Your APIs, ready for your agents',
     description:
       'Import a REST API from OpenAPI (JSON or YAML), Postman or cURL. Agents call it like any MCP tool, and its key never reaches the model.',
     snippet: 'import → review → mcp_call_tool',
@@ -558,7 +558,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'How do APIs over MCP work?',
     answer:
-      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers. Import an API from OpenAPI (JSON or YAML), Postman or cURL; its operations become MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. Each part is switched on by its own gateway setting.',
+      'A way for agents to use your own REST APIs through this gateway, the same way they use MCP servers. Import an API from OpenAPI (JSON or YAML), Postman or cURL; agents find and call its endpoints through a few fixed MCP tools; credentials stay sealed in the gateway; and every call passes the same policy, approvals and audit trail. Each part is switched on by its own gateway setting.',
   },
   {
     question: 'How do Databases over MCP work?',

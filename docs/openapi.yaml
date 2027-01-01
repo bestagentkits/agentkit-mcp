@@ -36291,7 +36291,7 @@ components:
           type: boolean
         trustAnnotations:
           type: boolean
-          description: "The owner vouches for the upstream's tool annotations (recorded; what is listed does not depend on it)"
+          description: "The owner vouches for the upstream's tool annotations (what is listed does not depend on it). `mcp_read_tool` runs a tool annotated as a read only when this is on"
         autoApproveContent:
           type: boolean
           description: "Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)"
@@ -38900,7 +38900,7 @@ components:
       properties:
         showAll:
           type: boolean
-          description: "Whether tools/list holds every tool, not only those of what is set up"
+          description: "Whether tools/list holds every gateway tool, not only the fixed core that reaches the others"
         source:
           type: string
           enum:
@@ -60309,7 +60309,7 @@ components:
                 pattern: "^[a-z][a-z0-9_]{0,63}$"
             - type: "null"
         pinned:
-          description: "Shared operations listed as direct tools for members who may call them"
+          description: "Kept for compatibility: an API operation is never listed as a tool; members find and call it through the gateway tools"
           maxItems: 20
           type: array
           items:
@@ -60479,7 +60479,7 @@ components:
                 pattern: "^[a-z][a-z0-9_]{0,63}$"
             - type: "null"
         pinned:
-          description: "Shared operations listed as direct tools for members who may call them"
+          description: "Kept for compatibility: an API operation is never listed as a tool; members find and call it through the gateway tools"
           maxItems: 20
           type: array
           items:

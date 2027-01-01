@@ -35,7 +35,9 @@ export const ShareInput = z
       .array(z.string().regex(OPERATION_NAME))
       .max(SHARING_LIMITS.maxPinnedPerShare)
       .optional()
-      .describe('Shared operations listed as direct tools for members who may call them'),
+      .describe(
+        'Kept for compatibility: an API operation is never listed as a tool; members find and call it through the gateway tools',
+      ),
     limits: ShareLimits.optional(),
   })
   .strict();

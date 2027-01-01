@@ -64,12 +64,14 @@ type CallHandler = (request: unknown, context: ServerContext) => Promise<unknown
 /**
  * Serves calls of gateway tools made through the caller tools. Install it after every other
  * `tools/call` wrapper, so the rewritten call passes all of them. `registered` holds this caller's
- * tools, `reads` those that declare themselves read-only.
+ * tools, `reads` those that declare themselves read-only; `onNotARead` records a write refused to the
+ * read caller.
  */
 export function serveOwnToolCalls(
   server: McpServer,
   registered: ReadonlySet<string>,
   reads: ReadonlySet<string>,
+  onNotARead: (tool: string) => Promise<void>,
 ): void {
   // Justified cast: the accessor is `protected` on the SDK's Protocol class and has no public twin.
   const protocol = server.server as unknown as { _getRequestHandler(method: string): CallHandler | undefined };
@@ -77,16 +79,16 @@ export function serveOwnToolCalls(
   if (!call) throw new Error('the MCP SDK did not install its tool handlers');
   server.server.setRequestHandler('tools/call', async (request, context) => {
     const own = registered.has(request.params.name) ? ownCallOf(request.params) : undefined;
-    const refused = own && refusal(own, registered, reads);
+    const refused = own && refusal(own, registered);
+    if (own && !refused && own.caller === READ_TOOL && !reads.has(own.tool)) {
+      await onNotARead(own.tool);
+      return notARead(own.tool);
+    }
     return (refused ?? (await call(own ? unwrapOwnCall(request) : request, context))) as CallToolResult;
   });
 }
 
-function refusal(
-  { caller, tool, unsupported }: OwnCall,
-  registered: ReadonlySet<string>,
-  reads: ReadonlySet<string>,
-): CallToolResult | undefined {
+function refusal({ tool, unsupported }: OwnCall, registered: ReadonlySet<string>): CallToolResult | undefined {
   if (!registered.has(tool)) {
     return toolError(
       'tool_not_found',
@@ -102,7 +104,6 @@ function refusal(
       'Put what its input schema names into arguments and leave the rest out.',
     );
   }
-  if (caller === READ_TOOL && !reads.has(tool)) return notARead(tool);
   return undefined;
 }
 

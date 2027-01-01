@@ -154,8 +154,8 @@ const futureModule: GatewayModule = {
 describe('tool listing: a fixed core', () => {
   // Estimated tokens (characters / 4) of the `tools/list` answer, measured with the hosted flags:
   //                       "show all"          the core
-  //   discover + invoke    38 tools, ~4,900   13 tools, ~1,700
-  //   every scope         120 tools, ~23,400  13 tools, ~1,700
+  //   discover + invoke    38 tools, ~5,100   11 tools, ~1,350
+  //   every scope         120 tools, ~23,600  11 tools, ~1,350
   it('lists the same few tools whatever the scopes, servers, collections and modules', async () => {
     const h = await hosted({}, undefined, [futureModule]);
     const offered = new Set(await (await hosted({ GATEWAY_LIST_ALL_TOOLS: 'true' })).names());
@@ -219,6 +219,84 @@ describe('tool listing: a fixed core', () => {
     // The search tool says what the modules are about.
     const search = (await h.listed()).find((tool) => tool.name === 'mcp_search_tools');
     expect(search?.description).toContain('future');
+  });
+
+  it('finds the tool of each module by the words a person uses', async () => {
+    const h = await hosted();
+    const agent = await h.client(EVERYTHING);
+    const found = async (query: string) =>
+      payload(await agent.callTool({ name: 'mcp_search_tools', arguments: { query } })).results.map(
+        (hit: Payload) => hit.tool,
+      );
+    const wanted = {
+      'run a command on my server': 'ssh_run_action',
+      'check disk usage on a server': 'ssh_run_action',
+      'restart nginx service': 'ssh_run_action',
+      'read a log file on my server': 'ssh_read_file',
+      'run a research task overnight': 'swarm_start',
+      'what happened with yesterday’s work': 'swarm_status',
+      'start a cloud agent': 'swarm_start',
+      'import an API from OpenAPI': 'api_import',
+      'list recent errors': 'observability_list_errors',
+      'run a saved workflow': 'mcp_run_workflow',
+      'download an artifact file': 'artifact_get',
+      'subscription usage': 'subscription_usage',
+    };
+    const missed: Record<string, string[]> = {};
+    for (const [query, tool] of Object.entries(wanted)) {
+      const hits = await found(query);
+      if (!hits.includes(tool)) missed[`${query} -> ${tool}`] = hits;
+    }
+    expect(missed).toEqual({});
+  });
+
+  it('offers no gateway tool in a search by a caller that is listed them all', async () => {
+    const h = await hosted();
+    const search = { name: 'mcp_search_tools', arguments: { query: 'diagnose server' } };
+    // Without mcp:invoke there is no tool to call a hit with.
+    const reader = await h.client(SCOPES.mcpDiscover);
+    expect(payload(await reader.callTool(search)).results).toEqual([]);
+    const agent = await h.client();
+    expect(payload(await agent.callTool(search)).results).not.toEqual([]);
+    await agent.callTool({ name: 'tool_listing', arguments: { showAll: true } });
+    expect(payload(await agent.callTool(search)).results).toEqual([]);
+  });
+
+  it('runs no write through the read caller, and audits each refusal', async () => {
+    const h = await hosted();
+    const connections = [
+      // An API operation declared a write, and a server's tool with nothing but its own claim to read.
+      { name: 'shop', kind: 'rest', risk: 'write', annotations: '{}' },
+      { name: 'claims', kind: null, risk: 'read', annotations: '{"readOnlyHint":true}' },
+    ];
+    await h.names();
+    for (const { name, kind, risk, annotations } of connections) {
+      await row(h, 'upstream_connections', { ...CONNECTION, id: name, name, ...(kind ? { kind } : {}) });
+      await row(h, 'catalog_tools', {
+        connection_id: name,
+        owner: OWNER,
+        name: 'op',
+        state: 'active',
+        enabled: 1,
+        risk,
+        annotations,
+        input_schema: '{"type":"object"}',
+        fingerprint: 'f',
+        approved_fingerprint: 'f',
+      });
+    }
+    const agent = await h.client();
+    const refused = async (args: Record<string, unknown>) =>
+      payload(await agent.callTool({ name: 'mcp_read_tool', arguments: args })).error?.code;
+    expect(await refused({ server: 'shop', tool: 'op', arguments: {} })).toBe('not_read_only');
+    expect(await refused({ server: 'claims', tool: 'op', arguments: {} })).toBe('not_read_only');
+    expect(await refused({ tool: 'tool_listing', arguments: { showAll: true } })).toBe('not_read_only');
+    const { results } = await h.db
+      .prepare(
+        "SELECT target FROM audit_events WHERE action = 'gateway.tool.invoke' AND outcome = 'denied' AND detail LIKE '%not_read_only%' ORDER BY target",
+      )
+      .all<{ target: string }>();
+    expect(results.map(({ target }) => target)).toEqual(['claims/op', 'shop/op', 'tool_listing']);
   });
 
   it('refuses what a gateway tool cannot take through a caller tool', async () => {

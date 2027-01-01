@@ -201,7 +201,7 @@ function ManageConnection({ connection, reload }: { connection: ConnectionView; 
                 : `Private runner · ${serverAddress(connection.url)}`}
               {connection.lastRefreshedAt ? (
                 <>
-                  {' · tools read '}
+                  {' · queries read '}
                   <Time value={connection.lastRefreshedAt} now={now} />
                 </>
               ) : null}
@@ -233,7 +233,7 @@ function ManageConnection({ connection, reload }: { connection: ConnectionView; 
       </Resource>
       {rotated && (
         <p class="notice" role="status">
-          Credentials replaced. Review the tools again before running queries.
+          Credentials replaced. Review the queries again before running queries.
         </p>
       )}
       {connection.lastError && (
@@ -315,14 +315,14 @@ function DatabaseHome({
     <>
       <Resource state={detail} label="database settings" now={now}>
         {(details) => (
-          <Resource state={catalog} label="database tools" now={now}>
+          <Resource state={catalog} label="database queries" now={now}>
             {({ items, nextOffset }) => {
               const ctx = { connection, details, tools: items, reload: refresh };
               return (
                 <>
                   {nextOffset !== null && (
                     <p class="notice notice-warn">
-                      Showing the first {items.length} tools.{' '}
+                      Showing the first {items.length} queries.{' '}
                       <a href={href(`/connections/${segment(id)}`)}>View the complete catalog</a>
                     </p>
                   )}

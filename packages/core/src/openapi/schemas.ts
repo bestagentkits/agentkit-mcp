@@ -425,7 +425,9 @@ export const ConnectionView = z.object({
   enabled: z.boolean(),
   trustAnnotations: z
     .boolean()
-    .describe("The owner vouches for the upstream's tool annotations (recorded; what is listed does not depend on it)"),
+    .describe(
+      "The owner vouches for the upstream's tool annotations (what is listed does not depend on it). `mcp_read_tool` runs a tool annotated as a read only when this is on",
+    ),
   autoApproveContent: z
     .boolean()
     .describe(
@@ -1075,7 +1077,9 @@ export const PermissionTightenEnvelope = z.object({
 export const PermissionModeEnvelope = z.object({ mode: z.enum(PERMISSION_MODES) });
 export const PermissionOverrideEnvelope = z.object({ override: PermissionOverrideView });
 export const ToolListingView = z.object({
-  showAll: z.boolean().describe('Whether tools/list holds every tool, not only those of what is set up'),
+  showAll: z
+    .boolean()
+    .describe('Whether tools/list holds every gateway tool, not only the fixed core that reaches the others'),
   source: z.enum(['owner', 'default']).describe("The owner's own choice, or the instance's default"),
 });
 export const ProfileList = z.object({

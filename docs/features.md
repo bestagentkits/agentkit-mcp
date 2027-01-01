@@ -128,7 +128,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   - **`mcp_read_tool`** is `mcp_call_tool` for reads alone. It carries `readOnlyHint: true`, so a host
     need not ask before each call, and refuses with `not_read_only` any tool not known to only read: a
     gateway tool needs its own `readOnlyHint`, an API operation or database query its declared class,
-    and a server's tool the owner's class or `trustAnnotations`. Each search hit names the one to use
+    and a server's tool `trustAnnotations`. Each search hit names the one to use
     in `callWith`;
   - `mcp_diagnose` (also `mcp:discover`) says before a long run whether it can start: pass the
     `tools` it will call or a saved `workflow`, or nothing to check every enabled server. It answers
@@ -804,7 +804,7 @@ turns them on; anything marked "off by default" does nothing until an operator e
   connection with `kind: "rest"`: an environment (public HTTPS base URL and non-secret variables), a
   sealed `bearer`, `basic` or `api_key` credential (in a header or one query parameter) and
   operations (method, `{param}` path template, path, query and header parameters, a JSON body and a
-  declared risk of `read`, `write` or `destructive`). Each operation becomes a catalogued tool, so
+  declared risk of `read`, `write` or `destructive`). Each operation becomes a catalog entry, never a listed MCP tool, so
   agents find it with `mcp_search_tools` and call it with `mcp_call_tool` under the same policies,
   approvals, rate limits, argument checks and audit as an MCP tool. The tool fingerprint covers the
   method, path, parameters, base URL, environment and secret reference: editing an operation or

@@ -69,7 +69,7 @@ function SavedRead({
   async function save() {
     if (!valid || change.busy) return;
     const operation = { name, version: 1, object: objectName, fields, parameters, limit: Number(limit) };
-    const result = await change.run('Save tool', () =>
+    const result = await change.run('Save query', () =>
       client.post('POST /databases/{id}/operations', { id: connection.id }, { revision, operation }),
     );
     if (result?.ok) {
@@ -78,13 +78,13 @@ function SavedRead({
     }
   }
   return (
-    <Panel title="Create a read tool" id="db-create-tool">
+    <Panel title="Create a query" id="db-create-tool">
       <p>
         Choose the result fields and require an exact match for each selected filter.{' '}
         {details.tenantField ? 'The tenant filter always applies.' : 'Row access depends on the database login.'}
       </p>
       <form
-        aria-label="Create a read tool"
+        aria-label="Create a query"
         onSubmit={(event) => {
           event.preventDefault();
           void save();
@@ -93,7 +93,7 @@ function SavedRead({
         <fieldset disabled={!!change.busy} class="db-form">
           <div class="filters">
             <label class="field">
-              Tool name
+              Query name
               <input
                 value={name}
                 placeholder="order_status"
@@ -136,7 +136,7 @@ function SavedRead({
           {name && (!operationNameValid(name) || duplicate) && (
             <p role="alert" class="notice notice-warn">
               {duplicate
-                ? 'That tool name is already in use.'
+                ? 'That query name is already in use.'
                 : 'Use letters, numbers and underscores. Start with a letter or underscore. The db_ prefix is reserved.'}
             </p>
           )}
@@ -156,11 +156,11 @@ function SavedRead({
           )}
           {parameters.length === 0 && (
             <p class="notice notice-warn">
-              Without filters, the tool can return any row{' '}
+              Without filters, the query can return any row{' '}
               {details.tenantField ? 'in this tenant' : 'visible to the database login'}, up to its row limit.
             </p>
           )}
-          <p class="meta">Saving changes the source definition. Review affected tools again to publish them.</p>
+          <p class="meta">Saving changes the source definition. Review affected queries again to publish them.</p>
           <div class="db-actions">
             <button class="primary" type="submit" disabled={!valid}>
               {change.busy ? 'Saving…' : 'Save for review'}
@@ -213,7 +213,7 @@ export function PublishedTools(props: DatabaseContext & { toolName: string | nul
   return (
     <>
       <div class="panel-head">
-        <h2>Tools</h2>
+        <h2>Queries</h2>
         {waiting > 0 && <Status tone="warn">{waiting} awaiting review</Status>}
         <RefreshButton busy={busy} onClick={reload} />
         {canCreate && !creating && (
@@ -227,13 +227,13 @@ export function PublishedTools(props: DatabaseContext & { toolName: string | nul
               change.clear();
             }}
           >
-            Create tool
+            Create query
           </button>
         )}
       </div>
       {!details.managed && (
         <p class="meta">
-          Define new reads on your private runner. Refresh its catalog under Connection below, then review each tool
+          Define new reads on your private runner. Refresh its catalog under Connection below, then review each query
           here.
         </p>
       )}
@@ -286,20 +286,20 @@ export function PublishedTools(props: DatabaseContext & { toolName: string | nul
         <>
           {tools.length > 4 && (
             <label class="field db-filter">
-              Find a tool
+              Find a query
               <input type="search" value={filter} onInput={(event) => setFilter(event.currentTarget.value)} />
             </label>
           )}
           <DataTable
             stack
-            caption="Database tools"
+            caption="Database queries"
             rows={filtered}
             rowKey={(row) => row.name}
             empty={
-              tools.length ? 'No tools match that name.' : 'No tools yet. Verify the grant and refresh the catalog.'
+              tools.length ? 'No queries match that name.' : 'No queries yet. Verify the grant and refresh the catalog.'
             }
             columns={[
-              { header: 'Tool', render: (row) => <code>{row.name}</code> },
+              { header: 'Query', render: (row) => <code>{row.name}</code> },
               {
                 header: 'Status',
                 render: (row) =>
@@ -373,7 +373,7 @@ export function DatabasePermissions({ connection, tools, details }: DatabaseCont
           ) : (
             'The private runner controls row access.'
           )}{' '}
-          A blocked tool stays blocked even after approval.
+          A blocked query stays blocked even after approval.
         </p>
         {change.last && (
           <ChangeOutcome
@@ -388,10 +388,10 @@ export function DatabasePermissions({ connection, tools, details }: DatabaseCont
                 stack
                 rows={tools}
                 rowKey={(row) => row.name}
-                caption="Rules for database tools"
-                empty="No tools to manage."
+                caption="Rules for database queries"
+                empty="No queries to manage."
                 columns={[
-                  { header: 'Tool', render: (row) => <a href={databaseLink(id, 'tools', row.name)}>{row.name}</a> },
+                  { header: 'Query', render: (row) => <a href={databaseLink(id, 'tools', row.name)}>{row.name}</a> },
                   {
                     header: 'Access',
                     render: (row) => {
@@ -435,7 +435,7 @@ export function DatabasePermissions({ connection, tools, details }: DatabaseCont
           }
         </Resource>
         <p class="meta">
-          Tool rules can only be made stricter here. <a href="/console/settings/permission">Manage permission mode</a>{' '}
+          Query rules can only be made stricter here. <a href="/console/settings/permission">Manage permission mode</a>{' '}
           for account-wide settings.
         </p>
       </Panel>

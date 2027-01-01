@@ -283,8 +283,8 @@ export const onlyReads = (tool: CatalogTool): boolean =>
 
 /**
  * Whether the gateway itself can say that the tool only reads, so that a host may be told so: the
- * owner declared it (an API operation), the gateway built it (a database read), or the owner set the
- * class or trusts this server's annotations. A server's own unverified claim is not enough.
+ * owner declared it (an API operation), the gateway built it (a database read), or the owner trusts
+ * this server's annotations. A server's own unverified claim is not enough.
  */
 export const knownRead = (
   tool: CatalogTool,

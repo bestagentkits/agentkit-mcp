@@ -234,8 +234,12 @@ export function registerDiscoveryTools(
         });
         if (hits.some((hit) => !('own' in hit))) return jsonResult({ results });
         const connected = (await ctx.connections.list(owner)).length > 0;
-        // Gateway tools alone answer the search, unless nothing is connected yet: then say how to start.
-        if (results.length > 0 && (connected || targets.length > 0)) return jsonResult({ results });
+        if (results.length > 0) {
+          if (connected || targets.length > 0) return jsonResult({ results });
+          // Gateway tools may be all the caller needs; connecting something is the next step if not.
+          const start = noServers(ctx, principal, false, apiVault);
+          return jsonResult({ results, ...start, next: `If none of these fits: ${start.next}` });
+        }
         return jsonResult({
           results,
           ...(connected || targets.length > 0
