@@ -113,6 +113,7 @@ const ToolCounts = {
 
 export const UsageToolRow = z.object({
   connectionId: z.string().nullable().describe('null for refusals recorded before a connection was resolved'),
+  connectionName: z.string().optional().describe('Current name of the connection; absent once it is removed'),
   tool: z.string().nullable().describe('Scrubbed and neutralized tool name; null when none was resolved'),
   ...ToolCounts,
 });

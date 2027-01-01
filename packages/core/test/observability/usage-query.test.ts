@@ -616,6 +616,30 @@ describe('usage cost attribution', () => {
 });
 
 describe('usage isolation and caps', () => {
+  it("names the owner's connection on every tool row, in the report and in the drilldown", async () => {
+    const { db, service } = await setup();
+    const connection = (id: string, owner: string, name: string) =>
+      db
+        .prepare(
+          `INSERT INTO upstream_connections (id, owner, name, url, auth_type, status, enabled, created_at, updated_at)
+           VALUES (?, ?, ?, 'https://up.test/mcp', 'none', 'connected', 1, 1, 1)`,
+        )
+        .bind(id, owner, name)
+        .run();
+    await connection('conn-1', 'user-1', 'github');
+    // Another owner's connection never lends its name.
+    await connection('conn-2', 'user-2', 'theirs');
+    await insert(db, [call('echo', 'success'), call('other', 'success', { connectionId: 'conn-2' })]);
+    const window = { since: SINCE, until: UNTIL };
+    for (const items of [
+      (await service.report('user-1', window)).tools.items,
+      (await service.tools('user-1', window)).items,
+    ]) {
+      expect(items.find((row) => row.tool === 'echo')?.connectionName).toBe('github');
+      expect(items.find((row) => row.tool === 'other')).not.toHaveProperty('connectionName');
+    }
+  });
+
   it('never mixes another owner into figures, breakdowns or comparisons', async () => {
     const { db, service } = await setup();
     await insert(db, [

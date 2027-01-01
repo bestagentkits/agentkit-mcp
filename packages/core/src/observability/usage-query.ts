@@ -246,6 +246,7 @@ interface ToolGroupRow {
   denied: number;
   approval_required: number;
   groups: number;
+  conn_name?: unknown;
 }
 
 /** One daily count of tool calls. */
@@ -288,8 +289,12 @@ interface PassRow {
 /** A sum of `n` over the pre-grouped rows that match `when`. */
 const sumN = (when: string) => `SUM(CASE WHEN ${when} THEN n ELSE 0 END)`;
 
+/** The current name of a ranked connection, read with its row so no reader has to show the internal id. */
+const connectionNameSql = (conn: string) => `(SELECT name FROM upstream_connections WHERE owner = ? AND id = ${conn})`;
+
 const toolRow = (row: ToolGroupRow): UsageToolRow => ({
   connectionId: safeName(row.conn),
+  ...(row.conn_name ? { connectionName: safeName(row.conn_name) ?? undefined } : {}),
   tool: safeName(row.tool),
   attempted: row.attempted,
   direct: row.direct,
@@ -448,7 +453,8 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
                 SUM(outcome = 'error' AND upstream_error = 0) AS failed,
                 SUM(outcome = 'denied') AS denied,
                 SUM(outcome = 'approval_required') AS approval_required,
-                COUNT(*) OVER () AS groups
+                COUNT(*) OVER () AS groups,
+                ${connectionNameSql('conn')} AS conn_name
            FROM (SELECT outcome, ${detailFieldSql('$.connectionId')} AS conn, ${detailFieldSql('$.tool')} AS tool,
                         ${DIRECT_SQL} AS direct, ${flagSql('$.upstreamError')} AS upstream_error
                    FROM audit_events
@@ -458,7 +464,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
           ORDER BY attempted DESC, conn, tool
           LIMIT ? OFFSET ?`,
       )
-      .bind(owner, window.since, window.until, ...params, limit, offset)
+      .bind(owner, owner, window.since, window.until, ...params, limit, offset)
       .all<ToolGroupRow>();
     return { rows: results.map(toolRow), groups: results[0]?.groups ?? 0 };
   }
@@ -523,7 +529,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
            FROM g WHERE action = '${INVOKE}' GROUP BY d
          UNION ALL
          SELECT * FROM (
-           SELECT 't', NULL, conn, tool, NULL, NULL, NULL, SUM(n), SUM(n * direct), ${sumN("outcome = 'success'")},
+           SELECT 't', NULL, conn, tool, ${connectionNameSql('a.conn')}, NULL, NULL, SUM(n), SUM(n * direct), ${sumN("outcome = 'success'")},
                   ${sumN("outcome = 'error' AND upstream_error = 1")}, ${sumN("outcome = 'error' AND upstream_error = 0")},
                   ${sumN("outcome = 'denied'")}, ${sumN("outcome = 'approval_required'")}, NULL, NULL,
                   COUNT(*) OVER (), ROW_NUMBER() OVER (ORDER BY SUM(n) DESC, conn, tool), NULL
@@ -552,6 +558,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
         owner,
         window.since,
         window.until,
+        owner,
         USAGE_TOP_TOOLS,
         USAGE_TOP_ERROR_CODES,
       )
@@ -591,6 +598,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
         rows: tools.map((row) =>
           toolRow({
             conn: row.conn,
+            conn_name: row.code,
             tool: row.tool,
             attempted: row.n,
             direct: Number(row.direct),

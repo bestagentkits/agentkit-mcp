@@ -414,16 +414,40 @@ const USAGE_RENDER = `
   }
   function toolRows(items) {
     return items.map(function (t) {
-      return [t.connectionId, t.tool, t.attempted, t.succeeded, t.toolError + t.failed, t.denied, t.approvalRequired];
+      var name = t.connectionName || (t.connectionId ? 'removed connection' : '');
+      return [name, t.tool, t.attempted, t.succeeded, t.toolError + t.failed, t.denied, t.approvalRequired];
     });
+  }
+  // The report holds every measure of its dictionary; the view names the ones a person asks about.
+  // The first three always show, the others only when there is something to report.
+  var MEASURES = [
+    ['tools.invoke.attempted', 'Tool calls'], ['tools.invoke.succeeded', 'Succeeded'], ['tools.invoke.success_rate', 'Success rate'],
+    ['tools.invoke.tool_error', 'Tool errors'], ['tools.invoke.failed', 'Failed'], ['tools.invoke.denied', 'Denied'],
+    ['tools.invoke.approval_required', 'Held for approval'], ['tools.invoke.upstream_ms.p50', 'Typical response time'],
+    ['tools.invoke.upstream_ms.p95', 'Slow response time (95th percentile)'], ['approvals.approved', 'Approvals approved'],
+    ['approvals.denied', 'Approvals denied'], ['jobs.created', 'Background jobs'], ['jobs.failed', 'Background jobs failed'],
+    ['artifacts.created', 'Files created'], ['skills.library_changes', 'Skill library changes']
+  ];
+  function measureValue(f) {
+    if (f.value === null) return 'unknown';
+    if (f.unit === 'ratio') return Math.round(f.value * 1000) / 10 + '%';
+    return f.unit === 'ms' ? f.value + ' ms' : f.value;
+  }
+  function measureRows(figures) {
+    var rows = [];
+    MEASURES.forEach(function (entry, index) {
+      var f = figures.filter(function (item) { return item.measure === entry[0]; })[0];
+      if (!f || (index > 2 && !f.value)) return;
+      var partial = f.value !== null && f.coverage && f.coverage.complete === false;
+      rows.push([entry[1], partial ? measureValue(f) + ' (partial)' : measureValue(f)]);
+    });
+    return rows;
   }
   var TOOL_HEADERS = ['Connection', 'Tool', 'Attempts', 'Succeeded', 'Errors', 'Denied', 'Approval'];
   if (Array.isArray(data.figures)) {
     head();
-    ui.root.appendChild(ui.table(['Measure', 'Value', 'Unit', 'Coverage'], data.figures.map(function (f) {
-      var c = f.coverage || {};
-      return [f.measure, f.value === null ? 'unknown' : f.value, f.unit, c.complete ? 'complete' : 'partial ' + (c.reasons || []).join(', ')];
-    })));
+    ui.root.appendChild(ui.table(['Measure', 'Value'], measureRows(data.figures)));
+    ui.root.appendChild(ui.el('p', 'Other figures are left out here; ask for them in the chat.', 'muted'));
     var cost = data.cost;
     if (cost && typeof cost === 'object') {
       ui.root.appendChild(ui.el('h2', 'Cost estimate'));
@@ -456,12 +480,24 @@ const ARTIFACTS_SUMMARY = `
   return ui.text(data.artifact.filename) + ': ' + ui.text(data.artifact.status);
 `;
 
+const ARTIFACTS_HELPERS = `
+function size(value) {
+  if (typeof value !== 'number') return text(value);
+  if (value < 1024) return value + ' B';
+  var units = ['KB', 'MB', 'GB'];
+  var amount = value / 1024;
+  var unit = 0;
+  while (amount >= 1024 && unit < units.length - 1) { amount /= 1024; unit++; }
+  return (amount < 10 ? amount.toFixed(1) : Math.round(amount)) + ' ' + units[unit];
+}
+`;
+
 const ARTIFACTS_RENDER = `
   var tones = { ready: 'ok', pending: 'unknown', quarantined: 'error' };
   if (Array.isArray(data.artifacts)) {
     if (data.artifacts.length === 0) ui.root.appendChild(ui.el('p', 'This client has no artifact.', 'muted'));
-    else ui.root.appendChild(ui.table(['File', 'Type', 'Bytes', 'Status', 'Expires', ''], data.artifacts.map(function (a) {
-      return [a.filename, a.mimeType, a.size, ui.badge(a.status, tones[a.status]), ui.when(a.expiresAt),
+    else ui.root.appendChild(ui.table(['File', 'Type', 'Size', 'Status', 'Expires', ''], data.artifacts.map(function (a) {
+      return [a.filename, a.mimeType, size(a.size), ui.badge(a.status, tones[a.status]), ui.when(a.expiresAt),
         ui.button('Details', 'artifact_get', { artifactId: a.id })];
     })));
     if (typeof data.nextOffset === 'number') ui.root.appendChild(ui.button('Next page', 'artifact_list', { offset: data.nextOffset }));
@@ -470,7 +506,7 @@ const ARTIFACTS_RENDER = `
   var a = data.artifact;
   ui.root.appendChild(ui.badge(a.status, tones[a.status]));
   ui.root.appendChild(ui.kv([
-    ['Id', a.id], ['Type', a.mimeType], ['Bytes', a.size], ['SHA-256', a.sha256], ['Quarantine reason', a.quarantineReason],
+    ['Id', a.id], ['Type', a.mimeType], ['Size', size(a.size)], ['SHA-256', a.sha256], ['Quarantine reason', a.quarantineReason],
     ['Origin', a.origin], ['Source host', a.sourceHost], ['Connection', a.connectionId], ['Created', ui.when(a.createdAt)],
     ['Finalized', ui.when(a.finalizedAt)], ['Expires', ui.when(a.expiresAt)]
   ]));
@@ -504,8 +540,8 @@ const SUBSCRIPTIONS_RENDER = `
   var tones = { fresh: 'ok', stale: 'warn', expired: 'error' };
   function local(value) {
     if (!value) return 'unknown';
-    var d = new Date(String(value));
-    return isNaN(d.getTime()) ? ui.text(value) : d.toLocaleString() + ' (' + ui.remaining(value) + ')';
+    var left = ui.remaining(value);
+    return left ? ui.when(value) + ' (' + left + ')' : ui.text(value);
   }
   function percent(value) { return typeof value === 'number' ? value + '%' : 'unknown'; }
   function title(a) { return a.alias ? ui.text(a.alias) + ' (' + ui.text(a.provider) + ')' : ui.text(a.provider); }
@@ -645,6 +681,7 @@ export const APP_VIEWS: readonly AppView[] = [
     appTools: ['artifact_list', 'artifact_get'],
     allowed: (principal) => hasScope(principal, SCOPES.mcpDiscover),
     summary: ARTIFACTS_SUMMARY,
+    helpers: ARTIFACTS_HELPERS,
     render: ARTIFACTS_RENDER,
   },
   {

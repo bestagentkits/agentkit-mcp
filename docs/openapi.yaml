@@ -43816,6 +43816,9 @@ components:
                     type:
                       - string
                       - "null"
+                  connectionName:
+                    description: "Current name of the connection; absent once it is removed"
+                    type: string
                   tool:
                     description: "Scrubbed and neutralized tool name; null when none was resolved"
                     type:
@@ -44157,6 +44160,9 @@ components:
                 type:
                   - string
                   - "null"
+              connectionName:
+                description: "Current name of the connection; absent once it is removed"
+                type: string
               tool:
                 description: "Scrubbed and neutralized tool name; null when none was resolved"
                 type:

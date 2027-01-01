@@ -320,6 +320,20 @@ goal and cost. Its drill-downs call only those two tools; it controls nothing. A
 `swarm_status` opens a frame for each call, each one line high. The browser checks do not cover this view
 yet, because the gateway they start has no Swarm runtime.
 
+## Addendum: reading a view on a phone
+
+A chat on a phone is about 400 px wide, and the views showed the wire's own words there. Decided
+([#600](https://github.com/bestagentkits/agentkit-mcp/issues/600)):
+
+- A time is the reader's local date and time, in the host's locale and time zone when it sends them.
+- A table of four or more columns stacks into labelled rows at 560 px and below, and keeps its table
+  roles.
+- The usage view names the figures a person asks about and leaves the rest to the chat; its tool rows
+  carry the connection's current name.
+
+The `structuredContent` an agent reads keeps every value; the one change is the added
+`connectionName`.
+
 ## Consequences
 
 - Hosts that support MCP Apps can render the four views when an owner turns the flag on. Every other

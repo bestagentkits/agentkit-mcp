@@ -435,6 +435,67 @@ describe('MCP Apps view runtime', () => {
   });
 });
 
+describe('MCP Apps views on a phone', () => {
+  const figure = (measure: string, value: number | null, unit: string, complete = true) => ({
+    measure,
+    value,
+    unit,
+    coverage: { complete, reasons: complete ? [] : ['retention'] },
+  });
+  const report = {
+    window: { since: '2026-12-31T08:00:00.000Z', until: '2027-01-01T08:00:00.000Z' },
+    figures: [
+      figure('requests.total', null, 'count', false),
+      figure('tools.invoke.attempted', 12, 'count'),
+      figure('tools.invoke.succeeded', 9, 'count'),
+      figure('tools.invoke.success_rate', 0.75, 'ratio'),
+      figure('tools.invoke.denied', 0, 'count'),
+      figure('tools.invoke.upstream_ms.p50', 820, 'ms', false),
+    ],
+    tools: {
+      distinctTools: 2,
+      items: [
+        { connectionId: 'conn-9f2', connectionName: 'github', tool: 'search', attempted: 8, succeeded: 8 },
+        { connectionId: 'conn-7aa', tool: 'echo', attempted: 4, succeeded: 1 },
+      ].map((row) => ({ toolError: 0, failed: 0, denied: 0, approvalRequired: 0, ...row })),
+    },
+  };
+  const show = async (context: Record<string, unknown>) => {
+    const run = await startView('usage', context);
+    await run.deliver({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: { content: [], structuredContent: report },
+    });
+    openDetails(run.root);
+    return run.root;
+  };
+
+  it('names the figures and connections a person reads, and no measure or connection id', async () => {
+    const text = (await show({ locale: 'en-GB', timeZone: 'Asia/Ho_Chi_Minh' })).textContent;
+    expect(text).toContain('31 Dec 2026, 15:00 to 1 Jan 2027, 15:00');
+    expect(text).toContain('Tool calls12');
+    expect(text).toContain('Success rate75%');
+    expect(text).toContain('Typical response time820 ms (partial)');
+    expect(text).toContain('github');
+    expect(text).toContain('removed connection');
+    for (const hidden of ['tools.invoke', 'requests.total', 'Denied0', 'conn-9f2', 'conn-7aa']) {
+      expect(text).not.toContain(hidden);
+    }
+  });
+
+  it('labels each cell of a wide table so it can stack, and keeps the table roles', async () => {
+    const root = await show({ locale: 'not a locale!', timeZone: 'Nowhere/Here' });
+    // A host context the runtime refuses still leaves a readable time.
+    expect(root.textContent).not.toContain('T08:00:00');
+    const [wide] = root.find((node) => node.tag === 'table' && node.className === 'w');
+    expect(wide?.attributes.role).toBe('table');
+    const cells = wide?.find((node) => node.tag === 'td') ?? [];
+    expect(cells[0]?.attributes).toMatchObject({ role: 'cell', 'data-label': 'Connection' });
+    expect(APP_STYLE).toContain('content:attr(data-label)');
+  });
+});
+
 describe('MCP Apps through the gateway', () => {
   it('links and serves the views to a declaring 2026 client without changing tools or results', async () => {
     const h = await setup();
@@ -969,7 +1030,7 @@ describe('MCP Apps subscription quota view', () => {
   });
 
   it('renders remaining percentage, local reset time and freshness as text, unknown never as zero', async () => {
-    const { root, posted, deliver, view } = await startView('subscriptions');
+    const { root, posted, deliver, view } = await startView('subscriptions', { locale: 'en-GB', timeZone: 'UTC' });
     await deliver({
       jsonrpc: '2.0',
       method: 'ui/notifications/tool-result',
@@ -982,7 +1043,7 @@ describe('MCP Apps subscription quota view', () => {
     expect(text).toContain('70%');
     expect(text).toContain('unknown');
     expect(text).not.toContain('0%unknown');
-    expect(text).toContain(new Date('2099-01-01T00:00:00.000Z').toLocaleString());
+    expect(text).toContain('1 Jan 2099, 00:00');
     expect(text).toContain('fresh');
     expect(text).toContain('stale');
     expect(text).toContain('3 devices');
