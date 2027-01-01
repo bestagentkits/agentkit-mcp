@@ -79,12 +79,12 @@ To lower a spending limit, use [`swarm_limits`](references/budget.md#limits) whe
 
 ## When a tool is missing
 
-Find a tool that is not listed with `mcp_search_tools` and run it through `mcp_call_tool`. Not found? Call `server_info` and say the one thing that fixes it:
+Find an unlisted tool with `mcp_search_tools`, run it with `mcp_call_tool`. Not found: call `server_info` and say the one thing that fixes it:
 
 - `principal` is null: the person signs in to this gateway in their app.
-- `modules` has no enabled `swarm`: whoever runs the gateway has to turn Swarm on.
+- `modules` has no enabled `swarm`: the gateway’s operator turns Swarm on.
 - `scopes` lacks `swarm:read` (to look) or `swarm:run` (to start and change): the person reconnects this gateway in their app and allows that access.
-- No `artifact_*` tool: Swarm still works, only without files. With `mcp:discover` (to fetch) and `mcp:invoke` (to upload) in `scopes`, this gateway stores no files. Otherwise the person allows that access as above.
-- All fine: reconnect the gateway.
+- No `artifact_*` tool: Swarm works without files. With `mcp:discover` (to fetch) and `mcp:invoke` (to upload) in `scopes`, this gateway stores no files. Otherwise the person allows that access as above.
+- Else: reconnect the gateway.
 
 Do not do the work another way without saying so.
