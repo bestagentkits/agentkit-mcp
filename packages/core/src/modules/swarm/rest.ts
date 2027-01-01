@@ -428,6 +428,17 @@ export function registerSwarmRoutes(app: Hono, services: ModuleServices, load: (
   if (github) {
     api.get('/github', async (c) => reply(c, await c.var.swarm.service.github(c.var.principal)));
 
+    api.get('/github/repositories', async (c) => {
+      const cursor = c.req.query('cursor') ?? null;
+      const reader = await c.var.swarm.service.githubRepositoriesReader(c.var.principal);
+      if (!reader.ok) return reply(c, reader);
+      if (cursor !== null && !/^\d{1,6}\.\d{1,6}$/.test(cursor))
+        return reply(c, fail('invalid_request', 'Not a cursor'));
+      const limited = await overLimit(c, 'swarm_repository_lookup');
+      if (limited) return limited;
+      return reply(c, await reader.value(cursor));
+    });
+
     api.post('/github/connect', async (c) => {
       const body = await change(c, GitHubConnectBody);
       if (body instanceof Response) return body;

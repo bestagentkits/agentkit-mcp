@@ -5,6 +5,7 @@ import {
   isJsonContentType,
   readRequestBody,
 } from '@modelcontextprotocol/server';
+import { calledToolName } from './tools/own-tools.js';
 
 /**
  * The largest MCP request body the endpoint reads, in bytes: the SDK transport's default (4 MiB),
@@ -60,7 +61,7 @@ export interface McpRequestFacts {
   route?: InboundClassificationOutcome['kind'];
   /** The method of a single JSON-RPC request or notification, taken from the body, never a header. */
   method?: string;
-  /** `params.name` of a `tools/call`, from the body. */
+  /** The tool a `tools/call` ends at, from the body: see {@link calledToolName}. */
   toolName?: string;
   /** The revision the body envelope claims (2026 era) or the legacy era's requested revision. */
   protocolVersion?: string;
@@ -175,7 +176,7 @@ export async function inspectMcpRequest(request: Request): Promise<InspectedMcpR
   const message = isRecord(body) ? body : undefined;
   const method = stringAt(message, 'method');
   const params = isRecord(message?.params) ? message.params : undefined;
-  const toolName = method === 'tools/call' ? stringAt(params, 'name') : undefined;
+  const toolName = method === 'tools/call' ? calledToolName(params) : undefined;
   const protocolVersion =
     outcome.kind === 'modern'
       ? outcome.classification.revision

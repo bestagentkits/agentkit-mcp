@@ -2,20 +2,29 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { controlsOf, EnvironmentControl, PageControl, ProjectionControl } from '../../apivault/call-controls.js';
 import type { Principal } from '../../auth/verifier.js';
+import { READ_TOOL } from '../../tools/own-tools.js';
+import { toolError } from '../../tools/tool-results.js';
 import type { GatewayContext } from './context.js';
 import { invokeTool } from './invoke-tool.js';
 import { guarded, ServerRef, ToolRef } from './meta-shared.js';
 
-const CallInput = z
+/** A call with no server is a gateway tool's and is served before it gets here. */
+const serverMissing = () =>
+  toolError('invalid_arguments', 'Name the server and the tool', 'Find both with mcp_search_tools.');
+
+const ReadInput = z
   .object({
-    server: ServerRef,
+    server: ServerRef.optional().describe('Leave out for a gateway tool'),
     tool: ToolRef,
     arguments: z.record(z.string(), z.unknown()).default({}),
     fingerprint: z.string().max(80).optional(),
     approvalId: z.string().max(64).optional(),
-    idempotencyKey: z.string().min(1).max(200).optional().describe('Repeat a write safely'),
   })
   .strict();
+
+const CallInput = ReadInput.extend({
+  idempotencyKey: z.string().min(1).max(200).optional().describe('Repeat a write safely'),
+}).strict();
 
 /** Listed only where a call can go on without its caller (ADR 0064). */
 const BACKGROUND = {
@@ -42,7 +51,9 @@ const REST_CONTROLS = {
  * directly listed tools ({@link invokeTool}): policy, fingerprint, argument validation, approvals,
  * result cap, cancellation, progress relay and audit. With `GATEWAY_RESPONSE_CACHE_ENABLED` the input
  * also takes `fresh`, which skips (and refreshes) a cached result; with `API_VAULT_ENABLED` it also
- * takes the REST call controls.
+ * takes the REST call controls. `mcp_read_tool` is the same path for calls that only read, so a host
+ * can run it without asking first. Either one, given no `server`, runs one of this gateway's own tools
+ * (`tools/own-tools.ts`), which never reaches the handlers here.
  */
 export function registerCallTool(
   server: McpServer,
@@ -63,11 +74,11 @@ export function registerCallTool(
   server.registerTool(
     'mcp_call_tool',
     {
-      title: 'Call an upstream tool',
+      title: 'Call a tool',
       description:
-        'Call an upstream tool. On status approval_required, give the user approvalUrl, then repeat the call with approvalId.\n\n' +
+        'Call any tool mcp_search_tools finds: connected tool, API endpoint or gateway tool. On status approval_required, give the user approvalUrl, then repeat the call with approvalId.\n\n' +
         'Policy checks run first. Only a human approves, and the repeat must be exactly the same call. The approval answer is {status:"approval_required", approvalId, approvalUrl}. ' +
-        'server and tool are the names mcp_search_tools returns; arguments follow the tool’s input schema. Take that schema and the fingerprint from mcp_search_tools, or from mcp_get_tool for a hit without them. ' +
+        'server and tool are the names mcp_search_tools returns; a gateway tool has no server and takes only tool and arguments. For a read, prefer mcp_read_tool. arguments follow the tool’s input schema. Take that schema and the fingerprint from mcp_search_tools, or from mcp_get_tool for a hit without them. ' +
         `projection (jsonpath or jmespath) returns only the part of the answer you need; a very large answer of an MCP read is cut, says so, and can be narrowed with it. ` +
         'An idempotencyKey (any unique name you choose) makes a write safe to repeat for 24 hours; after an error, follow its remediation before you use a new one.' +
         (responseCache
@@ -90,8 +101,40 @@ export function registerCallTool(
           projection?: z.infer<typeof ProjectionControl>;
           page?: z.infer<typeof PageControl>;
         };
+        const { server: name } = call;
+        if (name === undefined) return serverMissing();
         const rest = controlsOf({ environment, projection, page });
-        return invokeTool(await load(), principal, { ...call, rest }, request, { detachable: true });
+        return invokeTool(await load(), principal, { ...call, server: name, rest }, request, { detachable: true });
+      }),
+  );
+
+  const readSchema = (responseCache ? ReadInput.extend({ fresh: CachedCallInput.shape.fresh }) : ReadInput)
+    .extend({ projection: ProjectionControl.optional(), ...(apiVault ? REST_CONTROLS : {}) })
+    .strict();
+  server.registerTool(
+    READ_TOOL,
+    {
+      title: 'Read with a tool',
+      description:
+        'Same as mcp_call_tool, for a tool that only reads (callWith in mcp_search_tools).\n\n' +
+        'Anything not known to only read is refused before it is called; then use mcp_call_tool. ' +
+        "A connected server's own read-only claim counts only once the owner trusts that server's annotations.",
+      inputSchema: readSchema,
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    (input, request) =>
+      guarded(async () => {
+        const { environment, projection, page, ...call } = input as typeof input & {
+          environment?: string;
+          page?: z.infer<typeof PageControl>;
+        };
+        const { server: name } = call;
+        if (name === undefined) return serverMissing();
+        const rest = controlsOf({ environment, projection, page });
+        return invokeTool(await load(), principal, { ...call, server: name, rest }, request, {
+          detachable: true,
+          readOnly: true,
+        });
       }),
   );
 }

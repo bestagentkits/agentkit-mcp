@@ -349,6 +349,24 @@ const ISSUE_TITLES = {
 /** GitHub, for a person with two accounts. Its sign-in page is answered by the browser test. */
 const github = {
   installUrl: async () => 'https://github.com/apps/swarm-fixture/installations/new',
+  // Two pages, with enough names for the filter and one that has to wrap on a phone.
+  repositories: async ({ cursor }) => {
+    const name = (id) =>
+      id === 1
+        ? 'smoke-organization/a-repository-with-a-very-long-name-that-has-to-wrap-on-a-phone'
+        : `smoke-person/project-${id}`;
+    const ids = cursor ? [12, 13] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    return {
+      ok: true,
+      repositories: ids.map((id) => ({
+        repositoryId: id,
+        repository: name(id),
+        private: id % 2 === 0,
+        ready: id !== 2,
+      })),
+      next: cursor ? null : '1.1',
+    };
+  },
   authorizeUrl: async ({ state }) => ({ ok: true, url: `https://github.com/login/oauth/authorize?state=${state}` }),
   identify: async ({ code }) => {
     const [userId, login] = people[code] ?? [];

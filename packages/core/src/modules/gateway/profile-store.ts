@@ -5,14 +5,15 @@ import { batchChanges, type SqlDatabase, type SqlStatement } from '../../store/s
  * How a host sees the owner's upstream tools:
  * - `on_demand`: only the gateway meta-tools; upstream tools are found and called through them.
  * - `direct`: every exposable tool in the profile is also listed as its own MCP tool.
- * - `hybrid` (the default): the meta-tools plus a few direct tools, the profile's pinned tools first,
- *   then its most-used read-only tools, `hybridLimit` in total.
+ * - `hybrid` (the default): the meta-tools plus the tools the owner pinned, at most `hybridLimit`.
+ *
+ * Only tools of MCP servers are ever listed; API operations and database reads are not (ADR 0091).
  */
 export type ExposureMode = 'on_demand' | 'direct' | 'hybrid';
 export const EXPOSURE_MODES: readonly ExposureMode[] = ['on_demand', 'direct', 'hybrid'];
 
 export const DEFAULT_EXPOSURE_MODE: ExposureMode = 'hybrid';
-/** Direct tools a hybrid profile lists unless it sets its own limit. */
+/** Pinned tools a hybrid profile lists at most unless it sets its own limit. */
 export const DEFAULT_HYBRID_LIMIT = 20;
 /** Largest `hybridLimit`, which also caps the pinned tools. */
 export const MAX_HYBRID_LIMIT = 50;

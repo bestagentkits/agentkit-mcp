@@ -8,6 +8,7 @@ import type {
   ServerContext,
 } from '@modelcontextprotocol/server';
 import { McpServer, type McpServerOptions, ProtocolError, ProtocolErrorCode } from '@modelcontextprotocol/server';
+import { VIEW_OPENERS } from './apps/app-views.js';
 import { ANY_APPS_HOST, refuseViewCallsToGatewayTools, serveViewIsolation } from './apps/apps-federation.js';
 import { serveMcpApps } from './apps/mcp-apps.js';
 import { type Principal, principalOf } from './auth/verifier.js';
@@ -27,6 +28,7 @@ import {
 import { type AdapterDeps, assertDeclaredExtensions, attachExtensions } from './protocol/extensions.js';
 import { requireSkillsRead, type SkillProvider, skillsScopeChallenge } from './skills/skill-provider.js';
 import { registerDiagnosticsTools } from './tools/diagnostics-tools.js';
+import { SEARCH_TOOL, serveOwnToolCalls, unwrapOwnCall } from './tools/own-tools.js';
 import { registerSkillCompatTools } from './tools/skill-compat-tools.js';
 import {
   currentToolsList,
@@ -51,7 +53,10 @@ export function serverInstructions(registered: ReadonlySet<string>): string {
     'AgentKit MCP lets an owner use connected MCP servers, APIs and skills from chat.',
     ...(has('memory') ? ['Use memory: recall at the start of a task, remember durable facts.'] : []),
     ...(has('mcp_search_tools') && has('mcp_call_tool')
-      ? ['For a task, mcp_search_tools then mcp_call_tool; mcp_list_servers shows what is connected.']
+      ? [
+          'Few tools are listed: mcp_search_tools finds the rest, in connected servers, APIs, databases and this gateway.',
+          'Run a hit with its callWith tool. A gateway tool you read about but are not listed runs through mcp_call_tool too: tool and arguments, no server.',
+        ]
       : []),
     ...(has('mcp_diagnose') ? ['mcp_diagnose says why something fails.'] : []),
     ...(setUp.length > 0 ? [`${setUp.join('; ')}.`] : []),
@@ -171,7 +176,7 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
       cacheHints: PRIVATE_NO_STORE_HINTS,
     },
   );
-  const staticTools = recordToolNames(server);
+  const { names: staticTools, reads } = recordTools(server);
   if (deps.trackWork) trackToolCalls(server, deps.trackWork);
   // Every skills path below reads through this one scope-checking provider.
   const skills = requireSkillsRead(deps.skills);
@@ -191,7 +196,9 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   // resolver (an SDK-internal field, covered by the HTTP tests). Every other request, including the
   // compatibility tools with their own scopeChallenge, keeps the SDK's routing.
   const sdkChallenge = server.resolveScopeChallenge;
-  server.resolveScopeChallenge = (context) => {
+  server.resolveScopeChallenge = (received) => {
+    // A gateway tool called through mcp_call_tool needs exactly the scopes it needs by name.
+    const context = { ...received, request: unwrapOwnCall(received.request) };
     const skillsChallenge = skillsScopeChallenge(context);
     if (skillsChallenge) return skillsChallenge;
     for (const module of enabled) {
@@ -200,8 +207,13 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     }
     return sdkChallenge(context);
   };
-  // What the caller's listing leaves out for now (ADR 0086), read at most once per request.
-  const unlisted = unlistedToolsOf(enabled, runtime.services, principal, staticTools);
+  // The listing is a fixed core plus what the owner pinned (ADR 0091): what it leaves out, by module.
+  const core: ReadonlySet<string> = new Set([
+    ...SERVER_CORE_TOOLS,
+    ...enabled.flatMap((module) => module.coreTools ?? []),
+  ]);
+  const owned = new Map<string, readonly string[]>();
+  const unlisted = unlistedToolsOf(enabled, runtime.services, principal, owned, core);
   registerDiagnosticsTools(server, { capabilities: runtime.capabilities, principal, unlisted });
   const { kitSkills } = runtime.services;
   registerSkillCompatTools(server, {
@@ -209,10 +221,16 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
     principal,
     notices: kitSkills && (async (who) => (await kitSkills.problems(who)).map((problem) => problem.message)),
   });
+  owned.set(SERVER_NAME, [...staticTools]);
   const dynamic: DynamicToolSource[] = [];
   const content: DynamicContentSource[] = [];
   for (const module of enabled) {
+    const before = new Set(staticTools);
     module.registerTools?.(server, runtime.services, principal);
+    owned.set(
+      module.id,
+      [...staticTools].filter((name) => !before.has(name)),
+    );
     const source = module.dynamicTools?.(runtime.services, principal);
     if (source) dynamic.push(source);
     const contentSource = module.dynamicContent?.(runtime.services, principal);
@@ -233,9 +251,22 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   if (adapterDeps.apps && ctx.era !== 'legacy') serveMcpApps(server, { principal, registered: staticTools });
   // Progressive disclosure (ADR 0047): where mcp_get_tool can serve the full definitions, the
   // gateway's own tools are listed compactly. Installed last so it compacts the final listing.
-  if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools, listOwnTools);
-  // Leave out of the listing what the owner has not set up yet; every tool stays callable.
-  serveListedTools(server, unlisted);
+  if (staticTools.has(DESCRIBE_TOOL)) serveCompactToolListing(server, staticTools, listOwnTools, unlisted);
+  // List the core only; every other tool stays callable and is found by search.
+  serveListedTools(server, unlisted, (id) => {
+    const module = enabled.find((candidate) => candidate.id === id);
+    return module && (module.area ?? module.id);
+  });
+  // A caller tool given no server runs the gateway tool it names, past every wrapper above.
+  serveOwnToolCalls(server, staticTools, reads, async (tool) => {
+    if (!principal) return;
+    await runtime.services.audit.record(principal, {
+      action: 'gateway.tool.invoke',
+      outcome: 'denied',
+      target: tool,
+      detail: { reason: 'not_read_only' },
+    });
+  });
   // A generic MCP Apps host does not scope an upstream view's calls: the listing does it (ADR 0026).
   if (deps.config.mcpAppsFederationClients.includes(ANY_APPS_HOST)) {
     const keys = { viewPrefix: UPSTREAM_VIEW_URI_PREFIX, serverKey: META_SERVER };
@@ -246,29 +277,32 @@ export function buildMcpServer(deps: ServerDeps, runtime: ResolvedRuntime, ctx: 
   return server;
 }
 
+/** Core tools this server registers itself, beside the modules' {@link GatewayModule.coreTools}. */
+const SERVER_CORE_TOOLS = ['server_info', 'skills_search', 'skills_read'] as const;
+
 /**
- * The groups of this server's own tools that the caller's listing leaves out, asked of each module
- * on first use. A module that cannot tell (storage trouble) leaves nothing out.
+ * The caller's registered tools that their listing leaves out, by module: none when they list every
+ * tool, and none when they cannot search for and call the rest. Read at most once per request. The
+ * core is listed when the owner's choice cannot be read, since it reaches every other tool.
  */
 function unlistedToolsOf(
   modules: readonly GatewayModule[],
   services: ModuleServices,
   principal: Principal | undefined,
-  registered: ReadonlySet<string>,
+  owned: ReadonlyMap<string, readonly string[]>,
+  core: ReadonlySet<string>,
 ): () => Promise<UnlistedGroup[]> {
-  const sources = modules.flatMap((module) => module.unlistedTools?.(services, principal) ?? []);
-  const load = async () => {
-    const found: UnlistedGroup[] = [];
-    for (const source of sources) {
-      try {
-        found.push(...(await source()));
-      } catch (error) {
-        console.error('tool listing state failed', error instanceof Error ? error.name : 'unknown');
-      }
-    }
-    // `registered` is read now, once every module has registered its tools.
-    return found
-      .map((group) => ({ ...group, tools: group.tools.filter((name) => registered.has(name)) }))
+  const load = async (): Promise<UnlistedGroup[]> => {
+    const choice = modules.flatMap((module) => module.listsEveryTool?.(services, principal) ?? [])[0];
+    if (!choice) return [];
+    const everything = await choice().catch((error: unknown) => {
+      console.error('tool listing choice failed', error instanceof Error ? error.name : 'unknown');
+      return false;
+    });
+    if (everything) return [];
+    // `owned` is read now, once every module has registered its tools.
+    return [...owned]
+      .map(([module, tools]) => ({ module, tools: tools.filter((name) => !core.has(name)) }))
       .filter((group) => group.tools.length > 0);
   };
   let pending: Promise<UnlistedGroup[]> | undefined;
@@ -279,21 +313,35 @@ function unlistedToolsOf(
 }
 
 /**
- * Drops the unlisted tools from `tools/list`. `tools/call` is left alone, so they stay callable. A
- * tool a gateway-owned view is linked to (only for a client that declared MCP Apps) stays listed for
- * the app alone, so the view's buttons keep working while the model does not see it.
+ * Leaves the unlisted tools out of `tools/list` and says in the search tool's description what they
+ * are about. `tools/call` is left alone, so they stay callable by name. For a client that declared MCP
+ * Apps, a tool linked to a gateway-owned view stays listed so the view can open and its buttons work:
+ * the one that opens the view as usual, the others for the app alone, which the model never sees.
  */
-function serveListedTools(server: McpServer, unlisted: () => Promise<readonly UnlistedGroup[]>): void {
+function serveListedTools(
+  server: McpServer,
+  unlisted: () => Promise<readonly UnlistedGroup[]>,
+  areaOf: (module: string) => string | undefined,
+): void {
   const list = currentToolsList(server);
   server.server.setRequestHandler('tools/list', async (request, context) => {
     const [listed, groups] = await Promise.all([list(request, context) as Promise<ListToolsResult>, unlisted()]);
+    if (groups.length === 0) return listed;
     const hidden = new Set(groups.flatMap((group) => group.tools));
-    if (hidden.size === 0) return listed;
-    const tools = listed.tools.flatMap((tool) => {
-      if (!hidden.has(tool.name)) return [tool];
-      const ui = tool._meta?.ui as { resourceUri?: unknown } | undefined;
-      return ui?.resourceUri ? [{ ...tool, _meta: { ...tool._meta, ui: { ...ui, visibility: ['app'] } } }] : [];
-    });
+    const areas = groups.flatMap((group) => areaOf(group.module) ?? []);
+    const tools = listed.tools
+      .flatMap((tool) => {
+        if (!hidden.has(tool.name)) return [tool];
+        const ui = tool._meta?.ui as { resourceUri?: unknown } | undefined;
+        if (!ui?.resourceUri) return [];
+        if (VIEW_OPENERS.has(tool.name)) return [tool];
+        return [{ ...tool, _meta: { ...tool._meta, ui: { ...ui, visibility: ['app'] } } }];
+      })
+      .map((tool) =>
+        tool.name === SEARCH_TOOL && areas.length > 0
+          ? { ...tool, description: `${tool.description} Gateway tools cover ${areas.join(', ')}.` }
+          : tool,
+      );
     return { ...listed, tools };
   });
 }
@@ -307,15 +355,20 @@ function setInstructions(server: McpServer, instructions: string): void {
   (server.server as unknown as { _instructions: string })._instructions = instructions;
 }
 
-/** Collects the name of every tool registered on `server` from now on. */
-function recordToolNames(server: McpServer): ReadonlySet<string> {
+/** Collects the name of every tool registered on `server` from now on, and which declare that they only read. */
+function recordTools(server: McpServer): { names: ReadonlySet<string>; reads: ReadonlySet<string> } {
   const names = new Set<string>();
+  const reads = new Set<string>();
   const register = server.registerTool.bind(server) as (...args: unknown[]) => unknown;
   server.registerTool = ((...args: unknown[]) => {
-    if (typeof args[0] === 'string') names.add(args[0]);
+    if (typeof args[0] === 'string') {
+      names.add(args[0]);
+      const { annotations } = (args[1] ?? {}) as { annotations?: { readOnlyHint?: unknown } };
+      if (annotations?.readOnlyHint === true) reads.add(args[0]);
+    }
     return register(...args);
   }) as typeof server.registerTool;
-  return names;
+  return { names, reads };
 }
 
 type ToolsHandler = (request: unknown, context: ServerContext) => Promise<unknown>;

@@ -47,6 +47,7 @@ export const UPDATE_FAILURES = {
 export const CatalogQuery = z.object({
   q: z.string().trim().min(1).max(128).optional(),
   connectionId: z.string().min(1).max(64).optional(),
+  kind: z.enum(['mcp', 'rest', 'database']).optional(),
   risk: z.enum(TOOL_RISKS).optional(),
   state: z.enum(['active', 'quarantined', 'stale']).optional(),
   limit: z

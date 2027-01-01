@@ -1,12 +1,12 @@
 ---
 
 name: ssh-files
-description: List, read, download or upload files on a registered AgentKit SSH target when ssh_list_files or the transfer tools are available. Use for scoped SFTP operations and artifact handoff.
+description: List, read, download or upload files on a registered AgentKit SSH target. Use for scoped SFTP operations and artifact handoff.
 ---
 
 # Transfer files with AgentKit
 
-Confirm the tool names in this session. Use `ssh_list_targets` to resolve one alias and environment; it already returns each server's folders. Use only rootId values and capabilities authorized for this target. Ask for clarification if the destination is ambiguous.
+The gateway lists only a few tools: find the `ssh_*` tools with `mcp_search_tools`, then call each through `mcp_read_tool` or `mcp_call_tool` with `tool` and `arguments`, as the search hit's `callWith` says. Only if that search finds no `ssh_*` tool are they unavailable. Use `ssh_list_targets` to resolve one alias and environment; it already returns each server's folders. Use only rootId values and capabilities authorized for this target. Ask for clarification if the destination is ambiguous.
 
 ## Inspect or retrieve
 

@@ -83,7 +83,7 @@ export const NewConnectionBody = z
 export const ConnectionPatch = z
   .object({
     enabled: z.boolean().optional(),
-    // The owner vouches for the upstream's tool annotations (hybrid auto-fill only).
+    // The owner vouches for the upstream's tool annotations (they then count as known reads).
     trustAnnotations: z.boolean().optional(),
     // New resources, resource templates and prompts of this upstream are served without approval.
     autoApproveContent: z.boolean().optional(),

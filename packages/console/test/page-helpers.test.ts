@@ -18,8 +18,8 @@ describe('tool counts', () => {
     };
     const answer = await readAllTools(client as never);
     expect(asked).toEqual([
-      { limit: 25, offset: 0 },
-      { limit: 25, offset: 25 },
+      { kind: 'mcp', limit: 25, offset: 0 },
+      { kind: 'mcp', limit: 25, offset: 25 },
     ]);
     expect(toolCounts(answer.ok ? answer.data : undefined)?.get('c1')).toBe(2);
   });

@@ -156,32 +156,36 @@ async function setup() {
 }
 
 describe('resolveExposure', () => {
-  it('uses the built-in hybrid default: only used verified reads, most used first', async () => {
+  it('lists only pinned tools in the built-in hybrid default, however much a tool is used', async () => {
     const s = await setup();
-    await s.catalog([
-      { name: 'read_a' },
-      { name: 'read_b' },
-      { name: 'read_unused' },
-      { name: 'write', annotations: {} },
-    ]);
-    await s.verifiedRead('read_a', 'read_b', 'read_unused');
+    await s.catalog([{ name: 'read_a', annotations: READ }, { name: 'read_b' }, { name: 'write', annotations: {} }]);
+    await s.verifiedRead('read_b');
+    await s.use('read_a', 9);
+    await s.use('read_b', 3);
     expect((await resolveExposure(s.ctx, OWNER)).profile).toBe(BUILTIN_DEFAULT_PROFILE);
     expect(await s.aliases()).toEqual([]);
-    await s.use('read_a', 1);
-    await s.use('read_b', 3);
-    await s.use('write', 9);
-    expect(await s.aliases()).toEqual(['srv__read_b', 'srv__read_a']);
+    await s.useProfile({ pinned: [`${s.connection.id}/write`, `${s.connection.id}/read_b`] });
+    expect(await s.aliases()).toEqual(['srv__write', 'srv__read_b']);
+    await s.useProfile({ hybridLimit: 1, pinned: [`${s.connection.id}/write`, `${s.connection.id}/read_b`] }, 'one');
+    expect(await s.aliases()).toEqual(['srv__write']);
   });
 
-  it('lists pinned tools first, whatever their risk, within the hybrid limit', async () => {
-    const s = await setup();
-    await s.catalog([{ name: 'read_a' }, { name: 'read_b' }, { name: 'write', annotations: {} }]);
-    await s.verifiedRead('read_a', 'read_b');
-    await s.use('read_a', 2);
-    await s.use('read_b', 1);
-    await s.useProfile({ hybridLimit: 2, pinned: [`${s.connection.id}/write`] });
-    expect(await s.aliases()).toEqual(['srv__write', 'srv__read_a']);
-  });
+  it.each(['rest', 'database'])(
+    'never lists a tool of a %s connection, in any mode, but still calls it',
+    async (kind) => {
+      const s = await setup();
+      await s.catalog([{ name: 'op' }]);
+      await s.db.prepare('UPDATE upstream_connections SET kind = ? WHERE id = ?').bind(kind, s.connection.id).run();
+      const ref = `${s.connection.id}/op`;
+      for (const mode of ['hybrid', 'direct'] as const) {
+        await s.useProfile({ mode, pinned: [ref], tools: [ref] }, mode);
+        expect(await s.aliases(), mode).toEqual([]);
+        const profile = await s.ctx.profiles.effective(OWNER);
+        const entry = await resolveDirectCall(s.ctx, OWNER, profile, 'srv__op');
+        expect(typeof entry === 'string' ? entry : entry.tool.name, mode).toBe('op');
+      }
+    },
+  );
 
   it('lists every exposable tool in direct mode, pinned first, then by name', async () => {
     const s = await setup();
@@ -265,62 +269,6 @@ describe('resolveExposure', () => {
     expect(await resolveDirectCall(s.ctx, OWNER, profile, await toolAlias('srv', one))).toBe('ambiguous');
   });
 
-  it("auto-fills hybrid only with read tools the owner's policies run without approval", async () => {
-    const s = await setup();
-    await s.catalog([{ name: 'read_a' }, { name: 'read_b' }]);
-    await s.verifiedRead('read_a', 'read_b');
-    await s.use('read_a', 2);
-    await s.use('read_b', 1);
-    expect(await s.aliases()).toEqual(['srv__read_a', 'srv__read_b']);
-    await s.db
-      .prepare(
-        "INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES ('p1', ?, 'tool', ?, 'invoke', 'approve', 1)",
-      )
-      .bind(OWNER, `${s.connection.id}/read_a`)
-      .run();
-    expect(await s.aliases()).toEqual(['srv__read_b']);
-  });
-
-  it('auto-fills a used hinted read that runs without approval, never an unused or a held one', async () => {
-    const s = await setup();
-    await s.catalog([
-      { name: 'hinted', annotations: READ },
-      { name: 'verified' },
-      { name: 'unused', annotations: READ },
-    ]);
-    await s.verifiedRead('verified');
-    expect(await s.aliases()).toEqual([]);
-    await s.use('hinted', 9);
-    await s.use('verified', 1);
-    // The connection's annotations are not trusted: the owner's own use earns the listing.
-    expect(await s.aliases()).toEqual(['srv__hinted', 'srv__verified']);
-    await s.db
-      .prepare(
-        "INSERT INTO policies (id, owner, level, target, action, effect, created_at) VALUES ('p1', ?, 'tool', ?, 'invoke', 'approve', 1)",
-      )
-      .bind(OWNER, `${s.connection.id}/hinted`)
-      .run();
-    expect(await s.aliases()).toEqual(['srv__verified']);
-    await s.useProfile({ pinned: [`${s.connection.id}/hinted`] });
-    expect(await s.aliases()).toEqual(['srv__hinted', 'srv__verified']);
-  });
-
-  it('merges the used reads of every connection by use', async () => {
-    const s = await setup();
-    const other = await s.ctx.connections.add(OWNER, {
-      name: 'other',
-      url: 'https://other.test/mcp',
-      credential: parseCredential(CREDENTIAL),
-    });
-    await s.ctx.catalog.refresh(OWNER, other.id, [{ name: 'hinted', inputSchema: OBJECT, annotations: READ }]);
-    await s.catalog([{ name: 'hinted', annotations: READ }, { name: 'verified' }]);
-    await s.verifiedRead('verified');
-    await s.use('hinted', 5);
-    await s.use('verified', 1);
-    for (let i = 0; i < 3; i += 1) await s.ctx.catalog.recordUse(OWNER, other.id, 'hinted');
-    expect(await s.aliases()).toEqual(['srv__hinted', 'other__hinted', 'srv__verified']);
-  });
-
   it('skips tools that are disabled, quarantined, stale or denied by policy', async () => {
     const s = await setup();
     await s.catalog([
@@ -371,8 +319,7 @@ describe('resolveDirectCall', () => {
     const s = await setup();
     await s.catalog([{ name: 'a' }, { name: 'b' }, { name: 'repo.list' }]);
     await s.verifiedRead('a', 'b');
-    await s.use('a', 1);
-    await s.useProfile({ hybridLimit: 1 });
+    await s.useProfile({ pinned: [`${s.connection.id}/a`] });
     expect(await s.aliases()).toEqual(['srv__a']);
     const profile = await s.ctx.profiles.effective(OWNER);
     const resolved = async (alias: string) => {

@@ -590,7 +590,7 @@ export function createCatalog(db: SqlDatabase, now: () => number = Date.now, cat
     },
 
     /**
-     * Count one call that reached the upstream (one statement); ranks the tool for hybrid exposure.
+     * Count one call that reached the upstream (one statement).
      * `slow` when the call took long enough for the next one to run in the background.
      */
     async recordUse(owner: string, connectionId: string, name: string, slow = false): Promise<void> {

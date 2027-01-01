@@ -5,6 +5,7 @@ implemented it. It builds on [ADR 0033](0033-api-vault-rest-execution.md) to
 [ADR 0037](0037-api-vault-agent-authoring.md) and ships behind its own flag,
 `API_VAULT_SHARING_ENABLED`, off by default and refused at startup without `API_VAULT_ENABLED`. The
 owner may revise any decision below before an operator turns it on.
+Since [ADR 0091](0091-a-fixed-core-of-tools.md) a shared operation is not listed as a tool, pinned or not.
 
 ## Context
 

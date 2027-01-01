@@ -504,9 +504,8 @@ describe('decision rerank with DECISION_RERANK_ENABLED off', () => {
       const answer = await h.api(method, '/decisions/provider', h.manager, body);
       expect(answer.status, method).toBe(404);
     }
-    const tools = (await h.agent.listTools()).tools;
-    const route = tools.find((tool) => tool.name === 'decisions_route');
-    expect(Object.keys(route?.inputSchema.properties ?? {})).not.toContain('rerank');
+    const route = payload(await h.agent.callTool({ name: 'mcp_get_tool', arguments: { tool: 'decisions_route' } }));
+    expect(Object.keys(route.inputSchema.properties)).not.toContain('rerank');
     const getConfig = payload(
       await h.agent.callTool({ name: 'mcp_get_tool', arguments: { tool: 'decisions_get_config' } }),
     );
@@ -523,9 +522,8 @@ describe('decision rerank with DECISION_RERANK_ENABLED off', () => {
 
   it('is advertised in the tool schemas when on', async () => {
     const h = await setup();
-    const tools = (await h.agent.listTools()).tools;
-    const route = tools.find((tool) => tool.name === 'decisions_route');
-    expect(Object.keys(route?.inputSchema.properties ?? {})).toContain('rerank');
+    const route = payload(await h.agent.callTool({ name: 'mcp_get_tool', arguments: { tool: 'decisions_route' } }));
+    expect(Object.keys(route.inputSchema.properties)).toContain('rerank');
     // The listing is compact (ADR 0047); the full definition carries the output schema.
     const getConfig = payload(
       await h.agent.callTool({ name: 'mcp_get_tool', arguments: { tool: 'decisions_get_config' } }),

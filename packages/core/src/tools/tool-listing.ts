@@ -1,4 +1,5 @@
 import type { ListToolsResult, McpServer, ServerContext } from '@modelcontextprotocol/server';
+import type { UnlistedGroup } from '../modules/module.js';
 
 /** The gateway tool that serves full definitions on demand; the listing is compact only where it is registered. */
 export const DESCRIBE_TOOL = 'mcp_get_tool';
@@ -9,7 +10,11 @@ type ListHandler = (request: unknown, context: ServerContext) => Promise<unknown
 /** The full `tools/list` handler of each server whose listing is compact, for on-demand definitions. */
 const fullListings = new WeakMap<
   McpServer,
-  { list: (context: ServerContext) => Promise<ListToolsResult>; staticTools: ReadonlySet<string> }
+  {
+    list: (context: ServerContext) => Promise<ListToolsResult>;
+    staticTools: ReadonlySet<string>;
+    unlisted: () => Promise<readonly UnlistedGroup[]>;
+  }
 >();
 
 /**
@@ -220,17 +225,19 @@ export function serveObjectSchemaProperties(server: McpServer): void {
  * (an owner's direct upstream tools) are listed exactly as before. Install it last, once every other
  * `tools/list` wrapper is in place. `listOwnTools` is the SDK's listing of the registered tools,
  * captured before any dynamic source wraps it: a full definition is read from it, so describing one
- * gateway tool never reads stored upstream tools.
+ * gateway tool never reads stored upstream tools. `unlisted` names the tools the caller's listing leaves out.
  */
 export function serveCompactToolListing(
   server: McpServer,
   staticTools: ReadonlySet<string>,
   listOwnTools: ListHandler,
+  unlisted: () => Promise<readonly UnlistedGroup[]>,
 ): void {
   const list = currentToolsList(server);
   fullListings.set(server, {
     list: async (context) => (await listOwnTools({ method: 'tools/list', params: {} }, context)) as ListToolsResult,
     staticTools,
+    unlisted,
   });
   server.server.setRequestHandler('tools/list', async (request, context) => {
     const listed = (await list(request, context)) as ListToolsResult;
@@ -252,4 +259,16 @@ export async function fullToolDefinition(
   if (!full?.staticTools.has(name)) return undefined;
   const tool = (await full.list(context)).tools.find((entry) => entry.name === name);
   return tool && withListedSchemas(tool);
+}
+
+/**
+ * The full definitions of this server's own tools that the caller's listing leaves out, for a search
+ * that has to find them (ADR 0091); empty for a caller that is listed everything it may call.
+ */
+export async function unlistedOwnTools(server: McpServer, context: ServerContext): Promise<Tool[]> {
+  const full = fullListings.get(server);
+  if (!full) return [];
+  const names = new Set((await full.unlisted()).flatMap((group) => group.tools));
+  if (names.size === 0) return [];
+  return (await full.list(context)).tools.filter((tool) => names.has(tool.name));
 }

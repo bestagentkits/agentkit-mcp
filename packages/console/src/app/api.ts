@@ -29,6 +29,7 @@ export interface CloudflareView {
 }
 export type SwarmProvidersView = T.SwarmProvidersView;
 export type SwarmChannelData = T.SwarmChannelData;
+export type SwarmGitHubRepositories = T.SwarmGitHubRepositories;
 
 /**
  * The console's typed client. Every route it calls is listed in {@link Endpoints} as
@@ -203,6 +204,7 @@ export interface Endpoints {
   'GET /swarm/providers': SwarmProvidersView;
   'POST /swarm/providers': SwarmProvidersView;
   'GET /swarm/github': T.SwarmGitHubView;
+  'GET /swarm/github/repositories': T.SwarmGitHubRepositories;
   'POST /swarm/github/connect': { url: string };
   'POST /swarm/github/complete': T.SwarmGitHubView;
   'POST /swarm/github/disconnect': T.SwarmGitHubView;
@@ -380,6 +382,7 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /swarm/providers',
   'POST /swarm/providers',
   'GET /swarm/github',
+  'GET /swarm/github/repositories',
   'POST /swarm/github/connect',
   'POST /swarm/github/complete',
   'POST /swarm/github/disconnect',

@@ -652,7 +652,7 @@ describe('enterprise-managed authorization: token exchange and reach', () => {
   });
 
   it('offers an organization client no way to save a workflow', async () => {
-    const t = await emaHarness({ env: { GATEWAY_WORKFLOWS_ENABLED: 'true' } });
+    const t = await emaHarness({ env: { GATEWAY_WORKFLOWS_ENABLED: 'true', GATEWAY_LIST_ALL_TOOLS: 'true' } });
     const { h, idps } = t;
     const org = await setUpOrg(t, idps.a, {
       admin: 'admin-a',
@@ -1884,7 +1884,8 @@ describe('enterprise-managed authorization: what an enterprise principal reaches
   it('gets no artifact tools or routes, and the capability document says so', async () => {
     const fixture = r2Fixture();
     try {
-      const t = await emaHarness({ env: { ARTIFACTS_ENABLED: 'true' }, storage: fixture.storage });
+      const env = { ARTIFACTS_ENABLED: 'true', GATEWAY_LIST_ALL_TOOLS: 'true' };
+      const t = await emaHarness({ env, storage: fixture.storage });
       const { h, idps } = t;
       const org = await setUpOrg(t, idps.a, {
         admin: 'admin-a',

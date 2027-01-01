@@ -705,3 +705,8 @@ export const APP_VIEWS: readonly AppView[] = [
     allowed: (principal) => hasScope(principal, SCOPES.swarmRead),
   },
 ];
+
+/** The tool that opens each linked view: its first one, which a compact listing keeps for the model. */
+export const VIEW_OPENERS: ReadonlySet<string> = new Set(
+  APP_VIEWS.filter((view) => view.linksTools !== false).flatMap((view) => view.tools.slice(0, 1)),
+);

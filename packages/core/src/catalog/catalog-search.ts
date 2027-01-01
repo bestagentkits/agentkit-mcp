@@ -8,7 +8,13 @@ export interface VisibleTool {
   connectionName: string;
 }
 
-export interface SearchOptions {
+/** What search ranks: a name and a description, under a server name that only breaks ties. */
+export interface Searchable {
+  tool: { name: string; description: string | null };
+  connectionName: string;
+}
+
+export interface SearchOptions<E extends Searchable = VisibleTool> {
   limit?: number;
   /** Restrict to one connection id. */
   connectionId?: string;
@@ -16,16 +22,15 @@ export interface SearchOptions {
   filter?: (tool: CatalogTool) => boolean;
   /**
    * More candidates, already authorized by the caller (tools of collections shared with the caller,
-   * ADR 0039), ranked together with the owner's own. Not passed through `filter`.
+   * ADR 0039, or the gateway's own tools), ranked together with the owner's own. Not passed through
+   * `filter`.
    */
-  extra?: readonly VisibleTool[];
+  extra?: readonly E[];
   /** Leave out the owner's own tools (a search narrowed to one shared server). */
   extraOnly?: boolean;
 }
 
-export interface SearchHit extends VisibleTool {
-  score: number;
-}
+export type SearchHit<E extends Searchable = VisibleTool> = (VisibleTool | E) & { score: number };
 
 export const MAX_SEARCH_RESULTS = 25;
 
@@ -50,16 +55,16 @@ export async function visibleTools(db: SqlDatabase, owner: string, connectionId?
 }
 
 /** BM25 over name (weighted x2) and description across the owner's visible tools. */
-export async function searchCatalog(
+export async function searchCatalog<E extends Searchable = VisibleTool>(
   db: SqlDatabase,
   owner: string,
   query: string,
-  options: SearchOptions = {},
-): Promise<SearchHit[]> {
+  options: SearchOptions<E> = {},
+): Promise<SearchHit<E>[]> {
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 10), 1), MAX_SEARCH_RESULTS);
   const filter = options.filter ?? (() => true);
   const own = options.extraOnly ? [] : await visibleTools(db, owner, options.connectionId);
-  const candidates = [...own.filter((entry) => filter(entry.tool)), ...(options.extra ?? [])];
+  const candidates: (VisibleTool | E)[] = [...own.filter((entry) => filter(entry.tool)), ...(options.extra ?? [])];
   const hits = rankBm25(
     candidates.map((entry) => ({
       item: entry,

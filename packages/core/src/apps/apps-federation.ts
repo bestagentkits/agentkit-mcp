@@ -111,7 +111,7 @@ export function isolateViews<T extends ListedTool>(tools: T[], viewPrefix: strin
   );
   return tools.flatMap((tool) => {
     if (viewing.has(tool._meta?.[serverKey])) return [tool];
-    // Listed for apps only (ADR 0086 holds it back from the model): no view may call it either, so it
+    // Listed for apps only (ADR 0091 holds it back from the model): no view may call it either, so it
     // leaves this listing instead of becoming the model's.
     const visibility = uiOf(tool)?.visibility;
     if (Array.isArray(visibility) && !visibility.includes('model')) return [];
