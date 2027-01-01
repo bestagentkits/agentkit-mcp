@@ -274,7 +274,7 @@ describe('draft MCP File Transfer extension', () => {
   });
 
   it('is not advertised to a 2025-11-25 client, which uploads with the compatibility tools', async () => {
-    const { h, agent } = await setup(ENV);
+    const { h, agent } = await setup({ ...ENV, GATEWAY_LIST_ALL_TOOLS: 'true' });
     const init = rpc('initialize', {
       protocolVersion: '2025-11-25',
       capabilities: UPLOADS,

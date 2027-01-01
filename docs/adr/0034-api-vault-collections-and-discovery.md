@@ -4,6 +4,7 @@ Status: accepted for the API Vault epic's second phase (personal cloud REST, MCP
 execution) on 2026-12-17 by the owner-directed run that implemented it. It builds on
 [ADR 0033](0033-api-vault-rest-execution.md) and ships behind the same flag, `API_VAULT_ENABLED`, off
 by default. The owner may revise any decision below before an operator turns it on.
+Since [ADR 0091](0091-a-fixed-core-of-tools.md) no operation is listed as a tool, pinned or not.
 
 ## Context
 

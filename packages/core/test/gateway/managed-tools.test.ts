@@ -41,6 +41,16 @@ it('searches only owned schemas in one bounded query without contacting upstream
   expect(second.json.items[0].connection).toBe('beta');
   const match = await h.api('GET', `/tools?risk=unknown&state=quarantined&connectionId=${id}`, manager);
   expect(match.json.items).toEqual([first.items[1]]);
+  // An API collection's operations are left out of the servers' tools, never of a list that names no kind.
+  const ofKind = async (kind: string) =>
+    (await h.api('GET', `/tools?connectionId=${id}${kind}`, manager)).json.items.length;
+  expect(await ofKind('')).toBeGreaterThan(0);
+  expect(await ofKind('&kind=mcp')).toBe(await ofKind(''));
+  await h.db.prepare("UPDATE upstream_connections SET kind = 'rest' WHERE id = ?").bind(id).run();
+  expect(await ofKind('&kind=mcp')).toBe(0);
+  expect(await ofKind('&kind=rest')).toBe(await ofKind(''));
+  expect((await h.api('GET', '/tools?kind=other', manager)).status).toBe(400);
+  await h.db.prepare("UPDATE upstream_connections SET kind = 'mcp' WHERE id = ?").bind(id).run();
   expect((await h.api('GET', '/tools?q=%25', manager)).json.items).toEqual([]);
   expect((await h.api('GET', `/tools?connectionId=${id}`, other)).json.items).toEqual([]);
   expect(requests).toBe(network);

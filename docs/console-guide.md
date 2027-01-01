@@ -184,8 +184,12 @@ example is only a shape guide: it does not run a tool and may omit optional or n
 
 ## Control agent access
 
+Your assistant is listed a few core tools that find and run everything else, so API endpoints and
+database queries never appear one by one. **Servers** and **All tools** show MCP servers only; API
+collections are in **API Vault** and databases in **Databases**.
+
 The default exposure profile is `hybrid` when no stored profile exists. Under **Advanced → Exposure
-and rules** on a server, or **Exposure** on a tool, pin the tools that should remain direct and visible, unpin them, or choose `on_demand`,
+and rules** on a server, or **Exposure** on a tool, pin the MCP tools that should be listed by name, unpin them, or choose `on_demand`,
 `hybrid` or `direct`. The hybrid limit bounds the pinned/direct set. Profile edits include the
 revision that was read; a concurrent edit is rejected as a conflict and must be re-read before
 retrying.

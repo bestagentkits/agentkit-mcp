@@ -578,13 +578,14 @@ describe('API Vault: flag off, client refresh and query budget', () => {
    * gateway tools' digests were retaken when their listing became compact (ADR 0047), which applies
    * whatever the flag, and again when every listed object schema gained a `properties` map (ChatGPT
    * refuses an object schema without one), and when parameter descriptions were shortened (ADR 0051), when `mcp_call_tool` gained
-   * `idempotencyKey` (ADR 0057), and when listed text was cut to fit the tool list budget;
+   * `idempotencyKey` (ADR 0057), when listed text was cut to
+   * fit the tool list budget, and when both tools came to reach the gateway's own tools too (ADR 0091);
    * the direct tool's is the one taken before the REST
    * collection controls landed.
    */
   const FLAG_OFF_LISTING = {
-    mcp_call_tool: '7d837966bc673dd9c428db43e763ec27656add95a17fdea52132449b49e9e02a',
-    mcp_search_tools: '8e93ba12a719c68b9adf40da6b9d308cd24ca2369ae35b8a5019a05faea33972',
+    mcp_call_tool: '77166249468d3795553122ee67951d18f563fa4c942f1b2830d426eacc0914b1',
+    mcp_search_tools: '8f705ffd94e5052107efedbbb74145b16aeb937c9ce5bfc3820ab04b84b4b0ef',
     upstream__echo: '0fc256949abbb26a9e65241d0f75888367cefc641b109697c0614d97ec34cfb6',
   };
 

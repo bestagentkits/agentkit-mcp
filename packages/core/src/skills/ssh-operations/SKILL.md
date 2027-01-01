@@ -1,12 +1,12 @@
 ---
 
 name: ssh-operations
-description: Check a registered server, diagnose a service, run an approved catalog action, or follow a remote job on AgentKit when ssh_list_targets and ssh_run_action are available. Use ssh-files for file transfers.
+description: Check a registered server, diagnose a service, run an approved catalog action, or follow a remote job on an SSH server registered in AgentKit. Use ssh-files for file transfers.
 ---
 
 # Operate a registered server
 
-Check the tools available in this session. Use only capabilities actually returned by the gateway. If the module is absent, say so. Never ask for a key, password, token or SSH command to paste into chat.
+The gateway lists only a few tools: find the `ssh_*` tools with `mcp_search_tools`, then call each through `mcp_read_tool` or `mcp_call_tool` with `tool` and `arguments`, as the search hit's `callWith` says. Use only capabilities actually returned by the gateway. Only if that search finds no `ssh_*` tool is the module absent: say so. Never ask for a key, password, token or SSH command to paste into chat.
 
 1. Identify the user's goal and environment. Call `ssh_list_targets` with a short query. Use the returned targetId. If two candidates are plausible or production is ambiguous, ask the user to choose by alias and environment before acting. If the list is empty, pass its `nextStep` to the user.
 2. The list already holds each server's online state, folders, actions and services, so start the job straight away. Call `ssh_get_target` only to reread one server. Never substitute a different environment, command or identity to work around a refusal.

@@ -516,9 +516,10 @@ describe('API Vault history: metadata of every REST call', () => {
     const otherPerson = await h.mcp(await h.token('observability:read', 'user-2', 'console'));
     expect(payload(await otherPerson.callTool({ name: 'api_history_search', arguments: {} })).items).toEqual([]);
     // An invoker never gets the search tool; it gets replay only.
-    const names = (await h.agent.listTools()).tools.map((tool) => tool.name);
-    expect(names).toContain('api_history_replay');
-    expect(names).not.toContain('api_history_search');
+    const described = async (tool: string) =>
+      payload(await h.agent.callTool({ name: 'mcp_get_tool', arguments: { tool } }));
+    expect(await described('api_history_replay')).toMatchObject({ tool: 'api_history_replay' });
+    expect((await described('api_history_search')).error.code).toBe('tool_not_found');
   });
 
   it('purges rows past the retention in the scheduled maintenance, only with the flag on', async () => {
@@ -828,7 +829,7 @@ describe('API Vault history: replay under the current grants', () => {
 
 describe('API Vault history: flag off', () => {
   it('mounts no history or policy route, lists no history tool and records nothing', async () => {
-    const h = await setup({});
+    const h = await setup({ GATEWAY_LIST_ALL_TOOLS: 'true' });
     const manager = await h.token(MANAGE, 'user-1', 'console');
     expect((await h.api('GET', '/api-history', manager)).status).toBe(404);
     expect((await h.api('GET', '/connections/x/policy', manager)).status).toBe(404);

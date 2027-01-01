@@ -247,7 +247,8 @@ export function ExposureSettings({ profiles }: { profiles: ResourceState<Profile
               </button>
             </form>
             <p class="meta">
-              {MODE_LABELS[mode]}. The hybrid limit caps the direct tools, pinned ones first.
+              {MODE_LABELS[mode]}. The hybrid limit caps the pinned tools. API endpoints and database queries are never
+              listed one by one; your assistant finds and calls them through the core tools.
               {data.effective.builtIn
                 ? ' Saving stores a default profile named "default" with these values; MCP requests use it from then on.'
                 : ''}{' '}
@@ -255,7 +256,7 @@ export function ExposureSettings({ profiles }: { profiles: ResourceState<Profile
             </p>
             <h3>Pinned tools</h3>
             <DataTable
-              caption="Tools hybrid mode always exposes"
+              caption="Tools always listed in hybrid mode"
               rows={data.effective.pinned}
               rowKey={(ref) => ref}
               empty="No tool is pinned. Pin tools from a server’s tool list."

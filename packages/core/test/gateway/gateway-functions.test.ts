@@ -4,6 +4,7 @@ import {
   AGENT,
   ECHO_SOURCE,
   echoFunction,
+  FUNCTIONS_ON,
   type FunctionSetup,
   MANAGE,
   setupFunctions,
@@ -24,7 +25,7 @@ async function toolNames(h: FunctionSetup, scope: string, client = 'other') {
 
 describe('reusable functions: flag off', () => {
   it('mounts no route and lists no function tool without GATEWAY_FUNCTIONS_ENABLED', async () => {
-    const h = await setupFunctions({});
+    const h = await setupFunctions({ GATEWAY_LIST_ALL_TOOLS: 'true' });
     expect((await h.api('GET', '/functions', h.manager)).status).toBe(404);
     expect((await h.api('POST', '/functions', h.manager, echoFunction())).status).toBe(404);
     const names = await toolNames(h, `${AGENT} ${MANAGE}`);
@@ -43,7 +44,7 @@ describe('reusable functions: flag off', () => {
 
 describe('reusable functions: save, review and call', () => {
   it('offers each tool only to the scope it needs', async () => {
-    const h = await setupFunctions();
+    const h = await setupFunctions({ ...FUNCTIONS_ON, GATEWAY_LIST_ALL_TOOLS: 'true' });
     expect(await toolNames(h, 'mcp:discover')).toEqual(
       expect.arrayContaining(['mcp_list_functions', 'mcp_describe_function']),
     );

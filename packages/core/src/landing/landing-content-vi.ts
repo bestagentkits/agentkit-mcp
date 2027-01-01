@@ -35,7 +35,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
       {
         name: 'Cách hiển thị công cụ',
         description:
-          'Cho phép agent tìm công cụ khi cần, xem trực tiếp danh sách hoặc kết hợp cả hai. Bạn có thể ghim các công cụ thường dùng.',
+          'Agent chỉ cần vài công cụ lõi để tìm và chạy mọi thứ bạn đã kết nối. Bạn có thể ghim những công cụ muốn luôn hiện sẵn.',
       },
       {
         name: 'Kiểm soát thay đổi',
@@ -64,7 +64,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
     title: 'APIs over MCP',
     items: [
       {
-        name: 'Dùng REST API như công cụ MCP',
+        name: 'Cho agent dùng REST API của bạn',
         description:
           'Nhập REST API từ OpenAPI (JSON hoặc YAML), Postman hoặc cURL, rồi xem lại trước khi cho agent tìm và gọi từng thao tác. Mỗi lượt gọi đều áp dụng cùng chính sách, quy trình phê duyệt và ghi nhật ký như các công cụ khác.',
       },
@@ -405,7 +405,7 @@ export const USE_CASES: readonly UseCase[] = [
   {
     icon: 'api',
     audience: 'Nhà phát triển có API riêng',
-    title: 'Biến API thành công cụ cho agent',
+    title: 'Cho agent dùng API của bạn',
     description:
       'Nhập REST API từ OpenAPI (JSON hoặc YAML), Postman hoặc cURL. Agent gọi API như mọi công cụ MCP khác. Mô hình không nhận được khóa API.',
     snippet: 'nhập → xem lại → mcp_call_tool',
@@ -517,7 +517,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'APIs over MCP hoạt động thế nào?',
     answer:
-      'Bạn nhập REST API từ OpenAPI (JSON hoặc YAML), Postman hoặc cURL. Các thao tác của API trở thành công cụ MCP để agent sử dụng. Cổng MCP mã hóa thông tin xác thực khi lưu và áp dụng cùng chính sách, quy trình phê duyệt và ghi nhật ký cho mọi lượt gọi. Bạn có thể bật từng chức năng riêng trong phần cài đặt.',
+      'Bạn nhập REST API từ OpenAPI (JSON hoặc YAML), Postman hoặc cURL. Agent tìm và gọi các endpoint qua vài công cụ MCP cố định. Cổng MCP mã hóa thông tin xác thực khi lưu và áp dụng cùng chính sách, quy trình phê duyệt và ghi nhật ký cho mọi lượt gọi. Bạn có thể bật từng chức năng riêng trong phần cài đặt.',
   },
   {
     question: 'Databases over MCP hoạt động thế nào?',

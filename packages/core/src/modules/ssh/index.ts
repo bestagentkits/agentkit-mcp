@@ -21,6 +21,7 @@ function refusal(code: SshErrorCode) {
 
 export const sshModule: GatewayModule = {
   id: 'ssh',
+  area: 'SSH hosts',
   description: 'Inspect registered servers, transfer scoped files and verify approved jobs through paired runners.',
   scopes: [
     SCOPES.sshDiscover,

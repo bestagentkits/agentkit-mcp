@@ -584,7 +584,8 @@ describe('API Vault sharing: prompt revocation', () => {
     const ws = await workspace(h);
     await ws.setCredential('alice');
     const alice = await h.agentOf('alice');
-    expect((await alice.listTools()).tools.map((tool) => tool.name)).toContain(`${SERVER}__get_user`);
+    // An operation is never a listed tool, shared or not; its alias still calls it.
+    expect((await alice.listTools()).tools.map((tool) => tool.name)).not.toContain(`${SERVER}__get_user`);
     const pinned = await alice.callTool({ name: `${SERVER}__get_user`, arguments: { id: '1' } });
     expect(pinned.isError).toBeFalsy();
     expect((await h.call('alice', 'whoami')).isError).toBeFalsy();
@@ -607,7 +608,8 @@ describe('API Vault sharing: prompt revocation', () => {
     expect(((await h.meta('alice', 'mcp_list_servers', {})).servers as Payload[]).map((s) => s.name)).not.toContain(
       SERVER,
     );
-    expect((await h.meta('alice', 'mcp_search_tools', { query: 'user' })).results).toEqual([]);
+    const reachable = (await h.meta('alice', 'mcp_search_tools', { query: 'user' })).results as Payload[];
+    expect(reachable.filter((hit) => hit.server !== undefined)).toEqual([]);
     expect(h.rest.count()).toBe(2);
     // Held calls voided, credential gone.
     expect((await ws.decide('carol', pending.approvalId)).status).toBe(409);

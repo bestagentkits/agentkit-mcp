@@ -191,6 +191,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
 
   return {
     id: 'swarm',
+    area: 'cloud agents (Swarm)',
     description:
       'Swarm: hand a piece of work to an agent that runs on its own, within the spending limits of the person',
     scopes: SWARM_SCOPES,

@@ -236,7 +236,7 @@ function RunRead({
           </label>
           <p class="meta">
             Use a separate token with <code>mcp:discover</code> and <code>mcp:invoke</code>. It is cleared on
-            submission. Your dashboard session cannot run tools.
+            submission. Your dashboard session cannot run queries.
           </p>
         </div>
       </fieldset>
@@ -313,7 +313,7 @@ export function SchemaExplorer(props: DatabaseContext) {
           <ColumnTable fields={object.fields} filters={object.filters} />
         ) : (
           <p class="meta">
-            Only metadata in the runner’s catalog is visible here. Use an approved discovery tool below for live
+            Only metadata in the runner’s catalog is visible here. Use an approved discovery query below for live
             details.
           </p>
         )}
@@ -328,7 +328,7 @@ export function SchemaExplorer(props: DatabaseContext) {
               empty=""
               columns={[
                 {
-                  header: 'Tool',
+                  header: 'Query',
                   render: (item) => <a href={databaseLink(connection.id, 'tools', item.name)}>{item.name}</a>,
                 },
                 {
@@ -351,7 +351,7 @@ export function SchemaExplorer(props: DatabaseContext) {
         {tool && connection.enabled ? (
           <>
             <label class="field">
-              Discovery tool
+              Discovery query
               <select value={tool.name} onChange={(event) => setQuery(event.currentTarget.value)}>
                 {live.map((t) => (
                   <option key={t.name} value={t.name}>
@@ -371,7 +371,7 @@ export function SchemaExplorer(props: DatabaseContext) {
         ) : (
           <p>
             Enable this connection and approve <code>db_describe</code> or <code>db_list_objects</code> in{' '}
-            <a href={databaseLink(connection.id, 'tools')}>the tool list</a> to inspect live metadata.
+            <a href={databaseLink(connection.id, 'tools')}>the query list</a> to inspect live metadata.
           </p>
         )}
       </Panel>
@@ -581,7 +581,7 @@ export function TryTool(props: DatabaseContext & { toolName: string | null }) {
   const ready = tool && connection.enabled && canRun(tool) ? tool : null;
   return (
     <Panel
-      title={tool ? `Try ${tool.name}` : 'Try a tool'}
+      title={tool ? `Try ${tool.name}` : 'Try a query'}
       id="db-try"
       actions={<a href={databaseLink(connection.id, 'tools')}>Close</a>}
     >

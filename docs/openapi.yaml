@@ -2344,7 +2344,7 @@ paths:
       tags:
         - tools
       summary: "Search the caller's cached tool definitions across connections"
-      description: "Includes held, disabled and stale tools. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests."
+      description: "Includes held, disabled and stale tools; an API operation and a database query are tools of a `rest` or `database` connection, so `kind=mcp` leaves them out. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -2364,6 +2364,16 @@ paths:
             type: string
             minLength: 1
             maxLength: 64
+        - name: kind
+          in: query
+          required: false
+          description: "Only connections of this kind (`rest` is a REST collection)"
+          schema:
+            type: string
+            enum:
+              - mcp
+              - rest
+              - database
         - name: risk
           in: query
           required: false
@@ -6558,7 +6568,7 @@ paths:
       tags:
         - profiles
       summary: "Read whether the caller's agents are listed every tool"
-      description: "An agent's `tools/list` holds the core tools and those of the features its owner has set up (ADR 0086). A tool left out stays callable; every scope and policy check is the same either way."
+      description: "An agent's `tools/list` holds a fixed set of core tools and what its owner pinned (ADR 0091). A tool left out is found with `mcp_search_tools` and stays callable; every scope and policy check is the same either way."
       security:
         - bearerAuth:
             - "mcp:manage"
@@ -6598,7 +6608,7 @@ paths:
       operationId: setToolListing
       tags:
         - profiles
-      summary: "List every tool to the caller's agents, or only those of what is set up"
+      summary: "List every tool to the caller's agents, or only the core"
       description: "MCP twin: `tool_listing`. It changes what is listed, never what may be called. A service client is always listed everything (403 `principal_not_allowed`). Audited as `gateway.tool_listing.set`."
       security:
         - bearerAuth:
@@ -36411,7 +36421,7 @@ components:
           type: boolean
         trustAnnotations:
           type: boolean
-          description: "The owner vouches for the upstream's tool annotations (recorded; hybrid auto-fill no longer depends on it)"
+          description: "The owner vouches for the upstream's tool annotations (what is listed does not depend on it). `mcp_read_tool` runs a tool annotated as a read only when this is on"
         autoApproveContent:
           type: boolean
           description: "Resources, resource templates and prompts this upstream lists for the first time are served without approval (default false: each waits for approval; a changed one is quarantined either way). Turning it on approves the items still waiting for their first approval at once; the audit event records how many (`approvedPendingItems`)"
@@ -39020,7 +39030,7 @@ components:
       properties:
         showAll:
           type: boolean
-          description: "Whether tools/list holds every tool, not only those of what is set up"
+          description: "Whether tools/list holds every gateway tool, not only the fixed core that reaches the others"
         source:
           type: string
           enum:
@@ -39144,7 +39154,7 @@ components:
           type: array
           items:
             type: string
-          description: "`<connectionId>/<toolName>` tools hybrid mode always exposes"
+          description: "`<connectionId>/<toolName>` tools hybrid mode lists. An API operation or database query is never listed, pinned or not (ADR 0091)"
         revision:
           type: integer
           description: "Raised by every change (0 for the built-in default); send it back to refuse a change on a stale read"
@@ -60429,7 +60439,7 @@ components:
                 pattern: "^[a-z][a-z0-9_]{0,63}$"
             - type: "null"
         pinned:
-          description: "Shared operations listed as direct tools for members who may call them"
+          description: "Kept for compatibility: an API operation is never listed as a tool; members find and call it through the gateway tools"
           maxItems: 20
           type: array
           items:
@@ -60599,7 +60609,7 @@ components:
                 pattern: "^[a-z][a-z0-9_]{0,63}$"
             - type: "null"
         pinned:
-          description: "Shared operations listed as direct tools for members who may call them"
+          description: "Kept for compatibility: an API operation is never listed as a tool; members find and call it through the gateway tools"
           maxItems: 20
           type: array
           items:

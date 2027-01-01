@@ -55,30 +55,21 @@ async function setup(extra: ToolDef[] = []) {
 const text = (result: unknown) => (result as { content: { text?: string }[] }).content[0]?.text;
 
 describe('exposure: the built-in hybrid default', () => {
-  it('lists used reads directly, and no tool before it is used', async () => {
-    const h = await setup([{ name: 'announce', inputSchema: OBJECT }]);
-    await h.verifiedRead('announce');
-    expect(await h.directNames()).toEqual([]);
-    expect(text(await h.metaCall('announce'))).toBe('announced');
-    // echo runs without approval on its upstream read-only hint, and using it lists it.
+  it('lists no upstream tool until the owner pins one, however much it is used', async () => {
+    const h = await setup();
     for (let i = 0; i < 2; i += 1) expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
-    expect(await h.directNames()).toEqual(['upstream__echo', 'upstream__announce']);
-    // A tool of unknown risk that reached the upstream (after approval) is not filled in automatically.
-    const pending = payload(await h.metaCall('fails'));
-    expect(pending.status).toBe('approval_required');
-    await h.approve(pending.approvalId);
-    expect((await h.metaCall('fails', {}, pending.approvalId)).isError).toBe(true);
     expect(
-      await countRows(h, "SELECT use_count AS n FROM catalog_tools WHERE name = 'fails' AND owner = ?", 'user-1'),
-    ).toBe(1);
-    expect(await h.directNames()).toEqual(['upstream__echo', 'upstream__announce']);
+      await countRows(h, "SELECT use_count AS n FROM catalog_tools WHERE name = 'echo' AND owner = ?", 'user-1'),
+    ).toBe(2);
+    expect(await h.directNames()).toEqual([]);
+    await h.useProfile({ pinned: [`${h.connectionId}/echo`] });
+    expect(await h.directNames()).toEqual(['upstream__echo']);
   });
 
   it('keeps the annotation trust setting owner-only; it no longer decides what hybrid lists', async () => {
     const h = await setup();
     for (let i = 0; i < 2; i += 1) expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
-    // search_pull_requests is a hinted read too, but unused; fails is of unknown risk.
-    expect(await h.directNames()).toEqual(['upstream__echo']);
+    expect(await h.directNames()).toEqual([]);
     expect((await h.api('GET', `/connections/${h.connectionId}`, h.manager)).json.connection.trustAnnotations).toBe(
       false,
     );
@@ -101,9 +92,9 @@ describe('exposure: the built-in hybrid default', () => {
     expect((await h.api('GET', path, h.manager)).json.connection.trustAnnotations).toBe(true);
     const [audited] = (await auditRows(h, 'gateway.connection.update')).slice(-1);
     expect(audited).toMatchObject({ outcome: 'success', target: h.connectionId, detail: { trustAnnotations: true } });
-    expect(await h.directNames()).toEqual(['upstream__echo']);
+    expect(await h.directNames()).toEqual([]);
     expect((await h.api('PATCH', path, h.manager, { trustAnnotations: false })).status).toBe(200);
-    expect(await h.directNames()).toEqual(['upstream__echo']);
+    expect(await h.directNames()).toEqual([]);
   });
 
   it('still quarantines a drifted tool of a trusted connection', async () => {
@@ -111,7 +102,7 @@ describe('exposure: the built-in hybrid default', () => {
     expect((await h.api('PATCH', `/connections/${h.connectionId}`, h.manager, { trustAnnotations: true })).status).toBe(
       200,
     );
-    expect(text(await h.metaCall('echo', { text: 'x' }))).toBe('x');
+    await h.useProfile({ pinned: [`${h.connectionId}/echo`] });
     expect(await h.directNames()).toEqual(['upstream__echo']);
     h.tools.current = h.tools.current.map((tool) =>
       tool.name === 'echo' ? { ...tool, description: 'Now does something else' } : tool,
@@ -291,13 +282,13 @@ describe('exposure: direct mode', () => {
     expect(await used()).toBe(2 * (afterUnknown ?? 0));
   });
 
-  it('keeps a listed hybrid tool callable after usage moves it out of the listing', async () => {
+  it('keeps a pinned tool callable after it is unpinned', async () => {
     const h = await setup([{ name: 'announce', inputSchema: OBJECT }]);
     await h.verifiedRead('announce', 'fails');
-    await h.useProfile({ hybridLimit: 1 });
-    expect(text(await h.metaCall('fails'))).toBe('tool failed');
+    const { id } = await h.useProfile({ pinned: [`${h.connectionId}/fails`] });
     expect(await h.directNames()).toEqual(['upstream__fails']);
-    for (let i = 0; i < 2; i += 1) expect(text(await h.metaCall('announce'))).toBe('announced');
+    const pinned = [`${h.connectionId}/announce`];
+    expect((await h.api('PATCH', `/profiles/${id}`, h.manager, { pinned })).status).toBe(200);
     expect(await h.directNames()).toEqual(['upstream__announce']);
     expect(text(await h.call('upstream__fails'))).toBe('tool failed');
   });
@@ -415,9 +406,8 @@ describe('exposure: on_demand mode and profile scope', () => {
     const search = payload(
       await h.agent.callTool({ name: 'mcp_search_tools', arguments: { query: 'pull requests echo' } }),
     );
-    expect(search.results.map((r: { server: string; tool: string }) => `${r.server}/${r.tool}`)).toEqual([
-      'upstream/echo',
-    ]);
+    const connected = search.results.filter((r: { server?: string }) => r.server !== undefined);
+    expect(connected.map((r: { server: string; tool: string }) => `${r.server}/${r.tool}`)).toEqual(['upstream/echo']);
     const listed = payload(await h.agent.callTool({ name: 'mcp_list_tools', arguments: { server: 'upstream' } }));
     expect(listed.tools.map((t: { tool: string }) => t.tool)).toEqual(['echo']);
     const otherList = await h.agent.callTool({ name: 'mcp_list_tools', arguments: { server: 'other' } });

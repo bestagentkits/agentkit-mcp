@@ -83,14 +83,11 @@ describe('API Vault beta: initial MCP discovery size', () => {
       perTool,
     });
     // The beta target (initial discovery under 2,000 tokens) holds for the gateway's own tools in the
-    // listing an agent token loads, which is compact (ADR 0047) and holds what this owner set up
-    // (ADR 0086), and for the API Vault path with its first answers. Setup ended with one read call
-    // per API, and hybrid mode lists the reads an owner has used: those five are the owner's own
-    // upstream definitions, bounded here separately.
-    const own = listing.tools.filter((tool) => !tool.name.includes('__'));
-    expect(listing.tools.length - own.length).toBe(5);
-    expect(estimateTokens(JSON.stringify({ tools: own }))).toBeLessThan(2_000);
-    expect(listingTokens).toBeLessThan(2_600);
+    // listing an agent token loads, which is compact (ADR 0047) and a fixed core
+    // (ADR 0091), and for the API Vault path with its first answers. None of the 30 operations is a
+    // listed tool, though setup called one read of each API.
+    expect(listing.tools.filter((tool) => tool.name.includes('__'))).toEqual([]);
+    expect(listingTokens).toBeLessThan(2_000);
     expect(pathTokens + firstAnswers).toBeLessThan(2_000);
   });
 });

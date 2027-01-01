@@ -85,7 +85,7 @@ const statuses = (result: Payload) =>
 
 describe('gateway workflows: flag off', () => {
   it('mounts no route and lists no workflow tool without GATEWAY_WORKFLOWS_ENABLED', async () => {
-    const h = await setup({});
+    const h = await setup({ GATEWAY_LIST_ALL_TOOLS: 'true' });
     expect((await h.api('GET', '/workflows', h.manager)).status).toBe(404);
     expect((await h.api('POST', '/workflows', h.manager, { name: 'x', steps: [] })).status).toBe(404);
     const names = (await h.agent.listTools()).tools.map((tool) => tool.name);
@@ -98,8 +98,13 @@ describe('gateway workflows: flag off', () => {
 describe('gateway workflows: definitions', () => {
   it('saves, lists, replaces, exports and deletes a workflow, audited', async () => {
     const h = await setup();
-    const names = (await h.agent.listTools()).tools.map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(['mcp_run_workflow', 'mcp_list_workflows']));
+    // Found by search rather than listed, like every tool outside the core.
+    const found = payload(
+      await h.agent.callTool({ name: 'mcp_search_tools', arguments: { query: 'run or list a saved workflow' } }),
+    );
+    expect(found.results.map((hit: Payload) => hit.tool)).toEqual(
+      expect.arrayContaining(['mcp_run_workflow', 'mcp_list_workflows']),
+    );
     const created = await save(h, {
       name: 'triage',
       description: 'Search, then echo the first hit',

@@ -25,8 +25,8 @@ const AGENT = 'mcp:discover mcp:invoke';
 const OWNER = 'user-1';
 const CONNECTIONS = 50;
 const TOOLS_PER_CONNECTION = 1000;
-/** `tools/list` also asks once which features the owner set up: one query answering one row (ADR 0086). */
-const SETUP_QUERY = { d1: 1, rows: 1 };
+/** `tools/list` also asks once whether the owner lists every tool: a point lookup, empty by default. */
+const CHOICE_QUERY = { d1: 1, rows: 0 };
 
 /**
  * An app over a recorded database, with every upstream fetch and DNS-over-HTTPS lookup counted as
@@ -188,103 +188,51 @@ describe('exposure budget over 50 connections x 1,000 tools', () => {
     const listed = await h.measure(() => h.mcp('tools/list', {}));
     expect(directNames(listed.result)).toHaveLength(MAX_DIRECT_TOOLS);
     // The profile, the enabled connections, the policies and one catalog query; no upstream fetch.
-    expect(listed).toMatchObject({ d1: 4 + SETUP_QUERY.d1, fetches: 0 });
+    expect(listed).toMatchObject({ d1: 4 + CHOICE_QUERY.d1, fetches: 0 });
     // 1 profile + 50 connections + 200 catalog rows, out of 50,003.
-    expect(listed.rows).toBe(1 + CONNECTIONS + MAX_DIRECT_TOOLS + SETUP_QUERY.rows);
+    expect(listed.rows).toBe(1 + CONNECTIONS + MAX_DIRECT_TOOLS + CHOICE_QUERY.rows);
     await expectIndexedCatalogReads(h.raw, listed.queries);
     withinFree(listed);
   });
 
-  it('lists a hybrid exposure reading only the pins and the top used rows', async () => {
+  it('lists a hybrid exposure reading only the pins, by primary key', async () => {
     const h = await largeSetup();
     const pinned = [`conn-01/t0001`, `conn-02/t0002`];
     expect((await h.api('POST', '/profiles', { name: 'p', hybridLimit: 20, pinned, isDefault: true })).status).toBe(
       201,
     );
     const listed = await h.measure(() => h.mcp('tools/list', {}));
-    const names = directNames(listed.result);
-    expect(names).toHaveLength(20);
-    expect(names.slice(0, 2)).toEqual(['server-1__t0001', 'server-2__t0002']);
-    // The profile, the connections, the policies, the pins by primary key and the used rows by index.
-    expect(listed).toMatchObject({ d1: 5 + SETUP_QUERY.d1, fetches: 0 });
-    // The used rows over-fetch by the pin count, in case a pinned tool is also among the most used.
-    expect(listed.rows).toBe(1 + CONNECTIONS + pinned.length + (20 + pinned.length) + SETUP_QUERY.rows);
+    // Thousands of used reads add nothing: only what the owner pinned is listed.
+    expect(directNames(listed.result)).toEqual(['server-1__t0001', 'server-2__t0002']);
+    // The profile, the connections, the policies and the pins.
+    expect(listed).toMatchObject({ d1: 4 + CHOICE_QUERY.d1, fetches: 0 });
+    expect(listed.rows).toBe(1 + CONNECTIONS + pinned.length + CHOICE_QUERY.rows);
     await expectIndexedCatalogReads(h.raw, listed.queries);
   });
 
-  it("lists a hybrid exposure over every connection's used reads with one index-ordered query", async () => {
+  it('reads only the rows of a narrow direct profile, whatever the rest of the catalog holds', async () => {
     const h = await largeSetup();
-    // Half the connections declare every tool read-only: used reads are listed with or without the hint.
-    await h.raw
-      .prepare(
-        `UPDATE catalog_tools SET annotations = '{"readOnlyHint":true}' WHERE connection_id BETWEEN 'conn-01' AND 'conn-25'`,
-      )
-      .run();
-    // The real connection's random id would make the tie order below vary, so it has no usage here;
-    // one verified read is the most used of all.
-    await h.raw.prepare('UPDATE catalog_tools SET use_count = 0 WHERE connection_id = ?').bind(h.connectionId).run();
-    await h.raw
-      .prepare("UPDATE catalog_tools SET use_count = 2000 WHERE connection_id = 'conn-30' AND name = 't0990'")
-      .run();
-    expect((await h.api('POST', '/profiles', { name: 'p', hybridLimit: 20, isDefault: true })).status).toBe(201);
-    const listed = await h.measure(() => h.mcp('tools/list', {}));
-    // The most used leads; the rest tie on use and fall to the connection id.
-    expect(directNames(listed.result)).toEqual([
-      'server-30__t0990',
-      ...Array.from({ length: 19 }, (_, i) => `server-${i + 1}__t0990`),
-    ]);
-    // The profile, the connections, the policies and one used-rows query over the whole catalog.
-    expect(listed).toMatchObject({ d1: 4 + SETUP_QUERY.d1, fetches: 0 });
-    expect(listed.rows).toBe(1 + CONNECTIONS + 20 + SETUP_QUERY.rows);
-    await expectIndexedCatalogReads(h.raw, listed.queries);
-    const used = listed.queries.filter((query) => query.sql.includes('use_count > 0'));
-    expect(used).toHaveLength(1);
-    const { results } = await h.raw
-      .prepare(`EXPLAIN QUERY PLAN ${used[0]?.sql}`)
-      .bind(...(used[0]?.values ?? []))
-      .all<{ detail: string }>();
-    expect(results.map((row) => row.detail).join('\n')).toMatch(/INDEX catalog_tools_used_read\b/);
-  });
-
-  it('reads only the rows of a narrow profile, whatever the rest of the catalog holds', async () => {
-    const h = await largeSetup();
-    // Two connections of fifty: the used reads of the other 48 are never read.
-    expect(
-      (
-        await h.api('POST', '/profiles', {
-          name: 'p',
-          hybridLimit: 20,
-          connections: ['conn-48', 'conn-49'],
-          isDefault: true,
-        })
-      ).status,
-    ).toBe(201);
-    const narrow = await h.measure(() => h.mcp('tools/list', {}));
-    expect(directNames(narrow.result)).toHaveLength(20);
-    expect(narrow).toMatchObject({ d1: 4 + SETUP_QUERY.d1, fetches: 0 });
-    expect(narrow.rows).toBe(1 + CONNECTIONS + 2 * 20 + SETUP_QUERY.rows);
-    await expectIndexedCatalogReads(h.raw, narrow.queries);
-
+    const created = await h.api('POST', '/profiles', {
+      name: 'p',
+      mode: 'direct',
+      tools: ['conn-07/t0990', 'conn-07/t0980', 'conn-08/t0001'],
+      isDefault: true,
+    });
+    expect(created.status).toBe(201);
     // An explicit tool list reads only those tools, by primary key.
-    const tools = ['conn-07/t0990', 'conn-07/t0980', 'conn-08/t0001'];
-    const listed = await h.api('GET', '/profiles');
-    const id = listed.json.items[0].id as string;
-    expect((await h.api('PATCH', `/profiles/${id}`, { connections: null, tools })).status).toBe(200);
     const byTool = await h.measure(() => h.mcp('tools/list', {}));
-    // t0001 was never used, so it does not fill the hybrid listing.
-    expect(directNames(byTool.result)).toEqual(['server-7__t0990', 'server-7__t0980']);
-    expect(byTool).toMatchObject({ d1: 4 + SETUP_QUERY.d1, fetches: 0 });
-    expect(byTool.rows).toBe(1 + CONNECTIONS + 2 + SETUP_QUERY.rows);
+    expect(directNames(byTool.result)).toEqual(['server-7__t0980', 'server-7__t0990', 'server-8__t0001']);
+    expect(byTool).toMatchObject({ d1: 4 + CHOICE_QUERY.d1, fetches: 0 });
+    expect(byTool.rows).toBe(1 + CONNECTIONS + 3 + CHOICE_QUERY.rows);
     await expectIndexedCatalogReads(h.raw, byTool.queries);
 
-    // A direct profile over one connection reads at most its listing bound.
-    expect(
-      (await h.api('PATCH', `/profiles/${id}`, { mode: 'direct', tools: null, connections: ['conn-49'] })).status,
-    ).toBe(200);
+    // A profile over one connection reads at most its listing bound.
+    const id = created.json.profile.id as string;
+    expect((await h.api('PATCH', `/profiles/${id}`, { tools: null, connections: ['conn-49'] })).status).toBe(200);
     const direct = await h.measure(() => h.mcp('tools/list', {}));
     expect(directNames(direct.result)).toHaveLength(MAX_DIRECT_TOOLS);
-    expect(direct).toMatchObject({ d1: 4 + SETUP_QUERY.d1, fetches: 0 });
-    expect(direct.rows).toBe(1 + CONNECTIONS + MAX_DIRECT_TOOLS + SETUP_QUERY.rows);
+    expect(direct).toMatchObject({ d1: 4 + CHOICE_QUERY.d1, fetches: 0 });
+    expect(direct.rows).toBe(1 + CONNECTIONS + MAX_DIRECT_TOOLS + CHOICE_QUERY.rows);
     await expectIndexedCatalogReads(h.raw, direct.queries);
   });
 
@@ -293,7 +241,7 @@ describe('exposure budget over 50 connections x 1,000 tools', () => {
     expect((await h.api('POST', '/profiles', { name: 'p', mode: 'on_demand', isDefault: true })).status).toBe(201);
     const listed = await h.measure(() => h.mcp('tools/list', {}));
     expect(directNames(listed.result)).toEqual([]);
-    expect(listed).toMatchObject({ d1: 1 + SETUP_QUERY.d1, rows: 1 + SETUP_QUERY.rows, fetches: 0 });
+    expect(listed).toMatchObject({ d1: 1 + CHOICE_QUERY.d1, rows: 1 + CHOICE_QUERY.rows, fetches: 0 });
   });
 
   it('calls a direct tool, plain or hashed, with point lookups and inside the Workers Free limits', async () => {

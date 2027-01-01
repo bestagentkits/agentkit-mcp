@@ -204,7 +204,7 @@ export function registerSwarmTools(
       'swarm_status',
       {
         title: 'Check Swarm runs',
-        description: 'State, progress and spend. Omit `runId` for recent runs.',
+        description: 'What happened with your agents’ work: state, progress and spend. Omit `runId` for recent runs.',
         inputSchema: listedBriefly(StatusInput),
         outputSchema: z.looseObject({ state: z.string().optional(), runs: z.array(RunOutput).optional() }),
         annotations: READS,
@@ -326,7 +326,7 @@ export function registerSwarmTools(
       {
         title: 'Start a Swarm run',
         description:
-          'Runs after disconnect within spending limits. On approval_required relay message. Retry unchanged after approval with the same key.',
+          'Give cloud agents a task to work on in the background: research, writing or coding, overnight too. Runs after disconnect within spending limits. On approval_required relay message. Retry unchanged after approval with the same key.',
         inputSchema: listedPlainly(inputs.start),
         outputSchema: z.looseObject({ status: z.enum(['approval_required', 'started']) }),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },

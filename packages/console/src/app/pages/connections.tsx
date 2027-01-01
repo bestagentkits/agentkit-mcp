@@ -2,7 +2,6 @@ import type { ConnectionView, ToolCatalogList } from '@agentkit-mcp/core/console
 import { useState } from 'preact/hooks';
 import type { ConsoleClient } from '../api.js';
 import { ChangeOutcome, DataTable, Locked, RefreshButton, Resource, Status, useNow } from '../components.js';
-import { databaseLink, isManaged } from '../databases.js';
 import { connectionTone, formatTime, holds, relativeTime, serverStatus } from '../format.js';
 import { Icon } from '../icons.js';
 import { href, segment } from '../router.js';
@@ -33,12 +32,12 @@ export function serverAddress(url: string): string {
 const TOOL_PAGE = 25;
 const TOOL_PAGES = 40;
 
-/** Every catalogued tool, page by page; `nextOffset` stays set when there are more than the bound. */
+/** Every tool of the connected MCP servers, page by page; `nextOffset` stays set when there are more than the bound. */
 export async function readAllTools(client: Pick<ConsoleClient, 'get'>) {
   const items: ToolCatalogList['items'] = [];
   let offset = 0;
   for (let page = 1; ; page++) {
-    const answer = await client.get('GET /tools', {}, { limit: TOOL_PAGE, offset });
+    const answer = await client.get('GET /tools', {}, { kind: 'mcp', limit: TOOL_PAGE, offset });
     if (!answer.ok) return answer;
     items.push(...answer.data.items);
     const { nextOffset } = answer.data;
@@ -131,10 +130,10 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
   const now = useNow();
   const manage = holds(session.scopes, MANAGE);
   const offset = pageOffset(query, 'offset');
-  const list = useResource(manage ? () => client.get('GET /connections', {}, { limit: PAGE_SIZE, offset }) : null, [
-    manage,
-    offset,
-  ]);
+  const list = useResource(
+    manage ? () => client.get('GET /connections', {}, { kind: 'mcp', limit: PAGE_SIZE, offset }) : null,
+    [manage, offset],
+  );
   const tools = useResource(manage ? () => readAllTools(client) : null, [manage]);
   const profiles = useProfiles(manage);
   const change = useChange<unknown>();
@@ -225,16 +224,8 @@ export function ConnectionsPage({ query }: { query: URLSearchParams }) {
                           <span class="server-letter" aria-hidden="true">
                             {item.name.charAt(0).toUpperCase()}
                           </span>
-                          <a
-                            href={
-                              item.kind === 'database'
-                                ? databaseLink(item.id)
-                                : href(`/connections/${segment(item.id)}`)
-                            }
-                          >
-                            {item.name}
-                          </a>
-                          <span class="meta">{isManaged(item) ? 'Database' : serverAddress(item.url)}</span>
+                          <a href={href(`/connections/${segment(item.id)}`)}>{item.name}</a>
+                          <span class="meta">{serverAddress(item.url)}</span>
                         </span>
                       ),
                     },

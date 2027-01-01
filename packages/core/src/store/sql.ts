@@ -117,7 +117,7 @@ export interface Migration {
  * True for a catalog row whose annotations do not declare `readOnlyHint: true`, the only way a
  * stored `read` risk can rest on the upstream's own claim (see `toolRisk`). Malformed annotations
  * count as no claim, as `parseAnnotations` reads them. The predicate of the
- * `catalog_tools_used_verified` indexes, which no query reads since ADR 0086.
+ * `catalog_tools_used_*` indexes, which no query reads since ADR 0091.
  */
 export const NOT_READ_ONLY_HINTED =
   "(CASE WHEN json_valid(annotations) THEN json_type(annotations, '$.readOnlyHint') END) IS NOT 'true'";
@@ -315,14 +315,11 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    // Exposure profiles (which connections and tools a host sees, and how) and per-tool usage that
-    // ranks the most-used tools for hybrid exposure. The partial unique index keeps at most one
+    // Exposure profiles (which connections and tools a host sees, and how) and per-tool usage. The partial unique index keeps at most one
     // default profile per owner even when two changes race. The catalog indexes keep a direct
     // listing and a direct call bounded whatever the catalog size: `catalog_tools_exposable` serves
-    // a direct listing in (connection, name) order, `catalog_tools_used_read` the hybrid listing by
-    // use over connections whose annotations the owner trusts, `catalog_tools_used_verified` the
-    // same over the others (only reads without the upstream's read-only hint), each with a
-    // per-connection twin for a profile that covers only some connections,
+    // a direct listing in (connection, name) order, the `catalog_tools_used_*` ones a hybrid listing
+    // by use that is gone since ADR 0091 (no query reads them),
     // and `catalog_tools_name_hash` resolves a hashed alias. Every statement is idempotent and the
     // columns are added only when missing, so concurrent migrations cannot fail each other.
     id: '0005_exposure_profiles',

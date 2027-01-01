@@ -40,7 +40,9 @@ import { toolEffect } from '../../policy/risk.js';
 import { batchRows } from '../../store/sql.js';
 import { startUpstreamSpan, tracePolicyDecision, traceStep } from '../../telemetry/instrument.js';
 import { parseTraceparent, type Trace, traceOf, traceUnder } from '../../telemetry/tracer.js';
+import { notARead } from '../../tools/own-tools.js';
 import { jsonResult, toolError } from '../../tools/tool-results.js';
+import type { UpstreamConnection } from '../../upstream/connection-model.js';
 import { credentialSecrets, type UpstreamCredential } from '../../upstream/credential.js';
 import { callTool, type UpstreamTarget } from '../../upstream/upstream-client.js';
 import { isOutcomeUnknown, UpstreamError } from '../../upstream/upstream-error.js';
@@ -221,6 +223,8 @@ export interface InvokeVia {
   functionCall?: string;
   /** The caller can come back for the answer, so a long call may go on without it (ADR 0064). */
   detachable?: true;
+  /** Only a tool known to only read may run ({@link knownRead}): the host was told that nothing changes. */
+  readOnly?: true;
   /** The call runs in the background, with the time a long call needs. */
   detached?: true;
   /** Stream resumes left to the whole run this call is part of. */
@@ -257,6 +261,7 @@ const DATABASE_WAYS: Record<keyof InvokeVia, boolean> = {
   databaseRoom: true,
   holdsDatabaseValues: true,
   detachable: true,
+  readOnly: true,
   newCall: true,
   sharedResumes: true,
   view: false,
@@ -275,6 +280,17 @@ export const storesNothing = (via: InvokeVia): boolean =>
 /** Whether the tool only reads, by the owner's classification and by the server's own hint. */
 export const onlyReads = (tool: CatalogTool): boolean =>
   toolRisk(policyRow(tool)).risk === 'read' && toolEffect(tool.annotations, tool.risk) === 'read';
+
+/**
+ * Whether the gateway itself can say that the tool only reads, so that a host may be told so: the
+ * owner declared it (an API operation), the gateway built it (a database read), or the owner trusts
+ * this server's annotations. A server's own unverified claim is not enough.
+ */
+export const knownRead = (
+  tool: CatalogTool,
+  connection: Pick<UpstreamConnection, 'kind' | 'trustAnnotations'>,
+): boolean =>
+  onlyReads(tool) && (connection.kind !== 'mcp' || connection.trustAnnotations || !toolRisk(policyRow(tool)).hinted);
 
 /** The reason a new or changed tool waits for approval, the only one a caller is told. */
 const SCHEMA_DRIFT = 'schema_drift';
@@ -623,6 +639,10 @@ async function governedInvoke(
         ? 'Inspect it again with mcp_get_tool.'
         : 'List tools again, or inspect it with mcp_get_tool.',
     );
+  }
+  if (via.readOnly && !knownRead(tool, connection)) {
+    await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'not_read_only' } });
+    return notARead(tool.name);
   }
   if (via.unattended && !onlyReads(tool)) {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'not_read_only' } });
@@ -1855,7 +1875,7 @@ function unknownOutcome(
 }
 
 /**
- * Bookkeeping after the upstream answered: count the use (`toolName`) that ranks hybrid exposure,
+ * Bookkeeping after the upstream answered: count the use (`toolName`) of the tool,
  * and mark the catalog stale when the upstream said its tool list changed. Best effort: a failed
  * write is logged as a `log/v1` line with the invocation id and never changes the call's result.
  */

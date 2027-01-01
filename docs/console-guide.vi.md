@@ -181,9 +181,13 @@ hình dạng dữ liệu: nó không chạy công cụ và có thể thiếu tr�
 
 ## Kiểm soát quyền truy cập của agent
 
+Trợ lý chỉ được liệt kê vài công cụ lõi, dùng chúng để tìm và chạy mọi thứ khác, nên endpoint API và
+truy vấn database không hiện thành từng công cụ. **Servers** và **All tools** chỉ hiện MCP server; bộ
+sưu tập API nằm ở **API Vault**, database nằm ở **Databases**.
+
 Khi chưa có profile lưu, profile mặc định là `hybrid`. Trong **Advanced → Exposure and rules** của
 máy chủ, hoặc **Exposure** của công cụ, pin
-tool cần luôn hiện trực tiếp, unpin, hoặc chọn `on_demand`, `hybrid`, `direct`. Hybrid limit giới
+MCP tool cần luôn hiện trực tiếp, unpin, hoặc chọn `on_demand`, `hybrid`, `direct`. Hybrid limit giới
 hạn tập pin/direct. Mỗi thay đổi profile gửi kèm revision đã đọc; nếu người khác sửa trước, gateway
 từ chối conflict và cần đọc lại.
 

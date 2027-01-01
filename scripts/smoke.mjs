@@ -102,7 +102,7 @@ for (const mode of signInRequired ? [] : ['legacy', 'auto']) {
     const era = client.getDiscoverResult() ? 'modern' : 'legacy';
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name);
-    for (const required of ['server_info', 'server_health', 'skills_search', 'skills_read']) {
+    for (const required of ['server_info', 'skills_search', 'skills_read']) {
       assert(names.includes(required), `missing tool ${required}`);
     }
     const info = await client.callTool({ name: 'server_info', arguments: {} });

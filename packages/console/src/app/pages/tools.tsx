@@ -22,6 +22,9 @@ export function toolFilters(query: URLSearchParams) {
   };
 }
 
+/** API endpoints and database queries have their own pages; here they show only for a server asked for. */
+export const toolKind = (connectionId: string) => (connectionId ? {} : { kind: 'mcp' });
+
 const refinements = [
   ['approval_required', 'Needs approval'],
   ['allow', 'Allowed by owner rules'],
@@ -56,12 +59,15 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
   const profile = profiles.result?.ok ? profiles.result.data.effective : undefined;
   const rules = policies.result?.ok && policies.result.data.complete ? policies.result.data : undefined;
   const missing = (byProfile && !profile) || (byPolicy && !rules);
-  const list = useResource(manage ? () => client.get('GET /tools', {}, { ...filters, offset, limit: LIMIT }) : null, [
+  const list = useResource(
+    manage
+      ? () => client.get('GET /tools', {}, { ...filters, ...toolKind(filters.connectionId), offset, limit: LIMIT })
+      : null,
+    [manage, filterKey, offset],
+  );
+  const servers = useResource(manage ? () => client.get('GET /connections', {}, { kind: 'mcp', limit: 100 }) : null, [
     manage,
-    filterKey,
-    offset,
   ]);
-  const servers = useResource(manage ? () => client.get('GET /connections', {}, { limit: 100 }) : null, [manage]);
   const connections = servers.result?.ok ? servers.result.data.items : [];
   const link = (start: number, tool?: string) =>
     href('/tools', { ...filters, refine, offset: start ? String(start) : undefined, tool });
@@ -94,7 +100,8 @@ export function ToolExplorerPage({ query }: { query: URLSearchParams }) {
         />
       </div>
       <p class="meta">
-        Search cached tools across your servers. Inspect schemas and permissions without calling a tool.
+        Search the tools of your servers. Inspect schemas and permissions without calling a tool. API endpoints are in{' '}
+        <a href={href('/api-vault')}>API Vault</a>, database queries in <a href={href('/databases')}>Databases</a>.
       </p>
       <form
         class="filters"

@@ -55,8 +55,9 @@ describe('api_credential_request', () => {
     const names = async (client: typeof agent) => (await client.listTools()).tools.map((tool) => tool.name);
     expect(await names(agent)).toContain('api_credential_request');
     expect(await names(await h.mcp(await h.token(`${MANAGE} mcp:invoke`)))).toContain('api_credential_request');
-    // The invoke-only listing stays inside the discovery budget (ADR 0047).
-    expect(await names(await h.mcp(await h.token('mcp:discover mcp:invoke')))).not.toContain('api_credential_request');
+    const invoker = await h.mcp(await h.token('mcp:discover mcp:invoke'));
+    const described = await invoker.callTool({ name: 'mcp_get_tool', arguments: { tool: 'api_credential_request' } });
+    expect(payload(described).error.code).toBe('tool_not_found');
     const off = await createGatewayHarness({});
     expect(await names(await off.mcp(await off.token(AGENT)))).not.toContain('api_credential_request');
     // Its link opens a console page, so it is not offered where the console is not served.

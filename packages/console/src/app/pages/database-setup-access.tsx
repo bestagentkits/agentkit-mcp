@@ -94,7 +94,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
                     ? `Your ${noun} are ticked, except fields that look like passwords, tokens or keys. Check the list, then save.`
                     : `Tick the ${noun} agents may read.`}{' '}
               {tenant ? 'Only rows for your tenant are read.' : 'Agents can read every row this login can see.'} Saving
-              turns these read tools on.
+              turns these queries on.
             </span>
           </p>
           {!access.lookup && (
@@ -247,7 +247,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
                 </label>
               )}
             </div>
-            <fieldset class="db-setup-modes" aria-label="Query tools">
+            <fieldset class="db-setup-modes" aria-label="Query kinds">
               <button type="button" aria-pressed={!access.lookup} onClick={() => changeMode(false)}>
                 Structured reads
               </button>
@@ -258,12 +258,12 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
             {access.lookup ? (
               <>
                 <p class="meta">
-                  Publish one named operation on one object. All fields to search by are required. Only the named tool
+                  Publish one named operation on one object. All fields to search by are required. Only the named query
                   will be available.
                 </p>
                 <div class="db-setup-pair">
                   <label class="field">
-                    Tool name
+                    Query name
                     <input
                       value={access.operation}
                       required

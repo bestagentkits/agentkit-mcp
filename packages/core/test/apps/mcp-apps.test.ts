@@ -460,11 +460,10 @@ describe('MCP Apps through the gateway', () => {
     });
     const listedNames = (await apps.listTools()).tools.map((tool) => tool.name);
     for (const step of STEP_TOOLS) {
-      expect(listedNames).toContain(step);
       expect(linked, step).not.toHaveProperty(step);
     }
-    // No tool the model sees is added and nothing else in the list changes. A view's tool that the
-    // listing leaves out for this owner (ADR 0086) stays for the view alone, so its buttons work.
+    // Beside the core, the model sees the one tool that opens each view; the view's other tools are
+    // listed for the app alone, so its buttons work (ADR 0091). Nothing else in the list changes.
     const listedWithApps = (await apps.listTools()).tools;
     const appOnly = listedWithApps.filter((tool) => {
       const ui = (tool._meta as { ui?: { visibility?: string[] } } | undefined)?.ui;
@@ -472,13 +471,20 @@ describe('MCP Apps through the gateway', () => {
     });
     expect(appOnly.map((tool) => tool.name).sort()).toEqual([
       'observability_get_approval',
-      'observability_get_health_snapshot',
       'observability_get_incident',
-      'observability_get_usage',
+      'observability_get_log',
+      'observability_list_errors',
       'observability_list_incidents',
       'observability_list_usage_tools',
     ]);
-    const withApps = listedWithApps.filter((tool) => !appOnly.includes(tool));
+    const openers = [
+      'observability_get_overview',
+      'observability_list_approvals',
+      'observability_get_health_snapshot',
+      'observability_get_usage',
+    ];
+    for (const opener of openers) expect(listedNames).toContain(opener);
+    const withApps = listedWithApps.filter((tool) => !appOnly.includes(tool) && !openers.includes(tool.name));
     const without = (await plain.listTools()).tools;
     expect(withApps.map((tool) => tool.name)).toEqual(without.map((tool) => tool.name));
     expect(await linkedViews(plain)).toEqual({});
