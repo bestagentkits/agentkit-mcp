@@ -19,7 +19,21 @@ export interface GitHubIssue {
   body: string;
   truncated: boolean;
 }
+export interface GitHubRepositories {
+  repositories: { repositoryId: number; repository: string; private: boolean; ready: boolean }[];
+  /** Pass it back to read on; null at the end. */
+  next: string | null;
+  /** The connection is from before the gateway learned the person's organizations. Set by the gateway. */
+  connectAgain?: true;
+}
 export interface GitHubConnector {
+  /** One page of what this person can push to where the App is installed. Older deployments have none. */
+  repositories?(request: {
+    userId: number;
+    login: string;
+    installations: number[];
+    cursor: string | null;
+  }): Answer<GitHubRepositories>;
   /** Older deployments have no installation link yet. */
   installUrl?(): Promise<string | null>;
   /** Where the person signs in to GitHub. */
@@ -29,7 +43,7 @@ export interface GitHubConnector {
     code: string;
     codeVerifier: string;
     redirectUri: string;
-  }): Answer<{ userId: number; login: string }>;
+  }): Answer<{ userId: number; login: string; installations?: number[] }>;
   /** A repository that both the App and this person can work on, by current GitHub permissions. */
   resolve(request: {
     userId: number;
@@ -49,12 +63,31 @@ const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const login = z.string().min(1).max(100);
 const answers = {
   authorizeUrl: z.object({ ok: z.literal(true), url: z.url({ protocol: /^https$/ }).max(4_000) }),
-  identify: z.object({ ok: z.literal(true), userId: id, login }),
+  identify: z.object({
+    ok: z.literal(true),
+    userId: id,
+    login,
+    installations: z.array(id).max(300).optional(),
+  }),
   resolve: z.object({
     ok: z.literal(true),
     installationId: id,
     target: RepositoryTargetSchema,
     issue: z.object({ title: z.string(), body: z.string(), truncated: z.boolean() }).nullable(),
+  }),
+  repositories: z.object({
+    ok: z.literal(true),
+    repositories: z
+      .array(
+        z.object({
+          repositoryId: id,
+          repository: RepositoryTargetSchema.shape.repository,
+          private: z.boolean(),
+          ready: z.boolean(),
+        }),
+      )
+      .max(500),
+    next: z.string().max(20).nullable(),
   }),
   confirm: z.object({ ok: z.literal(true), repository: RepositoryTargetSchema.shape.repository, login }),
 };
@@ -110,6 +143,11 @@ async function appLink(connector: GitHubConnector): Promise<string | null> {
 export function checkedConnector(connector: GitHubConnector): GitHubConnector {
   return {
     installUrl: () => appLink(connector),
+    repositories: (request) =>
+      ask(answers.repositories, () => {
+        if (!connector.repositories) throw new Error('No repository list');
+        return connector.repositories(request);
+      }),
     authorizeUrl: (request) => ask(answers.authorizeUrl, () => connector.authorizeUrl(request)),
     identify: (request) => ask(answers.identify, () => connector.identify(request)),
     resolve: (request) => ask(answers.resolve, () => connector.resolve(request)),

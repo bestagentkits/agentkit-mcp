@@ -2,7 +2,12 @@ import { CONTRACT_LIMITS, type RepositoryTarget } from '@agentkit-mcp/swarm';
 import { batchChanges, type ChangeCommit, type SqlDatabase } from '../store/sql.js';
 import { randomToken, sha256Base64Url } from '../upstream/oauth-http.js';
 import { fail, type GatewayFailureCode, type SwarmResult } from './failure.js';
-import { checkedConnector, type GitHubConnector, type GitHubIssue } from './github-connection.js';
+import {
+  checkedConnector,
+  type GitHubConnector,
+  type GitHubIssue,
+  type GitHubRepositories,
+} from './github-connection.js';
 import { QUOTED_ISSUE, titleOf } from './team.js';
 import type { SwarmTerms, TeamTask, WorkInput } from './terms.js';
 
@@ -57,6 +62,7 @@ interface AccountRow {
   login: string;
   connected_at: number;
   updates_draft: number | null;
+  installations: string | null;
 }
 
 const REASONS: Record<string, GatewayFailureCode> = {
@@ -86,7 +92,9 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
 
   const account = (owner: string) =>
     db
-      .prepare('SELECT github_user_id, login, connected_at, updates_draft FROM swarm_github_accounts WHERE owner = ?')
+      .prepare(
+        'SELECT github_user_id, login, connected_at, updates_draft, installations FROM swarm_github_accounts WHERE owner = ?',
+      )
       .bind(owner)
       .first<AccountRow>();
 
@@ -126,6 +134,25 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
   return {
     installUrl: () => connector?.installUrl?.() ?? null,
     view,
+
+    /** Asked of GitHub every time: nothing about repositories is stored. */
+    async repositories(owner: string, cursor: string | null): Promise<SwarmResult<GitHubRepositories>> {
+      if (!connector?.repositories) return unavailable();
+      const person = await account(owner);
+      if (!person) return notConnected();
+      const answer = await connector.repositories({
+        userId: person.github_user_id,
+        login: person.login,
+        installations: person.installations ? (JSON.parse(person.installations) as number[]) : [],
+        cursor,
+      });
+      if (!answer.ok) return refusedBy(answer);
+      return ok({
+        repositories: answer.repositories,
+        next: answer.next,
+        ...(person.installations === null && { connectAgain: true as const }),
+      });
+    },
 
     async limitRepository(owner: string, name: string): Promise<SwarmResult<LimitRepository>> {
       const found = await resolveTarget(owner, name, null);
@@ -215,12 +242,21 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
           .bind(now(), owner, hash, owner, person.userId),
         db
           .prepare(
-            `INSERT INTO swarm_github_accounts (owner, github_user_id, login, connected_at, updates_draft)
-             SELECT ?, ?, ?, ?, ? WHERE ${open}
+            `INSERT INTO swarm_github_accounts (owner, github_user_id, login, connected_at, updates_draft, installations)
+             SELECT ?, ?, ?, ?, ?, ? WHERE ${open}
              ON CONFLICT (owner) DO UPDATE SET github_user_id = excluded.github_user_id, login = excluded.login,
-               connected_at = excluded.connected_at, updates_draft = excluded.updates_draft`,
+               connected_at = excluded.connected_at, updates_draft = excluded.updates_draft,
+               installations = excluded.installations`,
           )
-          .bind(owner, person.userId, person.login, now(), pending.updates_draft, hash),
+          .bind(
+            owner,
+            person.userId,
+            person.login,
+            now(),
+            pending.updates_draft,
+            person.installations ? JSON.stringify(person.installations) : null,
+            hash,
+          ),
         db.prepare(`${REVOKE_RULES} AND github_user_id <> ? AND ${open}`).bind(now(), owner, person.userId, hash),
         settled(),
       ];

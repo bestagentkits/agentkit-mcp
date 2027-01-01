@@ -97,7 +97,14 @@ describe('connecting GitHub', () => {
       account: { login: 'octo-ann', connectedAt: h.clock.now, updatesDraft: true },
     });
     expect(await h.rows('SELECT * FROM swarm_github_accounts')).toEqual([
-      { owner: 'user-1', github_user_id: 101, login: 'octo-ann', connected_at: h.clock.now, updates_draft: null },
+      {
+        owner: 'user-1',
+        github_user_id: 101,
+        login: 'octo-ann',
+        connected_at: h.clock.now,
+        updates_draft: null,
+        installations: '[501]',
+      },
     ]);
     expect(await h.rows('SELECT * FROM swarm_github_states')).toEqual([]);
     // Another GitHub account takes the place of the first.
@@ -106,6 +113,25 @@ describe('connecting GitHub', () => {
     expect(value(await h.service.disconnectGitHub(owner())).account).toBeNull();
     expect(await h.rows('SELECT * FROM swarm_github_accounts')).toEqual([]);
     expect(await h.rows('SELECT * FROM swarm_github_states')).toEqual([]);
+  });
+
+  it('lists repositories for the connected person in the console only', async () => {
+    const h = await createHarness();
+    expect(code(await h.service.githubRepositoriesReader(agent()))).toBe('insufficient_scope');
+    const reader = value(await h.service.githubRepositoriesReader(owner()));
+    expect(code(await reader(null))).toBe('github_not_connected');
+    await h.connect();
+    expect(value(await reader(null))).toEqual({
+      repositories: [{ repositoryId: 7001, repository: 'acme/app', private: true, ready: true }],
+      next: null,
+    });
+    // What GitHub named at sign-in is what the list is read for; a connection from before says so.
+    expect(h.github.state.listed?.installations).toEqual([501]);
+    await h.rows('UPDATE swarm_github_accounts SET installations = NULL');
+    expect(value(await reader(null)).connectAgain).toBe(true);
+    // A GitHub Worker deployed before the list existed.
+    h.github.connector.repositories = undefined;
+    expect(code(await reader(null))).toBe('github_unavailable');
   });
 
   it('is for the person in the console only', async () => {
@@ -963,7 +989,7 @@ describe('an existing database', () => {
       'ALTER TABLE swarm_runs DROP COLUMN installation_id',
       'DROP TABLE swarm_github_accounts',
       'DROP TABLE swarm_github_states',
-      "DELETE FROM schema_migrations WHERE id IN ('0061_swarm_github', '0082_swarm_github_updates')",
+      "DELETE FROM schema_migrations WHERE id IN ('0061_swarm_github', '0082_swarm_github_updates', '0100_swarm_github_installations')",
     ]) {
       await old.prepare(sql).run();
     }

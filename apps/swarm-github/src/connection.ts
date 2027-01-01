@@ -12,6 +12,8 @@ import {
   type GitHubConnectionRpc,
   type IdentifyRequest,
   IdentifyRequestSchema,
+  type RepositoriesRequest,
+  RepositoriesRequestSchema,
   type ResolveForRequest,
   ResolveForRequestSchema,
 } from './protocol.js';
@@ -24,6 +26,13 @@ export class GitHubConnection implements GitHubConnectionRpc {
     return this.github.installUrl();
   }
 
+  repositories(input: RepositoriesRequest) {
+    return answer(async () => {
+      const { userId, login, installations, cursor } = checked(RepositoriesRequestSchema, input);
+      return this.github.pushable({ id: userId, login }, installations, cursor);
+    }, false);
+  }
+
   authorizeUrl(input: AuthorizeRequest) {
     return answer(async () => {
       const { state, codeChallenge, redirectUri } = checked(AuthorizeRequestSchema, input);
@@ -34,8 +43,8 @@ export class GitHubConnection implements GitHubConnectionRpc {
   identify(input: IdentifyRequest) {
     return answer(async () => {
       const { code, codeVerifier, redirectUri } = checked(IdentifyRequestSchema, input);
-      const { id, login } = await this.github.identify(code, codeVerifier, redirectUri);
-      return { userId: id, login };
+      const { id, login, installations } = await this.github.identify(code, codeVerifier, redirectUri);
+      return { userId: id, login, ...(installations && { installations }) };
     }, false);
   }
 

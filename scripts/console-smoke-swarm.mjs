@@ -364,6 +364,13 @@ export async function smokeSwarm({ chromium, issuer, port, check, mint }) {
       returned.length === 2 && page.url() === `${origin}/console/swarm/github`,
       'after connecting, the address holds nothing GitHub sent',
     );
+    await page.getByRole('heading', { name: 'Repositories (13)' }).waitFor();
+    await page.getByRole('searchbox', { name: 'Filter repositories' }).fill('project-13');
+    check(
+      (await page.locator('.swarm-repositories li').count()) === 1,
+      'the connected account sees its repositories and can find one by name',
+    );
+    await page.getByRole('searchbox', { name: 'Filter repositories' }).fill('');
     await shoot('swarm-github-connected');
     await page.reload();
     await page.getByText('Connected as smoke-person', { exact: false }).waitFor();
