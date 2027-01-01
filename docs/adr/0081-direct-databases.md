@@ -66,4 +66,3 @@ earlier limit of 32 left most of a real schema out. **Select all** includes back
 ## Amendment: sharing every table
 
 A connection may store the scope "all tables" instead of an object list, because any stored list has a maximum size. The schema is read at call time, so tables added later are readable and the approved tool schema takes the table name as a string. The column-name filter for secrets is then applied at call time and is the only column restriction besides the database login. It stays opt-in, and only a sealed direct binding may use it.
-
