@@ -46,6 +46,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
   const grant = toolGrant(engine, access);
   const full = access.objects.length >= MAX_OBJECTS;
   const noun = engine === 'mongodb' ? 'collections' : 'tables';
+  const all = access.allTables && !access.lookup;
   const changeScope = (field: string) => {
     setSearch('');
     update({
@@ -85,117 +86,138 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
             <Icon name="check-circle" />
             <span>
               Connected to <strong>{name}</strong>.{' '}
-              {access.lookup
-                ? `Pick one of the ${noun}, the fields to return and the fields to search by.`
-                : access.objects.length
-                  ? `Your ${noun} are ticked, except fields that look like passwords, tokens or keys. Check the list, then save.`
-                  : `Tick the ${noun} agents may read.`}{' '}
+              {all
+                ? `Agents can read every one of the ${noun}, except fields that look like passwords, tokens or keys.`
+                : access.lookup
+                  ? `Pick one of the ${noun}, the fields to return and the fields to search by.`
+                  : access.objects.length
+                    ? `Your ${noun} are ticked, except fields that look like passwords, tokens or keys. Check the list, then save.`
+                    : `Tick the ${noun} agents may read.`}{' '}
               {tenant ? 'Only rows for your tenant are read.' : 'Agents can read every row this login can see.'} Saving
               turns these read tools on.
             </span>
           </p>
-          <div class="db-setup-toolbar">
-            <strong>
-              {access.objects.length} of {available.length} {noun} selected
-            </strong>
-            {!access.lookup && (
-              <>
-                <button type="button" onClick={() => update({ objects: selectAll(access.objects, available, tenant) })}>
-                  Select all
-                </button>
-                <button type="button" onClick={() => update({ objects: [] })}>
-                  Clear
-                </button>
-              </>
-            )}
-          </div>
-          {!access.lookup && available.length > MAX_OBJECTS && (
-            <p class="meta">
-              One connection holds up to {MAX_OBJECTS} {noun}. Untick some to pick others.
-            </p>
-          )}
-          {available.length > 5 && (
-            <label class="field">
-              Search {noun}
-              <input type="search" value={search} onInput={(e: InputEvent) => setSearch(e.currentTarget.value)} />
+          {!access.lookup && (
+            <label class="field field-check">
+              <input
+                type="checkbox"
+                checked={access.allTables}
+                onChange={(e) => update({ allTables: e.currentTarget.checked })}
+              />
+              All {noun}, including ones added later (no limit)
             </label>
           )}
-          {shown.length === 0 && <p class="meta">No matching {noun}.</p>}
-          <ul class="db-setup-objects">
-            {shown.map((item) => {
-              const selected = access.objects.find((x) => x.name === item.name);
-              const { all, safe } = fieldsOf(item, tenant);
-              const count = selected ? Object.keys(selected.fields).length : all.length;
-              const expanded = open === item.name;
-              return (
-                <li key={item.name}>
-                  <div class="db-setup-object">
-                    {access.lookup ? (
-                      <code>{item.name}</code>
-                    ) : (
-                      <label class="field field-check">
-                        <input
-                          type="checkbox"
-                          checked={!!selected}
-                          disabled={!all.length || (!selected && full)}
-                          onChange={(e) => toggleObject(item, e.currentTarget.checked)}
-                        />
-                        <code>{item.name}</code>
-                      </label>
-                    )}
-                    <span class="meta">
-                      {selected ? `${count} of ${all.length}` : all.length} fields
-                      {!selected && safe.length < all.length && ` · ${all.length - safe.length} private`}
-                    </span>
+          {!all && (
+            <>
+              <div class="db-setup-toolbar">
+                <strong>
+                  {access.objects.length} of {available.length} {noun} selected
+                </strong>
+                {!access.lookup && (
+                  <>
                     <button
                       type="button"
-                      aria-expanded={expanded}
-                      aria-label={`Fields of ${item.name}`}
-                      disabled={!all.length}
-                      onClick={() => setOpen(expanded ? '' : item.name)}
+                      onClick={() => update({ objects: selectAll(access.objects, available, tenant) })}
                     >
-                      Fields
+                      Select all
                     </button>
-                  </div>
-                  {expanded && (
-                    <div class={access.lookup ? 'db-setup-columns lookup' : 'db-setup-columns'}>
-                      {access.lookup && (
-                        <div class="db-setup-row meta" aria-hidden="true">
-                          <span>Field</span>
-                          <span>Return</span>
-                          <span>Search by</span>
-                        </div>
-                      )}
-                      {all.map((field) => (
-                        <div key={field} class="db-setup-row">
-                          <span>
-                            <code>{field}</code> <span class="meta">{item.fields[field]}</span>
-                          </span>
-                          {(access.lookup ? (['fields', 'filters'] as const) : (['fields'] as const)).map((mode) => (
-                            <label key={mode}>
-                              <input
-                                type="checkbox"
-                                aria-label={`${mode === 'fields' ? 'Return' : 'Filter'} ${item.name}.${field}`}
-                                checked={!!selected && Object.hasOwn(selected[mode], field)}
-                                disabled={!selected && full}
-                                onChange={() =>
-                                  update({
-                                    objects: access.lookup
-                                      ? toggleField(access.objects, item, field, mode)
-                                      : toggleShared(access.objects, item, field),
-                                  })
-                                }
-                              />
-                            </label>
+                    <button type="button" onClick={() => update({ objects: [] })}>
+                      Clear
+                    </button>
+                  </>
+                )}
+              </div>
+              {!access.lookup && available.length > MAX_OBJECTS && (
+                <p class="meta">
+                  One connection holds up to {MAX_OBJECTS} {noun}. Untick some to pick others.
+                </p>
+              )}
+              {available.length > 5 && (
+                <label class="field">
+                  Search {noun}
+                  <input type="search" value={search} onInput={(e: InputEvent) => setSearch(e.currentTarget.value)} />
+                </label>
+              )}
+              {shown.length === 0 && <p class="meta">No matching {noun}.</p>}
+              <ul class="db-setup-objects">
+                {shown.map((item) => {
+                  const selected = access.objects.find((x) => x.name === item.name);
+                  const { all, safe } = fieldsOf(item, tenant);
+                  const count = selected ? Object.keys(selected.fields).length : all.length;
+                  const expanded = open === item.name;
+                  return (
+                    <li key={item.name}>
+                      <div class="db-setup-object">
+                        {access.lookup ? (
+                          <code>{item.name}</code>
+                        ) : (
+                          <label class="field field-check">
+                            <input
+                              type="checkbox"
+                              checked={!!selected}
+                              disabled={!all.length || (!selected && full)}
+                              onChange={(e) => toggleObject(item, e.currentTarget.checked)}
+                            />
+                            <code>{item.name}</code>
+                          </label>
+                        )}
+                        <span class="meta">
+                          {selected ? `${count} of ${all.length}` : all.length} fields
+                          {!selected && safe.length < all.length && ` · ${all.length - safe.length} private`}
+                        </span>
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-label={`Fields of ${item.name}`}
+                          disabled={!all.length}
+                          onClick={() => setOpen(expanded ? '' : item.name)}
+                        >
+                          Fields
+                        </button>
+                      </div>
+                      {expanded && (
+                        <div class={access.lookup ? 'db-setup-columns lookup' : 'db-setup-columns'}>
+                          {access.lookup && (
+                            <div class="db-setup-row meta" aria-hidden="true">
+                              <span>Field</span>
+                              <span>Return</span>
+                              <span>Search by</span>
+                            </div>
+                          )}
+                          {all.map((field) => (
+                            <div key={field} class="db-setup-row">
+                              <span>
+                                <code>{field}</code> <span class="meta">{item.fields[field]}</span>
+                              </span>
+                              {(access.lookup ? (['fields', 'filters'] as const) : (['fields'] as const)).map(
+                                (mode) => (
+                                  <label key={mode}>
+                                    <input
+                                      type="checkbox"
+                                      aria-label={`${mode === 'fields' ? 'Return' : 'Filter'} ${item.name}.${field}`}
+                                      checked={!!selected && Object.hasOwn(selected[mode], field)}
+                                      disabled={!selected && full}
+                                      onChange={() =>
+                                        update({
+                                          objects: access.lookup
+                                            ? toggleField(access.objects, item, field, mode)
+                                            : toggleShared(access.objects, item, field),
+                                        })
+                                      }
+                                    />
+                                  </label>
+                                ),
+                              )}
+                            </div>
                           ))}
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
           <details class="db-setup-more">
             <summary>More options</summary>
             <div class="db-setup-pair">
@@ -267,14 +289,16 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
             ) : (
               <>
                 <p class="meta">Agents may read the selected fields without a filter, up to 200 rows per request.</p>
-                <label class="field field-check">
-                  <input
-                    type="checkbox"
-                    checked={access.metadata}
-                    onChange={(e) => update({ metadata: e.currentTarget.checked })}
-                  />
-                  Let agents discover the selected objects and field names
-                </label>
+                {!all && (
+                  <label class="field field-check">
+                    <input
+                      type="checkbox"
+                      checked={access.metadata}
+                      onChange={(e) => update({ metadata: e.currentTarget.checked })}
+                    />
+                    Let agents discover the selected objects and field names
+                  </label>
+                )}
                 {engine === 'mongodb' && (
                   <label class="field field-check">
                     <input

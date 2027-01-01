@@ -2,6 +2,7 @@ import type * as T from '@agentkit-mcp/core/console-api';
 import type { SshView } from './ssh.js';
 
 export interface DatabaseDetails {
+  allTables?: true;
   managed: boolean;
   engine?: string;
   objects?: { name: string; fields: Record<string, string>; filters: Record<string, string> }[];

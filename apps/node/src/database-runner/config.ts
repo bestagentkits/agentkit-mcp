@@ -24,6 +24,8 @@ export interface RunnerConfig {
   source: DatabaseSource;
   revisionKey: string;
   tenantField: string;
+  /** Every table the login can read, resolved at call time; `objects` is then empty. */
+  allTables?: true;
   objects: RunnerObject[];
   operations: SavedRead[];
   grants: Grant[];
@@ -89,7 +91,15 @@ function secret(value: unknown): string {
 
 /** Parse a local file into independent immutable-by-ownership definitions. No defaults for grants. */
 export function parseConfig(value: unknown, allowRoleOnly = false): RunnerConfig {
-  const config = record(value, ['source', 'revisionKey', 'tenantField', 'objects', 'operations', 'grants']);
+  const config = record(value, [
+    'source',
+    'revisionKey',
+    'tenantField',
+    'allTables',
+    'objects',
+    'operations',
+    'grants',
+  ]);
   const { engine, url, token } = record(config.source, ['engine', 'url', 'token']);
   check(
     engine === 'postgres' ||
@@ -107,6 +117,9 @@ export function parseConfig(value: unknown, allowRoleOnly = false): RunnerConfig
   // Standalone runners and portable imports must always have a tenant field.
   const roleOnly = allowRoleOnly && config.tenantField === undefined;
   const tenantField = roleOnly ? '' : identifier(config.tenantField);
+  // Only a sealed direct binding may share every table, like the role-only row scope.
+  const allTables = config.allTables !== undefined;
+  if (allTables) check(allowRoleOnly && config.allTables === true);
   const objects = list(
     config.objects,
     (item) => {
@@ -117,8 +130,8 @@ export function parseConfig(value: unknown, allowRoleOnly = false): RunnerConfig
       unique([...new Set([...Object.keys(fields), ...Object.keys(filters)])].map((key) => key.toLowerCase()));
       return { name: identifier(object.name), fields, filters };
     },
-    1,
-    MAX_OBJECTS,
+    allTables ? 0 : 1,
+    allTables ? 0 : MAX_OBJECTS,
   );
   unique(objects.map((o) => o.name.toLowerCase()));
   const operations = list(
@@ -169,11 +182,15 @@ export function parseConfig(value: unknown, allowRoleOnly = false): RunnerConfig
     const visible = names(grant.objects === undefined ? [] : grant.objects, 0, MAX_OBJECTS);
     check(visible.every((name) => objects.some((o) => o.name === name)));
     check(
-      tools.every((name) => (builtins.includes(name) ? visible.length > 0 : operations.some((op) => op.name === name))),
+      tools.every((name) =>
+        builtins.includes(name)
+          ? allTables || visible.length > 0
+          : !allTables && operations.some((op) => op.name === name),
+      ),
     );
     return { bearer, tenant, tools, objects: visible };
   });
   if (allowRoleOnly) check(grants.length === 1);
   unique(grants.map((g) => g.bearer));
-  return { source, revisionKey, tenantField, objects, operations, grants };
+  return { source, revisionKey, tenantField, ...(allTables ? { allTables } : {}), objects, operations, grants };
 }

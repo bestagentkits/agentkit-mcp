@@ -1,5 +1,13 @@
 import type { MongoClient } from 'mongodb';
-import { DatabaseError, type DatabaseRead, type DatabaseSource, MAX_BYTES, TIMEOUT } from './plan.js';
+import {
+  DatabaseError,
+  type DatabaseRead,
+  type DatabaseSource,
+  MAX_BYTES,
+  type MetadataRequest,
+  TABLE_PAGE,
+  TIMEOUT,
+} from './plan.js';
 
 export function mongoPlan(q: DatabaseRead) {
   // Equality inside $expr compares the whole value. A document whose tenant is
@@ -41,7 +49,7 @@ export function mongoTarget(input: string) {
   };
 }
 
-export async function mongo(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+export async function mongo(source: DatabaseSource, q: DatabaseRead | MetadataRequest | null, signal: AbortSignal) {
   const { url, tls, skipCertificate, skipHostname } = mongoTarget(source.url);
   if (
     !['mongodb:', 'mongodb+srv:'].includes(url.protocol) ||
@@ -68,7 +76,7 @@ export async function mongo(source: DatabaseSource, q: DatabaseRead | null, sign
     ...(source.access && url.protocol === 'mongodb:' ? { directConnection: true } : {}),
   });
   try {
-    if (q === null) return await mongoMetadata(client, signal);
+    if (!q || !('object' in q)) return await mongoMetadata(client, signal, q);
     const collection = client.db().collection(q.object);
     const { filter, projection } = mongoPlan(q);
     const options = { signal, maxTimeMS: TIMEOUT, allowDiskUse: false, batchSize: 1, collation: { locale: 'simple' } };
@@ -102,10 +110,25 @@ export async function mongo(source: DatabaseSource, q: DatabaseRead | null, sign
 
 /** Schemaless collections have no column catalog. Project only field names and BSON type tags
  * on the server, never document values, and ignore fields with mixed or unsupported types. */
-async function mongoMetadata(client: MongoClient, signal: AbortSignal) {
+async function mongoMetadata(client: MongoClient, signal: AbortSignal, request: MetadataRequest | null) {
   const db = client.db();
+  if (request && 'list' in request) {
+    const { search, after } = request.list;
+    const all = await db.listCollections({}, { nameOnly: true, authorizedCollections: true, signal }).toArray();
+    return all
+      .map(({ name }) => name)
+      .filter((name) => name.toLowerCase().includes(search.toLowerCase()) && name > after)
+      .sort()
+      .slice(0, TABLE_PAGE + 1)
+      .map((name) => ({ object_name: name }));
+  }
   const rows: Record<string, unknown>[] = [];
-  const collections = db.listCollections({}, { nameOnly: true, authorizedCollections: true, signal, batchSize: 32 });
+  const collections = db.listCollections(request ? { name: request.describe } : {}, {
+    nameOnly: true,
+    authorizedCollections: true,
+    signal,
+    batchSize: 32,
+  });
   try {
     let seen = 0;
     for await (const { name } of collections) {

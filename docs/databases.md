@@ -41,6 +41,8 @@ Direct mode entrusts the login to the gateway. It seals the connection details w
 credential keyring. To change the database destination or row boundary, create a separate
 connection, test it, then disable the old one. See [ADR 0081](adr/0081-direct-databases.md).
 
+Tick **All tables** to share every table, including ones added later, without a table limit ([details](database-direct-adapters.md)).
+
 ## Try the local runner demo
 
 Use the [development setup](development.md), the pinned pnpm version and Node 22.13 or newer. From the repository root run
