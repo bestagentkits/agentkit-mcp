@@ -584,8 +584,8 @@ describe('API Vault: flag off, client refresh and query budget', () => {
    * collection controls landed.
    */
   const FLAG_OFF_LISTING = {
-    mcp_call_tool: 'CALLHASH',
-    mcp_search_tools: 'SEARCHHASH',
+    mcp_call_tool: '77166249468d3795553122ee67951d18f563fa4c942f1b2830d426eacc0914b1',
+    mcp_search_tools: '8f705ffd94e5052107efedbbb74145b16aeb937c9ce5bfc3820ab04b84b4b0ef',
     upstream__echo: '0fc256949abbb26a9e65241d0f75888367cefc641b109697c0614d97ec34cfb6',
   };
 

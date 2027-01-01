@@ -6,8 +6,8 @@ import { policiesFor, ruleOutcome, toolInScope, toolRef } from '../exposure.js';
 import { useChange, useConsole } from '../state.js';
 import { ruleOf, TightenedNote } from './connection-tools.js';
 import type { DatabaseContext } from './databases.js';
-import { ConnectionExposure, pinTool, usePolicies, useProfiles } from './exposure.js';
-import { pinState, toolNeedsReview } from './tool-state.js';
+import { ConnectionExposure, usePolicies, useProfiles } from './exposure.js';
+import { toolNeedsReview } from './tool-state.js';
 import { ToolState, ToolView } from './tool-view.js';
 
 export function CheckFields({
@@ -207,20 +207,6 @@ export function PublishedTools(props: DatabaseContext & { toolName: string | nul
   const current = tools.find((tool) => tool.name === selected);
   const filtered = tools.filter((row) => row.name.toLowerCase().includes(filter.trim().toLowerCase()));
   const busy = !!change.busy;
-  function pinButton(tool: ToolDetail) {
-    const ref = toolRef(id, tool.name);
-    const pin = pinState(profile, ref);
-    return (
-      <button
-        type="button"
-        disabled={busy || !!pin.blocked}
-        title={pin.blocked ?? undefined}
-        onClick={() => send(pin.pinned ? 'Unpin tool' : 'Pin tool', () => pinTool(client, ref, !pin.pinned))}
-      >
-        {pin.pinned ? 'Unpin' : 'Pin'}
-      </button>
-    );
-  }
   const waiting = tools.filter(toolNeedsReview).length;
   const objects = details.objects;
   const canCreate = details.managed && details.revision && objects && objects.length > 0;
@@ -278,7 +264,6 @@ export function PublishedTools(props: DatabaseContext & { toolName: string | nul
           title={current.name}
           actions={
             <div class="db-actions">
-              {canRun(current) && pinButton(current)}
               <button type="button" onClick={() => setSelected(null)}>
                 Close
               </button>

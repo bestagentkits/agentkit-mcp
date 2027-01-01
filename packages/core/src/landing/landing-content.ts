@@ -63,7 +63,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
       {
         name: 'Exposure profiles',
         description:
-          'Choose on-demand discovery, direct tool listing or a hybrid of both, and pin the tools you use most.',
+          'A handful of core tools finds and runs everything you connect; pin the tools you want listed by name.',
       },
       {
         name: 'Catalog quarantine',

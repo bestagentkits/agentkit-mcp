@@ -1,6 +1,7 @@
 # ADR 0086: `tools/list` holds what the owner set up
 
 Status: accepted on 2026-12-31 for issue #569. The owner may revise any decision below.
+Superseded on 2027-01-01 by [ADR 0091](0091-a-fixed-core-of-tools.md), which lists a fixed core; the "show all tools" switch stays.
 
 ## Context
 

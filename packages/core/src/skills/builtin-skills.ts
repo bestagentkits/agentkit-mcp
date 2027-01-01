@@ -18,7 +18,8 @@ license: Apache-2.0
 1. Add the gateway endpoint to your MCP host as a remote Streamable HTTP server.
 2. Sign in with AgentKit when the host asks (OAuth with PKCE). Public capabilities work without an account.
 3. Call \`server_info\` to see the protocol version, enabled modules and your granted scopes.
-4. List skills with the native \`skills/list\` method, or call the \`skills_search\` compatibility tool on hosts without native skills support.
+4. Find any tool, API endpoint or database with \`mcp_search_tools\`: only a few core tools are listed.
+5. List skills with the native \`skills/list\` method, or call the \`skills_search\` compatibility tool on hosts without native skills support.
 
 See [references/troubleshooting.md](references/troubleshooting.md) when a call fails.
 `,
@@ -26,7 +27,7 @@ See [references/troubleshooting.md](references/troubleshooting.md) when a call f
 
 - **401 invalid_token**: the token expired or was issued for another server. Sign in again; tokens are bound to this exact endpoint.
 - **insufficient_scope** (HTTP 403 with a \`WWW-Authenticate\` scope challenge on REST and on MCP skills requests; a JSON-RPC error with code -32003 or a tool error elsewhere over MCP): the operation needs a scope you have not granted. Re-run sign-in and approve the listed scope.
-- **Tool missing from tools/list**: it is disabled by your profile or policy, or its module is turned off on this instance. \`server_info\` lists enabled modules.
+- **Tool missing from tools/list**: only a few core tools are listed. Find any other one with \`mcp_search_tools\` and run it with the tool its \`callWith\` names; a gateway tool takes no \`server\`. One that search does not find is disabled by your profile or policy, or its module is off: \`server_info\` lists enabled modules.
 `,
   'conventional-commits/SKILL.md': `---
 name: conventional-commits

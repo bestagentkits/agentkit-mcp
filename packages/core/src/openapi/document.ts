@@ -1319,9 +1319,9 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'tools',
     summary: "Search the caller's cached tool definitions across connections",
     description:
-      'Includes held, disabled and stale tools. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests.',
+      'Includes held, disabled and stale tools; an API operation and a database query are tools of a `rest` or `database` connection, so `kind=mcp` leaves them out. Matches a literal substring in connection name, tool name, title, description or input/output schema (ASCII case insensitive). An unknown connection returns an empty page. No upstream requests.',
     access: 'manage',
-    query: ['toolSearch', 'connectionId', 'toolRisk', 'toolState', 'toolLimit', 'offset'],
+    query: ['toolSearch', 'connectionId', 'connectionKind', 'toolRisk', 'toolState', 'toolLimit', 'offset'],
     ok: { 200: 'ToolCatalogList' },
   },
   {
@@ -2030,7 +2030,7 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'profiles',
     summary: "Read whether the caller's agents are listed every tool",
     description:
-      "An agent's `tools/list` holds the core tools and those of the features its owner has set up (ADR 0086). A tool left out stays callable; every scope and policy check is the same either way.",
+      "An agent's `tools/list` holds a fixed set of core tools and what its owner pinned (ADR 0091). A tool left out is found with `mcp_search_tools` and stays callable; every scope and policy check is the same either way.",
     access: 'manage',
     ok: { 200: 'ToolListingView' },
   },
@@ -2039,7 +2039,7 @@ const OPERATIONS: readonly Operation[] = [
     path: '/tool-listing',
     operationId: 'setToolListing',
     tag: 'profiles',
-    summary: "List every tool to the caller's agents, or only those of what is set up",
+    summary: "List every tool to the caller's agents, or only the core",
     description:
       'MCP twin: `tool_listing`. It changes what is listed, never what may be called. A service client is always listed everything (403 `principal_not_allowed`). Audited as `gateway.tool_listing.set`.',
     access: 'manage',

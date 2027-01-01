@@ -85,11 +85,9 @@ validated against the full schema ([ADR 0047](adr/0047-compact-tool-listing.md))
 first three answers take 738 (the search now returns 5 hits by default instead of 10), so the API
 Vault path tools plus those answers take 1,364, and the whole listing plus them 2,693.
 
-Since [ADR 0086](adr/0086-list-what-the-owner-set-up.md) hybrid mode also lists the reads an owner has
-used, and the measured world ends setup with one read per API. The same test now reads 23 tools and
-2,572 estimated tokens: 18 gateway tools in 1,755, which the test holds under 2,000, and the five
-upstream reads in the rest. The target is not met for the whole listing of an owner who has used
-reads. The API Vault path tools plus the first three answers stay under 2,000.
+Since [ADR 0091](adr/0091-a-fixed-core-of-tools.md) the listing is a fixed core and no operation is a
+listed tool, however many collections an owner imports. The same test holds the whole listing under
+2,000 estimated tokens, and the API Vault path tools plus the first three answers under 2,000.
 
 **D1 queries.** Counted as Workers bills them (`run`, `all`, `first`, one per `batch`), wrapping the
 gateway's database:

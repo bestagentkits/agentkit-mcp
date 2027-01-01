@@ -35,7 +35,7 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
       {
         name: 'Cách hiển thị công cụ',
         description:
-          'Cho phép agent tìm công cụ khi cần, xem trực tiếp danh sách hoặc kết hợp cả hai. Bạn có thể ghim các công cụ thường dùng.',
+          'Agent chỉ cần vài công cụ lõi để tìm và chạy mọi thứ bạn đã kết nối. Bạn có thể ghim những công cụ muốn luôn hiện sẵn.',
       },
       {
         name: 'Kiểm soát thay đổi',

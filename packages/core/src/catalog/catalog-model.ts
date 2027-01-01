@@ -126,7 +126,7 @@ export interface CatalogTool {
   pinned: boolean;
   /** When a refresh last saw the tool upstream (Unix ms). */
   discoveredAt: number;
-  /** Calls through the gateway that reached the upstream; ranks tools for hybrid exposure. */
+  /** Calls through the gateway that reached the upstream; shown to the owner. */
   useCount: number;
   /** When the last such call started (Unix ms), or null. */
   lastUsedAt: number | null;

@@ -425,9 +425,7 @@ export const ConnectionView = z.object({
   enabled: z.boolean(),
   trustAnnotations: z
     .boolean()
-    .describe(
-      "The owner vouches for the upstream's tool annotations (recorded; hybrid auto-fill no longer depends on it)",
-    ),
+    .describe("The owner vouches for the upstream's tool annotations (recorded; what is listed does not depend on it)"),
   autoApproveContent: z
     .boolean()
     .describe(
@@ -671,7 +669,11 @@ export const ProfileView = z.object({
   hybridLimit: z.number().int(),
   connections: z.array(z.string()).nullable().describe('Connection ids in scope, or null for every connection'),
   tools: z.array(z.string()).nullable().describe('`<connectionId>/<toolName>` allow list, or null for every tool'),
-  pinned: z.array(z.string()).describe('`<connectionId>/<toolName>` tools hybrid mode always exposes'),
+  pinned: z
+    .array(z.string())
+    .describe(
+      '`<connectionId>/<toolName>` tools hybrid mode lists. An API operation or database query is never listed, pinned or not (ADR 0091)',
+    ),
   revision: z
     .number()
     .int()

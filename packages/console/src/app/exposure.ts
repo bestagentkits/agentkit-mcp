@@ -9,7 +9,7 @@ export const EXPOSURE_MODES = ['hybrid', 'on_demand', 'direct'] as const;
 export type ExposureMode = (typeof EXPOSURE_MODES)[number];
 
 export const MODE_LABELS: Record<ExposureMode, string> = {
-  hybrid: 'Hybrid: the meta-tools plus the pinned tools and a few more as direct tools',
+  hybrid: 'Hybrid: the core tools, which find and run everything else, plus the tools you pin',
   on_demand: 'On demand: only the meta-tools; agents search and call tools through them',
   direct: 'Direct: every tool in scope as its own MCP tool',
 };

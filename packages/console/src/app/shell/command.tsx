@@ -67,6 +67,30 @@ export function namedCommands(data: ShellData, now: number): Command[] {
   ];
 }
 
+/**
+ * The tools found, grouped by what they are: an API endpoint opens its collection and a database
+ * query its database, since neither is a tool an assistant is listed (ADR 0091).
+ */
+export function toolCommands(items: ToolCatalogList['items'], data: Pick<ShellData, 'connections'>): Command[] {
+  const kinds = new Map((data.connections.last?.data.items ?? []).map(({ id, kind }) => [id, kind]));
+  const commands = items.map((tool): Command => {
+    const kind = kinds.get(tool.connectionId);
+    const found = { label: tool.name, hint: tool.connection };
+    if (kind === 'rest') {
+      const path = href(`/api-vault/${segment(tool.connectionId)}`);
+      return { ...found, group: 'API endpoints', icon: 'key', run: go(path) };
+    }
+    if (kind === 'database') {
+      const path = href('/databases', { database: tool.connectionId, tab: 'tools', tool: tool.name });
+      return { ...found, group: 'Database queries', icon: 'database', run: go(path) };
+    }
+    const path = href('/tools', { q: tool.name, tool: toolRef(tool.connectionId, tool.name) });
+    return { ...found, group: 'Tools', icon: 'tools', run: go(path) };
+  });
+  const order = ['Tools', 'API endpoints', 'Database queries'];
+  return commands.sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group));
+}
+
 /** Tools are not held by the shell: the gateway is asked for them as the words are typed. */
 function useToolSearch(query: string) {
   const { client, onSignedOut } = useConsole();
@@ -164,16 +188,7 @@ export function CommandPalette({
     ...pages.map((item): Command => ({ group: 'Go to', label: item.label, icon: item.icon, run: go(href(item.path)) })),
   ];
   // Tools come last: they arrive later, and nothing already highlighted may move under the person.
-  const shown: Command[] = [
-    ...matching(commands, text),
-    ...tools.items.map((tool) => ({
-      group: 'Tools',
-      label: tool.name,
-      hint: tool.connection,
-      icon: 'tools' as const,
-      run: go(href('/tools', { q: tool.name, tool: toolRef(tool.connectionId, tool.name) })),
-    })),
-  ];
+  const shown: Command[] = [...matching(commands, text), ...toolCommands(tools.items, data)];
   const current = Math.min(picked, Math.max(0, shown.length - 1));
   const choose = (command: Command | undefined) => {
     if (!command) return;

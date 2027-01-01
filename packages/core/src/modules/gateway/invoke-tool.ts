@@ -1875,7 +1875,7 @@ function unknownOutcome(
 }
 
 /**
- * Bookkeeping after the upstream answered: count the use (`toolName`) that ranks hybrid exposure,
+ * Bookkeeping after the upstream answered: count the use (`toolName`) of the tool,
  * and mark the catalog stale when the upstream said its tool list changed. Best effort: a failed
  * write is logged as a `log/v1` line with the invocation id and never changes the call's result.
  */
