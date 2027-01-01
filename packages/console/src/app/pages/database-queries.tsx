@@ -273,7 +273,7 @@ export function SchemaExplorer(props: DatabaseContext) {
   const { connection, details, tools, reload } = props;
   const names = details.objects?.map((object) => object.name) ?? namedObjects(tools);
   const [chosen, setChosen] = useState('');
-  const name = names.includes(chosen) ? chosen : (names[0] ?? '');
+  const name = details.allTables ? chosen.trim() : names.includes(chosen) ? chosen : (names[0] ?? '');
   const object = details.objects?.find((item) => item.name === name);
   const saved = tools.filter(
     (tool) =>
@@ -288,6 +288,15 @@ export function SchemaExplorer(props: DatabaseContext) {
     <>
       <Panel title="Schema" id="db-schema" actions={<RefreshButton busy={false} onClick={reload} />}>
         {names.length > 0 && <ObjectPicker names={names} value={name} select={setChosen} />}
+        {details.allTables && (
+          <>
+            <p class="meta">This connection shares every table its login can read, including new ones.</p>
+            <label class="field">
+              Table name
+              <input value={chosen} maxLength={63} onInput={(event) => setChosen(event.currentTarget.value)} />
+            </label>
+          </>
+        )}
         {details.tenantField && (
           <p class="meta">
             The runner applies the tenant filter on <code>{details.tenantField}</code> to every read.
@@ -460,6 +469,12 @@ function StandardQuery(props: ReadContext) {
             setFilter('');
           }}
         />
+      )}
+      {names.length === 0 && tool.name !== 'db_list_objects' && (
+        <label class="field">
+          Table name
+          <input required value={object} maxLength={63} onInput={(event) => setObject(event.currentTarget.value)} />
+        </label>
       )}
       {!metadata && (
         <>

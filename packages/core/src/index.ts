@@ -247,3 +247,4 @@ export { swarmModelCredential } from './swarm/providers.js';
 export { type ServiceBinding, swarmRuntimeOverBinding, swarmRuntimeOverHttps } from './swarm/runtime-connection.js';
 export { type AttemptNews, abortAttempts, JOB_LEASE_MS, watchAttempt } from './tasks/job-runner.js';
 export * from './upstream/index.js';
+export { isSecretField } from './upstream/secret-fields.js';

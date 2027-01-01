@@ -36791,7 +36791,6 @@ components:
               format: uuid
               pattern: "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
             objects:
-              minItems: 1
               maxItems: 256
               type: array
               items:
@@ -36827,6 +36826,10 @@ components:
                   - fields
                   - filters
                 additionalProperties: false
+            allTables:
+              description: "Read any table the login can read, including ones added later. No object list or saved lookup."
+              type: boolean
+              const: true
             operations:
               maxItems: 64
               type: array
@@ -54723,7 +54726,6 @@ components:
       type: object
       properties:
         objects:
-          minItems: 1
           maxItems: 256
           type: array
           items:
@@ -54759,6 +54761,10 @@ components:
               - fields
               - filters
             additionalProperties: false
+        allTables:
+          description: "Read any table the login can read, including ones added later. No object list or saved lookup."
+          type: boolean
+          const: true
         operations:
           maxItems: 64
           type: array

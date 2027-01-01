@@ -10,30 +10,76 @@ import {
   type DatabaseSource,
   MAX_BYTES,
   MAX_METADATA_ROWS,
+  type MetadataRequest,
   sqlPlan,
+  TABLE_PAGE,
   TIMEOUT,
 } from './plan.js';
 import { sqlTlsMode, type TlsMode } from './tls.js';
 
 // These fixed metadata requests deliberately omit defaults, comments and sample values.
 // Never concatenate user-provided identifiers into a metadata request.
-function metadataQuery(dialect: 'postgres' | 'mysql' | 'sqlite') {
+function metadataQuery(
+  dialect: 'postgres' | 'mysql' | 'sqlite',
+  request: MetadataRequest | null = null,
+): { sql: string; values: string[] } {
   const limit = `LIMIT ${MAX_METADATA_ROWS}`;
-  if (dialect === 'postgres')
-    return `SELECT table_name AS object_name, column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema='public' AND has_column_privilege(format('%I.%I',table_schema,table_name),column_name,'SELECT') ORDER BY table_name, ordinal_position ${limit}`;
-  if (dialect === 'mysql')
-    return `SELECT TABLE_NAME AS object_name, COLUMN_NAME AS name, COLUMN_TYPE AS type FROM information_schema.columns WHERE TABLE_SCHEMA=DATABASE() AND FIND_IN_SET('select',PRIVILEGES) ORDER BY TABLE_NAME, ORDINAL_POSITION ${limit}`;
-  return `SELECT s.name AS object_name, p.name AS name, p.type AS type FROM sqlite_schema s JOIN pragma_table_info(s.name) p WHERE s.type IN ('table','view') AND s.name NOT GLOB 'sqlite_*' AND s.name NOT GLOB '_cf_*' ORDER BY s.name, p.cid ${limit}`;
+  const values: string[] = [];
+  const bind = (value: string) => {
+    values.push(value);
+    return dialect === 'postgres' ? `$${values.length}` : '?';
+  };
+  if (dialect === 'sqlite') {
+    const tables =
+      "sqlite_schema s WHERE s.type IN ('table','view') AND s.name NOT GLOB 'sqlite_*' AND s.name NOT GLOB '_cf_*'";
+    if (request && 'list' in request) {
+      const { search, after, column } = request.list;
+      let sql = `SELECT s.name AS object_name FROM ${tables} AND instr(lower(s.name), lower(${bind(search)})) > 0 AND s.name > ${bind(after)}`;
+      if (column) sql += ` AND EXISTS (SELECT 1 FROM pragma_table_info(s.name) WHERE name = ${bind(column)})`;
+      return { sql: `${sql} ORDER BY s.name LIMIT ${TABLE_PAGE + 1}`, values };
+    }
+    const one = request ? ` AND s.name = ${bind(request.describe)}` : '';
+    const from = tables.replace('sqlite_schema s', 'sqlite_schema s JOIN pragma_table_info(s.name) p');
+    return {
+      sql: `SELECT s.name AS object_name, p.name AS name, p.type AS type FROM ${from}${one} ORDER BY s.name, p.cid ${limit}`,
+      values,
+    };
+  }
+  const pg = dialect === 'postgres';
+  const table = pg ? 'table_name' : 'TABLE_NAME';
+  const visible = pg
+    ? "table_schema='public' AND has_column_privilege(format('%I.%I',table_schema,table_name),column_name,'SELECT')"
+    : "TABLE_SCHEMA=DATABASE() AND FIND_IN_SET('select',PRIVILEGES)";
+  if (request && 'list' in request) {
+    const { search, after, column } = request.list;
+    const found = pg
+      ? `strpos(lower(${table}), lower(${bind(search)})) > 0`
+      : `INSTR(LOWER(${table}), LOWER(${bind(search)})) > 0`;
+    let sql = `SELECT DISTINCT ${table} AS object_name FROM information_schema.columns WHERE ${visible} AND ${found} AND ${table} > ${bind(after)}`;
+    if (column)
+      sql += ` AND ${table} IN (SELECT ${table} FROM information_schema.columns WHERE ${visible} AND ${pg ? 'column_name' : 'COLUMN_NAME'} = ${bind(column)})`;
+    return { sql: `${sql} ORDER BY ${table} LIMIT ${TABLE_PAGE + 1}`, values };
+  }
+  const one = request ? ` AND ${table} = ${bind(request.describe)}` : '';
+  const columns = pg
+    ? 'table_name AS object_name, column_name AS name, data_type AS type'
+    : 'TABLE_NAME AS object_name, COLUMN_NAME AS name, COLUMN_TYPE AS type';
+  const order = pg ? 'table_name, ordinal_position' : 'TABLE_NAME, ORDINAL_POSITION';
+  return {
+    sql: `SELECT ${columns} FROM information_schema.columns WHERE ${visible}${one} ORDER BY ${order} ${limit}`,
+    values,
+  };
 }
 
+type Query = DatabaseRead | MetadataRequest | null;
+const isRead = (q: Query): q is DatabaseRead => !!q && 'object' in q;
+
 type Read = (stmt: string, values: (boolean | number | string)[]) => Promise<Record<string, unknown>[]>;
-async function checkedRead(
-  q: DatabaseRead | null,
-  dialect: Parameters<typeof sqlPlan>[1],
-  read: Read,
-  signal: AbortSignal,
-) {
-  if (q === null) return read(metadataQuery(dialect), []);
+async function checkedRead(q: Query, dialect: Parameters<typeof sqlPlan>[1], read: Read, signal: AbortSignal) {
+  if (!isRead(q)) {
+    const metadata = metadataQuery(dialect, q);
+    return read(metadata.sql, metadata.values);
+  }
   const plan = sqlPlan(q, dialect);
   signal.throwIfAborted();
   checkSchema(q, await read(plan.schema, plan.schemaValues), dialect);
@@ -135,7 +181,7 @@ async function postgresClient(source: DatabaseSource, signal: AbortSignal) {
 }
 
 /** One short-lived, read-only transaction per call. No session state crosses principals. */
-export async function postgres(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+export async function postgres(source: DatabaseSource, q: Query, signal: AbortSignal) {
   const { client, release } = await postgresClient(source, signal);
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -189,7 +235,7 @@ async function mysqlClient(source: DatabaseSource, signal: AbortSignal) {
   return open(undefined);
 }
 
-export async function mysql(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+export async function mysql(source: DatabaseSource, q: Query, signal: AbortSignal) {
   const client = await mysqlClient(source, signal);
   const close = () => client.destroy();
   signal.addEventListener('abort', close, { once: true });
@@ -212,7 +258,7 @@ export async function mysql(source: DatabaseSource, q: DatabaseRead | null, sign
 }
 
 /** SQLite snapshots must be mounted read-only by the operator. IPC contains no credentials or arbitrary runner options. */
-export async function sqlite(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+export async function sqlite(source: DatabaseSource, q: Query, signal: AbortSignal) {
   const path = source.access?.snapshot ? source.access.snapshot(source.url) : source.url;
   if (!isAbsolute(path) || path.includes('\0')) throw new DatabaseError('invalid_source');
   const entry = new URL(import.meta.url.endsWith('.ts') ? './worker.mjs' : './database-worker.js', import.meta.url);
@@ -220,7 +266,7 @@ export async function sqlite(source: DatabaseSource, q: DatabaseRead | null, sig
   const close = () => child.kill('SIGKILL');
   const exited = once(child, 'exit');
   signal.addEventListener('abort', close, { once: true });
-  const plan = q && sqlPlan(q, 'sqlite');
+  const plan = isRead(q) ? sqlPlan(q, 'sqlite') : null;
   const request = async (data: object) => {
     const result = once(child, 'message', { signal });
     child.send(data);
@@ -231,7 +277,10 @@ export async function sqlite(source: DatabaseSource, q: DatabaseRead | null, sig
   try {
     return await Promise.race([
       (async () => {
-        if (!q || !plan) return request({ path, schema: metadataQuery('sqlite') });
+        if (!isRead(q) || !plan) {
+          const metadata = metadataQuery('sqlite', isRead(q) ? null : q);
+          return request({ path, schema: metadata.sql, values: metadata.values });
+        }
         const columns = await request({ path, schema: plan.schema });
         checkSchema(q, columns, 'sqlite');
         signal.throwIfAborted();
@@ -286,7 +335,7 @@ export function checkD1(source: DatabaseSource) {
     throw new DatabaseError('invalid_source');
 }
 
-export async function d1(source: DatabaseSource, q: DatabaseRead | null, signal: AbortSignal) {
+export async function d1(source: DatabaseSource, q: Query, signal: AbortSignal) {
   checkD1(source);
   return checkedRead(
     q,
@@ -302,7 +351,7 @@ export async function d1(source: DatabaseSource, q: DatabaseRead | null, signal:
           body: JSON.stringify({ sql, params }),
         }),
         // A schema listing is one row per column, so it needs more room than a read.
-        q ? 2 * MAX_BYTES : 32 * MAX_BYTES,
+        isRead(q) ? 2 * MAX_BYTES : 32 * MAX_BYTES,
       ),
     signal,
   );

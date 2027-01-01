@@ -2,12 +2,12 @@
 // cannot prevent the HTTP server or its deadline timer from running.
 import { DatabaseSync } from 'node:sqlite';
 
-process.once('message', ({ path, schema }) => {
+process.once('message', ({ path, schema, values = [] }) => {
   const db = new DatabaseSync(path, { readOnly: true, allowExtension: false, enableDoubleQuotedStringLiterals: false });
   db.exec(
     'PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA hard_heap_limit=33554432; BEGIN',
   );
-  process.send(db.prepare(schema).all());
+  process.send(db.prepare(schema).all(...values));
   process.once('message', ({ select, values, maxBytes }) => {
     const rows = [];
     let bytes = 0;

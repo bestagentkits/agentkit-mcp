@@ -286,8 +286,17 @@ export function registerDatabaseRoutes(api: Hono<ApiEnv>) {
     const binding = (await gateway.connections.peekCredential(principal.subject, id))?.database;
     if (!binding) return missing(c);
     // Positive selection. The login, provider URL, tenant value and private binding never leave storage here.
-    const { objects, operations, tools, tenantField, revision } = binding;
-    return c.json({ managed: true, engine: binding.source.engine, objects, operations, tools, tenantField, revision });
+    const { allTables, objects, operations, tools, tenantField, revision } = binding;
+    return c.json({
+      managed: true,
+      engine: binding.source.engine,
+      allTables,
+      objects,
+      operations,
+      tools,
+      tenantField,
+      revision,
+    });
   });
   api.post('/databases/:id/operations', (c) => replace(c, false));
   api.post('/databases/:id/rotate', (c) => replace(c, true));

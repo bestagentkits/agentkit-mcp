@@ -64,9 +64,12 @@ function executor(config: RunnerConfig) {
     active++;
     const deadline = AbortSignal.timeout(TIMEOUT);
     try {
+      const combined = AbortSignal.any([signal, deadline]);
+      const ready = 'live' in action ? await action.live(combined) : action;
+      if ('metadata' in ready) return answer(ready.metadata);
       const prepareMs = elapsed(started);
       const executing = performance.now();
-      const result = await readDatabase(config.source, action.plan, AbortSignal.any([signal, deadline]));
+      const result = await readDatabase(config.source, ready.plan, combined);
       const executionMs = elapsed(executing);
       if (deadline.aborted) return fail('query_timeout');
       if (signal.aborted) return fail('cancelled');
@@ -77,7 +80,7 @@ function executor(config: RunnerConfig) {
         meta: {
           returned: rows.length,
           truncated,
-          version: action.version,
+          version: ready.version,
           // Reads have no stable sort key. Narrow a truncated query instead of resuming it.
           nextCursor: null,
           prepareMs,

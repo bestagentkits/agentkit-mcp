@@ -1,6 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import type { Tool } from '@modelcontextprotocol/server';
 import type { DatabaseRead } from '../databases/plan.js';
+import { listTables, loadTable } from './all-tables.js';
 import {
   check,
   type Fields,
@@ -13,7 +14,9 @@ import {
   type SavedRead,
 } from './config.js';
 
-type Action = { plan: DatabaseRead; version: number } | { metadata: Record<string, unknown> };
+type Ready = { plan: DatabaseRead; version: number } | { metadata: Record<string, unknown> };
+/** `live` reads the schema first, for a connection that shares every table. */
+type Action = Ready | { live: (signal: AbortSignal) => Promise<Ready> };
 export interface RunnerTool {
   tool: Tool;
   revision: string;
@@ -97,6 +100,23 @@ function definition(
       }),
     };
   }
+  if (name === 'db_list_objects' && config.allTables) {
+    return {
+      description: 'List tables of this connection, in pages. Filter by part of a name with search.',
+      inputSchema: schema(
+        {
+          search: { type: 'string', maxLength: 63 },
+          after: { type: 'string', maxLength: 63, description: 'The next value of the previous page.' },
+        },
+        [],
+      ),
+      prepare: (args: unknown) => {
+        const { search = '', after = '' } = record(args, ['search', 'after']);
+        check(typeof search === 'string' && typeof after === 'string' && search.length <= 63 && after.length <= 63);
+        return { live: async (signal) => ({ metadata: await listTables(config, search, after, signal) }) };
+      },
+    };
+  }
   if (name === 'db_list_objects') {
     return {
       description: 'List objects approved for this connection.',
@@ -107,7 +127,16 @@ function definition(
       },
     };
   }
-  const objectSchema = { type: 'string', enum: grant.objects };
+  const objectSchema: Record<string, string | number | string[]> = config.allTables
+    ? { type: 'string', maxLength: 63, description: 'A table name from db_list_objects.' }
+    : { type: 'string', enum: grant.objects };
+  /** Answer from the saved definition, or from the live schema when every table is shared. */
+  function withObject(params: Record<string, unknown>, use: (object: RunnerObject) => Ready): Action {
+    if (!config.allTables) return use(resolve(params));
+    const table = params.object;
+    check(typeof table === 'string');
+    return { live: async (signal) => use(await loadTable(config, table, signal)) };
+  }
   function resolve(args: Record<string, unknown>) {
     const object = config.objects.find((o) => o.name === args.object);
     check(object && grant.objects.includes(object.name));
@@ -117,10 +146,10 @@ function definition(
     return {
       description: 'Describe approved output fields and equality filters on one object.',
       inputSchema: schema({ object: objectSchema }),
-      prepare: (args: unknown) => {
-        const object = resolve(record(args, ['object']));
-        return { metadata: { object: object.name, fields: object.fields, filters: object.filters } };
-      },
+      prepare: (args: unknown) =>
+        withObject(record(args, ['object']), (object) => ({
+          metadata: { object: object.name, fields: object.fields, filters: object.filters },
+        })),
     };
   }
   const aggregate = name === 'db_aggregate';
@@ -143,21 +172,16 @@ function definition(
     inputSchema,
     prepare: (args: unknown) => {
       const params = record(args, Object.keys(inputSchema.properties));
-      const object = resolve(params);
-      const fields = selectFields(object, names(aggregate ? [params.groupBy] : params.fields));
-      const filters = filtersFor(object, params.filters === undefined ? {} : params.filters);
-      const plan: DatabaseRead = {
-        ...tenant,
-        object: object.name,
-        fields,
-        filters,
-        limit: limit(params.limit === undefined ? 50 : params.limit),
-      };
-      if (aggregate) {
-        check(typeof params.groupBy === 'string' && params.groupBy !== 'count');
-        plan.groupBy = params.groupBy;
-      }
-      return { plan, version: 1 };
+      const selected = names(aggregate ? [params.groupBy] : params.fields);
+      const rowLimit = limit(params.limit === undefined ? 50 : params.limit);
+      if (aggregate) check(typeof params.groupBy === 'string' && params.groupBy !== 'count');
+      return withObject(params, (object) => {
+        const fields = selectFields(object, selected);
+        const filters = filtersFor(object, params.filters === undefined ? {} : params.filters);
+        const plan: DatabaseRead = { ...tenant, object: object.name, fields, filters, limit: rowLimit };
+        if (aggregate) plan.groupBy = params.groupBy as string;
+        return { plan, version: 1 };
+      });
     },
   };
 }
@@ -180,6 +204,7 @@ export function catalogFor(config: RunnerConfig, grant: Grant) {
       JSON.stringify({
         source: config.source,
         tenantField: config.tenantField,
+        allTables: config.allTables,
         objects: config.objects,
         operations: config.operations,
         grant,
