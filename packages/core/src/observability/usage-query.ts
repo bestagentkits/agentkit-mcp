@@ -638,7 +638,7 @@ export function createUsageService(options: UsageServiceOptions): UsageService {
         ? { errors: s.errors - listedErrors, denials: s.denials - listedDenials }
         : null;
 
-    const listed = (key: keyof Omit<UsageToolRow, 'connectionId' | 'tool'>) =>
+    const listed = (key: keyof Omit<UsageToolRow, 'connectionId' | 'connectionName' | 'tool'>) =>
       top.rows.reduce((sum, row) => sum + row[key], 0);
     const otherTools =
       top.groups > top.rows.length
