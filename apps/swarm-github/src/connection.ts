@@ -12,6 +12,8 @@ import {
   type GitHubConnectionRpc,
   type IdentifyRequest,
   IdentifyRequestSchema,
+  type RepositoriesRequest,
+  RepositoriesRequestSchema,
   type ResolveForRequest,
   ResolveForRequestSchema,
 } from './protocol.js';
@@ -22,6 +24,13 @@ export class GitHubConnection implements GitHubConnectionRpc {
 
   installUrl() {
     return this.github.installUrl();
+  }
+
+  repositories(input: RepositoriesRequest) {
+    return answer(async () => {
+      const { userId, cursor } = checked(RepositoriesRequestSchema, input);
+      return this.github.pushable(userId, cursor);
+    }, false);
   }
 
   authorizeUrl(input: AuthorizeRequest) {

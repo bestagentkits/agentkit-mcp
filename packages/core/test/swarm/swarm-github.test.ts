@@ -108,6 +108,21 @@ describe('connecting GitHub', () => {
     expect(await h.rows('SELECT * FROM swarm_github_states')).toEqual([]);
   });
 
+  it('lists repositories for the connected person in the console only', async () => {
+    const h = await createHarness();
+    expect(code(await h.service.githubRepositoriesReader(agent()))).toBe('principal_not_allowed');
+    const reader = value(await h.service.githubRepositoriesReader(owner()));
+    expect(code(await reader(null))).toBe('github_not_connected');
+    await h.connect();
+    expect(value(await reader(null))).toEqual({
+      repositories: [{ repositoryId: 7001, repository: 'acme/app', private: true, ready: true }],
+      next: null,
+    });
+    const old = await createHarness({ ...createGitHubFake().connector, repositories: undefined });
+    const absent = value(await old.service.githubRepositoriesReader(owner()));
+    expect(code(await absent(null))).toBe('coding_unavailable');
+  });
+
   it('is for the person in the console only', async () => {
     const h = await createHarness();
     await h.connect();

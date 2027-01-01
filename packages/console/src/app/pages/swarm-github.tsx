@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { ChangeOutcome, Resource } from '../components.js';
 import { GITHUB_INTERRUPTED_PATH, GITHUB_PATH } from '../router.js';
 import { useChange, useConsole, useResource } from '../state.js';
+import { GitHubRepositoryList } from './swarm-github-repositories.js';
 import { GitHubAppSetup } from './swarm-github-setup.js';
 import { Ago, ConfirmButton } from './swarm-parts.js';
 
@@ -185,6 +186,10 @@ function GitHubConnection({ back, now }: GitHubProps) {
           );
         }}
       </Resource>
+      {github.last?.data.account && github.last.data.available ? (
+        // Another account has other repositories, so the list starts again with it.
+        <GitHubRepositoryList key={github.last.data.account.login} />
+      ) : null}
       <GitHubAppSetup
         enabled
         installUrl={github.last?.data.account ? github.last.data.installUrl : undefined}

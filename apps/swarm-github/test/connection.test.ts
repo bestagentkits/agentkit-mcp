@@ -207,3 +207,39 @@ it('says when GitHub did not answer instead of calling the repository unavailabl
   github.fault = (label) => (label.includes('/collaborators/') ? 'dropped' : undefined);
   expect(await connection.confirm({ userId: ADA, ...confirmed })).toMatchObject({ reason: 'unavailable' });
 });
+
+it('lists only the repositories this person may push to, and says which are not ready', async () => {
+  const { github, connection } = open();
+  const list = () => connection.repositories({ userId: ADA, cursor: null });
+  const shop = { repositoryId: REPOSITORY_ID, repository: 'acme/shop', private: true, ready: true };
+  expect(await list()).toEqual({ ok: true, repositories: [shop], next: null });
+  // The token that reads names can do nothing else.
+  expect(github.issuedTokens.at(-1)?.permissions).toEqual({ metadata: 'read' });
+
+  expect(await connection.repositories({ userId: EVE, cursor: null })).toMatchObject({ repositories: [] });
+  github.roles.set(ADA, 'read');
+  expect(await list()).toMatchObject({ repositories: [] });
+  // Their own account: every repository there is theirs, so nothing more is asked about each.
+  github.account = { id: ADA, type: 'User' };
+  const before = github.requests.length;
+  expect(await list()).toMatchObject({ repositories: [shop] });
+  expect(github.requests.slice(before).filter((request) => request.includes('/collaborators/'))).toEqual([]);
+
+  github.permissions = { ...github.permissions, contents: 'read' };
+  expect(await list()).toMatchObject({ repositories: [{ ready: false }] });
+  github.archived = true;
+  expect(await list()).toMatchObject({ repositories: [] });
+  github.archived = false;
+  github.suspended = true;
+  expect(await list()).toEqual({ ok: true, repositories: [], next: null });
+});
+
+it('reports a lost GitHub instead of an empty list, and refuses a malformed cursor', async () => {
+  const { github, connection } = open();
+  github.fault = (label) => (label === 'GET /installation/repositories' ? 'dropped' : undefined);
+  expect(await connection.repositories({ userId: ADA, cursor: null })).toMatchObject({
+    ok: false,
+    reason: 'unavailable',
+  });
+  expect(await connection.repositories({ userId: ADA, cursor: '../1' })).toMatchObject({ ok: false });
+});

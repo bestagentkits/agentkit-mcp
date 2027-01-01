@@ -13,6 +13,8 @@ const MAX_CACHED_TOKENS = 500;
 
 /** The least each kind of request needs. Every token is also limited to one repository. */
 export const SCOPES = {
+  // Names repositories and who may push to them, across an installation.
+  list: { metadata: 'read' },
   clone: { contents: 'read' },
   read: { contents: 'read', issues: 'read', pull_requests: 'read' },
   status: { checks: 'read', statuses: 'read', pull_requests: 'read' },
@@ -53,6 +55,22 @@ export interface Repository {
   name: string;
   defaultBranch: string;
 }
+
+/** One repository as the settings page lists it. */
+export interface ListedRepository {
+  repositoryId: number;
+  repository: string;
+  private: boolean;
+  /** False while the installation still lacks a permission that work needs. */
+  ready: boolean;
+}
+
+/** Bounds for one page of the list, so that no call runs out of time or subrequests. */
+const LIST_PAGE = 30;
+const LIST_BUDGET = 40;
+const LIST_INSTALLATIONS = 10;
+/** A Worker keeps only this many connections open at once. */
+const LIST_AT_ONCE = 6;
 
 export interface CallOptions {
   body?: unknown;
@@ -202,6 +220,93 @@ export class GitHub {
     }
   }
 
+  /**
+   * One page of the repositories that have the App and that this person may push to now. The cursor
+   * names an installation by position and a page of its repositories; `next` is null at the end.
+   */
+  async pushable(
+    userId: number,
+    cursor: string | null,
+  ): Promise<{ repositories: ListedRepository[]; next: string | null }> {
+    let [index = 0, page = 1] = (cursor ?? '0.1').split('.').map(Number);
+    const repositories: ListedRepository[] = [];
+    // biome-ignore lint/suspicious/noExplicitAny: see `call`.
+    let listed: any[] = [];
+    let listedPage = 0;
+    let login: string | undefined;
+    let spent = 0;
+    for (let visited = 0; visited < LIST_INSTALLATIONS && spent < LIST_BUDGET; visited += 1) {
+      const wanted = Math.floor(index / 100) + 1;
+      if (wanted !== listedPage) {
+        listed = await this.asApp('GET', `/app/installations?per_page=100&page=${wanted}`, {});
+        listedPage = wanted;
+        spent += 1;
+      }
+      const installation = listed[index % 100];
+      if (!installation) return { repositories, next: null };
+      let full = false;
+      if (!installation.suspended_at) {
+        try {
+          const read = (path: string) =>
+            this.call(installation.id, 'all', 'list', 'GET', path, { on: { 404: null, 301: null } });
+          const found = await read(`/installation/repositories?per_page=${LIST_PAGE}&page=${page}`);
+          // biome-ignore lint/suspicious/noExplicitAny: see `call`.
+          const here: any[] = found?.repositories ?? [];
+          spent += 2;
+          full = here.length === LIST_PAGE;
+          // Somebody's own account needs no question per repository: all of it is theirs.
+          const own = installation.account?.id === userId && installation.account?.type === 'User';
+          if (!own && here.length > 0 && login === undefined) {
+            const account = await read(`/user/${userId}`);
+            if (account?.id === userId && typeof account.login === 'string') login = account.login;
+          }
+          const may = async (name: string): Promise<boolean> => {
+            if (own) return true;
+            if (login === undefined) return false;
+            spent += 1;
+            const answer = await read(`/repos/${name}/collaborators/${encodeURIComponent(login)}/permission`);
+            return answer?.user?.id === userId && ['admin', 'write'].includes(answer.permission);
+          };
+          const ready = Object.entries(REQUIRED).every(([name, level]) => {
+            const granted = installation.permissions?.[name];
+            return granted === level || granted === 'write';
+          });
+          const usable = here.filter((repository) => !repository.archived && !repository.disabled);
+          for (let at = 0; at < usable.length; at += LIST_AT_ONCE) {
+            const batch = usable.slice(at, at + LIST_AT_ONCE);
+            const allowed = await Promise.all(batch.map((repository) => may(repository.full_name)));
+            for (const [place, repository] of batch.entries()) {
+              if (!allowed[place]) continue;
+              repositories.push({
+                repositoryId: repository.id,
+                repository: repository.full_name,
+                private: repository.private === true,
+                ready,
+              });
+            }
+          }
+        } catch (error) {
+          // An installation that went away or refuses us hides only itself.
+          const skipped: FailureReason[] = [
+            'installation_revoked',
+            'installation_suspended',
+            'permission_missing',
+            'repository_not_selected',
+            'refused',
+          ];
+          if (!(error instanceof Failure) || !skipped.includes(error.reason)) throw error;
+          full = false;
+        }
+      }
+      if (full) page += 1;
+      else {
+        index += 1;
+        page = 1;
+      }
+    }
+    return { repositories, next: `${index}.${page}` };
+  }
+
   /** The installation that covers a repository. An App has at most one per account. */
   async installationOf(repository: string): Promise<number> {
     const path = repository.split('/').map(encodeURIComponent).join('/');
@@ -320,9 +425,11 @@ export class GitHub {
     const cached = this.tokens.get(key);
     if (cached && cached.expiresAt - TOKEN_MARGIN_MS > now) return cached.token;
     const selection =
-      typeof repository === 'number'
-        ? { repository_ids: [repository] }
-        : { repositories: [repository.slice(repository.indexOf('/') + 1)] };
+      repository === 'all' && scope === 'list'
+        ? {}
+        : typeof repository === 'number'
+          ? { repository_ids: [repository] }
+          : { repositories: [repository.slice(repository.indexOf('/') + 1)] };
     const issued = await this.asApp('POST', `/app/installations/${installationId}/access_tokens`, {
       body: { ...selection, permissions: SCOPES[scope] },
       on: { 404: 'installation_revoked', 422: 'repository_not_selected' },

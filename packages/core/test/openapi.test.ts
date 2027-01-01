@@ -339,7 +339,7 @@ describe('OpenAPI contract', () => {
   it('mounts no Swarm route with SWARM_ENABLED off', async () => {
     const mounted = await mountedRoutes({ MCP_EVENTS_ENABLED: 'true', OBSERVABILITY_ENABLED: 'true' });
     const swarm = documentedOperations().filter((op) => op.includes(' /swarm/'));
-    expect(swarm.length).toBe(37);
+    expect(swarm.length).toBe(38);
     expect(swarm.filter((op) => mounted.has(op))).toEqual([]);
   });
 

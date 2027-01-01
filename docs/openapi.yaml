@@ -31229,6 +31229,99 @@ paths:
       x-forbidden-scopes:
         - "swarm:run"
         - "mcp:invoke"
+  /swarm/github/repositories:
+    get:
+      operationId: listSwarmGitHubRepositories
+      tags:
+        - swarm-owner
+      summary: "List the repositories the connected GitHub account can push to and the App is installed on"
+      description: "Only with `SWARM_GITHUB_ENABLED`. Asks GitHub each time. Archived repositories and suspended installations are left out. Follow `next` until it is null. Shares the lookup limit of 60 a minute and 1,000 a UTC day per owner."
+      security:
+        - bearerAuth:
+            - "swarm:manage"
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          description: "`next` of the previous page; leave it out to read from the start"
+          schema:
+            type: string
+            pattern: "^\\d{1,6}\\.\\d{1,6}$"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SwarmGitHubRepositories"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `principal_not_allowed`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - principal_not_allowed
+            - separation_of_duties
+        "409":
+          description: "Conflict: `coding_unavailable`, `github_not_connected`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - coding_unavailable
+            - github_not_connected
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `github_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying; sent only with `rate_limited`, `storage_unavailable` or `temporarily_unavailable`"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - github_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "swarm:manage"
+      x-forbidden-scopes:
+        - "swarm:run"
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - swarm_repository_lookup
   /swarm/github/connect:
     post:
       operationId: connectSwarmGitHub
@@ -35555,6 +35648,39 @@ components:
       required:
         - available
         - account
+      additionalProperties: false
+    SwarmGitHubRepositories:
+      type: object
+      properties:
+        repositories:
+          type: array
+          items:
+            type: object
+            properties:
+              repositoryId:
+                type: integer
+              repository:
+                type: string
+                description: owner/name
+              private:
+                type: boolean
+              ready:
+                type: boolean
+                description: "False while the installation still has to accept a permission of the App"
+            required:
+              - repositoryId
+              - repository
+              - private
+              - ready
+            additionalProperties: false
+        next:
+          description: "Send it as `cursor` to read on; a page can be empty before the end"
+          type:
+            - string
+            - "null"
+      required:
+        - repositories
+        - next
       additionalProperties: false
     SwarmGitHubSignIn:
       type: object

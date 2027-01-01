@@ -382,7 +382,25 @@ export const ConfirmRequestSchema = z.object({ userId, installationId, repositor
 export type ConfirmRequest = z.infer<typeof ConfirmRequestSchema>;
 
 /** What the connection entrypoint offers over a service binding. It can read, never write. */
+export const RepositoriesRequestSchema = z
+  .object({
+    userId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    cursor: z
+      .string()
+      .regex(/^\d{1,6}\.\d{1,6}$/)
+      .nullable(),
+  })
+  .strict();
+export type RepositoriesRequest = z.infer<typeof RepositoriesRequestSchema>;
+
 export interface GitHubConnectionRpc {
+  /** One page of the repositories with the App that this person may push to. */
+  repositories(request: RepositoriesRequest): Promise<
+    Delivered<{
+      repositories: { repositoryId: number; repository: string; private: boolean; ready: boolean }[];
+      next: string | null;
+    }>
+  >;
   /** Public GitHub installation page for this App. No user or repository lookup. */
   installUrl(): Promise<string | null>;
   /** Where the person signs in to GitHub. Nothing is asked of GitHub yet. */

@@ -39,6 +39,14 @@ export function createGitHubFake() {
     return result;
   };
   const connector: GitHubConnector = {
+    repositories: (request) =>
+      answering('repositories', () => ({
+        ok: true,
+        repositories: repositories
+          .filter(({ push }) => push.has(request.userId))
+          .map(({ id, name }) => ({ repositoryId: id, repository: name, private: true, ready: true })),
+        next: null,
+      })),
     authorizeUrl: (request) =>
       answering('authorizeUrl', () => {
         signIns.set(request.state, { challenge: request.codeChallenge, redirectUri: request.redirectUri });

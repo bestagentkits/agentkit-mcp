@@ -48,6 +48,9 @@ export class FakeGitHub {
   name = 'acme/shop';
   baseSha = '';
   installed = true;
+  /** The account the installation is on. */
+  account = { id: 900, type: 'Organization' };
+  archived = false;
   suspended = false;
   selected = true;
   permissions: Record<string, string> = {
@@ -233,6 +236,11 @@ export class FakeGitHub {
     const installation = { id: INSTALLATION, suspended_at: this.suspended ? '2026-12-01T00:00:00Z' : null };
     if (path.startsWith('/app/') || path.endsWith('/installation')) {
       this.checkApp(authorization);
+      if (path === '/app/installations') {
+        const first = url.searchParams.get('page') === '1';
+        const here = { ...installation, account: this.account, permissions: this.permissions };
+        return first && this.installed ? [here] : [];
+      }
       if (path === `/repos/${this.name}/installation`) {
         if (!this.installed || !this.selected) throw new HttpError(404, 'Not Found');
         return installation;
@@ -254,7 +262,13 @@ export class FakeGitHub {
       if (!login) throw new HttpError(404, 'Not Found');
       return { id: Number(account), login };
     }
-    const repository = { id: REPOSITORY_ID, full_name: this.name, default_branch: 'main' };
+    const repository = {
+      id: REPOSITORY_ID,
+      full_name: this.name,
+      default_branch: 'main',
+      private: true,
+      archived: this.archived,
+    };
     if (path === '/installation/repositories') return { repositories: this.selected ? [repository] : [] };
     if (!this.selected || !path.startsWith(`/repos/${this.name}/`)) throw new HttpError(404, 'Not Found');
     const route = `${method} ${decodeURIComponent(path.slice(`/repos/${this.name}`.length))}`;
@@ -430,7 +444,9 @@ export class FakeGitHub {
     if (this.suspended) throw new HttpError(403, 'This installation has been suspended');
     const [short] = this.name.split('/').slice(1);
     const wanted = (body.repository_ids as number[])?.[0] ?? (body.repositories as string[])?.[0];
-    if (!this.selected || (wanted !== REPOSITORY_ID && wanted !== short)) {
+    // Without a selection the token covers the installation; only a list of names may be that wide.
+    const wide = wanted === undefined && Object.keys(body.permissions as Json).join() === 'metadata';
+    if (!wide && (!this.selected || (wanted !== REPOSITORY_ID && wanted !== short))) {
       throw new HttpError(422, 'There is at least one repository that does not exist or is not accessible');
     }
     const permissions = body.permissions as Json;

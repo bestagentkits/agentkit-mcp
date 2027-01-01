@@ -2,7 +2,12 @@ import { CONTRACT_LIMITS, type RepositoryTarget } from '@agentkit-mcp/swarm';
 import { batchChanges, type ChangeCommit, type SqlDatabase } from '../store/sql.js';
 import { randomToken, sha256Base64Url } from '../upstream/oauth-http.js';
 import { fail, type GatewayFailureCode, type SwarmResult } from './failure.js';
-import { checkedConnector, type GitHubConnector, type GitHubIssue } from './github-connection.js';
+import {
+  checkedConnector,
+  type GitHubConnector,
+  type GitHubIssue,
+  type GitHubRepositories,
+} from './github-connection.js';
 import { QUOTED_ISSUE, titleOf } from './team.js';
 import type { SwarmTerms, TeamTask, WorkInput } from './terms.js';
 
@@ -126,6 +131,16 @@ export function createGitHubAccess(db: SqlDatabase, now: () => number, options: 
   return {
     installUrl: () => connector?.installUrl?.() ?? null,
     view,
+
+    /** Asked of GitHub every time: nothing about repositories is stored. */
+    async repositories(owner: string, cursor: string | null): Promise<SwarmResult<GitHubRepositories>> {
+      if (!connector?.repositories) return unavailable();
+      const person = await account(owner);
+      if (!person) return notConnected();
+      const answer = await connector.repositories({ userId: person.github_user_id, cursor });
+      if (!answer.ok) return refusedBy(answer);
+      return ok({ repositories: answer.repositories, next: answer.next });
+    },
 
     async limitRepository(owner: string, name: string): Promise<SwarmResult<LimitRepository>> {
       const found = await resolveTarget(owner, name, null);

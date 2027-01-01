@@ -30,6 +30,7 @@ import { ChannelBody } from '../swarm/channels.js';
 import { CloudflareBody, CloudflareView } from '../swarm/cloudflare.js';
 import { type SwarmFailureCode, statusOf } from '../swarm/failure.js';
 import { GITHUB_SIGN_IN_TTL_MS, type GitHubView, type LimitRepository } from '../swarm/github-access.js';
+import type { GitHubRepositories } from '../swarm/github-connection.js';
 import { SWARM_LIMITS } from '../swarm/limits.js';
 import { ProviderBody, SwarmProviders } from '../swarm/providers.js';
 import type {
@@ -488,6 +489,18 @@ const SwarmGitHub = z.object({
   fixesChecks: z.literal(true).optional().describe('Draft pull requests may get further commits for failing checks'),
 }) satisfies z.ZodType<GitHubView>;
 
+const SwarmGitHubRepositories = z.object({
+  repositories: z.array(
+    z.object({
+      repositoryId: z.number().int(),
+      repository: z.string().describe('owner/name'),
+      private: z.boolean(),
+      ready: z.boolean().describe('False while the installation still has to accept a permission of the App'),
+    }),
+  ),
+  next: z.string().nullable().describe('Send it as `cursor` to read on; a page can be empty before the end'),
+}) satisfies z.ZodType<GitHubRepositories>;
+
 export const SWARM_REQUEST_SCHEMAS: Record<string, z.ZodType> = {
   SwarmQuoteRequest: DOCUMENTED_INPUTS.preview,
   SwarmStartRequest: DOCUMENTED_INPUTS.start,
@@ -624,6 +637,7 @@ export const SWARM_RESPONSE_SCHEMAS: Record<string, z.ZodType> = {
     repositoryId: true,
   }) satisfies z.ZodType<LimitRepository>,
   SwarmGitHub,
+  SwarmGitHubRepositories,
   SwarmGitHubSignIn: z.object({ url: z.string().describe('The GitHub page the person signs in on') }),
   SwarmStopped: z.object({ stoppedAt, runs: count().describe('Runs being ended') }),
   SwarmClientRevoked: z.object({ runs: count().describe('Runs being ended') }),
@@ -641,6 +655,13 @@ const page = (max: number, preset: number) => ({
 export const SWARM_QUERY_PARAMETERS: Record<string, object> = {
   swarmLimit: page(SWARM_LIMITS.listPageMax, SWARM_LIMITS.listPageDefault),
   swarmEventsLimit: page(SWARM_LIMITS.eventsPageMax, SWARM_LIMITS.eventsPageDefault),
+  swarmGitHubCursor: {
+    name: 'cursor',
+    in: 'query',
+    required: false,
+    description: '`next` of the previous page; leave it out to read from the start',
+    schema: { type: 'string', pattern: '^\\d{1,6}\\.\\d{1,6}$' },
+  },
   swarmAfter: {
     name: 'after',
     in: 'query',
@@ -1099,6 +1120,18 @@ export const SWARM_OPERATIONS: readonly Operation[] = [
     summary: 'Read which GitHub account is connected',
     description: ONLY_WITH_GITHUB,
     ok: { 200: 'SwarmGitHub' },
+  },
+  {
+    ...person,
+    method: 'get',
+    path: '/swarm/github/repositories',
+    operationId: 'listSwarmGitHubRepositories',
+    summary: 'List the repositories the connected GitHub account can push to and the App is installed on',
+    description: `${ONLY_WITH_GITHUB} Asks GitHub each time. Archived repositories and suspended installations are left out. Follow \`next\` until it is null. Shares the lookup limit of 60 a minute and 1,000 a UTC day per owner.`,
+    query: ['swarmGitHubCursor'],
+    ok: { 200: 'SwarmGitHubRepositories' },
+    buckets: ['swarm_repository_lookup'],
+    errors: errors('coding_unavailable', 'github_not_connected', 'github_unavailable'),
   },
   {
     ...person,
