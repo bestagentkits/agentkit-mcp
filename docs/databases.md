@@ -55,6 +55,9 @@ pnpm --filter @agentkit-mcp/node exec vitest run test/database-runner
 
 The smoke test uses a disposable SQLite snapshot and a loopback runner. The gateway test uses an in-process issuer, two owners with separate grants and two SDK protocol modes. Both operate without an AgentKit account. For a persistent gateway, configure a [local issuer and gateway keyring](self-hosting.md) and keep the runner’s files on a separate volume.
 
+A runner connection can offer `db_insert`, `db_update` and `db_delete` when its grant lists them.
+`db_query` and `db_execute` exist only on direct connections.
+
 ## Prepare the source
 
 Give the runner a dedicated read-only role on a reporting view named `orders`. In this example its four columns are text. The tenant key must be a non-null, canonical string with exact comparison and the order reference must be unique within a tenant. For a fresh, disposable PostgreSQL test database, an administrator can use this fixture with an existing restricted login named `report_reader`.

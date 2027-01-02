@@ -3130,6 +3130,7 @@ export const MIGRATIONS: readonly Migration[] = [
         created_at INTEGER NOT NULL
       )`,
       'CREATE INDEX IF NOT EXISTS database_call_log_page ON database_call_log (owner, connection_id, created_at)',
+      'CREATE INDEX IF NOT EXISTS database_call_log_age ON database_call_log (created_at)',
       `CREATE TABLE IF NOT EXISTS database_saved_queries (
         owner TEXT NOT NULL,
         connection_id TEXT NOT NULL,

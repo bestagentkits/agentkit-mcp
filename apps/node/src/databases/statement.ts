@@ -13,11 +13,15 @@ export function firstWord(sql: string) {
  * comments are skipped, and nothing but space or comments may follow a semicolon.
  */
 export function singleStatement(sql: string): string {
-  const token = /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\/|['"`[]|\/\*|;/g;
+  // The last but one alternative is a Tcl-style variable such as `$a(')`: SQLite reads it as one
+  // token, so a quote inside it would put this scan out of step with the database.
+  const token =
+    /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\/|[$@:#][^\s'"`[\];,()+\-*/=<>!|&~.%]*\(|['"`[]|\/\*|;/g;
   let end = -1;
   for (const match of sql.matchAll(token)) {
     const text = match[0];
-    if (["'", '"', '`', '[', '/*'].includes(text)) throw new DatabaseError('invalid_query');
+    if (["'", '"', '`', '[', '/*'].includes(text) || /^[$@:#].*\($/s.test(text))
+      throw new DatabaseError('invalid_query');
     if (text === ';' && end < 0) end = match.index;
   }
   if (end < 0) return sql;
@@ -27,11 +31,15 @@ export function singleStatement(sql: string): string {
 
 const READS = ['select', 'with', 'values', 'table', 'show', 'explain', 'describe', 'desc'];
 
+/** Functions that act outside the data, which a read-only transaction does not stop. */
+const OUTSIDE_EFFECTS = /\b(pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_promote|lo_export|dblink\w*)\b/i;
+
 /** The database enforces read-only too. This refuses what could leave that mode or write a file. */
 export function checkReadStatement(sql: string, wrapped: boolean) {
   const word = firstWord(sql);
   const allowed = wrapped ? ['select', 'with', 'values'] : READS;
-  if (!allowed.includes(word) || /\binto\s+(outfile|dumpfile)\b/i.test(sql)) throw new DatabaseError('invalid_query');
+  if (!allowed.includes(word) || /\binto\s+(outfile|dumpfile)\b/i.test(sql) || OUTSIDE_EFFECTS.test(sql))
+    throw new DatabaseError('invalid_query');
 }
 
 function plain(value: unknown, depth = 0): unknown {

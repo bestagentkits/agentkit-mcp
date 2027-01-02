@@ -52,7 +52,12 @@ whatever the level.
 
 Full access reads every column the login can, including password and token columns (results mask
 columns with secret-looking names, which a renamed column evades), and can drop tables. D1
-statements and schema changes are not rolled back. Keep backups.
+statements and schema changes are not rolled back. MySQL counts only the rows a statement itself
+reports, not those of procedures, triggers or cascades. Custom reads run in a read-only transaction,
+but a login with rights to call functions that act outside the data (ending sessions, `dblink`) can
+still do so: the obvious ones are refused by name, and a least-privilege login is the real limit.
+MongoDB custom commands refuse `$out` and `$merge`. Lowering a connection from Full access keeps
+every table readable. Keep backups.
 
 **What agents ran** on the database page lists each call with its statement and parameters, kept
 encrypted for 30 days; returned rows are not stored. **Saved queries** holds the statements an agent

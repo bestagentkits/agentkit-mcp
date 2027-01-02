@@ -10,7 +10,7 @@ import type { GatewayContext } from './context.js';
 const PURPOSE = 'database-statement';
 export const DATABASE_LOG_DAYS = 30;
 const DAY_MS = 86_400_000;
-/** A longer call is logged without its arguments. */
+/** A longer call is logged with the start of its arguments. */
 const MAX_LOGGED_BYTES = 64 * 1024;
 export const MAX_SAVED_QUERIES = 100;
 export const SAVED_NAME = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,62}$/;
@@ -47,8 +47,10 @@ export async function recordDatabaseCall(
 ): Promise<string> {
   const id = crypto.randomUUID();
   const now = ctx.now();
-  const fits = new TextEncoder().encode(JSON.stringify(call.args)).byteLength <= MAX_LOGGED_BYTES;
-  const sealed = fits ? await seal(ctx, call.owner, call.connectionId, call.args) : null;
+  const text = JSON.stringify(call.args);
+  const fits = new TextEncoder().encode(text).byteLength <= MAX_LOGGED_BYTES;
+  const kept = fits ? call.args : { truncated: true, start: text.slice(0, MAX_LOGGED_BYTES / 4) };
+  const sealed = await seal(ctx, call.owner, call.connectionId, kept);
   await ctx.db.batch([
     ctx.db
       .prepare(
@@ -56,9 +58,13 @@ export async function recordDatabaseCall(
          VALUES (?, ?, ?, ?, ?, ?, 'sent', ?)`,
       )
       .bind(id, call.owner, call.connectionId, call.tool, call.client, sealed, now),
+    // Every owner's expired entries, a few at a time, so that an owner who stopped calling is
+    // cleared too. It is not in the scheduled run, whose query budget is full.
     ctx.db
-      .prepare('DELETE FROM database_call_log WHERE owner = ? AND created_at < ?')
-      .bind(call.owner, now - DATABASE_LOG_DAYS * DAY_MS),
+      .prepare(
+        'DELETE FROM database_call_log WHERE rowid IN (SELECT rowid FROM database_call_log WHERE created_at < ? LIMIT 100)',
+      )
+      .bind(now - DATABASE_LOG_DAYS * DAY_MS),
   ]);
   return id;
 }
@@ -160,7 +166,8 @@ export async function saveQuery(
        SELECT ?, ?, ?, ?, ?, ? WHERE
          (SELECT COUNT(*) FROM database_saved_queries WHERE owner = ? AND connection_id = ? AND name <> ?) < ?
        ON CONFLICT (owner, connection_id, name) DO UPDATE SET
-         tool = excluded.tool, statement = excluded.statement, updated_at = excluded.updated_at`,
+         statement = excluded.statement, updated_at = excluded.updated_at
+         WHERE database_saved_queries.tool = excluded.tool`,
     )
     .bind(
       owner,

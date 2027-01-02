@@ -315,7 +315,7 @@ function statementDefinition(config: RunnerConfig, name: 'db_query' | 'db_execut
   const dialect = mongo
     ? reads
       ? 'an aggregation pipeline on one collection ($out, $merge and JavaScript are refused)'
-      : 'one database command: insert, update, delete, findAndModify, aggregate, create, drop, createIndexes, dropIndexes or collMod'
+      : 'one database command: insert, update, delete, findAndModify, aggregate (without $out or $merge), create, drop, createIndexes, dropIndexes or collMod'
     : `one ${config.source.engine} statement with ${config.source.engine === 'postgres' || config.source.engine === 'supabase' ? '$1, $2' : '?'} parameters`;
   return {
     description: reads

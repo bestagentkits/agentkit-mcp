@@ -1693,19 +1693,23 @@ async function governedInvoke(
     const databaseFacts = database ? databaseOutcome(result) : {};
     if (logId !== undefined) {
       const { rowsReturned, rowsChanged, code } = databaseFacts;
+      // The database has answered: a failure to record it must not turn a done write into an
+      // error that the agent would send again.
       await finishDatabaseCall(ctx, definitionOwner, logId, {
         outcome: result.isError ? String(code ?? 'error') : 'success',
         rows: (rowsChanged ?? rowsReturned) as number | undefined,
         durationMs: Math.max(0, ctx.now() - sentAt),
-      });
+      }).catch(() => undefined);
       logId = undefined;
       if (saveAs !== undefined && !result.isError) {
         const kept = await saveQuery(ctx, definitionOwner, connection.id, {
           name: saveAs,
           tool: tool.name,
           args: input.arguments,
-        });
-        const note = kept ? `Saved as "${saveAs}".` : 'Not saved: this connection has too many saved queries.';
+        }).catch(() => false);
+        const note = kept
+          ? `Saved as "${saveAs}".`
+          : 'Not saved: the name belongs to the other statement tool, or this connection has too many saved queries.';
         result = { ...result, content: [...result.content, { type: 'text', text: note }] };
       }
     }

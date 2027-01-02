@@ -84,6 +84,21 @@ async function exercise(source: DatabaseSource, placeholder: (n: number) => stri
     await expect(sql('DELETE FROM items', { kind: 'execute', maxRows: 1 })).rejects.toThrow('too_many_rows');
     expect(Number((await sql('SELECT COUNT(*) AS n FROM items')).rows[0]?.n)).toBe(2);
   }
+  // Forms that would write from a read, or change more rows than their own count shows.
+  if (source.engine === 'postgres') {
+    for (const hidden of [
+      'WITH d AS (DELETE FROM items RETURNING 1) SELECT COUNT(*) FROM d',
+      'EXPLAIN ANALYZE DELETE FROM items',
+    ])
+      await expect(sql(hidden, { kind: 'execute', maxRows: 1 })).rejects.toThrow('too_many_rows');
+    await expect(sql('SELECT pg_terminate_backend(0)')).rejects.toThrow('invalid_query');
+  } else {
+    for (const hidden of ['/*!KILL */ (select 0)', '/*!50000 DELETE FROM items */', '/*M! DELETE FROM items */'])
+      for (const kind of ['query', 'execute'] as const)
+        await expect(sql(hidden, { kind })).rejects.toThrow('invalid_query');
+    await expect(sql('EXPLAIN ANALYZE DELETE FROM items', { kind: 'execute' })).rejects.toThrow('invalid_query');
+  }
+  expect(Number((await sql('SELECT COUNT(*) AS n FROM items')).rows[0]?.n)).toBe(2);
   await sql('CREATE TABLE extra (id INTEGER)', { kind: 'execute' });
   await sql('DROP TABLE extra', { kind: 'execute' });
 }
@@ -91,6 +106,10 @@ async function exercise(source: DatabaseSource, placeholder: (n: number) => stri
 const table = `CREATE TABLE items (id SERIAL_TYPE, tenant VARCHAR(20) NOT NULL, ref VARCHAR(20) NOT NULL, qty INTEGER, paid BOOLEAN, api_key VARCHAR(40) DEFAULT 'k', UNIQUE (tenant, ref))`;
 
 describe('database writes', () => {
+  it('refuses a SQLite variable that would put the statement scan out of step', () => {
+    expect(() => singleStatement("select $a(')) ; DELETE FROM t; SELECT * FROM (SELECT 1 --'")).toThrow();
+    expect(singleStatement("select 'a$b(' as x;")).toBe("select 'a$b(' as x");
+  });
   it('refuses the tenant column, secret columns and an update or delete without a filter', () => {
     for (const bad of [
       write({ values: { tenant: 'b' } }),
@@ -225,6 +244,18 @@ describe('database writes', () => {
       await db.collection('items').insertOne({ tenant: 'c', ref: 'x' });
       const wipe = { delete: 'items', deletes: [{ q: {}, limit: 0 }] };
       await expect(raw({ kind: 'execute', command: wipe, maxRows: 1 })).rejects.toThrow('too_many_rows');
+      for (const sneaky of [
+        { delete: 'items', deletes: [{ q: {}, limit: false }] },
+        { aggregate: 'items', pipeline: [{ $out: { db: 'elsewhere', coll: 'leak' } }], cursor: {} },
+        { aggregate: 'items', pipeline: [{ $merge: { into: 'copy' } }], cursor: {} },
+      ])
+        await expect(raw({ kind: 'execute', command: sneaky, maxRows: 1 })).rejects.toThrow('invalid_query');
+      const collated = {
+        delete: 'items',
+        deletes: [{ q: { ref: 'X' }, limit: 0, collation: { locale: 'en', strength: 2 } }],
+      };
+      expect((await db.collection('items').countDocuments()) >= 1).toBe(true);
+      await expect(raw({ kind: 'execute', command: collated, maxRows: 0 })).rejects.toThrow('too_many_rows');
       expect((await raw({ kind: 'execute', command: wipe })).affected).toBe(2);
       await expect(raw({ kind: 'execute', command: { find: 'items' } })).rejects.toThrow('invalid_query');
     },

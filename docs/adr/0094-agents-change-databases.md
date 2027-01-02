@@ -23,7 +23,8 @@ approval when wanted.
    token and key columns, and roll back when more rows match than `limit` (default 1, at most 200).
 3. **Custom statements** are one statement each. `db_query` runs in a read-only transaction or an
    equivalent wrapper. `db_execute` may change data and structure; it rolls back past `maxRows`
-   (default 100) where the engine can. D1 raw statements and schema changes cannot be rolled back.
+   (default 100) where the engine can: PostgreSQL counts what the transaction really changed, MySQL the
+   rows the statement reports, MongoDB the documents its filters match beforehand. D1 raw statements and schema changes cannot be rolled back.
    Columns whose names look secret are masked in answers, which a renamed column evades: Full access
    reads whatever the login can, and the console says so.
 4. **Approval** uses the account's permission mode and policies; "ask before changes" adds a rule per
@@ -33,7 +34,8 @@ approval when wanted.
 5. **A write is never replayed.** When the outcome is unknown the answer is `write_uncertain`.
 6. **Call log and saved queries.** Each database call is logged before it is sent: tool, client,
    statement and parameters, outcome, row count and time. Statements are sealed under the owner,
-   kept 30 days, and never include returned rows. An agent can save a statement that succeeded
+   kept 30 days (a very long call is cut short; expired entries are deleted as database calls are made),
+   and never include returned rows. An agent can save a statement that succeeded
    (`save_as`, up to 100 per connection) and run it again (`saved`); the gateway swaps it in before
    policy and approval see the call. Removing the connection removes both.
 

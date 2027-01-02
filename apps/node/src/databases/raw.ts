@@ -6,6 +6,8 @@ import { checkD1, mysqlClient, postgresClient, sqlite } from './sql.js';
 import { checkReadStatement, firstWord, shape, singleStatement } from './statement.js';
 
 const DML = ['insert', 'update', 'delete', 'replace', 'merge', 'with'];
+/** Statements that change the shape of a database, not rows: no row cap applies to them. */
+const SCHEMA = ['create', 'alter', 'drop', 'truncate', 'comment', 'grant', 'revoke', 'refresh', 'reindex'];
 
 /** An error the server itself answered with, in its words, cut short. Transport errors carry none. */
 function statementError(error: unknown): unknown {
@@ -44,8 +46,16 @@ async function rawPostgres(source: DatabaseSource, q: RawStatement, signal: Abor
       return shape((await one(sql, q.params)).rows, q.limit);
     }
     const result = await one(sql, q.params);
-    const affected = result.rowCount ?? 0;
-    if (DML.includes(firstWord(sql)) && affected > q.maxRows) throw new DatabaseError('too_many_rows');
+    let affected = DML.includes(firstWord(sql)) && firstWord(sql) !== 'with' ? (result.rowCount ?? 0) : 0;
+    if (!SCHEMA.includes(firstWord(sql))) {
+      // What the transaction really changed: a CTE, EXPLAIN ANALYZE, a function or a cascade
+      // changes rows that the statement's own count does not show.
+      const counted = await one(
+        'SELECT COALESCE(SUM(n_tup_ins + n_tup_upd + n_tup_del), 0)::text AS changed FROM pg_stat_xact_user_tables',
+      );
+      affected = Math.max(affected, Number(counted.rows[0]?.changed ?? 0));
+      if (affected > q.maxRows) throw new DatabaseError('too_many_rows');
+    }
     signal.throwIfAborted();
     state.sent = true;
     await client.query('COMMIT');
@@ -59,6 +69,8 @@ async function rawPostgres(source: DatabaseSource, q: RawStatement, signal: Abor
 
 async function rawMysql(source: DatabaseSource, q: RawStatement, signal: AbortSignal, state: WriteState) {
   const sql = q.sql as string;
+  // MySQL and MariaDB run what is inside these comments, which the checks here skip.
+  if (/\/\*M?!/i.test(sql)) throw new DatabaseError('invalid_query');
   const client = await mysqlClient(source, signal);
   const close = () => client.destroy();
   signal.addEventListener('abort', close, { once: true });
@@ -75,6 +87,8 @@ async function rawMysql(source: DatabaseSource, q: RawStatement, signal: AbortSi
         await client.query(`SET SESSION sql_select_limit = ${q.limit + 1}`);
       return shape((await run()) as unknown[], q.limit);
     }
+    // EXPLAIN ANALYZE runs what it explains, outside the row cap. db_query explains reads.
+    if (['explain', 'describe', 'desc', 'analyze'].includes(firstWord(sql))) throw new DatabaseError('invalid_query');
     // A schema statement commits by itself, so from here the outcome is the server's answer.
     const dml = DML.includes(firstWord(sql));
     if (!dml) state.sent = true;
@@ -179,9 +193,19 @@ async function reached(db: import('mongodb').Db, command: Doc): Promise<number> 
   if (!Array.isArray(list)) throw new DatabaseError('invalid_query');
   let total = 0;
   for (const entry of list) {
+    // Only exact forms: the server reads `limit: false` or `multi: 1` as it likes.
+    const exact =
+      name === 'update'
+        ? entry.multi === undefined || typeof entry.multi === 'boolean'
+        : entry.limit === 0 || entry.limit === 1;
+    if (!exact) throw new DatabaseError('invalid_query');
     const many = name === 'update' ? entry.multi === true : entry.limit === 0;
     total += many
-      ? await db.collection(String(command[name])).countDocuments((entry.q ?? {}) as Doc, { maxTimeMS: RAW_TIMEOUT })
+      ? await db.collection(String(command[name])).countDocuments((entry.q ?? {}) as Doc, {
+          maxTimeMS: RAW_TIMEOUT,
+          // A collation can match more documents than the plain filter.
+          ...(entry.collation ? { collation: entry.collation as never } : {}),
+        })
       : 1;
   }
   return total;
@@ -205,7 +229,9 @@ async function rawMongo(source: DatabaseSource, q: RawStatement, signal: AbortSi
       return shape(rows, q.limit);
     }
     const name = Object.keys(q.command ?? {})[0] ?? '';
-    if (!COMMANDS.includes(name) || forbidden(q.command, SCRIPTS)) throw new DatabaseError('invalid_query');
+    // $out and $merge can name another database, and write past the row cap.
+    if (!COMMANDS.includes(name) || forbidden(q.command, [...SCRIPTS, '$out', '$merge']))
+      throw new DatabaseError('invalid_query');
     const command = typed(q.command) as Doc;
     if ((await reached(db, command)) > q.maxRows) throw new DatabaseError('too_many_rows');
     signal.throwIfAborted();
