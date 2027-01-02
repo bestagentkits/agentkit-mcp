@@ -5,9 +5,11 @@ import { DatabaseError, type DatabaseSource, RAW_TIMEOUT, type RawResult, type R
 import { checkD1, mysqlClient, postgresClient, sqlite } from './sql.js';
 import { checkReadStatement, firstWord, shape, singleStatement } from './statement.js';
 
-const DML = ['insert', 'update', 'delete', 'replace', 'merge', 'with'];
-/** Statements that change the shape of a database, not rows: no row cap applies to them. */
-const SCHEMA = ['create', 'alter', 'drop', 'truncate', 'comment', 'grant', 'revoke', 'refresh', 'reindex'];
+/**
+ * MySQL statements that change the shape of a database, not rows: no row cap applies to them. Every
+ * statement not listed here is capped.
+ */
+const SCHEMA = ['create', 'alter', 'drop', 'truncate', 'rename', 'grant', 'revoke'];
 
 /** An error the server itself answered with, in its words, cut short. Transport errors carry none. */
 function statementError(error: unknown): unknown {
@@ -32,6 +34,7 @@ async function rawPostgres(source: DatabaseSource, q: RawStatement, signal: Abor
     client.query<Record<string, unknown>>({ text, values, queryMode: 'extended' } as never) as unknown as Promise<{
       rows: Record<string, unknown>[];
       rowCount: number | null;
+      command?: string;
     }>;
   try {
     await client.query(q.kind === 'query' ? 'BEGIN READ ONLY' : 'BEGIN');
@@ -45,17 +48,23 @@ async function rawPostgres(source: DatabaseSource, q: RawStatement, signal: Abor
       }
       return shape((await one(sql, q.params)).rows, q.limit);
     }
-    const result = await one(sql, q.params);
-    let affected = DML.includes(firstWord(sql)) && firstWord(sql) !== 'with' ? (result.rowCount ?? 0) : 0;
-    if (!SCHEMA.includes(firstWord(sql))) {
-      // What the transaction really changed: a CTE, EXPLAIN ANALYZE, a function or a cascade
-      // changes rows that the statement's own count does not show.
-      const counted = await one(
-        'SELECT COALESCE(SUM(n_tup_ins + n_tup_upd + n_tup_del), 0)::text AS changed FROM pg_stat_xact_user_tables',
+    // What the transaction changes, whatever the statement looks like: a CTE, EXPLAIN ANALYZE, a
+    // function or a cascade changes rows that the statement's own count does not show. The counts
+    // can hold earlier, unflushed work of a pooled session, hence the difference per table.
+    const changes = async () => {
+      const { rows } = await one(
+        'SELECT relid::text AS id, (n_tup_ins + n_tup_upd + n_tup_del)::text AS n FROM pg_stat_xact_user_tables WHERE n_tup_ins + n_tup_upd + n_tup_del > 0',
       );
-      affected = Math.max(affected, Number(counted.rows[0]?.changed ?? 0));
-      if (affected > q.maxRows) throw new DatabaseError('too_many_rows');
-    }
+      return new Map(rows.map((row) => [row.id, Number(row.n)]));
+    };
+    const before = await changes();
+    const result = await one(sql, q.params);
+    let changed = 0;
+    for (const [id, n] of await changes()) changed += Math.max(0, Number(n) - (before.get(id) ?? 0));
+    // Foreign tables have no such counts: the command's own count covers them.
+    const own = ['INSERT', 'UPDATE', 'DELETE', 'MERGE'].includes(result.command ?? '') ? (result.rowCount ?? 0) : 0;
+    const affected = Math.max(own, changed);
+    if (affected > q.maxRows) throw new DatabaseError('too_many_rows');
     signal.throwIfAborted();
     state.sent = true;
     await client.query('COMMIT');
@@ -87,11 +96,14 @@ async function rawMysql(source: DatabaseSource, q: RawStatement, signal: AbortSi
         await client.query(`SET SESSION sql_select_limit = ${q.limit + 1}`);
       return shape((await run()) as unknown[], q.limit);
     }
-    // EXPLAIN ANALYZE runs what it explains, outside the row cap. db_query explains reads.
-    if (['explain', 'describe', 'desc', 'analyze'].includes(firstWord(sql))) throw new DatabaseError('invalid_query');
-    // A schema statement commits by itself, so from here the outcome is the server's answer.
-    const dml = DML.includes(firstWord(sql));
-    if (!dml) state.sent = true;
+    const word = firstWord(sql);
+    // EXPLAIN ANALYZE runs what it explains, outside the row cap. db_query explains reads. A
+    // statement with no recognizable first word is refused too.
+    if (['', 'explain', 'describe', 'desc', 'analyze'].includes(word)) throw new DatabaseError('invalid_query');
+    // A schema statement commits by itself, and a procedure may: from here the outcome is the
+    // server's answer.
+    const capped = !SCHEMA.includes(word);
+    if (!capped || word === 'call') state.sent = true;
     const result = await run();
     if (Array.isArray(result)) {
       state.sent = true;
@@ -99,7 +111,7 @@ async function rawMysql(source: DatabaseSource, q: RawStatement, signal: AbortSi
       return { ...shape(result, q.limit), affected: 0 };
     }
     const affected = (result as ResultSetHeader).affectedRows ?? 0;
-    if (dml && affected > q.maxRows) throw new DatabaseError('too_many_rows');
+    if (capped && affected > q.maxRows) throw new DatabaseError('too_many_rows');
     signal.throwIfAborted();
     state.sent = true;
     await client.commit();

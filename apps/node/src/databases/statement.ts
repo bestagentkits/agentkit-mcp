@@ -3,9 +3,9 @@ import { DatabaseError, MAX_BYTES, type RawResult } from './plan.js';
 
 const HIDDEN = '[hidden]';
 
-/** The first word of a statement, past any comments and opening parentheses. */
+/** The first word of a statement, past any comments and opening parentheses (`#` is MySQL's). */
 export function firstWord(sql: string) {
-  return /^(?:\s|\(|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*([A-Za-z]+)/.exec(sql)?.[1]?.toLowerCase() ?? '';
+  return /^(?:\s|\(|(?:--|#)[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*([A-Za-z]+)/.exec(sql)?.[1]?.toLowerCase() ?? '';
 }
 
 /**
@@ -16,7 +16,7 @@ export function singleStatement(sql: string): string {
   // The last but one alternative is a Tcl-style variable such as `$a(')`: SQLite reads it as one
   // token, so a quote inside it would put this scan out of step with the database.
   const token =
-    /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\/|[$@:#][^\s'"`[\];,()+\-*/=<>!|&~.%]*\(|['"`[]|\/\*|;/g;
+    /'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?\*\/|[$@:#][A-Za-z0-9_$:\u0080-\uffff]*\(|['"`[]|\/\*|;/g;
   let end = -1;
   for (const match of sql.matchAll(token)) {
     const text = match[0];

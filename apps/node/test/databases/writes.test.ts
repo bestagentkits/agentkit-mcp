@@ -92,11 +92,20 @@ async function exercise(source: DatabaseSource, placeholder: (n: number) => stri
     ])
       await expect(sql(hidden, { kind: 'execute', maxRows: 1 })).rejects.toThrow('too_many_rows');
     await expect(sql('SELECT pg_terminate_backend(0)')).rejects.toThrow('invalid_query');
+    // Postgres nests comments, and a schema statement can carry a CTE that writes.
+    for (const hidden of [
+      "/* /* */ create */ INSERT INTO items (tenant, ref) VALUES ('z', '1'), ('z', '2')",
+      "CREATE TABLE c AS WITH d AS (INSERT INTO items (tenant, ref) VALUES ('z', '1'), ('z', '2') RETURNING *) SELECT * FROM d",
+    ])
+      await expect(sql(hidden, { kind: 'execute', maxRows: 1 })).rejects.toThrow('too_many_rows');
   } else {
     for (const hidden of ['/*!KILL */ (select 0)', '/*!50000 DELETE FROM items */', '/*M! DELETE FROM items */'])
       for (const kind of ['query', 'execute'] as const)
         await expect(sql(hidden, { kind })).rejects.toThrow('invalid_query');
     await expect(sql('EXPLAIN ANALYZE DELETE FROM items', { kind: 'execute' })).rejects.toThrow('invalid_query');
+    await expect(sql('# x\nEXPLAIN ANALYZE DELETE FROM items', { kind: 'execute' })).rejects.toThrow('invalid_query');
+    const commented = "#x\nINSERT INTO items (tenant, ref) VALUES ('z', '1'), ('z', '2')";
+    await expect(sql(commented, { kind: 'execute', maxRows: 1 })).rejects.toThrow('too_many_rows');
   }
   expect(Number((await sql('SELECT COUNT(*) AS n FROM items')).rows[0]?.n)).toBe(2);
   await sql('CREATE TABLE extra (id INTEGER)', { kind: 'execute' });
@@ -108,6 +117,8 @@ const table = `CREATE TABLE items (id SERIAL_TYPE, tenant VARCHAR(20) NOT NULL, 
 describe('database writes', () => {
   it('refuses a SQLite variable that would put the statement scan out of step', () => {
     expect(() => singleStatement("select $a(')) ; DELETE FROM t; SELECT * FROM (SELECT 1 --'")).toThrow();
+    for (const blank of ['\u00a0', '\u2028', '\ufeff', '\u3000'])
+      expect(() => singleStatement(`select $${blank}(')) ; DELETE FROM t; SELECT * FROM (SELECT 1 --'`)).toThrow();
     expect(singleStatement("select 'a$b(' as x;")).toBe("select 'a$b(' as x");
   });
   it('refuses the tenant column, secret columns and an update or delete without a filter', () => {
