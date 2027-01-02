@@ -1,13 +1,13 @@
-import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { MongoClient } from 'mongodb';
 import mysql from 'mysql2/promise';
 import { Client } from 'pg';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { serveRunner } from '../../src/database-runner/index.js';
 import { parseConfig } from '../../src/database-runner/config.js';
+import { serveRunner } from '../../src/database-runner/index.js';
 import { statementOnDatabase, writeDatabase } from '../../src/databases/driver.js';
 import type { DatabaseSource, DatabaseWrite, RawStatement } from '../../src/databases/plan.js';
 import { validateWrite } from '../../src/databases/plan.js';
@@ -69,11 +69,11 @@ async function exercise(source: DatabaseSource, placeholder: (n: number) => stri
   });
   expect(found.rows.map((row) => row.api_key)).toEqual(['[hidden]']);
   for (const refused of [
-    "DELETE FROM items",
-    "SELECT 1; DELETE FROM items",
-    "WITH x AS (SELECT 1) DELETE FROM items",
-    "COMMIT",
-    "SET SESSION TRANSACTION READ WRITE",
+    'DELETE FROM items',
+    'SELECT 1; DELETE FROM items',
+    'WITH x AS (SELECT 1) DELETE FROM items',
+    'COMMIT',
+    'SET SESSION TRANSACTION READ WRITE',
   ])
     await expect(sql(refused)).rejects.toThrow();
   await expect(sql('SELECT nope FROM items')).rejects.toThrow(/statement_failed|invalid_query/);
@@ -119,9 +119,9 @@ describe('database writes', () => {
     expect((await statementOnDatabase(source, statement({ sql: 'SELECT * FROM items' }))).rows).toEqual([
       { ref: 'one' },
     ]);
-    await expect(
-      statementOnDatabase(source, statement({ kind: 'execute', sql: 'DELETE FROM items' })),
-    ).rejects.toThrow('write_refused');
+    await expect(statementOnDatabase(source, statement({ kind: 'execute', sql: 'DELETE FROM items' }))).rejects.toThrow(
+      'write_refused',
+    );
     await expect(writeDatabase(source, write({ values: { ref: 'x' } }))).rejects.toThrow('write_refused');
     const base = (tools: string[], extra: object) => ({
       source: { engine: 'postgres', url: 'postgres://u@db.example.com/x' },
@@ -142,80 +142,92 @@ describe('database writes', () => {
     ).toThrow();
   });
 
-  it.skipIf(!pgUrl)('writes PostgreSQL', async () => {
-    const admin = new Client({ connectionString: pgUrl });
-    await admin.connect();
-    await admin.query('DROP TABLE IF EXISTS items CASCADE');
-    await admin.query(table.replace('SERIAL_TYPE', 'SERIAL PRIMARY KEY'));
-    await admin.query('CREATE VIEW items_view AS SELECT tenant, ref FROM items');
-    await admin.end();
-    await exercise({ engine: 'postgres', url: pgUrl as string }, (n) => `$${n}`);
+  it.skipIf(!pgUrl)(
+    'writes PostgreSQL',
+    async () => {
+      const admin = new Client({ connectionString: pgUrl });
+      await admin.connect();
+      await admin.query('DROP TABLE IF EXISTS items CASCADE');
+      await admin.query(table.replace('SERIAL_TYPE', 'SERIAL PRIMARY KEY'));
+      await admin.query('CREATE VIEW items_view AS SELECT tenant, ref FROM items');
+      await admin.end();
+      await exercise({ engine: 'postgres', url: pgUrl as string }, (n) => `$${n}`);
 
-    // The same connection through the tools an agent calls.
-    const bearer = 'b'.repeat(40);
-    const runner = serveRunner(
-      parseConfig(
-        {
-          source: { engine: 'postgres', url: pgUrl },
-          revisionKey: 'k'.repeat(40),
-          allTables: true,
-          objects: [],
-          grants: [{ bearer, tools: ['db_insert', 'db_update', 'db_delete', 'db_query', 'db_execute'], objects: [] }],
-        },
-        true,
-      ),
-    );
-    const agent = await connect(runner, bearer, 'modern');
-    onTestFinished(() => agent.client.close());
-    const added = await agent.call('db_insert', { object: 'items', values: { tenant: 'c', ref: 'new', qty: 3 } });
-    expect(added.structuredContent).toMatchObject({ affected: 1, row: { ref: 'new', qty: 3 } });
-    const bad = await agent.call('db_query', { sql: 'SELECT missing FROM items' });
-    expect(JSON.stringify(bad.structuredContent)).toContain('does not exist');
-    const joined = await agent.call('db_query', {
-      sql: 'SELECT tenant, COUNT(*)::int AS n FROM items GROUP BY tenant ORDER BY tenant',
-      limit: 2,
-    });
-    expect(joined.structuredContent).toMatchObject({ meta: { returned: 2, truncated: true } });
-  }, 60_000);
+      // The same connection through the tools an agent calls.
+      const bearer = 'b'.repeat(40);
+      const runner = serveRunner(
+        parseConfig(
+          {
+            source: { engine: 'postgres', url: pgUrl },
+            revisionKey: 'k'.repeat(40),
+            allTables: true,
+            objects: [],
+            grants: [{ bearer, tools: ['db_insert', 'db_update', 'db_delete', 'db_query', 'db_execute'], objects: [] }],
+          },
+          true,
+        ),
+      );
+      const agent = await connect(runner, bearer, 'modern');
+      onTestFinished(() => agent.client.close());
+      const added = await agent.call('db_insert', { object: 'items', values: { tenant: 'c', ref: 'new', qty: 3 } });
+      expect(added.structuredContent).toMatchObject({ affected: 1, row: { ref: 'new', qty: 3 } });
+      const bad = await agent.call('db_query', { sql: 'SELECT missing FROM items' });
+      expect(JSON.stringify(bad.structuredContent)).toContain('does not exist');
+      const joined = await agent.call('db_query', {
+        sql: 'SELECT tenant, COUNT(*)::int AS n FROM items GROUP BY tenant ORDER BY tenant',
+        limit: 2,
+      });
+      expect(joined.structuredContent).toMatchObject({ meta: { returned: 2, truncated: true } });
+    },
+    60_000,
+  );
 
-  it.skipIf(!myUrl)('writes MySQL', async () => {
-    const admin = await mysql.createConnection(myUrl as string);
-    await admin.query('DROP VIEW IF EXISTS items_view');
-    await admin.query('DROP TABLE IF EXISTS items');
-    await admin.query(table.replace('SERIAL_TYPE', 'INTEGER AUTO_INCREMENT PRIMARY KEY'));
-    await admin.query('CREATE VIEW items_view AS SELECT tenant, ref FROM items');
-    await admin.end();
-    await exercise({ engine: 'mysql', url: myUrl as string }, () => '?');
-  }, 60_000);
+  it.skipIf(!myUrl)(
+    'writes MySQL',
+    async () => {
+      const admin = await mysql.createConnection(myUrl as string);
+      await admin.query('DROP VIEW IF EXISTS items_view');
+      await admin.query('DROP TABLE IF EXISTS items');
+      await admin.query(table.replace('SERIAL_TYPE', 'INTEGER AUTO_INCREMENT PRIMARY KEY'));
+      await admin.query('CREATE VIEW items_view AS SELECT tenant, ref FROM items');
+      await admin.end();
+      await exercise({ engine: 'mysql', url: myUrl as string }, () => '?');
+    },
+    60_000,
+  );
 
-  it.skipIf(!mongoUrl)('writes MongoDB', async () => {
-    const admin = new MongoClient(mongoUrl as string);
-    onTestFinished(() => admin.close());
-    const db = admin.db();
-    await db.dropDatabase();
-    await db.collection('items').createIndex({ tenant: 1, ref: 1 }, { unique: true });
-    await db.collection('items').insertOne({ tenant: 'b', ref: 'one', qty: 9, at: new Date('2020-01-01T00:00:00Z') });
-    const source = { engine: 'mongodb', url: mongoUrl as string } as const;
-    const dated = { ...fields, at: 'string' } as const;
-    const run = (over: Partial<DatabaseWrite>) => writeDatabase(source, write({ fields: dated, ...over }));
-    expect((await run({ values: { ref: 'one', qty: 1, at: '2027-01-02T10:00:00Z' } })).id).toBeTruthy();
-    expect((await db.collection('items').findOne({ tenant: 'a' }))?.at).toBeInstanceOf(Date);
-    await expect(run({ values: { ref: 'one' } })).rejects.toMatchObject({ reason: 'unique' });
-    await expect(run({ object: 'missing', values: { ref: 'x' } })).rejects.toMatchObject({ reason: 'not_a_table' });
-    expect(await run({ kind: 'update', values: { qty: 5 }, filters: { ref: 'one' } })).toEqual({ affected: 1 });
-    expect((await db.collection('items').findOne({ tenant: 'b' }))?.qty).toBe(9);
-    expect(await run({ kind: 'delete', filters: { ref: 'one' } })).toEqual({ affected: 1 });
+  it.skipIf(!mongoUrl)(
+    'writes MongoDB',
+    async () => {
+      const admin = new MongoClient(mongoUrl as string);
+      onTestFinished(() => admin.close());
+      const db = admin.db();
+      await db.dropDatabase();
+      await db.collection('items').createIndex({ tenant: 1, ref: 1 }, { unique: true });
+      await db.collection('items').insertOne({ tenant: 'b', ref: 'one', qty: 9, at: new Date('2020-01-01T00:00:00Z') });
+      const source = { engine: 'mongodb', url: mongoUrl as string } as const;
+      const dated = { ...fields, at: 'string' } as const;
+      const run = (over: Partial<DatabaseWrite>) => writeDatabase(source, write({ fields: dated, ...over }));
+      expect((await run({ values: { ref: 'one', qty: 1, at: '2027-01-02T10:00:00Z' } })).id).toBeTruthy();
+      expect((await db.collection('items').findOne({ tenant: 'a' }))?.at).toBeInstanceOf(Date);
+      await expect(run({ values: { ref: 'one' } })).rejects.toMatchObject({ reason: 'unique' });
+      await expect(run({ object: 'missing', values: { ref: 'x' } })).rejects.toMatchObject({ reason: 'not_a_table' });
+      expect(await run({ kind: 'update', values: { qty: 5 }, filters: { ref: 'one' } })).toEqual({ affected: 1 });
+      expect((await db.collection('items').findOne({ tenant: 'b' }))?.qty).toBe(9);
+      expect(await run({ kind: 'delete', filters: { ref: 'one' } })).toEqual({ affected: 1 });
 
-    const raw = (over: Partial<RawStatement>) => statementOnDatabase(source, statement(over));
-    const found = await raw({ collection: 'items', pipeline: [{ $match: { qty: { $gte: 1 } } }] });
-    expect(found.rows).toHaveLength(1);
-    for (const pipeline of [[{ $out: 'copy' }], [{ $match: { $where: 'true' } }]])
-      await expect(raw({ collection: 'items', pipeline })).rejects.toThrow('invalid_query');
-    await expect(raw({ kind: 'execute', command: { dropDatabase: 1 } })).rejects.toThrow('invalid_query');
-    await db.collection('items').insertOne({ tenant: 'c', ref: 'x' });
-    const wipe = { delete: 'items', deletes: [{ q: {}, limit: 0 }] };
-    await expect(raw({ kind: 'execute', command: wipe, maxRows: 1 })).rejects.toThrow('too_many_rows');
-    expect((await raw({ kind: 'execute', command: wipe })).affected).toBe(2);
-    await expect(raw({ kind: 'execute', command: { find: 'items' } })).rejects.toThrow('invalid_query');
-  }, 60_000);
+      const raw = (over: Partial<RawStatement>) => statementOnDatabase(source, statement(over));
+      const found = await raw({ collection: 'items', pipeline: [{ $match: { qty: { $gte: 1 } } }] });
+      expect(found.rows).toHaveLength(1);
+      for (const pipeline of [[{ $out: 'copy' }], [{ $match: { $where: 'true' } }]])
+        await expect(raw({ collection: 'items', pipeline })).rejects.toThrow('invalid_query');
+      await expect(raw({ kind: 'execute', command: { dropDatabase: 1 } })).rejects.toThrow('invalid_query');
+      await db.collection('items').insertOne({ tenant: 'c', ref: 'x' });
+      const wipe = { delete: 'items', deletes: [{ q: {}, limit: 0 }] };
+      await expect(raw({ kind: 'execute', command: wipe, maxRows: 1 })).rejects.toThrow('too_many_rows');
+      expect((await raw({ kind: 'execute', command: wipe })).affected).toBe(2);
+      await expect(raw({ kind: 'execute', command: { find: 'items' } })).rejects.toThrow('invalid_query');
+    },
+    60_000,
+  );
 });

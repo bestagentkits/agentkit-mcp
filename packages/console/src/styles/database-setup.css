@@ -141,3 +141,63 @@
     line-height: var(--ak-leading-tight);
   }
 }
+.db-levels {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ak-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.db-levels legend {
+  padding: 0;
+  margin-bottom: var(--ak-space-2);
+  font-weight: var(--ak-weight-medium);
+}
+.db-levels p {
+  margin: 0;
+}
+.db-level {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ak-space-2);
+  padding: var(--ak-space-3);
+  border: 1px solid var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+  cursor: pointer;
+}
+.db-level:has(:checked) {
+  border-color: var(--ak-color-accent);
+}
+.db-level:has(:disabled) {
+  cursor: default;
+}
+.db-level input {
+  flex: none;
+  margin-top: 0.2rem;
+}
+.db-level > span {
+  display: grid;
+  min-width: 0;
+}
+.db-log {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.db-log-item {
+  padding-block: var(--ak-space-3);
+  min-width: 0;
+}
+.db-log-item + .db-log-item {
+  border-top: 1px solid var(--ak-color-border);
+}
+.db-statement {
+  margin: var(--ak-space-2) 0 0;
+  max-height: 12rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--ak-text-sm);
+}

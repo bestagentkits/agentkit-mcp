@@ -212,6 +212,8 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/databases\/[^/]+\/operations$/, fields: ['revision', 'operation'] },
   { method: 'POST', path: /^\/api\/v1\/databases\/[^/]+\/rotate$/, fields: ['revision', 'source'] },
+  { method: 'POST', path: /^\/api\/v1\/databases\/[^/]+\/access$/, fields: ['revision', 'access'] },
+  { method: 'DELETE', path: /^\/api\/v1\/databases\/[^/]+\/saved\/[^/]+$/ },
   // Connections: add one (its credential is sealed and never returned), import with preview and
   // apply, enable or disable, test, refresh, quarantine, and the OAuth start, confirmation-code and
   // renewal steps.

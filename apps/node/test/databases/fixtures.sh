@@ -42,8 +42,10 @@ $orders
 CREATE USER ak_reader;
 GRANT USAGE ON SCHEMA public TO ak_reader;
 GRANT SELECT ON orders TO ak_reader;
+CREATE DATABASE writes;
 SQL
 export AK_TEST_POSTGRES_URL="postgres://ak_reader@$address/postgres"
+export AK_TEST_POSTGRES_WRITE_URL="postgres://postgres@$address/writes"
 
 start_database 3306 -e MYSQL_ALLOW_EMPTY_PASSWORD=yes mysql:8.4
 wait_until_ready mysqladmin ping -h 127.0.0.1 -u root
@@ -53,8 +55,12 @@ USE shop;
 $orders
 CREATE USER ak_reader;
 GRANT SELECT ON shop.orders TO ak_reader;
+CREATE DATABASE writes;
+CREATE USER ak_writer;
+GRANT ALL ON writes.* TO ak_writer;
 SQL
 export AK_TEST_MYSQL_URL="mysql://ak_reader@$address/shop"
+export AK_TEST_MYSQL_WRITE_URL="mysql://ak_writer@$address/writes"
 
 start_database 27017 mongo:8.0
 wait_until_ready mongosh --quiet --eval 'db.runCommand({ping:1})'
@@ -67,5 +73,8 @@ db.orders.insertMany([
   {tenant:['shop-A'],ref:'A123',status:'filtered',qty:42,paid:true}
 ]);db.orders.countDocuments({})"
 export AK_TEST_MONGODB_URL="mongodb://$address/shop"
+export AK_TEST_MONGODB_WRITE_URL="mongodb://$address/writes"
 
-../../node_modules/.bin/vitest run test/databases/drivers.test.ts
+../../node_modules/.bin/vitest run test/databases/drivers.test.ts test/databases/writes.test.ts
+# One PostgreSQL write database serves both files, so they run one after the other.
+../../node_modules/.bin/vitest run test/database-runner/writes-gateway.test.ts

@@ -1,7 +1,7 @@
 import type { ResultSetHeader } from 'mysql2/promise';
 import type { WriteState } from './failure.js';
 import { mongoClient } from './mongo.js';
-import { DatabaseError, RAW_TIMEOUT, type RawResult, type RawStatement, type DatabaseSource } from './plan.js';
+import { DatabaseError, type DatabaseSource, RAW_TIMEOUT, type RawResult, type RawStatement } from './plan.js';
 import { checkD1, mysqlClient, postgresClient, sqlite } from './sql.js';
 import { checkReadStatement, firstWord, shape, singleStatement } from './statement.js';
 
@@ -164,9 +164,7 @@ const COMMANDS = [
 function forbidden(value: unknown, operators: string[], depth = 0): boolean {
   if (!value || typeof value !== 'object') return false;
   if (depth > 20) return true;
-  return Object.entries(value).some(
-    ([key, item]) => operators.includes(key) || forbidden(item, operators, depth + 1),
-  );
+  return Object.entries(value).some(([key, item]) => operators.includes(key) || forbidden(item, operators, depth + 1));
 }
 const SCRIPTS = ['$where', '$function', '$accumulator'];
 

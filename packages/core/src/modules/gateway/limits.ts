@@ -186,11 +186,12 @@ export const PURGE_COUNTER_ROUNDS = 5;
  */
 export const BATCH_ITEM_QUERIES = 15;
 /**
- * The same for a database read, which checks its authorization again as it is sent: 19 for a read and
- * 22 with its `approvalId`, pinned in `database.test.ts`.
+ * The same for a database read, which checks its authorization again as it is sent, and also
+ * opens and closes its log entry (ADR 0093): 22 for a call and 25 with its `approvalId`, pinned in
+ * `database.test.ts`.
  */
-export const BATCH_DATABASE_ITEM_QUERIES = 19;
-export const BATCH_DATABASE_APPROVED_ITEM_QUERIES = 22;
+export const BATCH_DATABASE_ITEM_QUERIES = 22;
+export const BATCH_DATABASE_APPROVED_ITEM_QUERIES = 25;
 
 /**
  * The allowance of one tool call: the MCP handshake (initialize and its notification), the SDK's

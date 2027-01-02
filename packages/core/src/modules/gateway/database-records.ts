@@ -178,10 +178,7 @@ export async function saveQuery(
   return saved.meta.changes > 0;
 }
 
-export type StatementRequest =
-  | { list: true }
-  | { args: Args; saveAs?: string | undefined }
-  | { problem: string };
+export type StatementRequest = { list: true } | { args: Args; saveAs?: string | undefined } | { problem: string };
 
 /**
  * Turns `saved`, `save_as` and `list_saved` of a custom statement call into the call to send, before

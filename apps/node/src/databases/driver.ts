@@ -1,16 +1,15 @@
 import { failureReason, refusalOf, type WriteState } from './failure.js';
-import { writeMongo } from './mongo-write.js';
-import { runStatement } from './raw.js';
 import { mongo } from './mongo.js';
+import { writeMongo } from './mongo-write.js';
 import {
-  DatabaseError,
   type DatabaseChange,
+  DatabaseError,
   type DatabaseRead,
   type DatabaseResult,
   type DatabaseSource,
+  type DatabaseWrite,
   finish,
   type MetadataRequest,
-  type DatabaseWrite,
   RAW_TIMEOUT,
   type RawResult,
   type RawStatement,
@@ -18,6 +17,7 @@ import {
   validatePlan,
   validateWrite,
 } from './plan.js';
+import { runStatement } from './raw.js';
 import { d1, mysql, postgres, sqlite } from './sql.js';
 import { writeD1, writeMysql, writePostgres } from './sql-write.js';
 
@@ -115,7 +115,12 @@ export async function statementOnDatabase(
 ): Promise<RawResult> {
   const state: WriteState = { sent: false };
   try {
-    return await withDatabase(source, signal, (combined) => runStatement(source, statement, combined, state), RAW_TIMEOUT);
+    return await withDatabase(
+      source,
+      signal,
+      (combined) => runStatement(source, statement, combined, state),
+      RAW_TIMEOUT,
+    );
   } catch (error) {
     const answered =
       error instanceof DatabaseError && ['statement_failed', 'too_many_rows', 'write_refused'].includes(error.code);

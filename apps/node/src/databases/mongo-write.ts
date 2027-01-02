@@ -1,13 +1,7 @@
 import type { Collection, Document } from 'mongodb';
 import type { WriteState } from './failure.js';
 import { mongoClient, mongoPlan } from './mongo.js';
-import {
-  DatabaseError,
-  type DatabaseChange,
-  type DatabaseSource,
-  type DatabaseWrite,
-  TIMEOUT,
-} from './plan.js';
+import { type DatabaseChange, DatabaseError, type DatabaseSource, type DatabaseWrite, TIMEOUT } from './plan.js';
 
 const isoDate = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
 
@@ -16,7 +10,10 @@ async function typed(collection: Collection<Document>, values: DatabaseWrite['va
   const entries = await Promise.all(
     Object.entries(values).map(async ([key, value]) => {
       if (typeof value !== 'string') return [key, value];
-      const date = await collection.findOne({ [key]: { $type: 'date' } }, { projection: { _id: 1 }, maxTimeMS: TIMEOUT });
+      const date = await collection.findOne(
+        { [key]: { $type: 'date' } },
+        { projection: { _id: 1 }, maxTimeMS: TIMEOUT },
+      );
       if (!date) return [key, value];
       const parsed = new Date(value);
       if (!isoDate.test(value) || Number.isNaN(parsed.getTime())) throw new DatabaseError('write_refused', 'value');
@@ -37,7 +34,9 @@ export async function writeMongo(
   try {
     const db = client.db();
     // Writing to a name that does not exist would create a collection; a view cannot be written.
-    const found = await db.listCollections({ name: q.object }, { nameOnly: true, authorizedCollections: true }).toArray();
+    const found = await db
+      .listCollections({ name: q.object }, { nameOnly: true, authorizedCollections: true })
+      .toArray();
     if (found.length !== 1 || (found[0]?.type ?? 'collection') !== 'collection')
       throw new DatabaseError('write_refused', 'not_a_table');
     const collection = db.collection(q.object);

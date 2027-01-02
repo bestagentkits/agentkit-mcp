@@ -2,6 +2,7 @@ import '../../styles/database-setup.css';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { type Failure, outcomeUnknown } from '../api.js';
 import { type InputEvent, Panel, Status } from '../components.js';
+import { type TurnedOn, turnOn } from '../database-access.js';
 import { Icon } from '../icons.js';
 import { useChange, useConsole, useResource } from '../state.js';
 import { addFormProblem, CONNECTION_NAME, credentialOf } from './connection-new.js';
@@ -350,7 +351,7 @@ function CredentialStep({
                 <span>
                   {runner
                     ? 'Only the runner grant goes to the gateway. Use a separate grant per tenant.'
-                    : 'The gateway checks your schema now and seals your connection when you save. Any login works and reads stay read-only; a read-only login is safest. For a private network, choose Database runner.'}
+                    : 'The gateway checks your schema now and seals your connection when you save. You choose what agents can do in the next step; a read-only login blocks changes whatever you choose. For a private network, choose Database runner.'}
                 </span>
               </p>
             </>
@@ -386,7 +387,7 @@ function SetupWizard({
   // Keep the source off screen for the field-selection step. Drop it after the one save attempt.
   const [tested, setTested] = useState<{ source: Source; objects: InspectedObject[] }>();
   const [error, setError] = useState('');
-  const [stillOff, setStillOff] = useState<{ id: string; empty: boolean }>();
+  const [stillOff, setStillOff] = useState<{ id: string; why: TurnedOn }>();
   const save = useChange<{ connection: { id: string } }>();
   const panel = useRef<HTMLDivElement>(null);
   const previous = useRef(false);
@@ -400,47 +401,32 @@ function SetupWizard({
     }
     previous.current = !!tested;
   }, [tested]);
-  // The owner just chose what these tools read, so approve them instead of asking again for each one.
+  // The owner just chose what these tools do, so approve them instead of asking again for each one.
   // Anything that fails here stays off and waits in the database's tool list.
-  async function turnOn(id: string) {
-    const listed = await client.get('GET /connections/{id}/tools', { id }, { limit: 100 });
-    if (!listed.ok) return 'off';
-    // An empty catalog means the refresh after saving failed; there is nothing to approve yet.
-    if (!listed.data.items.length) return 'empty';
-    let allOn = true;
-    for (const { name: tool, fingerprint, state } of listed.data.items) {
-      if (state !== 'quarantined') continue;
-      const approved = await client.patch(
-        'PATCH /connections/{id}/tools/{name}',
-        { id, name: tool },
-        { approve: true, fingerprint },
-      );
-      allOn &&= approved.ok;
-    }
-    return allOn ? 'on' : 'off';
-  }
-  async function submit(grant: ToolGrant) {
+  async function submit(grant: ToolGrant, ask: boolean) {
     if (!tested || save.busy) return;
     const body = { name, source: tested.source, ...grant };
-    let tools: 'on' | 'off' | 'empty' = 'on';
+    let tools: TurnedOn = 'on';
     const response = await save.run('Saving…', async () => {
       const created = await client.post('POST /databases', {}, body);
-      if (created.ok) tools = await turnOn(created.data.connection.id);
+      if (created.ok) tools = await turnOn(client, created.data.connection.id, { ask });
       return created;
     });
     if (!response) return;
     setTested(undefined);
     if (!response.ok) setError(safeFailure(response));
     else if (tools === 'on') onCreated(response.data.connection.id);
-    else setStillOff({ id: response.data.connection.id, empty: tools === 'empty' });
+    else setStillOff({ id: response.data.connection.id, why: tools });
   }
   if (stillOff)
     return (
       <div class="db-setup">
         <p role="alert" class="notice">
-          {stillOff.empty
+          {stillOff.why === 'empty'
             ? 'The connection is saved, but its queries could not be loaded. Refresh the catalog on the database page.'
-            : 'The connection is saved, but some queries are still off. Approve them in its query list.'}
+            : stillOff.why === 'unasked'
+              ? 'The connection is saved, but “ask me first” could not be set up, so changes stay off. Set it under “What agents can do” on the database page, then approve them in its query list.'
+              : 'The connection is saved, but some queries are still off. Approve them in its query list.'}
         </p>
         <button type="button" class="primary" onClick={() => onCreated(stillOff.id)}>
           Open the database

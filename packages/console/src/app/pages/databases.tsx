@@ -33,6 +33,8 @@ import { AuditRecords } from './audit-table.js';
 import { connectionMessage } from './connection-messages.js';
 import { CONNECTION_NAME } from './connection-new.js';
 import { serverAddress } from './connections.js';
+import { DatabaseAccess } from './database-access.js';
+import { DatabaseLog } from './database-log.js';
 import { SchemaExplorer, TryTool } from './database-queries.js';
 import { DatabaseRotate, DatabaseSetup } from './database-setup.js';
 import { DatabasePermissions, PublishedTools } from './database-tools.js';
@@ -112,7 +114,7 @@ export function DatabasesPage({ query }: { query: URLSearchParams }) {
                     <Icon name="database" />
                   </span>
                   <h2>Connect your first database</h2>
-                  <p>Paste a connection URL, check what agents can read, then save.</p>
+                  <p>Paste a connection URL, choose what agents can do, then save.</p>
                   <p class="meta">PostgreSQL · MySQL · MongoDB · SQLite · Supabase · Cloudflare D1</p>
                   <a class="button" href={href('/databases/new')}>
                     Choose a connector
@@ -327,6 +329,7 @@ function DatabaseHome({
                     </p>
                   )}
                   {section === 'playground' && <TryTool {...ctx} toolName={toolName} />}
+                  {details.managed && <DatabaseAccess {...ctx} />}
                   <PublishedTools {...ctx} toolName={section === 'playground' ? null : toolName} />
                 </>
               );
@@ -360,7 +363,7 @@ function AdvancedViews({
   const view = linked ?? 'schema';
   return (
     <details class="db-advanced" id="db-advanced" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>Advanced: schema, permissions and activity</summary>
+      <summary>Advanced: schema, permissions, activity and saved queries</summary>
       {open && (
         <>
           <nav class="db-tabs" aria-label="Advanced database views">
@@ -393,9 +396,16 @@ function DatabaseActivity({ connection }: { connection: ConnectionView }) {
   const params = () => ({ connectionId: id, since: sinceFor(24, Date.now()), limit: 10 });
   const audit = useResource(read ? () => client.get('GET /observability/audit', {}, params()) : null, [read, id]);
   const traces = useResource(read ? () => client.get('GET /observability/traces', {}, params()) : null, [read, id]);
-  if (!read) return <Locked scope={observe} what="Database activity and traces" />;
+  if (!read)
+    return (
+      <>
+        <DatabaseLog connectionId={id} />
+        <Locked scope={observe} what="Database activity and traces" />
+      </>
+    );
   return (
     <>
+      <DatabaseLog connectionId={id} />
       <div class="panel-head">
         <h2>Activity and traces</h2>
         <span class="meta">Last 24 hours</span>

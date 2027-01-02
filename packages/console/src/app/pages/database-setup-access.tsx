@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks';
 import { type InputEvent, Panel, Status } from '../components.js';
 import { Icon } from '../icons.js';
+import { AccessLevels, AskFirst } from './database-access.js';
 import {
   type Access,
   defaultSelection,
@@ -8,6 +9,8 @@ import {
   fieldsOf,
   type InspectedObject,
   initialAccess,
+  levelFor,
+  levelsFor,
   MAX_OBJECTS,
   type SelectedObject,
   scopedSelection,
@@ -26,7 +29,7 @@ interface FieldAccessProps {
   busy: string | null;
   onBack: () => void;
   onCancel: () => void;
-  onSave: (grant: ToolGrant) => void;
+  onSave: (grant: ToolGrant, ask: boolean) => void;
 }
 
 export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onSave }: FieldAccessProps) {
@@ -34,6 +37,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState('');
   const [structured, setStructured] = useState<SelectedObject[]>([]);
+  const [ask, setAsk] = useState(false);
   const update = (patch: Partial<Access>) => setAccess({ ...access, ...patch });
   const tenantOptions = [
     ...new Set(
@@ -46,7 +50,10 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
   const grant = toolGrant(engine, access);
   const full = access.objects.length >= MAX_OBJECTS;
   const noun = engine === 'mongodb' ? 'collections' : 'tables';
-  const all = access.allTables && !access.lookup;
+  const level = levelFor(engine, access);
+  const everything = level === 'full';
+  const writes = level !== 'read' && engine !== 'sqlite';
+  const all = everything || (access.allTables && !access.lookup);
   const changeScope = (field: string) => {
     setSearch('');
     update({
@@ -69,7 +76,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
     if (on && !whole) setOpen(item.name);
   };
   return (
-    <Panel id="db-setup-access" title="What agents can read" actions={<Status tone="ok">Step 2 of 2</Status>}>
+    <Panel id="db-setup-access" title="What agents can do" actions={<Status tone="ok">Step 2 of 2</Status>}>
       <form
         aria-label="Database access"
         // Enter in the search box or on a checkbox must not save: only the button does.
@@ -78,7 +85,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
         }}
         onSubmit={(e) => {
           e.preventDefault();
-          if (grant.value && !busy) onSave(grant.value);
+          if (grant.value && !busy) onSave(grant.value, writes && ask);
         }}
       >
         <fieldset disabled={!!busy} class="db-setup-fields">
@@ -86,18 +93,27 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
             <Icon name="check-circle" />
             <span>
               Connected to <strong>{name}</strong>.{' '}
-              {all
-                ? `Agents can read every one of the ${noun}, except fields that look like passwords, tokens or keys.`
-                : access.lookup
-                  ? `Pick one of the ${noun}, the fields to return and the fields to search by.`
-                  : access.objects.length
-                    ? `Your ${noun} are ticked, except fields that look like passwords, tokens or keys. Check the list, then save.`
-                    : `Tick the ${noun} agents may read.`}{' '}
-              {tenant ? 'Only rows for your tenant are read.' : 'Agents can read every row this login can see.'} Saving
-              turns these queries on.
+              {everything
+                ? `Agents get every one of the ${noun}.`
+                : all
+                  ? `Agents get every one of the ${noun}, except fields that look like passwords, tokens or keys.`
+                  : access.lookup
+                    ? `Pick one of the ${noun}, the fields to return and the fields to search by.`
+                    : access.objects.length
+                      ? `Your ${noun} are ticked, except fields that look like passwords, tokens or keys. Check the list, then save.`
+                      : `Tick the ${noun} agents may use.`}{' '}
+              {tenant && 'Only rows for your tenant are used. '}Saving turns this on.
             </span>
           </p>
-          {!access.lookup && (
+          <AccessLevels
+            engine={engine}
+            value={level}
+            available={levelsFor(engine, access)}
+            unavailable="Needs all rows and structured reads (see More options)."
+            onChange={(next) => update({ level: next })}
+          />
+          {writes && <AskFirst checked={ask} onChange={setAsk} />}
+          {!access.lookup && !everything && (
             <label class="field field-check">
               <input
                 type="checkbox"
@@ -222,7 +238,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
             <summary>More options</summary>
             <div class="db-setup-pair">
               <label class="field">
-                Rows agents can read
+                Rows agents can use
                 <select value={tenant} onChange={(e: InputEvent) => changeScope(e.currentTarget.value)}>
                   <option value="">All rows this login can see</option>
                   {tenantOptions.map((field) => (
@@ -288,7 +304,7 @@ export function FieldAccess({ name, engine, objects, busy, onBack, onCancel, onS
               </>
             ) : (
               <>
-                <p class="meta">Agents may read the selected fields without a filter, up to 200 rows per request.</p>
+                <p class="meta">Agents may read the shared fields without a filter, up to 200 rows per request.</p>
                 {!all && (
                   <label class="field field-check">
                     <input

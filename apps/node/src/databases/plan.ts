@@ -1,5 +1,5 @@
-import { isSecretField } from '@agentkit-mcp/core';
 import type { LookupFunction, Socket } from 'node:net';
+import { isSecretField } from '@agentkit-mcp/core';
 
 /** Injected by the adapter after parsing. Never accepted from JSON or included in portable definitions. */
 export interface ManagedAccess {

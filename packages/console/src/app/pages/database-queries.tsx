@@ -592,10 +592,12 @@ export function TryTool(props: DatabaseContext & { toolName: string | null }) {
             key={ready.name}
             text={`Use AgentKit to run ${ready.name} on my ${connection.name} database and show me the result.`}
           />
-          <details class="db-run-here">
-            <summary>Or run it here with an access token</summary>
-            <RunHere {...props} tool={ready} />
-          </details>
+          {ready.name !== 'db_query' && (
+            <details class="db-run-here">
+              <summary>Or run it here with an access token</summary>
+              <RunHere {...props} tool={ready} />
+            </details>
+          )}
         </>
       ) : (
         <p class="notice notice-warn">

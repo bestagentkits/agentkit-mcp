@@ -16,7 +16,8 @@ const messages = {
   too_many_rows: 'More rows match than limit allows, so nothing changed. Add filters, or raise limit (at most 200).',
   write_refused: 'The database refused the write. Nothing changed.',
   statement_failed: 'The database rejected the statement.',
-  write_uncertain: 'The write may or may not have been applied. Read the rows before deciding whether to send it again.',
+  write_uncertain:
+    'The write may or may not have been applied. Read the rows before deciding whether to send it again.',
   source_busy: 'The runner is busy. Wait before retrying.',
   not_found: 'No such tool is available.',
 };

@@ -383,11 +383,10 @@ export function catalogFor(config: RunnerConfig, grant: Grant) {
       description,
       inputSchema,
       ...(outputSchema ? { outputSchema } : {}),
-      annotations:
-        ['db_insert', 'db_update', 'db_delete', 'db_execute'].includes(name)
-          ? // Everything but an insert can overwrite or remove what was there.
-            { readOnlyHint: false, destructiveHint: name !== 'db_insert', idempotentHint: false, openWorldHint: true }
-          : { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      annotations: ['db_insert', 'db_update', 'db_delete', 'db_execute'].includes(name)
+        ? // Everything but an insert can overwrite or remove what was there.
+          { readOnlyHint: false, destructiveHint: name !== 'db_insert', idempotentHint: false, openWorldHint: true }
+        : { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     };
     catalog.set(name, { tool, revision, prepare });
   }

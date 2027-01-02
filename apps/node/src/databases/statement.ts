@@ -17,7 +17,7 @@ export function singleStatement(sql: string): string {
   let end = -1;
   for (const match of sql.matchAll(token)) {
     const text = match[0];
-    if (['\'', '"', '`', '[', '/*'].includes(text)) throw new DatabaseError('invalid_query');
+    if (["'", '"', '`', '[', '/*'].includes(text)) throw new DatabaseError('invalid_query');
     if (text === ';' && end < 0) end = match.index;
   }
   if (end < 0) return sql;

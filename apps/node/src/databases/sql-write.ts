@@ -2,8 +2,8 @@ import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { refusalOf, type WriteState } from './failure.js';
 import {
   checkSchema,
-  DatabaseError,
   type DatabaseChange,
+  DatabaseError,
   type DatabaseRead,
   type DatabaseSource,
   type DatabaseWrite,
@@ -49,7 +49,8 @@ export function writeStatement(q: DatabaseWrite, dialect: Dialect) {
         if (typeof value !== 'string') return `${field} = ${bind(value)}`;
         if (pg) return `${field}::text COLLATE "C" = ${bind(value)}`;
         // The plain comparison lets an index narrow the locked rows; the binary one decides.
-        if (dialect === 'mysql') return `${field} = ${bind(value)} AND CAST(${field} AS BINARY) = CAST(${bind(value)} AS BINARY)`;
+        if (dialect === 'mysql')
+          return `${field} = ${bind(value)} AND CAST(${field} AS BINARY) = CAST(${bind(value)} AS BINARY)`;
         return `${field} COLLATE BINARY = ${bind(value)}`;
       })
       .join(' AND ');

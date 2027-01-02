@@ -1,4 +1,5 @@
 import { isSecretField } from '@agentkit-mcp/core/console-api';
+import type { Level } from '../database-access.js';
 /** Only this page handles the direct credential. Its model is never persisted or sent to the router. */
 export type Engine = 'postgres' | 'supabase' | 'mysql' | 'mongodb' | 'd1' | 'sqlite';
 export interface Preset {
@@ -16,14 +17,19 @@ export const presets: Preset[] = [
     label: 'PostgreSQL',
     engine: 'postgres',
     port: 5432,
-    hint: 'Use a login with SELECT on the views you want to share in the public schema. Read-only is safest.',
+    hint: 'Use a login for the public schema with only the rights agents should have. A read-only login blocks changes.',
   },
-  { label: 'MySQL', engine: 'mysql', port: 3306, hint: 'Connect a MySQL 8 database. A read-only login is safest.' },
+  {
+    label: 'MySQL',
+    engine: 'mysql',
+    port: 3306,
+    hint: 'Connect a MySQL 8 database. A read-only login blocks changes.',
+  },
   {
     label: 'MongoDB',
     engine: 'mongodb',
     port: 27017,
-    hint: 'Use one host. A read-only database user is safest. For an Atlas SRV endpoint, choose MongoDB Atlas.',
+    hint: 'Use one host. A read-only database user blocks changes. For an Atlas SRV endpoint, choose MongoDB Atlas.',
   },
   { label: 'SQLite', engine: 'sqlite', hint: 'Use the filename of a read-only snapshot registered by your operator.' },
   {
@@ -32,12 +38,12 @@ export const presets: Preset[] = [
     port: 5432,
     database: 'postgres',
     host: 'db.project-ref.supabase.co',
-    hint: 'Use the PostgreSQL details in Connect, ideally with a dedicated reader. The transaction pooler uses port 6543.',
+    hint: 'Use the PostgreSQL details in Connect, ideally with a dedicated login. The transaction pooler uses port 6543.',
   },
   {
     label: 'Cloudflare D1',
     engine: 'd1',
-    hint: 'Find these IDs in the D1 dashboard. A D1 Read token scoped to your account is safest.',
+    hint: 'Find these IDs in the D1 dashboard. A D1 Read token blocks changes; use an Edit token to allow them.',
   },
   {
     label: 'Neon',
@@ -52,14 +58,14 @@ export const presets: Preset[] = [
     engine: 'postgres',
     port: 5432,
     host: 'reader.region.rds.amazonaws.com',
-    hint: 'Use a TLS-enabled reporting endpoint. A read-only login is safest.',
+    hint: 'Use a TLS-enabled endpoint. A read-only login or reader endpoint blocks changes.',
   },
   {
     label: 'Amazon RDS / Aurora MySQL',
     engine: 'mysql',
     port: 3306,
     host: 'reader.region.rds.amazonaws.com',
-    hint: 'Use a TLS-enabled reporting endpoint. A read-only login is safest.',
+    hint: 'Use a TLS-enabled endpoint. A read-only login or reader endpoint blocks changes.',
   },
   {
     label: 'PlanetScale MySQL',
@@ -73,7 +79,7 @@ export const presets: Preset[] = [
     engine: 'mysql',
     port: 4000,
     host: 'gateway.region.tidbcloud.com',
-    hint: 'Use the MySQL connection details and a dedicated reporting user.',
+    hint: 'Use the MySQL connection details and a dedicated user.',
   },
   {
     label: 'MongoDB Atlas',
@@ -258,6 +264,8 @@ export function initialAccess() {
     limit: 1,
     metadata: true,
     aggregate: false,
+    /** What the owner picked; null takes the default for this source. */
+    level: null as Level | null,
   };
 }
 export type Access = ReturnType<typeof initialAccess>;
@@ -355,7 +363,32 @@ export function toggleField(
   return Object.keys(next.fields).length || Object.keys(next.filters).length ? [...rest, next] : rest;
 }
 
+/** The levels a new connection can have with these choices, the widest first. */
+export function levelsFor(engine: Engine, { lookup, tenantField }: Access): Level[] {
+  if (lookup) return ['read'];
+  const levels: Level[] = engine === 'sqlite' ? ['read'] : ['write', 'read'];
+  if (!tenantField) levels.unshift('full');
+  return levels;
+}
+
+/** Full access unless the choices rule it out. A SQLite snapshot starts on plain reads. */
+export function levelFor(engine: Engine, access: Access): Level {
+  const levels = levelsFor(engine, access);
+  if (access.level && levels.includes(access.level)) return access.level;
+  return engine === 'sqlite' ? 'read' : (levels[0] as Level);
+}
+
 export function toolGrant(engine: Engine, access: Access): Check<ToolGrant> {
+  const level = levelFor(engine, access);
+  if (level === 'full') {
+    const tools = ['db_list_objects', 'db_describe', engine === 'mongodb' ? 'db_find' : 'db_select'];
+    if (engine === 'mongodb' && access.aggregate) tools.push('db_aggregate');
+    if (engine !== 'sqlite') tools.push('db_insert', 'db_update', 'db_delete');
+    tools.push('db_query');
+    if (engine !== 'sqlite') tools.push('db_execute');
+    return { value: { roleOnly: true, allTables: true, objects: [], tools, operations: [] } };
+  }
+  const writes = level === 'write' ? ['db_insert', 'db_update', 'db_delete'] : [];
   const { allTables, objects, tenantField, tenant, roleOnly, lookup, limit, operation } = access;
   if (!roleOnly && (!tenantField || !tenant.trim()))
     return {
@@ -365,7 +398,7 @@ export function toolGrant(engine: Engine, access: Access): Check<ToolGrant> {
     const scope = roleOnly ? { roleOnly: true as const } : { tenantField, tenant };
     const tools = ['db_list_objects', 'db_describe', engine === 'mongodb' ? 'db_find' : 'db_select'];
     if (engine === 'mongodb' && access.aggregate) tools.push('db_aggregate');
-    return { value: { ...scope, allTables: true, objects: [], tools, operations: [] } };
+    return { value: { ...scope, allTables: true, objects: [], tools: [...tools, ...writes], operations: [] } };
   }
   if (!objects.length || objects.length > MAX_OBJECTS)
     return { error: `Choose 1 to ${MAX_OBJECTS} tables or collections.` };
@@ -412,7 +445,7 @@ export function toolGrant(engine: Engine, access: Access): Check<ToolGrant> {
   const tools = access.metadata ? ['db_list_objects', 'db_describe'] : [];
   tools.push(engine === 'mongodb' ? 'db_find' : 'db_select');
   if (engine === 'mongodb' && access.aggregate) tools.push('db_aggregate');
-  return { value: { ...scope, objects, tools, operations: [] } };
+  return { value: { ...scope, objects, tools: [...tools, ...writes], operations: [] } };
 }
 
 /**

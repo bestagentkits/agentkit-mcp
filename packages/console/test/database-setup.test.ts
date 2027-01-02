@@ -4,6 +4,8 @@ import {
   defaultSelection,
   directSource,
   initialAccess,
+  levelFor,
+  levelsFor,
   type Preset,
   presets,
   scopedSelection,
@@ -30,7 +32,14 @@ const object = {
 };
 const results = toggleField([], object, 'status', 'fields');
 const both = toggleField(results, object, 'order_ref', 'filters');
-const scoped = { ...initialAccess(), roleOnly: false, objects: both, tenantField: 'tenant_id', tenant: 'one' };
+const scoped = {
+  ...initialAccess(),
+  level: 'read' as const,
+  roleOnly: false,
+  objects: both,
+  tenantField: 'tenant_id',
+  tenant: 'one',
+};
 
 describe('database setup', () => {
   it('offers each connector, private runner enrollment, and named provider presets with the right defaults', () => {
@@ -249,5 +258,52 @@ describe('database setup', () => {
     expect(toolGrant('postgres', { ...access, objects: results }).value).toBeUndefined();
     expect(toolGrant('postgres', { ...access, limit: 201 }).value).toBeUndefined();
     expect(toolGrant('postgres', { ...access, operation: 'db_find' }).value).toBeUndefined();
+  });
+  it('gives a new connection full access unless the source or the choices rule it out', () => {
+    const fresh = { ...initialAccess(), objects: both };
+    for (const engine of ['postgres', 'supabase', 'mysql', 'mongodb', 'd1'] as const)
+      expect(levelFor(engine, fresh)).toBe('full');
+    expect(levelFor('sqlite', fresh)).toBe('read');
+    expect(levelsFor('sqlite', fresh)).toEqual(['full', 'read']);
+    const tenanted = { ...scoped, level: null };
+    expect(levelFor('postgres', tenanted)).toBe('write');
+    expect(levelFor('postgres', { ...tenanted, level: 'full' })).toBe('write');
+    expect(levelsFor('postgres', { ...fresh, lookup: true })).toEqual(['read']);
+  });
+  it('grants full access over every table, and writes over the picked ones only when asked', () => {
+    expect(toolGrant('postgres', { ...initialAccess(), objects: both }).value).toEqual({
+      roleOnly: true,
+      allTables: true,
+      objects: [],
+      operations: [],
+      tools: [
+        'db_list_objects',
+        'db_describe',
+        'db_select',
+        'db_insert',
+        'db_update',
+        'db_delete',
+        'db_query',
+        'db_execute',
+      ],
+    });
+    expect(toolGrant('mongodb', { ...initialAccess(), aggregate: true }).value?.tools).toContain('db_aggregate');
+    expect(toolGrant('sqlite', { ...initialAccess(), level: 'full' }).value?.tools).toEqual([
+      'db_list_objects',
+      'db_describe',
+      'db_select',
+      'db_query',
+    ]);
+    const write = toolGrant('postgres', { ...scoped, level: 'write' }).value;
+    expect(write?.tools).toEqual([
+      'db_list_objects',
+      'db_describe',
+      'db_select',
+      'db_insert',
+      'db_update',
+      'db_delete',
+    ]);
+    expect(write?.objects).toEqual(both);
+    expect(write).toHaveProperty('tenant', 'one');
   });
 });

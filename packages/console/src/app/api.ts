@@ -19,6 +19,24 @@ export interface DatabaseDetails {
   revision?: string;
 }
 
+/** One call an agent made on a database. `statement` holds its arguments. */
+export interface DatabaseCall {
+  id: string;
+  at: string;
+  tool: string;
+  client: string;
+  outcome: string;
+  rows: number | null;
+  durationMs: number | null;
+  statement: Record<string, unknown> | null;
+}
+export interface DatabaseSavedQuery {
+  name: string;
+  tool: string;
+  updatedAt: string;
+  statement: Record<string, unknown> | null;
+}
+
 export interface CloudflareView {
   connected: boolean;
   accountSuffix?: string;
@@ -45,6 +63,10 @@ export interface Endpoints {
   'GET /databases/{id}': DatabaseDetails;
   'POST /databases/{id}/operations': { connection: { id: string } };
   'POST /databases/{id}/rotate': { connection: { id: string } };
+  'POST /databases/{id}/access': { connection: { id: string } };
+  'GET /databases/{id}/queries': { items: DatabaseCall[]; nextOffset: number | null };
+  'GET /databases/{id}/saved': { items: DatabaseSavedQuery[] };
+  'DELETE /databases/{id}/saved/{name}': null;
   'GET /ssh': SshView;
   'POST /ssh/pair': { code: string; expiresAt: number };
   'POST /ssh/runners': { ok: true };
@@ -235,6 +257,10 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /databases/{id}',
   'POST /databases/{id}/operations',
   'POST /databases/{id}/rotate',
+  'POST /databases/{id}/access',
+  'GET /databases/{id}/queries',
+  'GET /databases/{id}/saved',
+  'DELETE /databases/{id}/saved/{name}',
   'GET /tools',
   'DELETE /connections/{id}',
   'GET /skills/library',

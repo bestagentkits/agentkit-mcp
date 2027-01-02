@@ -48,8 +48,7 @@ export function databaseOutcome(result: CallToolResult): Record<string, string |
     facts.operationVersion = meta.version;
   if (Array.isArray(value?.rows) && value.rows.length <= 200) facts.rowsReturned = value.rows.length;
   const affected = value?.affected;
-  if (typeof affected === 'number' && Number.isInteger(affected) && affected >= 0)
-    facts.rowsChanged = affected;
+  if (typeof affected === 'number' && Number.isInteger(affected) && affected >= 0) facts.rowsChanged = affected;
   for (const key of ['prepareMs', 'queueMs', 'executionMs', 'filteringMs']) {
     const timing = (meta as Record<string, unknown>)[key];
     if (typeof timing === 'number' && Number.isInteger(timing) && timing >= 0 && timing <= 60_000) facts[key] = timing;
@@ -83,7 +82,10 @@ export function checkRunner(session: UpstreamSession & Pick<TestConnectionResult
           : tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint === true),
     )
   ) {
-    throw new UpstreamError('protocol_error', 'Expected an AgentKit database runner with reads and changes of data only');
+    throw new UpstreamError(
+      'protocol_error',
+      'Expected an AgentKit database runner with reads and changes of data only',
+    );
   }
 }
 
