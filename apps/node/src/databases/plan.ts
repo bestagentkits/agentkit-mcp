@@ -1,3 +1,4 @@
+import { isSecretField } from '@agentkit-mcp/core';
 import type { LookupFunction, Socket } from 'node:net';
 
 /** Injected by the adapter after parsing. Never accepted from JSON or included in portable definitions. */
@@ -42,13 +43,40 @@ export class DatabaseError extends Error {
       | 'invalid_source'
       | 'result_too_large'
       | 'query_failed'
-      | 'source_busy',
+      | 'source_busy'
+      | 'too_many_rows'
+      | 'write_refused'
+      | 'write_uncertain'
+      | 'statement_failed',
     /** Fixed words for the owner's setup form and audit trail, never driver text. */
     readonly reason?: string,
     readonly driverCode?: string,
+    /** The server's own words about a statement the caller wrote. Only such a caller sees them. */
+    readonly detail?: string,
   ) {
     super(code);
   }
+}
+
+/** One row inserted, or the rows matching every filter changed or deleted, never more than `limit`. */
+export interface DatabaseWrite {
+  kind: 'insert' | 'update' | 'delete';
+  object: string;
+  tenantField: string;
+  tenant: string;
+  roleOnly?: boolean;
+  /** Types of every column the grant exposes; only these can be written or filtered on. */
+  fields: Record<string, Field>;
+  values: Record<string, Primitive | null>;
+  filters: Record<string, Primitive>;
+  limit: number;
+}
+export interface DatabaseChange {
+  affected: number;
+  /** The inserted row, where the engine can return it. */
+  row?: Record<string, Primitive | null>;
+  /** The generated key, where the engine reports one instead of the row. */
+  id?: string;
 }
 
 export const MAX_BYTES = 128 * 1024;
@@ -56,11 +84,37 @@ export const MAX_BYTES = 128 * 1024;
 export const MAX_DISCOVERED_OBJECTS = 256;
 export const MAX_METADATA_ROWS = MAX_DISCOVERED_OBJECTS * 32;
 export const TIMEOUT = 5000;
+/** A statement the caller wrote may join and aggregate, so it gets longer than a fixed read. */
+export const RAW_TIMEOUT = 20_000;
+/** Rows a statement may change before it is rolled back, unless the caller says otherwise. */
+export const DEFAULT_MAX_ROWS = 100;
+
+/**
+ * A statement the caller wrote, for a connection that gives full access: `sql` and `params` for the
+ * SQL engines, `collection` and `pipeline`, or a `command`, for MongoDB. `query` only reads.
+ */
+export interface RawStatement {
+  kind: 'query' | 'execute';
+  sql?: string;
+  params?: (Primitive | null)[];
+  collection?: string;
+  pipeline?: Record<string, unknown>[];
+  command?: Record<string, unknown>;
+  /** Most rows returned. */
+  limit: number;
+  /** Most rows changed. */
+  maxRows: number;
+}
+export interface RawResult {
+  rows: Record<string, unknown>[];
+  truncated: boolean;
+  affected?: number;
+}
 /** One page of table names when a connection shares every table. */
 export const TABLE_PAGE = 100;
 /** Live metadata for all-tables connections: one page of names, or one table's columns. */
 export type MetadataRequest = { list: { search: string; after: string; column?: string } } | { describe: string };
-const identifier = (key: string) =>
+export const identifier = (key: string) =>
   /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key);
 
 function validScalar(value: unknown) {
@@ -69,6 +123,36 @@ function validScalar(value: unknown) {
   if (typeof value === 'string')
     return value.length <= 4096 && !/[\uD800-\uDFFF]/u.test(value) && !value.includes('\0');
   return typeof value === 'boolean';
+}
+
+/** A write never names the tenant column or a secret-looking one, and an update always has a filter. */
+export function validateWrite(q: DatabaseWrite) {
+  const values = Object.entries(q.values);
+  const filters = Object.entries(q.filters);
+  const referenced = new Set([...values, ...filters].map(([key]) => key));
+  if (!q.roleOnly) referenced.add(q.tenantField);
+  const typed = ([key, v]: [string, unknown]) =>
+    Object.hasOwn(q.fields, key) && validScalar(v) && typeof v === q.fields[key];
+  if (
+    !identifier(q.object) ||
+    ![...referenced].every(identifier) ||
+    new Set([...referenced].map((k) => k.toLowerCase())).size !== referenced.size ||
+    !Number.isInteger(q.limit) ||
+    q.limit < 1 ||
+    q.limit > 200 ||
+    (q.kind === 'delete' ? values.length !== 0 : !values.length) ||
+    values.length > 32 ||
+    filters.length > 32 ||
+    (q.kind === 'insert' ? filters.length !== 0 : !filters.length) ||
+    [...values, ...filters].some(([key]) => key.toLowerCase() === q.tenantField.toLowerCase()) ||
+    (q.roleOnly === true
+      ? q.tenantField !== '' || q.tenant !== ''
+      : !identifier(q.tenantField) || typeof q.tenant !== 'string' || !q.tenant || !validScalar(q.tenant)) ||
+    !values.every((entry) => (entry[1] === null ? Object.hasOwn(q.fields, entry[0]) : typed(entry))) ||
+    values.some(([key]) => isSecretField(key)) ||
+    !filters.every(typed)
+  )
+    throw new DatabaseError('invalid_query');
 }
 
 /** Tenant scope cannot be overridden by operation parameters. Reject case collisions on case-insensitive engines. */

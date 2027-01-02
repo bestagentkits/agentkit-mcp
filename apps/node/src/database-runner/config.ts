@@ -165,6 +165,11 @@ export function parseConfig(value: unknown, allowRoleOnly = false): RunnerConfig
     'db_list_objects',
     'db_describe',
     ...(engine === 'mongodb' ? ['db_find', 'db_aggregate'] : ['db_select']),
+    // A SQLite source is a read-only snapshot.
+    ...(engine === 'sqlite' ? [] : ['db_insert', 'db_update', 'db_delete']),
+    // A statement of the caller's own reaches every table and row, so only a sealed direct
+    // binding that shares all of them may offer one.
+    ...(allTables && roleOnly ? ['db_query', ...(engine === 'sqlite' ? [] : ['db_execute'])] : []),
   ];
   const grants = list(config.grants, (item) => {
     const grant = record(item, ['bearer', 'tenant', 'tools', 'objects']);

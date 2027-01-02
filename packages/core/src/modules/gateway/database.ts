@@ -21,7 +21,15 @@ const runnerErrors = new Set([
   'query_failed',
   'source_busy',
   'not_found',
+  'too_many_rows',
+  'write_refused',
+  'write_uncertain',
+  'statement_failed',
 ]);
+
+const writes = new Set(['db_insert', 'db_update', 'db_delete', 'db_execute']);
+/** The tools of a database that change it. Every other one must be a read. */
+export const isDatabaseWrite = (name: string) => writes.has(name);
 
 /** Anything else in a result is untrusted data, even if it looks like a diagnostic. */
 export function databaseOutcome(result: CallToolResult): Record<string, string | number | boolean> {
@@ -39,6 +47,9 @@ export function databaseOutcome(result: CallToolResult): Record<string, string |
   if ('version' in meta && typeof meta.version === 'number' && Number.isSafeInteger(meta.version) && meta.version > 0)
     facts.operationVersion = meta.version;
   if (Array.isArray(value?.rows) && value.rows.length <= 200) facts.rowsReturned = value.rows.length;
+  const affected = value?.affected;
+  if (typeof affected === 'number' && Number.isInteger(affected) && affected >= 0)
+    facts.rowsChanged = affected;
   for (const key of ['prepareMs', 'queueMs', 'executionMs', 'filteringMs']) {
     const timing = (meta as Record<string, unknown>)[key];
     if (typeof timing === 'number' && Number.isInteger(timing) && timing >= 0 && timing <= 60_000) facts[key] = timing;
@@ -57,7 +68,7 @@ export function validRunnerCredential(credential: UpstreamCredential) {
   );
 }
 
-/** Only a runner's read tools can enter this catalog. Its local grant is authoritative. */
+/** A runner's reads and its two write tools can enter this catalog. Its local grant is authoritative. */
 export function checkRunner(session: UpstreamSession & Pick<TestConnectionResult, 'tools'>) {
   if (
     session.serverInfo?.name !== 'agentkit-database-runner' ||
@@ -67,11 +78,12 @@ export function checkRunner(session: UpstreamSession & Pick<TestConnectionResult
       (tool) =>
         !tool.description ||
         tool.description.length > 4000 ||
-        tool.annotations?.readOnlyHint !== true ||
-        tool.annotations.destructiveHint === true,
+        (isDatabaseWrite(tool.name)
+          ? tool.annotations?.readOnlyHint !== false
+          : tool.annotations?.readOnlyHint !== true || tool.annotations.destructiveHint === true),
     )
   ) {
-    throw new UpstreamError('protocol_error', 'Expected an AgentKit database runner with read-only operations');
+    throw new UpstreamError('protocol_error', 'Expected an AgentKit database runner with reads and changes of data only');
   }
 }
 
@@ -91,6 +103,8 @@ export async function databaseDispatch(
   approved: boolean,
   credential: UpstreamCredential,
   evidence: Record<string, string>,
+  /** The account's permission mode as the call was decided, which a write depends on. */
+  automatic: boolean,
 ) {
   const started = ctx.now();
   const owner = principal.subject;
@@ -117,7 +131,7 @@ export async function databaseDispatch(
     !current?.enabled ||
     current.hold ||
     !current.description ||
-    current.risk !== 'read' ||
+    (!isDatabaseWrite(current.name) && current.risk !== 'read') ||
     current.fingerprint !== tool.fingerprint ||
     current.approvedFingerprint !== tool.fingerprint
   ) {
@@ -126,7 +140,7 @@ export async function databaseDispatch(
   const subjectTool = { subject: owner, tool: policyRow(current) };
   const [discover, invoke] = await Promise.all([
     evaluatePolicy(ctx.db, { ...subjectTool, action: 'discover' }),
-    evaluatePolicy(ctx.db, { ...subjectTool, action: 'invoke' }),
+    evaluatePolicy(ctx.db, { ...subjectTool, action: 'invoke', automatic }),
   ]);
   if (discover.effect !== 'allow' || invoke.effect === 'deny' || (invoke.effect === 'approval_required' && !approved)) {
     throw new UpstreamError('blocked_destination', 'Database access changed before dispatch');

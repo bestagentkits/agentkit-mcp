@@ -3112,6 +3112,35 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0102_database_records',
+    // What agents ran on a database and the statements they saved (ADR 0093), both sealed under the
+    // owner. Additive: an older build ignores the tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS database_call_log (
+        id TEXT NOT NULL PRIMARY KEY,
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        statement TEXT,
+        outcome TEXT NOT NULL,
+        row_count INTEGER,
+        duration_ms INTEGER,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS database_call_log_page ON database_call_log (owner, connection_id, created_at)',
+      `CREATE TABLE IF NOT EXISTS database_saved_queries (
+        owner TEXT NOT NULL,
+        connection_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        statement TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, connection_id, name)
+      )`,
+    ],
+  },
 ];
 
 /**

@@ -1,18 +1,34 @@
-import { failureReason } from './failure.js';
+import { failureReason, refusalOf, type WriteState } from './failure.js';
+import { writeMongo } from './mongo-write.js';
+import { runStatement } from './raw.js';
 import { mongo } from './mongo.js';
 import {
   DatabaseError,
+  type DatabaseChange,
   type DatabaseRead,
   type DatabaseResult,
   type DatabaseSource,
   finish,
   type MetadataRequest,
+  type DatabaseWrite,
+  RAW_TIMEOUT,
+  type RawResult,
+  type RawStatement,
   TIMEOUT,
   validatePlan,
+  validateWrite,
 } from './plan.js';
 import { d1, mysql, postgres, sqlite } from './sql.js';
+import { writeD1, writeMysql, writePostgres } from './sql-write.js';
 
-export { DatabaseError, type DatabaseRead, type DatabaseResult, type DatabaseSource } from './plan.js';
+export {
+  type DatabaseChange,
+  DatabaseError,
+  type DatabaseRead,
+  type DatabaseResult,
+  type DatabaseSource,
+  type DatabaseWrite,
+} from './plan.js';
 
 const active = new Map<string, number>();
 
@@ -46,6 +62,68 @@ export async function readDatabase(
   });
 }
 
+async function change(source: DatabaseSource, q: DatabaseWrite, signal: AbortSignal, state: WriteState) {
+  switch (source.engine) {
+    case 'postgres':
+    case 'supabase':
+      return writePostgres(source, q, signal, state);
+    case 'mysql':
+      return writeMysql(source, q, signal, state);
+    case 'd1':
+      return writeD1(source, q, signal, state);
+    case 'mongodb':
+      return writeMongo(source, q, signal, state);
+    default:
+      // A SQLite source is a read-only snapshot.
+      throw new DatabaseError('write_refused', 'read_only');
+  }
+}
+
+/**
+ * One insert or bounded update. A failure says whether anything can have changed:
+ * `write_uncertain` once the request that makes it permanent may have left. Never retried here.
+ */
+export async function writeDatabase(
+  source: DatabaseSource,
+  write: DatabaseWrite,
+  signal?: AbortSignal,
+): Promise<DatabaseChange> {
+  const state: WriteState = { sent: false };
+  try {
+    return await withDatabase(source, signal, async (combined) => {
+      validateWrite(write);
+      try {
+        return await change(source, write, combined, state);
+      } catch (error) {
+        const refused = refusalOf(error);
+        if (refused) throw new DatabaseError('write_refused', refused);
+        throw error;
+      }
+    });
+  } catch (error) {
+    const answered = error instanceof DatabaseError && ['write_refused', 'too_many_rows'].includes(error.code);
+    if (state.sent && !answered) throw new DatabaseError('write_uncertain');
+    throw error;
+  }
+}
+
+/** A statement the caller wrote, on a connection that gives full access. */
+export async function statementOnDatabase(
+  source: DatabaseSource,
+  statement: RawStatement,
+  signal?: AbortSignal,
+): Promise<RawResult> {
+  const state: WriteState = { sent: false };
+  try {
+    return await withDatabase(source, signal, (combined) => runStatement(source, statement, combined, state), RAW_TIMEOUT);
+  } catch (error) {
+    const answered =
+      error instanceof DatabaseError && ['statement_failed', 'too_many_rows', 'write_refused'].includes(error.code);
+    if (state.sent && !answered) throw new DatabaseError('write_uncertain');
+    throw error;
+  }
+}
+
 export async function inspectMetadata(
   source: DatabaseSource,
   signal: AbortSignal,
@@ -58,6 +136,7 @@ async function withDatabase<T>(
   source: DatabaseSource,
   signal: AbortSignal | undefined,
   run: (signal: AbortSignal) => Promise<T>,
+  timeout = TIMEOUT,
 ): Promise<T> {
   if (signal?.aborted) throw new DatabaseError('cancelled');
   if (!source?.url || typeof source.url !== 'string') throw new DatabaseError('invalid_source');
@@ -65,7 +144,7 @@ async function withDatabase<T>(
   const count = active.get(key) ?? 0;
   if (count >= 2) throw new DatabaseError('source_busy');
 
-  const deadline = AbortSignal.timeout(TIMEOUT);
+  const deadline = AbortSignal.timeout(timeout);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   try {
     // Keep the slot reserved until the driver actually cleans up, even when

@@ -80,7 +80,14 @@ import {
   upstreamKeyProperty,
 } from './call-keys.js';
 import type { GatewayContext } from './context.js';
-import { databaseDispatch, databaseOutcome } from './database.js';
+import { databaseDispatch, databaseOutcome, isDatabaseWrite } from './database.js';
+import {
+  finishDatabaseCall,
+  listSavedQueries,
+  recordDatabaseCall,
+  saveQuery,
+  statementRequest,
+} from './database-records.js';
 import { keptAnswer, SENT_AT_KEY, sealHeldCall } from './held-call.js';
 import { quarantinedTool } from './held-tool.js';
 import { BACKGROUND_CALL_TIMEOUT_MS, pendingApprovalsFull, REQUEST_CALL_TIMEOUT_MS } from './limits.js';
@@ -535,6 +542,7 @@ async function governedInvoke(
   const target = `${connection.id}/${input.tool}`;
   const { tool, hidden } = lookup;
   const database = connection.kind === 'database';
+  const databaseWrite = database && isDatabaseWrite(input.tool);
   const tainted = via.holdsDatabaseValues === true;
   captureArguments = !database && !tainted;
   if (database) via.onDatabase?.();
@@ -556,7 +564,7 @@ async function governedInvoke(
     });
     return toolError(
       'foreground_required',
-      'Database reads run only while you wait: a workflow, function or background run would have to store what they read',
+      'Database calls run only while you wait: a workflow, function or background run would have to store their values',
       `Call it with mcp_call_tool (server "${input.server}", tool "${input.tool}"), or in a mcp_run_code run without idempotencyKey or a long timeoutMs.`,
     );
   }
@@ -580,13 +588,29 @@ async function governedInvoke(
     }
     return toolError('tool_not_found', `No tool "${input.tool}" on "${input.server}"`, 'Use mcp_search_tools.');
   }
-  if (database && (!onlyReads(tool) || !tool.description || tool.approvedFingerprint !== tool.fingerprint)) {
+  const runnable = databaseWrite || onlyReads(tool);
+  if (database && (!runnable || !tool.description || tool.approvedFingerprint !== tool.fingerprint)) {
     await audit({
       outcome: 'denied',
       target,
       detail: { connectionId: connection.id, reason: 'database_not_reviewed' },
     });
-    return toolError('policy_denied', 'Ask the owner to review the read-only database operation');
+    return toolError('policy_denied', 'Ask the owner to review the database operation');
+  }
+  // A saved statement takes its place now, so that everything below sees what will really run.
+  let saveAs: string | undefined;
+  let listSaved = false;
+  if (database && (tool.name === 'db_query' || tool.name === 'db_execute')) {
+    const asked = await statementRequest(ctx, definitionOwner, connection.id, tool.name, input.arguments);
+    if ('problem' in asked) {
+      await audit({ outcome: 'denied', target, detail: { connectionId: connection.id, reason: 'saved_query' } });
+      return toolError('invalid_arguments', asked.problem);
+    }
+    if ('list' in asked) listSaved = true;
+    else {
+      input = { ...input, arguments: asked.args };
+      saveAs = asked.saveAs;
+    }
   }
   const detail: Record<string, string> = {
     ...(database ? { protocol: 'database' } : {}),
@@ -704,6 +728,12 @@ async function governedInvoke(
     trace?.setOutcome('policy_denied');
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: decision.reason } });
     return toolError('policy_denied', `The call is not allowed (${decision.reason})`);
+  }
+  if (listSaved) {
+    const items = await listSavedQueries(ctx, definitionOwner, connection.id);
+    await audit({ outcome: 'success', target, detail: { ...detail, reason: 'list_saved' } });
+    const saved = { saved: items };
+    return { content: [{ type: 'text', text: JSON.stringify(saved) }], structuredContent: saved };
   }
   if (via.unattended && route) {
     await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'device_route' } });
@@ -1268,7 +1298,7 @@ async function governedInvoke(
     }
     // Holding the call would store its arguments, which may be database values. A database call's
     // own approval keeps only their digest.
-    if (tainted && !database) {
+    if (tainted && (!database || databaseWrite)) {
       await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'approval_unavailable' } });
       return toolError(
         'approval_unavailable',
@@ -1292,7 +1322,9 @@ async function governedInvoke(
     // audit payloads; when the credential cannot be read the page shows only the digest.
     let argsSealed: string | undefined;
     let callSealed: string | undefined;
-    if (!database)
+    // A person approving a write must see what it writes, so its arguments are sealed for the page
+    // (never the call itself: the caller repeats it). A read's approval keeps only their digest.
+    if (!database || databaseWrite)
       try {
         // A REST call hides the credential it would send (the environment's own, when it has one).
         const credential = restCall ? restCall.credential : await ctx.connections.peekCredential(owner, connection.id);
@@ -1300,7 +1332,7 @@ async function governedInvoke(
         argsSealed = await sealApprovalArguments(ctx, approvalOwner, bound, boundDigest, secrets);
         // The gateway sends the call itself once approved (ADR 0053), but only one the person can read
         // on the page, and never one an upstream's view asked for.
-        if (argsSealed !== undefined && !shared && via.view === undefined) {
+        if (argsSealed !== undefined && !shared && via.view === undefined && !database) {
           // Without a key the gateway added: the call is given the same one again when it runs.
           callSealed = await sealHeldCall(ctx, principal, { ...input, arguments: callerArguments });
         }
@@ -1308,6 +1340,14 @@ async function governedInvoke(
         argsSealed = undefined;
         callSealed = undefined;
       }
+    if (databaseWrite && argsSealed === undefined) {
+      await audit({ outcome: 'denied', target, detail: { ...detail, reason: 'approval_unavailable' } });
+      return toolError(
+        'approval_unavailable',
+        'This write needs human approval, and its values are too large to show to the approver',
+        'Write fewer or shorter values.',
+      );
+    }
     const sealedArgs = argsSealed;
     const sealedCall = callSealed;
     // Another call took the key since it was looked up: say so before a person is asked.
@@ -1532,6 +1572,9 @@ async function governedInvoke(
   }
   let ending: Ending = 'unknown';
   const startedAt = Date.now();
+  /** The entry of the database log this call opened, until its outcome is written. */
+  let logId: string | undefined;
+  let sentAt = 0;
   // Set once the upstream answered the `tools/call` request itself (a redirect is not an answer):
   // from then on it may have run the tool, whatever ends the call (a refused resume included). A
   // call that broke in transit is covered by `isOutcomeUnknown` instead.
@@ -1600,10 +1643,19 @@ async function governedInvoke(
         if (sent) throw new Error('A database operation cannot be replayed');
         sent = true;
         const revision = await traceStep(trace, 'database authorize', () =>
-          databaseDispatch(ctx, principal, tool, approvalId !== undefined, grant, { ...channel, ...detail }),
+          databaseDispatch(ctx, principal, tool, approvalId !== undefined, grant, { ...channel, ...detail }, automatic),
         );
         const headers = new Headers(init?.headers);
         headers.set('X-AgentKit-Database-Revision', revision);
+        const logged = await recordDatabaseCall(ctx, {
+          owner: definitionOwner,
+          connectionId: connection.id,
+          tool: tool.name,
+          client: principal.clientId,
+          args: input.arguments,
+        });
+        sentAt = ctx.now();
+        logId = logged;
         return traceStep(trace, 'database execute', () => send(url, { ...init, headers }));
       };
       result = await callTool(
@@ -1639,6 +1691,24 @@ async function governedInvoke(
     via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
     // Read from the answer as the runner gave it, before a projection narrows it.
     const databaseFacts = database ? databaseOutcome(result) : {};
+    if (logId !== undefined) {
+      const { rowsReturned, rowsChanged, code } = databaseFacts;
+      await finishDatabaseCall(ctx, definitionOwner, logId, {
+        outcome: result.isError ? String(code ?? 'error') : 'success',
+        rows: (rowsChanged ?? rowsReturned) as number | undefined,
+        durationMs: Math.max(0, ctx.now() - sentAt),
+      });
+      logId = undefined;
+      if (saveAs !== undefined && !result.isError) {
+        const kept = await saveQuery(ctx, definitionOwner, connection.id, {
+          name: saveAs,
+          tool: tool.name,
+          args: input.arguments,
+        });
+        const note = kept ? `Saved as "${saveAs}".` : 'Not saved: this connection has too many saved queries.';
+        result = { ...result, content: [...result.content, { type: 'text', text: note }] };
+      }
+    }
     if (database) {
       result = {
         ...result,
@@ -1701,6 +1771,13 @@ async function governedInvoke(
     );
   } catch (error) {
     via.unattended?.secrets.push(...sentSecrets(used, restCall?.secrets));
+    if (logId !== undefined) {
+      await finishDatabaseCall(ctx, definitionOwner, logId, {
+        outcome: 'no_answer',
+        durationMs: Math.max(0, ctx.now() - sentAt),
+      }).catch(() => undefined);
+      logId = undefined;
+    }
     if (dispatchDenied) {
       span.end('policy_denied');
       return refuseDispatch(dispatchDenied);

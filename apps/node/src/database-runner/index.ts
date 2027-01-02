@@ -1,24 +1,47 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { type CallToolResult, createMcpHandler, McpServer, readRequestBody } from '@modelcontextprotocol/server';
-import { readDatabase } from '../databases/driver.js';
-import { DatabaseError, type DatabaseResult, MAX_BYTES, TIMEOUT } from '../databases/plan.js';
+import { readDatabase, statementOnDatabase, writeDatabase } from '../databases/driver.js';
+import { DatabaseError, type DatabaseResult, MAX_BYTES, RAW_TIMEOUT, TIMEOUT } from '../databases/plan.js';
 import { catalogFor, type RunnerTool } from './catalog.js';
 import { parseConfig, type RunnerConfig } from './config.js';
 
 const messages = {
   schema_changed: 'Ask the owner to verify the schema and refresh the approved tool.',
-  query_timeout: 'The read timed out. Narrow the query before retrying.',
-  cancelled: 'Read cancelled.',
+  query_timeout: 'The database timed out and nothing was changed. Narrow the request before retrying.',
+  cancelled: 'Cancelled. Nothing was changed.',
   invalid_query: 'Use the approved parameters and fields shown by the tool.',
   invalid_source: 'Ask the owner to verify the registered source.',
   result_too_large: 'Request fewer fields or a smaller limit.',
-  query_failed: 'The read failed. Ask the owner to check the connection.',
+  query_failed: 'The database request failed and nothing was changed. Ask the owner to check the connection.',
+  too_many_rows: 'More rows match than limit allows, so nothing changed. Add filters, or raise limit (at most 200).',
+  write_refused: 'The database refused the write. Nothing changed.',
+  statement_failed: 'The database rejected the statement.',
+  write_uncertain: 'The write may or may not have been applied. Read the rows before deciding whether to send it again.',
   source_busy: 'The runner is busy. Wait before retrying.',
   not_found: 'No such tool is available.',
 };
 
-function fail(code: keyof typeof messages): CallToolResult {
-  const error = { code, message: messages[code], retryable: code === 'source_busy' };
+/** Fixed words for why a database refused a write, never its own text. */
+const refused: Record<string, string> = {
+  unique: 'a unique value already exists',
+  required: 'a required column has no value',
+  foreign_key: 'it breaks a link between tables',
+  check: 'a value breaks a rule of the table',
+  permission: 'the database login may not write here',
+  value: 'a value has the wrong format or is too long (dates as YYYY-MM-DD HH:MM:SS)',
+  locked: 'the rows are locked by another write; try again',
+  read_only: 'this database is read-only',
+  not_a_table: 'only tables can be written, not views',
+};
+
+function fail(code: keyof typeof messages, reason?: string, detail?: string): CallToolResult {
+  const why =
+    code === 'write_refused' && reason && Object.hasOwn(refused, reason)
+      ? ` Reason: ${refused[reason]}.`
+      : code === 'statement_failed' && detail
+        ? ` ${detail}`
+        : '';
+  const error = { code, message: messages[code] + why, retryable: code === 'source_busy' };
   return { isError: true, content: [{ type: 'text', text: JSON.stringify({ error }) }], structuredContent: { error } };
 }
 
@@ -62,13 +85,34 @@ function executor(config: RunnerConfig) {
     if (active >= 2) return fail('source_busy');
     if (signal.aborted) return fail('cancelled');
     active++;
-    const deadline = AbortSignal.timeout(TIMEOUT);
+    const raw = tool.tool.name === 'db_query' || tool.tool.name === 'db_execute';
+    const deadline = AbortSignal.timeout(raw ? RAW_TIMEOUT : TIMEOUT);
     try {
       const combined = AbortSignal.any([signal, deadline]);
       const ready = 'live' in action ? await action.live(combined) : action;
       if ('metadata' in ready) return answer(ready.metadata);
       const prepareMs = elapsed(started);
       const executing = performance.now();
+      if ('write' in ready || 'statement' in ready) {
+        const change =
+          'write' in ready
+            ? await writeDatabase(config.source, ready.write, combined)
+            : await statementOnDatabase(config.source, ready.statement, combined);
+        // A finished write is reported as finished, even when it ended at the deadline.
+        const { truncated = false, ...done } = change as { truncated?: boolean; rows?: unknown[] };
+        return answer({
+          ...done,
+          meta: {
+            returned: done.rows?.length ?? 0,
+            version: ready.version,
+            truncated,
+            prepareMs,
+            executionMs: elapsed(executing),
+            filteringMs: 0,
+            queueMs: 0,
+          },
+        });
+      }
       const result = await readDatabase(config.source, ready.plan, combined);
       const executionMs = elapsed(executing);
       if (deadline.aborted) return fail('query_timeout');
@@ -90,8 +134,11 @@ function executor(config: RunnerConfig) {
         },
       });
     } catch (error) {
+      const known = error instanceof DatabaseError && Object.hasOwn(messages, error.code);
+      if (known && ['write_uncertain', 'write_refused', 'too_many_rows', 'statement_failed'].includes(error.code))
+        return fail(error.code, error.reason, error.detail);
       if (deadline.aborted) return fail('query_timeout');
-      return fail(error instanceof DatabaseError && Object.hasOwn(messages, error.code) ? error.code : 'query_failed');
+      return fail(known ? error.code : 'query_failed');
     } finally {
       active--;
     }

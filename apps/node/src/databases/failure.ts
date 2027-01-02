@@ -44,3 +44,74 @@ export function failureReason(error: unknown): { reason?: FailureReason; driverC
     byMessage.find(([pattern]) => pattern.test(String(message ?? '')))?.[1];
   return { ...(reason ? { reason } : {}), ...(driverCode ? { driverCode } : {}) };
 }
+
+/** Set just before the request that makes a write permanent: a later failure leaves its fate unknown. */
+export interface WriteState {
+  sent: boolean;
+}
+
+/** Why a database refused a write. These are answers, so nothing changed. */
+export type Refusal =
+  | 'unique'
+  | 'required'
+  | 'foreign_key'
+  | 'check'
+  | 'permission'
+  | 'value'
+  | 'locked'
+  | 'read_only'
+  | 'not_a_table'
+  | 'rejected';
+
+const refusals: Record<string, Refusal> = {
+  '23505': 'unique',
+  ER_DUP_ENTRY: 'unique',
+  '11000': 'unique',
+  '23502': 'required',
+  ER_BAD_NULL_ERROR: 'required',
+  ER_NO_DEFAULT_FOR_FIELD: 'required',
+  '23503': 'foreign_key',
+  ER_NO_REFERENCED_ROW_2: 'foreign_key',
+  ER_ROW_IS_REFERENCED_2: 'foreign_key',
+  '23514': 'check',
+  '23P01': 'check',
+  ER_CHECK_CONSTRAINT_VIOLATED: 'check',
+  '121': 'check',
+  '42501': 'permission',
+  '13': 'permission',
+  ER_TABLEACCESS_DENIED_ERROR: 'permission',
+  ER_COLUMNACCESS_DENIED_ERROR: 'permission',
+  ER_DBACCESS_DENIED_ERROR: 'permission',
+  '22001': 'value',
+  '22003': 'value',
+  '22007': 'value',
+  '22008': 'value',
+  '22P02': 'value',
+  ER_DATA_TOO_LONG: 'value',
+  ER_TRUNCATED_WRONG_VALUE: 'value',
+  ER_TRUNCATED_WRONG_VALUE_FOR_FIELD: 'value',
+  ER_WARN_DATA_OUT_OF_RANGE: 'value',
+  '55P03': 'locked',
+  ER_LOCK_WAIT_TIMEOUT: 'locked',
+  ER_LOCK_DEADLOCK: 'locked',
+  '40001': 'locked',
+  '40P01': 'locked',
+  '25006': 'read_only',
+  ER_OPTION_PREVENTS_STATEMENT: 'read_only',
+};
+
+const refusalMessages: [RegExp, Refusal][] = [
+  [/UNIQUE constraint failed/i, 'unique'],
+  [/NOT NULL constraint failed/i, 'required'],
+  [/FOREIGN KEY constraint failed/i, 'foreign_key'],
+  [/CHECK constraint failed/i, 'check'],
+];
+
+export function refusalOf(error: unknown): Refusal | undefined {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  const key = typeof code === 'string' || typeof code === 'number' ? String(code) : '';
+  return (
+    (Object.hasOwn(refusals, key) ? refusals[key] : undefined) ??
+    refusalMessages.find(([pattern]) => pattern.test(String(message ?? '')))?.[1]
+  );
+}

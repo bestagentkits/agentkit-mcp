@@ -11,7 +11,10 @@ import {
   MAX_DATABASE_DEFINITION_BYTES,
   ManagedDatabase,
   RotateDatabase,
+  SetDatabaseAccess,
 } from '../../upstream/managed-database.js';
+import { isDatabaseWrite } from './database.js';
+import { deleteSavedQuery, listDatabaseCalls, listSavedQueries } from './database-records.js';
 import { type DatabaseSource, DIRECT_DATABASE_URL } from './database-runtime.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { allowsDirectSource, internalCredential, managedTransport, schemaMatches } from './managed-runner.js';
@@ -137,7 +140,41 @@ async function populated(c: ApiContext, connection: UpstreamConnection, created 
   );
 }
 
-async function replace(c: ApiContext, rotation: boolean) {
+const RAW_TOOLS = ['db_query', 'db_execute'];
+
+/** The definition at another access level, or why it cannot have it. */
+function withAccess(binding: ManagedDatabase, access: 'read' | 'write' | 'full'): ManagedDatabase | string {
+  const { engine } = binding.source;
+  const writes = engine === 'sqlite' ? [] : ['db_insert', 'db_update', 'db_delete'];
+  const structured = engine === 'mongodb' ? 'db_find' : 'db_select';
+  const reads = binding.tools.filter((tool) => !isDatabaseWrite(tool) && !RAW_TOOLS.includes(tool));
+  if (access === 'read') return { ...binding, tools: reads };
+  if (access === 'write') {
+    if (!writes.length) return 'A SQLite snapshot is read-only.';
+    if (!binding.allTables && !binding.tools.includes(structured))
+      return 'This connection only runs saved lookups. Create it again with structured reads to let agents write.';
+    return { ...binding, tools: [...reads, ...writes] };
+  }
+  if (binding.tenantField) return 'Custom queries cannot keep to one tenant. Connect again with all rows.';
+  return {
+    ...binding,
+    allTables: true,
+    objects: [],
+    operations: [],
+    tools: [
+      'db_list_objects',
+      'db_describe',
+      structured,
+      ...(binding.tools.includes('db_aggregate') ? ['db_aggregate'] : []),
+      ...writes,
+      'db_query',
+      ...(engine === 'sqlite' ? [] : ['db_execute']),
+    ],
+  };
+}
+
+async function replace(c: ApiContext, change: 'rotate' | 'publish' | 'access') {
+  const rotation = change === 'rotate';
   const { gateway, principal } = c.var;
   const owner = principal.subject;
   const id = c.req.param('id') ?? '';
@@ -156,6 +193,13 @@ async function replace(c: ApiContext, rotation: boolean) {
     if (!sameSource(binding.source, body.source))
       return apiError(c, 400, 'invalid_request', 'To change the database destination, create a new connection.');
     next = { ...binding, source: body.source };
+  } else if (change === 'access') {
+    const body = await readBody(c, SetDatabaseAccess);
+    if (body instanceof Response) return body;
+    if (body.revision !== binding.revision) return outdated(c);
+    const changed = withAccess(binding, body.access);
+    if (typeof changed === 'string') return apiError(c, 400, 'invalid_request', changed);
+    next = changed;
   } else {
     const body = await readBody(c, AddDatabaseOperation);
     if (body instanceof Response) return body;
@@ -188,7 +232,7 @@ async function replace(c: ApiContext, rotation: boolean) {
       action,
       outcome: 'success',
       target: id,
-      detail: { operation: rotation ? 'rotate' : 'publish', engine: next.source.engine },
+      detail: { operation: change, engine: next.source.engine },
     },
     statements: [
       gateway.db
@@ -298,6 +342,36 @@ export function registerDatabaseRoutes(api: Hono<ApiEnv>) {
       revision,
     });
   });
-  api.post('/databases/:id/operations', (c) => replace(c, false));
-  api.post('/databases/:id/rotate', (c) => replace(c, true));
+  api.post('/databases/:id/operations', (c) => replace(c, 'publish'));
+  api.post('/databases/:id/rotate', (c) => replace(c, 'rotate'));
+  api.post('/databases/:id/access', (c) => replace(c, 'access'));
+  // The log and saved queries of any database connection of the signed-in owner, runner ones too.
+  const owned = async (c: ApiContext) => {
+    const { gateway, principal } = c.var;
+    const connection = await gateway.connections.get(principal.subject, c.req.param('id') ?? '');
+    return connection?.kind === 'database' ? connection : undefined;
+  };
+  api.get('/databases/:id/queries', async (c) => {
+    const connection = await owned(c);
+    if (!connection) return missing(c);
+    const { gateway, principal } = c.var;
+    const limit = Math.min(Math.max(Number(c.req.query('limit')) || 20, 1), 50);
+    const offset = Math.min(Math.max(Math.trunc(Number(c.req.query('offset')) || 0), 0), 10_000);
+    return c.json(await listDatabaseCalls(gateway, principal.subject, connection.id, { limit, offset }));
+  });
+  api.get('/databases/:id/saved', async (c) => {
+    const connection = await owned(c);
+    if (!connection) return missing(c);
+    const { gateway, principal } = c.var;
+    return c.json({ items: await listSavedQueries(gateway, principal.subject, connection.id) });
+  });
+  api.delete('/databases/:id/saved/:name', async (c) => {
+    const connection = await owned(c);
+    if (!connection) return missing(c);
+    const { gateway, principal } = c.var;
+    const name = c.req.param('name') ?? '';
+    if (!(await deleteSavedQuery(gateway, principal.subject, connection.id, name)))
+      return apiError(c, 404, 'not_found', 'No saved query of that name');
+    return c.body(null, 204);
+  });
 }

@@ -72,9 +72,11 @@ function metadataQuery(
 }
 
 type Query = DatabaseRead | MetadataRequest | null;
+/** A checked SELECT for a snapshot, which only the SQLite worker takes as it is. */
+type Select = { select: string; values: (boolean | number | string | null)[] };
 const isRead = (q: Query): q is DatabaseRead => !!q && 'object' in q;
 
-type Read = (stmt: string, values: (boolean | number | string)[]) => Promise<Record<string, unknown>[]>;
+export type Read = (stmt: string, values: (boolean | number | string)[]) => Promise<Record<string, unknown>[]>;
 async function checkedRead(q: Query, dialect: Parameters<typeof sqlPlan>[1], read: Read, signal: AbortSignal) {
   if (!isRead(q)) {
     const metadata = metadataQuery(dialect, q);
@@ -124,7 +126,7 @@ export function sqlConnection(source: DatabaseSource) {
   };
 }
 
-async function postgresClient(source: DatabaseSource, signal: AbortSignal) {
+export async function postgresClient(source: DatabaseSource, signal: AbortSignal, queryTimeout = TIMEOUT) {
   const { options, plaintextFallback } = sqlConnection(source);
   const open = async (ssl: object | false) => {
     const client = new Client({
@@ -134,7 +136,7 @@ async function postgresClient(source: DatabaseSource, signal: AbortSignal) {
       ssl,
       stream: source.access?.pgStream,
       connectionTimeoutMillis: TIMEOUT,
-      query_timeout: TIMEOUT,
+      query_timeout: queryTimeout,
     });
     const close = () => {
       void client.end().catch(() => {});
@@ -202,7 +204,7 @@ export async function postgres(source: DatabaseSource, q: Query, signal: AbortSi
   }
 }
 
-async function mysqlClient(source: DatabaseSource, signal: AbortSignal) {
+export async function mysqlClient(source: DatabaseSource, signal: AbortSignal) {
   const { options, plaintextFallback } = sqlConnection(source);
   const open = (ssl: object | undefined) =>
     createConnection({
@@ -258,7 +260,7 @@ export async function mysql(source: DatabaseSource, q: Query, signal: AbortSigna
 }
 
 /** SQLite snapshots must be mounted read-only by the operator. IPC contains no credentials or arbitrary runner options. */
-export async function sqlite(source: DatabaseSource, q: Query, signal: AbortSignal) {
+export async function sqlite(source: DatabaseSource, q: Query | Select, signal: AbortSignal) {
   const path = source.access?.snapshot ? source.access.snapshot(source.url) : source.url;
   if (!isAbsolute(path) || path.includes('\0')) throw new DatabaseError('invalid_source');
   const entry = new URL(import.meta.url.endsWith('.ts') ? './worker.mjs' : './database-worker.js', import.meta.url);
@@ -266,7 +268,8 @@ export async function sqlite(source: DatabaseSource, q: Query, signal: AbortSign
   const close = () => child.kill('SIGKILL');
   const exited = once(child, 'exit');
   signal.addEventListener('abort', close, { once: true });
-  const plan = isRead(q) ? sqlPlan(q, 'sqlite') : null;
+  const raw = !!q && 'select' in q;
+  const plan = !raw && isRead(q) ? sqlPlan(q, 'sqlite') : null;
   const request = async (data: object) => {
     const result = once(child, 'message', { signal });
     child.send(data);
@@ -277,6 +280,10 @@ export async function sqlite(source: DatabaseSource, q: Query, signal: AbortSign
   try {
     return await Promise.race([
       (async () => {
+        if (raw) {
+          await request({ path, schema: 'SELECT 1' });
+          return request({ select: q.select, values: q.values, maxBytes: MAX_BYTES });
+        }
         if (!isRead(q) || !plan) {
           const metadata = metadataQuery('sqlite', isRead(q) ? null : q);
           return request({ path, schema: metadata.sql, values: metadata.values });

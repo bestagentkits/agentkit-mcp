@@ -49,7 +49,8 @@ export function mongoTarget(input: string) {
   };
 }
 
-export async function mongo(source: DatabaseSource, q: DatabaseRead | MetadataRequest | null, signal: AbortSignal) {
+/** One client per call, with the same transport rules for reads and writes. */
+export async function mongoClient(source: DatabaseSource, signal: AbortSignal, socketTimeout = TIMEOUT) {
   const { url, tls, skipCertificate, skipHostname } = mongoTarget(source.url);
   if (
     !['mongodb:', 'mongodb+srv:'].includes(url.protocol) ||
@@ -61,13 +62,13 @@ export async function mongo(source: DatabaseSource, q: DatabaseRead | MetadataRe
   // The driver initializes random state on import. Workers must do that inside a request.
   const { MongoClient } = await import('mongodb');
   signal.throwIfAborted();
-  const client = new MongoClient(url.href, {
+  return new MongoClient(url.href, {
     maxPoolSize: 1,
     retryReads: false,
     retryWrites: false,
     serverSelectionTimeoutMS: TIMEOUT,
     connectTimeoutMS: TIMEOUT,
-    socketTimeoutMS: TIMEOUT,
+    socketTimeoutMS: socketTimeout,
     tls,
     ...(tls && skipCertificate ? { tlsAllowInvalidCertificates: true } : {}),
     ...(tls && skipHostname ? { tlsAllowInvalidHostnames: true } : {}),
@@ -75,6 +76,10 @@ export async function mongo(source: DatabaseSource, q: DatabaseRead | MetadataRe
     ...(source.access?.lookup ? { lookup: source.access.lookup } : {}),
     ...(source.access && url.protocol === 'mongodb:' ? { directConnection: true } : {}),
   });
+}
+
+export async function mongo(source: DatabaseSource, q: DatabaseRead | MetadataRequest | null, signal: AbortSignal) {
+  const client = await mongoClient(source, signal);
   try {
     if (!q || !('object' in q)) return await mongoMetadata(client, signal, q);
     const collection = client.db().collection(q.object);

@@ -30,6 +30,7 @@ import { ShownBaseUrl } from './api-vault-schemas.js';
 import { connectionHealth } from './connection-health.js';
 import type { GatewayContext } from './context.js';
 import { validRunnerCredential } from './database.js';
+import { forgetDatabaseRecords } from './database-records.js';
 import { DIRECT_DATABASE_URL } from './database-runtime.js';
 import { countConnections, MAX_CONNECTIONS_PER_OWNER } from './limits.js';
 import { forgetConnectionStatements } from './response-cache-store.js';
@@ -73,7 +74,7 @@ export const CONNECTION_FIELDS = Object.keys(ConnectionView.shape);
 
 export const NewConnectionBody = z
   .object({
-    kind: z.literal('database').optional().describe('A registered, read-only AgentKit database runner'),
+    kind: z.literal('database').optional().describe('A registered AgentKit database runner'),
     name: z.string().max(32),
     url: z.string().max(2048),
     // Validated by parseCredential; kept opaque here so schema errors never echo values.
@@ -602,6 +603,7 @@ export function registerConnectionRoutes(api: Hono<ApiEnv>): void {
         ...(revoked !== null ? { detail: { grantRevoked: revoked } } : {}),
       }),
       [
+        ...(connection.kind === 'database' ? forgetDatabaseRecords(gateway, principal.subject, id) : []),
         ...(gateway.config.gatewayResponseCacheEnabled
           ? forgetConnectionStatements(gateway.db, principal.subject, id)
           : []),

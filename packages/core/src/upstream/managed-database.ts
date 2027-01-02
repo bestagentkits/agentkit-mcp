@@ -45,6 +45,33 @@ export const CreateDatabase = z.strictObject({
 });
 export const AddDatabaseOperation = z.strictObject({ revision, operation });
 export const RotateDatabase = z.strictObject({ revision, source });
+export const SetDatabaseAccess = z.strictObject({
+  revision,
+  access: z
+    .enum(['read', 'write', 'full'])
+    .describe(
+      'read: fixed reads. write: also insert, update and delete rows of the selected tables. full: every table and row, with custom queries and statements.',
+    ),
+});
+const statement = z.record(z.string(), z.unknown()).nullable();
+export const DatabaseCallList = z.strictObject({
+  items: z.array(
+    z.strictObject({
+      id: z.string(),
+      at: z.string(),
+      tool: z.string(),
+      client: z.string(),
+      outcome: z.string(),
+      rows: z.number().int().nullable(),
+      durationMs: z.number().int().nullable(),
+      statement,
+    }),
+  ),
+  nextOffset: z.number().int().nullable(),
+});
+export const DatabaseSavedList = z.strictObject({
+  items: z.array(z.strictObject({ name: z.string(), tool: z.string(), updatedAt: z.string(), statement })),
+});
 export const DatabaseCapabilities = z.strictObject({ engines: z.array(engine) });
 export const DatabaseSchema = z.strictObject({ objects: z.array(object).max(256) });
 export const DatabaseDetails = z.union([
