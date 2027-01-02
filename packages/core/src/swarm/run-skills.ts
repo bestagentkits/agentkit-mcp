@@ -11,6 +11,7 @@ import { canonicalJson } from '../policy/canonical-json.js';
 import { BUILTIN_SKILL_FILES } from '../skills/builtin-skills.js';
 import { createCompositeSkillProvider } from '../skills/composite-skill-provider.js';
 import { createStaticSkillProvider, type SkillEntry, type SkillProvider } from '../skills/skill-provider.js';
+import { UPLOADED_SKILL_PUBLISHER } from '../skills/uploaded-skills.js';
 import { fail, type SwarmResult } from './failure.js';
 
 /**
@@ -31,10 +32,18 @@ export interface SkillBundle {
 export function runLibrary(
   services: Pick<ModuleServices, 'skillLibrary' | 'uploadedSkills'>,
 ): SkillProvider | undefined {
-  const providers = [services.skillLibrary?.provider, services.uploadedSkills?.ownedProvider].filter(
-    (provider) => provider !== undefined,
-  );
-  return providers.length > 1 ? createCompositeSkillProvider({ providers }) : providers[0];
+  const installed = services.skillLibrary?.provider;
+  const uploaded = services.uploadedSkills?.ownedProvider;
+  if (!installed || !uploaded) return installed ?? uploaded;
+  const listing = createCompositeSkillProvider({ providers: [installed, uploaded] });
+  // By URI, never through a listing: one leaves out installed skills that are not loaded yet. The
+  // library refuses the `uploaded` publisher, so the prefix decides.
+  const sourceOf = (uri: string) => (uri.startsWith(`skill://${UPLOADED_SKILL_PUBLISHER}/`) ? uploaded : installed);
+  return {
+    list: (principal) => listing.list(principal),
+    get: (uri, principal) => sourceOf(uri).get(uri, principal),
+    read: (uri, principal) => sourceOf(uri).read(uri, principal),
+  };
 }
 
 /**
@@ -87,7 +96,7 @@ export async function bundleSkill(
   if (!entry) {
     return fail(
       'file_not_usable',
-      `No skill ${uri} can go into a run. Only skills that come with this gateway and skills installed in your library can; paid kit skills cannot. An installed skill that cannot be loaded just now is refused too: try again later`,
+      `No skill ${uri} can go into a run. Only skills that come with this gateway and skills you installed or uploaded can; paid kit skills and skills an agent wrote cannot. An installed skill that cannot be loaded just now is refused too: try again later`,
     );
   }
   const { name } = entry.frontmatter;

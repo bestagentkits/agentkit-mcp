@@ -201,5 +201,20 @@ describe('uploaded skills in Swarm runs', () => {
     expect(await library?.read('skill://uploaded/mine/SKILL.md', principal)).toBeDefined();
     expect(await library?.get(URI, principal)).toBeUndefined();
     expect(await library?.read(URI, principal)).toBeUndefined();
+
+    // An installed skill a listing leaves out is still read by its address.
+    const asked: string[] = [];
+    const installed = {
+      list: async () => [],
+      get: async (uri: string) => {
+        asked.push(uri);
+        return undefined;
+      },
+      read: async () => undefined,
+    };
+    const both = runLibrary({ uploadedSkills: uploads, skillLibrary: { provider: installed } as never });
+    await both?.get('skill://acme/report/SKILL.md', principal);
+    expect(asked).toEqual(['skill://acme/report/SKILL.md']);
+    expect(await both?.get('skill://uploaded/mine/SKILL.md', principal)).toBeDefined();
   });
 });
