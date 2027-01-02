@@ -1,6 +1,6 @@
 # Direct database connections
 
-Open **Databases** in the dashboard and choose a connector. A dedicated read-only account is safest; a read-write login also works (see [connection URLs](#connection-urls)). The owner enters connection details in the setup form, and saves. Step 2 is preset: tables are ticked without fields that look like secrets, every row the login can read is in scope, and **Save and turn on** approves the read tools. Check the list, because the name filter cannot know every sensitive column. The database provider still controls login, TLS, network access and grants.
+Open **Databases** in the dashboard and choose a connector. A dedicated read-only account is safest; a read-write login also works (see [connection URLs](#connection-urls)). The owner enters connection details in the setup form, and saves. Step 2 is preset: tables are ticked without fields that look like secrets, every row the login can read is in scope, and **Save and turn on** approves the tools of the [access level](#access-levels) you chose. Check the list, because the name filter cannot know every sensitive column. The database provider still controls login, TLS, network access and grants.
 
 A direct connection runs the [database runner](databases.md) protocol inside the gateway. The gateway stores the source and its credentials in the encrypted credential record. Use the [isolated runner](database-adapters.md) when the credentials must stay outside the gateway, the source is private, or the gateway restricts destinations to an explicit list of hosts. Keep secrets out of MCP tool arguments, agent sessions, screenshots and logs.
 
@@ -35,7 +35,28 @@ Without TLS, MySQL accounts using `caching_sha2_password` receive the password e
 
 Workers cannot skip certificate checks on an outbound socket. `sslmode=no-verify` always fails there, and `prefer` means a verified certificate or else no TLS. On the hosted gateway a self-signed server therefore works only with `sslmode=disable` or `prefer` against a server that also accepts plain connections. Use a self-hosted Node gateway or a runner otherwise.
 
-Every read runs in a read-only transaction (PostgreSQL, MySQL) or as a fixed read operation (MongoDB, D1, SQLite), whatever the login may do. The gateway has no write tool.
+Every read runs in a read-only transaction (PostgreSQL, MySQL) or as a fixed read operation (MongoDB, D1, SQLite), whatever the login may do. Changes go through `db_insert`, `db_update`, `db_delete` and `db_execute` only, which a connection has only at a level that allows them.
+
+## Access levels
+
+| Level                         | Agents can                                                                             | Needs                                    |
+| ----------------------------- | -------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Full access (new connections) | Everything below on every table, change or remove tables, `db_query` and `db_execute`  | No tenant field. SQLite: `db_query` only |
+| Read and change picked tables | `db_insert`, `db_update`, `db_delete` on the shared tables, refused past the row limit | Structured reads. Not SQLite             |
+| Read only                     | Read                                                                                   |                                          |
+
+Change the level on the database page under **What agents can do**. Connections made before this
+existed stay read-only until you do. Tick **Ask me before any change** to approve each write; an
+account that is not in automatic mode is asked anyway. A read-only database login blocks changes
+whatever the level.
+
+Full access reads every column the login can, including password and token columns (results mask
+columns with secret-looking names, which a renamed column evades), and can drop tables. D1
+statements and schema changes are not rolled back. Keep backups.
+
+**What agents ran** on the database page lists each call with its statement and parameters, kept
+encrypted for 30 days; returned rows are not stored. **Saved queries** holds the statements an agent
+saved with `save_as` and runs with `saved`. See [ADR 0094](adr/0094-agents-change-databases.md).
 
 For a provider that requires private networking, special driver options, client certificates or a fixed source IP, deploy the isolated runner in an appropriate network. Keep inbound and outbound access limited to the required services. Avoid widening a provider firewall just to make a preset work.
 

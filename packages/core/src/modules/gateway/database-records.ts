@@ -3,7 +3,7 @@ import type { EncryptedCredential } from '../../upstream/credential-vault.js';
 import type { GatewayContext } from './context.js';
 
 /**
- * What agents ran on a database, and the statements they saved (ADR 0093). A statement and its
+ * What agents ran on a database, and the statements they saved (ADR 0094). A statement and its
  * parameters are sealed under the owner: they can hold the values the agent wrote. Rows a database
  * returned are never stored.
  */

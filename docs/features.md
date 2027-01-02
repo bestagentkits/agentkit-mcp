@@ -1378,7 +1378,7 @@ One tool, `memory`, with an `action`:
 
 ## Databases over MCP
 
-A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports calls the client waits for (`mcp_call_tool`, `api_call_batch` and a waited `mcp_run_code` run, which store nothing; [ADR 0090](adr/0090-database-reads-in-batch-and-code-mode.md)), explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. See the [connector matrix](database-adapters.md) for engine-specific limits.
+A [database connection](databases.md) exposes versioned read operations and optional structured exploration through a separate Node runner. The gateway supports calls the client waits for (`mcp_call_tool`, `api_call_batch` and a waited `mcp_run_code` run, which store nothing; [ADR 0090](adr/0090-database-reads-in-batch-and-code-mode.md)), explicit review, revocation, audit and trace correlation. The three database Skills cover setup, querying and diagnostics. A connection can also let agents insert, update and delete rows, change tables and run their own queries, with optional approval, an encrypted 30-day call log and saved queries ([access levels](database-direct-adapters.md#access-levels), [ADR 0094](adr/0094-agents-change-databases.md)). See the [connector matrix](database-adapters.md) for engine-specific limits.
 
 ## SSH over MCP
 

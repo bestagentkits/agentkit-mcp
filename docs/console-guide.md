@@ -131,7 +131,9 @@ interrupted import.
 ## Connect a database
 
 Open **Databases** → **Connect a database**. Pick a connector, enter the login over HTTPS (read-only is
-safest), test the source, untick anything agents should not read and select **Save and turn on**. Tenant
+safest), test the source, choose what agents may do (**Full access**, **Read and change the tables I
+pick** or **Read only**), untick anything they should not see and select **Save and turn on**. The
+database page shows what agents ran and the queries they saved. Tenant
 scoping and saved lookups are under **More options**. A database on a private network uses **Use a
 database runner**.
 

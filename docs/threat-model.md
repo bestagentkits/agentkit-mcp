@@ -1371,7 +1371,8 @@ new consent.
 
 [ADR 0081](adr/0081-direct-databases.md) places the driver and decryption boundary inside the
 gateway for direct connections. A dedicated read-only login on a reporting view is recommended, not enforced:
-reads are fixed and read-only, but the sealed login keeps whatever it may do. An owner may also
+reads are read-only, but the sealed login keeps whatever it may do, and a connection that allows
+changes uses it ([ADR 0094](adr/0094-agents-change-databases.md)). An owner may also
 choose any port and turn certificate checks or TLS off in the URL, which exposes that login to the
 network path; the default stays verified and the console warns. Targets must be public addresses,
 and URL options other than a fixed set never reach a driver. Inspection
@@ -1381,6 +1382,14 @@ after credential rotation and verify access with two tenants. Use an isolated ru
 targets and whenever the gateway must not handle database credentials. Console scripts see
 credentials as they are entered and authorized results while displayed. Require HTTPS, trusted
 browsers and request-body redaction at ingress. Keep credentials out of agent context.
+
+**Changes by agents.** On Full access (the default for a new connection) an agent, or text in a row
+that misleads it, can read any column the login can (names that look secret are only masked in
+answers) and change or drop tables. Limits: the login's grants, row caps with rollback where the
+engine can, one statement per call, write tools that go through policy and optional approval, no
+replay, and a sealed 30-day log of every call. Statements and parameters in that log and in saved
+queries can hold personal data. Residual: D1 and schema statements do not roll back; recovery is the
+database's own backups.
 
 ## Database runner trust
 

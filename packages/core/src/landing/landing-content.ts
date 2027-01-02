@@ -143,6 +143,11 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
           'Each grant names one tenant and the runner adds that match to every read. A read returns at most 200 rows and 128 KiB.',
       },
       {
+        name: 'Changes and custom queries when you want them',
+        description:
+          'Connect in the console and choose what agents may do: read only, change picked tables, or full access with their own queries. Ask to approve each change, and see an encrypted 30-day log of what ran.',
+      },
+      {
         name: 'Reviewed before use',
         description:
           'A new or changed operation waits until you approve its fingerprint, and every call passes the same policy and audit trail as your other tools.',
@@ -563,7 +568,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'How do Databases over MCP work?',
     answer:
-      'You run a small database runner next to your data, give it an HTTPS address the gateway can reach and add it to the gateway as a connection. You review each read it offers, then agents call it like any MCP tool. Agents never get the connection details or write SQL, and every read is limited to the tenant its grant names.',
+      'You run a small database runner next to your data, give it an HTTPS address the gateway can reach and add it to the gateway as a connection. You review each read it offers, then agents call it like any MCP tool. Agents never get the connection details or write SQL, and every read is limited to the tenant its grant names. A database you connect in the console can also let agents change data and run their own queries, at the access level you choose.',
   },
   {
     question: 'Can an agent run any command over SSH?',

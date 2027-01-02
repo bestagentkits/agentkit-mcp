@@ -187,7 +187,7 @@ export const PURGE_COUNTER_ROUNDS = 5;
 export const BATCH_ITEM_QUERIES = 15;
 /**
  * The same for a database read, which checks its authorization again as it is sent, and also
- * opens and closes its log entry (ADR 0093): 22 for a call and 25 with its `approvalId`, pinned in
+ * opens and closes its log entry (ADR 0094): 22 for a call and 25 with its `approvalId`, pinned in
  * `database.test.ts`.
  */
 export const BATCH_DATABASE_ITEM_QUERIES = 22;

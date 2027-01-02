@@ -116,6 +116,11 @@ export const PRIMARY_FEATURES: readonly PrimaryFeature[] = [
           'Mỗi quyền truy cập gắn với một tenant và trình chạy thêm điều kiện đó vào mọi lượt đọc. Mỗi lượt đọc trả tối đa 200 dòng và 128 KiB.',
       },
       {
+        name: 'Thay đổi dữ liệu và tự viết query khi bạn muốn',
+        description:
+          'Kết nối trong console và chọn quyền của agent: chỉ đọc, sửa các bảng đã chọn, hoặc toàn quyền kèm query tự viết. Có thể yêu cầu duyệt từng thay đổi và xem log mã hoá 30 ngày.',
+      },
+      {
         name: 'Duyệt trước khi dùng',
         description:
           'Thao tác mới hoặc đã thay đổi phải chờ bạn duyệt mã nhận dạng. Mỗi lượt gọi đều áp dụng cùng chính sách và ghi nhật ký như các công cụ khác.',
@@ -522,7 +527,7 @@ export const FAQ: readonly FaqItem[] = [
   {
     question: 'Databases over MCP hoạt động thế nào?',
     answer:
-      'Bạn chạy một trình chạy cơ sở dữ liệu nhỏ cạnh dữ liệu, cấp cho nó một địa chỉ HTTPS mà cổng MCP truy cập được, rồi thêm vào cổng MCP như một kết nối. Bạn duyệt từng thao tác đọc, sau đó agent gọi chúng như mọi công cụ MCP khác. Agent không nhận thông tin kết nối, không viết SQL và mỗi lượt đọc chỉ nằm trong tenant mà quyền truy cập chỉ định.',
+      'Bạn chạy một trình chạy cơ sở dữ liệu nhỏ cạnh dữ liệu, cấp cho nó một địa chỉ HTTPS mà cổng MCP truy cập được, rồi thêm vào cổng MCP như một kết nối. Bạn duyệt từng thao tác đọc, sau đó agent gọi chúng như mọi công cụ MCP khác. Agent không nhận thông tin kết nối, không viết SQL và mỗi lượt đọc chỉ nằm trong tenant mà quyền truy cập chỉ định. Database kết nối trong console còn có thể cho agent thay đổi dữ liệu và chạy query tự viết, theo mức quyền bạn chọn.',
   },
   {
     question: 'Agent có chạy được lệnh bất kỳ qua SSH không?',

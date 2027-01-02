@@ -321,7 +321,7 @@ describe('database access levels', () => {
   });
   it('knows when every change already waits for approval', () => {
     const rule = (target: string, effect: 'approve' | 'allow') =>
-      ({ id: target, level: 'tool', target, action: 'invoke', effect, origin: null, createdAt: '' }) as const;
+      ({ id: target, level: 'tool', target, action: 'invoke', effect, origin: null, createdAt: 0 }) as const;
     const tools = ['db_insert', 'db_update'];
     expect(asksBefore([rule('id1/db_insert', 'approve')], 'id1', tools)).toBe(false);
     expect(asksBefore([rule('id1/db_insert', 'approve'), rule('id1/db_update', 'approve')], 'id1', tools)).toBe(true);

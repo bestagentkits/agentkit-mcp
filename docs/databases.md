@@ -1,6 +1,6 @@
 # Answer an order question over MCP
 
-Use this guide to let a support agent check an order without giving it a database login or a general query tool. The example publishes one operation, `order_status`. The query runs inside the gateway for a direct connection or on a separate Node runner next to the database. The gateway receives the authorized fields and passes them to the client. The client and its model may retain those fields. Select only data they should see.
+Use this guide to let a support agent check an order without giving it a database login or a general query tool (choose **Read only** and a saved lookup; a new connection otherwise starts on [Full access](database-direct-adapters.md#access-levels)). The example publishes one operation, `order_status`. The query runs inside the gateway for a direct connection or on a separate Node runner next to the database. The gateway receives the authorized fields and passes them to the client. The client and its model may retain those fields. Select only data they should see.
 
 See [adapter requirements](database-adapters.md), [moving definitions](db-runner-portability.md) and [the trust model](adr/0078-databases-over-mcp.md).
 
@@ -17,7 +17,7 @@ open **More**. Existing runner connections appear here too.
    the gateway.
 2. Select **Test connection**. Step 2 arrives ready: your tables are ticked (backup and
    scratch tables and password- or token-like fields stay off), agents read every row the login
-   can see, and **Save and turn on** publishes and approves the read tools. For the narrow example
+   can see, and **Save and turn on** publishes and approves the tools of the chosen [access level](database-direct-adapters.md#access-levels). For the narrow example
    below open **More options**, choose tenant `tenant_id` with value `north`, choose **Saved
    lookup**, name it `order_status`, then under the `orders` **Fields** return `status` and
    `updated_at` and search by `order_ref`. Keep all rows only when the source itself already

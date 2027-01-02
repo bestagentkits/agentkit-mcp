@@ -131,7 +131,7 @@ việc import bị gián đoạn, hãy xem lại danh sách máy chủ trước 
 
 Mở **Databases** → **Connect a database**, chọn nhà cung cấp, nhập thông tin đăng nhập qua HTTPS
 (an toàn nhất là tài khoản chỉ đọc), kiểm tra nguồn, bỏ chọn những gì agent không nên đọc rồi chọn
-**Save and turn on**. Lọc theo tenant và câu tra cứu lưu sẵn nằm trong **More options**. Database
+**Save and turn on**. Khi lưu, chọn mức quyền của agent: **Full access** (mặc định cho kết nối mới), **Read and change the tables I pick** hoặc **Read only**; tick **Ask me before any change** nếu muốn duyệt từng thay đổi. Trang database cho xem agent đã chạy gì và các query đã lưu. Lọc theo tenant và câu tra cứu lưu sẵn nằm trong **More options**. Database
 trong mạng riêng thì dùng **Use a database runner**.
 
 Mỗi database có một trang riêng liệt kê các tool. **Try** đưa sẵn câu yêu cầu để dán vào ứng dụng AI,

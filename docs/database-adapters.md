@@ -54,6 +54,6 @@ The script creates a separate Docker network, publishes loopback-only ports, see
 ## Add a connector
 
 1. Define its engine and trusted source settings in [plan.ts](../apps/node/src/databases/plan.ts) and [the runner config parser](../apps/node/src/database-runner/config.ts). Validate the endpoint, allowed options and TLS requirements. Keep portable exports free of targets and credentials.
-2. Select only supported tools in [the catalog](../apps/node/src/database-runner/catalog.ts). Use the grant-bound `DatabaseRead` plan. Do not accept raw statements, target selection or tenant values from a tool.
+2. Select only supported tools in [the catalog](../apps/node/src/database-runner/catalog.ts). Use the grant-bound `DatabaseRead` plan. Accept raw statements only in `db_query` and `db_execute` ([ADR 0094](adr/0094-agents-change-databases.md)); never target selection or tenant values.
 3. Implement one read path and register it in [driver.ts](../apps/node/src/databases/driver.ts). Bind values natively, restrict identifiers, check schema compatibility, limit resource use before buffering, propagate cancellation and close clients on every outcome. Map driver failures to fixed codes. Never log a query or result.
 4. Add synthetic fixtures and negative cases to [drivers.test.ts](../apps/node/test/databases/drivers.test.ts). Run both MCP client tests, verify the bundled runner, document unsupported behavior and update the capability matrix before exposing a new tool.

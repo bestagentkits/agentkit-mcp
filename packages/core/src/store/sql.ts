@@ -3113,8 +3113,8 @@ export const MIGRATIONS: readonly Migration[] = [
     ],
   },
   {
-    id: '0102_database_records',
-    // What agents ran on a database and the statements they saved (ADR 0093), both sealed under the
+    id: '0103_database_records',
+    // What agents ran on a database and the statements they saved (ADR 0094), both sealed under the
     // owner. Additive: an older build ignores the tables.
     statements: [
       `CREATE TABLE IF NOT EXISTS database_call_log (
