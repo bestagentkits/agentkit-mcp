@@ -14,7 +14,7 @@ import type { ModuleServices } from '../modules/module.js';
 import { requireSkillsRead } from '../skills/skill-provider.js';
 import { ensureSchema } from '../store/sql.js';
 import { registerSkillCompatTools, SKILL_COMPAT_TOOL_NAMES } from '../tools/skill-compat-tools.js';
-import { runSkillSources } from './run-skills.js';
+import { runLibrary, runSkillSources } from './run-skills.js';
 import { createSwarmStore } from './store.js';
 import { registerStoreSkillTools } from './store-skill-tools.js';
 
@@ -64,7 +64,7 @@ export async function swarmMcp(services: ModuleServices, input: unknown): Promis
       expiresAt: Math.floor(run.request.agentkitMcp.expiresAt / 1000),
     };
     // Never use the broader skill composition, which includes licensed commercial packages.
-    const skills = requireSkillsRead(await runSkillSources(services.skillLibrary?.provider));
+    const skills = requireSkillsRead(await runSkillSources(runLibrary(services)));
     const server = new McpServer(
       { name: 'agentkit-mcp', title: 'AgentKit MCP', version: config.version },
       { supportedProtocolVersions: [revision], capabilities: { tools: { listChanged: false } } },

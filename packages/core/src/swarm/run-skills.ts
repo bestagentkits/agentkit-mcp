@@ -5,6 +5,7 @@ import { hasScope, SCOPES } from '../auth/scopes.js';
 import { tokenize } from '../catalog/bm25.js';
 import { DEFAULT_DECISION_CONFIG, type DecisionConfig } from '../decisions/decision-config.js';
 import { MAX_TASK_CHARS, rankCandidates } from '../decisions/decision-engine.js';
+import type { ModuleServices } from '../modules/module.js';
 import { logFailure } from '../observability/log-line.js';
 import { canonicalJson } from '../policy/canonical-json.js';
 import { BUILTIN_SKILL_FILES } from '../skills/builtin-skills.js';
@@ -14,7 +15,7 @@ import { fail, type SwarmResult } from './failure.js';
 
 /**
  * The skills of one run (ADR 0073). Only skills that come with the gateway and those the owner
- * installed in their library can be copied into a run: paid kit skills are commercial content, which
+ * installed in or uploaded to their library can be copied into a run: paid kit skills are commercial content, which
  * may reach neither the model provider nor the files of a run, so their source is never asked.
  */
 export interface SkillBundle {
@@ -24,6 +25,16 @@ export interface SkillBundle {
   /** `{ uri, files: { path: text } }` as canonical JSON. */
   bytes: Uint8Array;
   sha256: string;
+}
+
+/** The owner's library as a run sees it: installed releases, and what they uploaded themselves. */
+export function runLibrary(
+  services: Pick<ModuleServices, 'skillLibrary' | 'uploadedSkills'>,
+): SkillProvider | undefined {
+  const providers = [services.skillLibrary?.provider, services.uploadedSkills?.ownedProvider].filter(
+    (provider) => provider !== undefined,
+  );
+  return providers.length > 1 ? createCompositeSkillProvider({ providers }) : providers[0];
 }
 
 /**

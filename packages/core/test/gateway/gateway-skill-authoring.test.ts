@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { writeZip } from '../../src/skills/upload-archive.js';
+import { createUploadedSkills } from '../../src/skills/uploaded-skills.js';
+import { runLibrary } from '../../src/swarm/run-skills.js';
 import { createLibraryRegistry } from '../skills/library-registry.js';
 import { auditRows, createGatewayHarness, type Payload, payload } from './gateway-harness.js';
 
@@ -181,5 +184,22 @@ describe('skills_create', () => {
     const { create } = await connect();
     expect((await h.api('POST', '/permissions/stop', await manager())).status).toBe(200);
     expect(JSON.stringify(await create(skill))).toContain('stopped_by_owner');
+  });
+});
+
+describe('uploaded skills in Swarm runs', () => {
+  it('gives a run what the owner uploaded and nothing an agent wrote', async () => {
+    const { h, connect } = await setup();
+    const { create } = await connect();
+    await create(skill);
+    const uploads = createUploadedSkills(h.db);
+    const bytes = new TextEncoder().encode('---\nname: mine\ndescription: d\n---\nbody\n');
+    await uploads.upload('user-1', writeZip([{ path: 'mine/SKILL.md', bytes }]), { replace: new Set(), fileName: 'x' });
+    const principal = { kind: 'user', subject: 'user-1', clientId: 'agent', scopes: ['skills:read'] } as never;
+    const library = runLibrary({ uploadedSkills: uploads });
+    expect((await library?.list(principal))?.map((entry) => entry.uri)).toEqual(['skill://uploaded/mine/SKILL.md']);
+    expect(await library?.read('skill://uploaded/mine/SKILL.md', principal)).toBeDefined();
+    expect(await library?.get(URI, principal)).toBeUndefined();
+    expect(await library?.read(URI, principal)).toBeUndefined();
   });
 });

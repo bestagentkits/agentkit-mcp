@@ -8,7 +8,7 @@ import { callConnectedTool, connectedTools } from '../../swarm/connected-tools.j
 import type { GitHubConnector, GitHubStatusConnector } from '../../swarm/github-connection.js';
 import type { ModelPreset } from '../../swarm/limits.js';
 import { ownerRuntime } from '../../swarm/owner-runtime.js';
-import { runSkillSources } from '../../swarm/run-skills.js';
+import { runLibrary, runSkillSources } from '../../swarm/run-skills.js';
 import { createSwarmService, type SwarmService } from '../../swarm/service.js';
 import { createSwarmStore } from '../../swarm/store.js';
 import { createStatusComments, type StatusComments } from '../../swarm/triggers/comments.js';
@@ -140,7 +140,7 @@ export function createSwarmModule(options: SwarmModuleOptions = {}): SwarmModule
       artifacts: await artifactsOf(services),
       documentReader: options.documentReader,
       ...(config.swarmGitHubEnabled ? { github: { connector: options.github ?? null, origin } } : {}),
-      ...(config.swarmSkillsEnabled ? { skills: await runSkillSources(services.skillLibrary?.provider) } : {}),
+      ...(config.swarmSkillsEnabled ? { skills: await runSkillSources(runLibrary(services)) } : {}),
       ...(config.swarmToolsEnabled && options.gatewayContext
         ? { tools: connectedTools(await options.gatewayContext(services)) }
         : {}),
