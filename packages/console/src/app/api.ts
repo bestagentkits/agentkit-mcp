@@ -225,6 +225,9 @@ export interface Endpoints {
 export type EndpointKey = keyof Endpoints;
 
 /** Every route the client calls; the contract test checks each against the OpenAPI document. */
+/** Changes whose body is a file rather than JSON, sent by their own client method. */
+export const UPLOAD_ROUTES = ['POST /skills/uploads'] as const;
+
 export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /databases/capabilities',
   'POST /databases/inspect',
