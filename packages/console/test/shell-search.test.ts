@@ -10,6 +10,7 @@ const data = {
   swarmApprovals: read({ approvals: [] }),
   approvals: read({ items: [], nextOffset: null }),
   savedSkills: read({ items: [] }),
+  uploads: read([]),
   connections: read({
     items: [
       { id: 'a', name: 'billing', url: 'https://mcp.example.com/mcp', enabled: true, status: 'auth_required' },

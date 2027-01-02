@@ -186,7 +186,17 @@ function Dropzone({ locked, reload }: { locked: boolean; reload: () => void }) {
 const statusOf = (skill: UploadedSkillView) =>
   skill.waiting ? 'Waiting for you to turn it on' : skill.enabled ? 'Enabled' : 'Disabled';
 
-function Detail({ name, query, locked }: { name: string; query: URLSearchParams; locked: boolean }) {
+function Detail({
+  name,
+  query,
+  locked,
+  reload,
+}: {
+  name: string;
+  query: URLSearchParams;
+  locked: boolean;
+  reload: () => void;
+}) {
   const { client } = useConsole();
   const now = useNow();
   const change = useChange();
@@ -197,6 +207,8 @@ function Detail({ name, query, locked }: { name: string; query: URLSearchParams;
         <>
           {change.last && <ChangeOutcome {...change.last} success={() => <>{change.last?.label} completed.</>} />}
           <SkillDetail
+            // A new revision reads its files again, so what is on screen is what gets turned on.
+            key={skill.revision}
             view="uploaded"
             skill={skill.name}
             title={skill.name}
@@ -225,6 +237,7 @@ function Detail({ name, query, locked }: { name: string; query: URLSearchParams;
                     const body = { enabled: !skill.enabled, revision: skill.revision };
                     await change.run(label, () => client.patch('PATCH /skills/uploads/{name}', { name }, body));
                     detail.reload();
+                    reload();
                   }}
                 >
                   {skill.enabled ? 'Turn off' : 'Turn on'}
@@ -262,7 +275,7 @@ export function UploadedSkills({
     setRemove(null);
     if (await change.run(label, action)) reload();
   }
-  if (chosen) return <Detail name={chosen} query={query} locked={locked} />;
+  if (chosen) return <Detail name={chosen} query={query} locked={locked} reload={reload} />;
   return (
     <section aria-label="Your uploads">
       <Dropzone locked={locked} reload={reload} />
