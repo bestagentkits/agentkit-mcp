@@ -5481,6 +5481,807 @@ paths:
         - "mcp:invoke"
       x-rate-limit-buckets:
         - api_mutation
+  /skills/uploads:
+    get:
+      operationId: listUploadedSkills
+      tags:
+        - skill-library
+      summary: "List the skills the caller uploaded"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/UploadedSkillList"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - skill_library_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    post:
+      operationId: uploadSkills
+      tags:
+        - skill-library
+      summary: "Add every skill of a zip or .skill file"
+      description: "The body is the zip itself (`Content-Type: application/zip`, at most 10 MiB). Every folder holding `SKILL.md` becomes a skill, served to the caller only at `skill://uploaded/<name>/SKILL.md`. Each answers its own result; one that is refused does not stop the others. A skill that exists with other content is replaced only when `replace` names it. Nothing uploaded is executed."
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: replace
+          in: query
+          description: "The name of an existing skill this upload may replace; repeatable"
+          schema:
+            type: array
+            items:
+              type: string
+        - name: file
+          in: query
+          description: "The uploaded file name, used to name a skill that states none"
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              contentMediaType: application/octet-stream
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SkillUploadResults"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - skill_library_unavailable
+        "413":
+          description: "Request body too large: `invalid_request`, `payload_too_large`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+            - payload_too_large
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /skills/uploads/{name}:
+    get:
+      operationId: getUploadedSkill
+      tags:
+        - skill-library
+      summary: "Read one uploaded skill and its file list"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/UploadedSkillDetail"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - skill_library_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+    patch:
+      operationId: patchUploadedSkill
+      tags:
+        - skill-library
+      summary: "Enable or disable an uploaded skill"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/UploadedSkillPatchRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/UploadedSkillEnvelope"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - skill_library_unavailable
+        "413":
+          "$ref": "#/components/responses/PayloadTooLarge"
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+    delete:
+      operationId: deleteUploadedSkill
+      tags:
+        - skill-library
+      summary: "Remove an uploaded skill"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: "No content"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`, `separation_of_duties`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+            - separation_of_duties
+        "404":
+          description: "Not found: `not_found`, `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - skill_library_unavailable
+        "429":
+          "$ref": "#/components/responses/RateLimited"
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+      x-forbidden-scopes:
+        - "mcp:invoke"
+      x-rate-limit-buckets:
+        - api_mutation
+  /skills/uploads/{name}/file:
+    get:
+      operationId: getUploadedSkillFile
+      tags:
+        - skill-library
+      summary: "Read one file of an uploaded skill"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          description: "The file's path inside the skill"
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SkillFileContent"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - skill_library_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /skills/uploads/{name}/archive:
+    get:
+      operationId: downloadUploadedSkill
+      tags:
+        - skill-library
+      summary: "Download an uploaded skill as a zip"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: query
+          description: "`skill` names the download `<name>.skill`; the bytes are the same zip"
+          schema:
+            type: string
+            enum:
+              - zip
+              - skill
+      responses:
+        "200":
+          description: "The artifact bytes, as an attachment"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - skill_library_unavailable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          "$ref": "#/components/responses/Unavailable"
+      x-required-scopes:
+        - "mcp:manage"
+  /skills/library/{publisher}/{slug}/files:
+    get:
+      operationId: getLibrarySkillDetail
+      tags:
+        - skill-library
+      summary: "Read the metadata and file list of an installed package"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: publisher
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/LibrarySkillDetail"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - entitlement_required
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - skill_library_unavailable
+        "422":
+          description: "Unprocessable: `release_unusable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - release_unusable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `registry_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - registry_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+  /skills/library/{publisher}/{slug}/file:
+    get:
+      operationId: getLibrarySkillFile
+      tags:
+        - skill-library
+      summary: "Read one readable file of an installed package"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: publisher
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: path
+          in: query
+          required: true
+          description: "The file's path inside the skill"
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/SkillFileContent"
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - entitlement_required
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - skill_library_unavailable
+        "422":
+          description: "Unprocessable: `release_unusable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - release_unusable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `registry_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - registry_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
+  /skills/library/{publisher}/{slug}/archive:
+    get:
+      operationId: downloadLibrarySkill
+      tags:
+        - skill-library
+      summary: "Download the readable files of an installed package as a zip"
+      security:
+        - bearerAuth:
+            - "mcp:manage"
+      parameters:
+        - name: publisher
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: format
+          in: query
+          description: "`skill` names the download `<name>.skill`; the bytes are the same zip"
+          schema:
+            type: string
+            enum:
+              - zip
+              - skill
+      responses:
+        "200":
+          description: "The artifact bytes, as an attachment"
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "400":
+          description: "Invalid request: `invalid_request`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - invalid_request
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          description: "Forbidden: `entitlement_required`, `forbidden_host`, `forbidden_origin`, `insufficient_scope`"
+          headers:
+            WWW-Authenticate:
+              description: "Bearer challenge naming the protected resource metadata or the missing scope"
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - entitlement_required
+            - forbidden_host
+            - forbidden_origin
+            - insufficient_scope
+        "404":
+          description: "Not found: `not_found`, `skill_library_unavailable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - not_found
+            - skill_library_unavailable
+        "422":
+          description: "Unprocessable: `release_unusable`"
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorEnvelope"
+          x-error-codes:
+            - release_unusable
+        "500":
+          "$ref": "#/components/responses/InternalError"
+        "503":
+          description: "Temporarily unavailable: `gateway_unavailable`, `registry_unavailable`, `storage_unavailable`, `temporarily_unavailable`"
+          headers:
+            Retry-After:
+              description: "Seconds to wait before retrying"
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/ErrorEnvelope"
+                  - "$ref": "#/components/schemas/OAuthErrorBody"
+                  - "$ref": "#/components/schemas/GatewayErrorBody"
+          x-error-codes:
+            - gateway_unavailable
+            - registry_unavailable
+            - storage_unavailable
+            - temporarily_unavailable
+      x-required-scopes:
+        - "mcp:manage"
   /memory/facts:
     get:
       operationId: listMemoryFacts
@@ -39367,6 +40168,20 @@ components:
         uri:
           type: string
           description: "The skill's SKILL.md URI, `skill://<publisher>/<slug>/SKILL.md`"
+        description:
+          description: "From SKILL.md; absent while the release is not loaded yet"
+          type: string
+        metadata:
+          description: "The other SKILL.md header fields"
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        fileCount:
+          type: integer
+        size:
+          description: "Bytes of every file in the release"
+          type: integer
       required:
         - identity
         - version
@@ -39401,6 +40216,217 @@ components:
           "$ref": "#/components/schemas/SkillInstallationView"
       required:
         - skill
+      additionalProperties: false
+    UploadedSkillView:
+      type: object
+      properties:
+        name:
+          type: string
+          description: "The skill's name, unique among the owner's uploads"
+        description:
+          type: string
+        version:
+          description: "The `version` of the SKILL.md header, when it states one"
+          type:
+            - string
+            - "null"
+        metadata:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+          description: "Every field of the uploaded SKILL.md header"
+        digest:
+          type: string
+          description: "SHA-256 over the uploaded files"
+        fileCount:
+          type: integer
+        size:
+          type: integer
+          description: "Bytes of every file"
+        enabled:
+          type: boolean
+          description: "Whether the owner's MCP sessions are served this skill"
+        revision:
+          type: integer
+          description: "Bumped by every change"
+        uploadedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        updatedAt:
+          type: integer
+          description: "Unix time in milliseconds"
+        uri:
+          type: string
+          description: "The skill's SKILL.md URI, `skill://uploaded/<name>/SKILL.md`"
+      required:
+        - name
+        - description
+        - version
+        - metadata
+        - digest
+        - fileCount
+        - size
+        - enabled
+        - revision
+        - uploadedAt
+        - updatedAt
+        - uri
+      additionalProperties: false
+    UploadedSkillList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            "$ref": "#/components/schemas/UploadedSkillView"
+        nextOffset:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: "Offset of the next page, or null on the last page"
+      required:
+        - items
+        - nextOffset
+      additionalProperties: false
+    UploadedSkillEnvelope:
+      type: object
+      properties:
+        skill:
+          "$ref": "#/components/schemas/UploadedSkillView"
+      required:
+        - skill
+      additionalProperties: false
+    UploadedSkillDetail:
+      type: object
+      properties:
+        skill:
+          "$ref": "#/components/schemas/UploadedSkillView"
+        files:
+          type: array
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+              size:
+                type: integer
+              mimeType:
+                type: string
+            required:
+              - path
+              - size
+              - mimeType
+            additionalProperties: false
+      required:
+        - skill
+        - files
+      additionalProperties: false
+    SkillUploadResults:
+      type: object
+      properties:
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                description: "The skill's name, or its folder when it has none"
+              status:
+                type: string
+                enum:
+                  - added
+                  - replaced
+                  - unchanged
+                  - exists
+                  - refused
+                description: "`exists`: a skill of this name holds other content; send again with `replace`"
+              message:
+                type: string
+            required:
+              - name
+              - status
+            additionalProperties: false
+      required:
+        - results
+      additionalProperties: false
+    LibrarySkillDetail:
+      type: object
+      properties:
+        description:
+          type: string
+        metadata:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        fileCount:
+          type: integer
+        size:
+          type: integer
+        channel:
+          type: string
+        createdAt:
+          type: string
+        sourceRepo:
+          type:
+            - string
+            - "null"
+        files:
+          type: array
+          items:
+            type: object
+            properties:
+              path:
+                type: string
+              size:
+                type: integer
+              mimeType:
+                type: string
+              readable:
+                type: boolean
+                description: "False for scripts and executables, which SkillX releases never serve"
+            required:
+              - path
+              - size
+              - mimeType
+              - readable
+            additionalProperties: false
+      required:
+        - description
+        - metadata
+        - fileCount
+        - size
+        - channel
+        - createdAt
+        - sourceRepo
+        - files
+      additionalProperties: false
+    SkillFileContent:
+      type: object
+      properties:
+        path:
+          type: string
+        size:
+          type: integer
+        mimeType:
+          type: string
+        encoding:
+          type: string
+          enum:
+            - utf-8
+            - base64
+            - none
+          description: "`none`: too large to show; download the skill"
+        content:
+          type: string
+      required:
+        - path
+        - size
+        - mimeType
+        - encoding
+        - content
       additionalProperties: false
     MemoryFactView:
       type: object
@@ -54485,6 +55511,14 @@ components:
           additionalProperties: false
       required:
         - device
+      additionalProperties: false
+    UploadedSkillPatchRequest:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+      required:
+        - enabled
       additionalProperties: false
     SshPair:
       type: object

@@ -55,6 +55,13 @@ export interface Endpoints {
   'GET /tools': T.ToolCatalogList;
   'DELETE /connections/{id}': null;
   'GET /skills/library': T.SkillInstallationList;
+  'GET /skills/uploads': T.UploadedSkillList;
+  'GET /skills/uploads/{name}': T.UploadedSkillDetail;
+  'GET /skills/uploads/{name}/file': T.SkillFileContent;
+  'PATCH /skills/uploads/{name}': T.UploadedSkillEnvelope;
+  'DELETE /skills/uploads/{name}': null;
+  'GET /skills/library/{publisher}/{slug}/files': T.LibrarySkillDetail;
+  'GET /skills/library/{publisher}/{slug}/file': T.SkillFileContent;
   'GET /skills/kits': T.KitCatalog;
   'PATCH /skills/kits': T.KitCatalog;
   'POST /skills/library': T.SkillInstallationEnvelope;
@@ -228,6 +235,13 @@ export const ENDPOINT_KEYS: readonly EndpointKey[] = [
   'GET /tools',
   'DELETE /connections/{id}',
   'GET /skills/library',
+  'GET /skills/uploads',
+  'GET /skills/uploads/{name}',
+  'GET /skills/uploads/{name}/file',
+  'PATCH /skills/uploads/{name}',
+  'DELETE /skills/uploads/{name}',
+  'GET /skills/library/{publisher}/{slug}/files',
+  'GET /skills/library/{publisher}/{slug}/file',
   'GET /skills/kits',
   'PATCH /skills/kits',
   'POST /skills/library',
@@ -674,6 +688,27 @@ export function createClient(options: ClientOptions = {}) {
     file(runId: string, artifactId: string): Promise<ApiResult<ArrayBuffer>> {
       const path = buildPath('/swarm/runs/{runId}/files/{artifactId}', { runId, artifactId });
       return request('GET', `${API_BASE}${path}`, { headers: { accept: '*/*' } }, 'bytes');
+    },
+    /** The zip of an uploaded skill (`uploads/{name}`) or of an installed package (`library/{publisher}/{slug}`). */
+    skillArchive(source: { name: string } | { publisher: string; slug: string }): Promise<ApiResult<ArrayBuffer>> {
+      const path =
+        'name' in source
+          ? buildPath('/skills/uploads/{name}/archive', source)
+          : buildPath('/skills/library/{publisher}/{slug}/archive', source);
+      return request('GET', `${API_BASE}${path}`, { headers: { accept: '*/*' } }, 'bytes');
+    },
+    /** Add the skills of one zip; `replace` names the existing skills it may overwrite. */
+    uploadSkills(
+      zip: Blob,
+      fileName: string,
+      replace: readonly string[] = [],
+    ): Promise<ApiResult<T.SkillUploadResults>> {
+      const search = new URLSearchParams({ file: fileName });
+      for (const name of replace) search.append('replace', name);
+      return request('POST', `${API_BASE}/skills/uploads?${search}`, {
+        headers: { ...changeHeaders(), 'content-type': 'application/zip' },
+        body: zip,
+      });
     },
     /** A documented change. Never retried automatically: the outcome of a lost answer is unknown. */
     post<K extends EndpointKey & `POST ${string}`>(

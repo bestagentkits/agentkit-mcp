@@ -1150,9 +1150,61 @@ export const SkillInstallationView = z.object({
   installedAt: timestamp(),
   updatedAt: timestamp(),
   uri: z.string().describe("The skill's SKILL.md URI, `skill://<publisher>/<slug>/SKILL.md`"),
+  description: z.string().optional().describe('From SKILL.md; absent while the release is not loaded yet'),
+  metadata: z.record(z.string(), z.unknown()).optional().describe('The other SKILL.md header fields'),
+  fileCount: z.number().int().optional(),
+  size: z.number().int().optional().describe('Bytes of every file in the release'),
 });
 export const SkillInstallationList = z.object({ items: z.array(SkillInstallationView), nextOffset: nextOffset() });
 export const SkillInstallationEnvelope = z.object({ skill: SkillInstallationView });
+
+export const UploadedSkillView = z.object({
+  name: z.string().describe("The skill's name, unique among the owner's uploads"),
+  description: z.string(),
+  version: z.string().nullable().describe('The `version` of the SKILL.md header, when it states one'),
+  metadata: z.record(z.string(), z.unknown()).describe('Every field of the uploaded SKILL.md header'),
+  digest: z.string().describe('SHA-256 over the uploaded files'),
+  fileCount: z.number().int(),
+  size: z.number().int().describe('Bytes of every file'),
+  enabled: z.boolean().describe("Whether the owner's MCP sessions are served this skill"),
+  revision: z.number().int().describe('Bumped by every change'),
+  uploadedAt: timestamp(),
+  updatedAt: timestamp(),
+  uri: z.string().describe("The skill's SKILL.md URI, `skill://uploaded/<name>/SKILL.md`"),
+});
+export const UploadedSkillList = z.object({ items: z.array(UploadedSkillView), nextOffset: nextOffset() });
+export const UploadedSkillEnvelope = z.object({ skill: UploadedSkillView });
+export const SkillFileInfo = z.object({ path: z.string(), size: z.number().int(), mimeType: z.string() });
+export const UploadedSkillDetail = z.object({ skill: UploadedSkillView, files: z.array(SkillFileInfo) });
+export const SkillUploadResults = z.object({
+  results: z.array(
+    z.object({
+      name: z.string().describe("The skill's name, or its folder when it has none"),
+      status: z
+        .enum(['added', 'replaced', 'unchanged', 'exists', 'refused'])
+        .describe('`exists`: a skill of this name holds other content; send again with `replace`'),
+      message: z.string().optional(),
+    }),
+  ),
+});
+export const LibrarySkillDetail = z.object({
+  description: z.string(),
+  metadata: z.record(z.string(), z.unknown()),
+  fileCount: z.number().int(),
+  size: z.number().int(),
+  channel: z.string(),
+  createdAt: z.string(),
+  sourceRepo: z.string().nullable(),
+  files: z.array(
+    SkillFileInfo.extend({
+      readable: z.boolean().describe('False for scripts and executables, which SkillX releases never serve'),
+    }),
+  ),
+});
+export const SkillFileContent = SkillFileInfo.extend({
+  encoding: z.enum(['utf-8', 'base64', 'none']).describe('`none`: too large to show; download the skill'),
+  content: z.string(),
+});
 
 export const MemoryFactView = z.object({
   id: z.string(),

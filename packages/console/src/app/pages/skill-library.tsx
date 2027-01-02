@@ -1,10 +1,12 @@
 import type { SkillInstallationView as Skill } from '@agentkit-mcp/core/console-api';
 import { useState } from 'preact/hooks';
 import type { ApiResult, ConsoleClient } from '../api.js';
-import { ChangeOutcome, KeyValues, Time, useNow } from '../components.js';
+import { ChangeOutcome, KeyValues, Resource, Time, useNow } from '../components.js';
 import { Dismissable } from '../dismiss.js';
 import { href, navigate } from '../router.js';
-import { useChange, useConsole } from '../state.js';
+import { fileCount, fileSize } from '../skill-files.js';
+import { useChange, useConsole, useResource } from '../state.js';
+import { DownloadButtons, SkillDetail } from './skill-detail.js';
 
 export const STORE = '/skills/store';
 export const LIBRARY = '/skills/library';
@@ -24,6 +26,45 @@ export async function readLibrary(client: ConsoleClient): Promise<ApiResult<Skil
 export function skillPath(identity: string) {
   const [publisher = '', slug = ''] = identity.slice(1).split('/');
   return { publisher, slug };
+}
+
+/** One installed package: its release details and readable files. */
+export function InstalledDetail({ skill, query }: { skill: Skill; query: URLSearchParams }) {
+  const { client } = useConsole();
+  const now = useNow();
+  const path = skillPath(skill.identity);
+  const detail = useResource(
+    () => client.get('GET /skills/library/{publisher}/{slug}/files', path),
+    [skill.identity, skill.releaseDigest],
+  );
+  return (
+    <Resource state={detail} now={now} label={skill.identity}>
+      {(release) => (
+        <SkillDetail
+          view="installed"
+          skill={skill.identity}
+          title={skill.identity}
+          description={release.description}
+          facts={[
+            ['Version', skill.version],
+            ['Channel', release.channel],
+            ['Released', release.createdAt],
+            ['Size', `${fileSize(release.size)} in ${fileCount(release.fileCount)}`],
+            ['Source', release.sourceRepo ?? 'Not stated'],
+            ['Status', skill.enabled ? 'Enabled' : 'Disabled'],
+            ['Installed', <Time value={skill.installedAt} now={now} />],
+            ['Pinned digest', <code>{skill.releaseDigest}</code>],
+            ['Address', <code>{skill.uri}</code>],
+          ]}
+          metadata={release.metadata}
+          files={release.files}
+          file={query.get('file')}
+          read={(file) => client.get('GET /skills/library/{publisher}/{slug}/file', path, { path: file })}
+          actions={<DownloadButtons name={path.slug} read={() => client.skillArchive(path)} />}
+        />
+      )}
+    </Resource>
+  );
 }
 
 export function LibraryCards({
@@ -47,10 +88,12 @@ export function LibraryCards({
     (s) => s.identity.includes(q.toLowerCase()) && (!status || status === (s.enabled ? 'enabled' : 'disabled')),
   );
   const disabled = locked || !!change.busy;
+  const opened = skills.find((s) => s.identity === query.get('skill'));
   async function apply(label: string, action: () => Promise<ApiResult<unknown>>) {
     setRemove(null);
     if (await change.run(label, action)) reload();
   }
+  if (opened) return <InstalledDetail skill={opened} query={query} />;
   return (
     <>
       <form
@@ -102,8 +145,11 @@ export function LibraryCards({
             <li key={identity}>
               <div class="row-main">
                 <h3 class="row-title">{identity}</h3>
+                {skill.description && <p class="row-sub">{skill.description}</p>}
                 <p class="row-sub">
-                  {enabled ? 'Enabled' : 'Disabled'} · v{version} · Revision {revision} · <code>{skill.uri}</code>
+                  {enabled ? 'Enabled' : 'Disabled'} · v{version}
+                  {skill.fileCount ? ` · ${fileCount(skill.fileCount)} · ${fileSize(skill.size ?? 0)}` : ''} · Revision{' '}
+                  {revision} · <code>{skill.uri}</code>
                 </p>
               </div>
               <input
@@ -142,6 +188,10 @@ export function LibraryCards({
                 )}
               </details>
               <div class="filters">
+                <a class="button" href={href(LIBRARY, { view: 'installed', skill: identity })}>
+                  View files
+                </a>
+                <DownloadButtons name={path.slug} read={() => client.skillArchive(path)} />
                 <a class="button" href={href(STORE, { identity })}>
                   Check for updates
                 </a>

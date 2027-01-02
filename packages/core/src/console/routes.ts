@@ -7,11 +7,12 @@ import { type AuditEvent, AuditWriteError } from '../audit/audit.js';
 import { SCOPES } from '../auth/scopes.js';
 import { type Principal, principalOf } from '../auth/verifier.js';
 import type { GatewayConfig } from '../config.js';
-import { MAX_BODY_BYTES, readCappedText } from '../modules/gateway/rest-helpers.js';
+import { MAX_BODY_BYTES, readCappedBytes, readCappedText } from '../modules/gateway/rest-helpers.js';
 import type { ManagementChargeDecision } from '../modules/module.js';
 import { logFailure } from '../observability/log-line.js';
 import { PROVIDER_IDS, PROVIDER_NAMES, SIGNIN_CONSOLE_CLIENT_ID } from '../signin/config.js';
 import { builtinSkillFiles } from '../skills/builtin-skills.js';
+import { MAX_UPLOAD_ARCHIVE_BYTES } from '../skills/uploaded-skills.js';
 import { MAX_DATABASE_DEFINITION_BYTES } from '../upstream/managed-database.js';
 import { accountLabel } from './account-label.js';
 import { CONSOLE_ASSET_NAME, type ConsoleAssets } from './assets.js';
@@ -148,6 +149,8 @@ export interface ConsoleChange {
   importDocument?: true;
   /** A larger body cap than the default, for a route whose own cap is larger. */
   maxBytes?: number;
+  /** The body is a zip, forwarded byte for byte; only this content type is accepted. */
+  binary?: 'application/zip';
 }
 
 /**
@@ -187,6 +190,15 @@ export const CONSOLE_CHANGES: readonly ConsoleChange[] = [
   },
   { method: 'POST', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+\/rollback$/, fields: ['revision'] },
   { method: 'DELETE', path: /^\/api\/v1\/skills\/library\/[^/]+\/[^/]+$/, fields: [] },
+  // Uploaded skills: add from a zip, enable or disable, remove.
+  {
+    method: 'POST',
+    path: /^\/api\/v1\/skills\/uploads$/,
+    binary: 'application/zip',
+    maxBytes: MAX_UPLOAD_ARCHIVE_BYTES,
+  },
+  { method: 'PATCH', path: /^\/api\/v1\/skills\/uploads\/[^/]+$/, fields: ['enabled'] },
+  { method: 'DELETE', path: /^\/api\/v1\/skills\/uploads\/[^/]+$/, fields: [] },
   // Memory: delete a fact or a saved skill, and approve the version of a skill that waits.
   { method: 'DELETE', path: /^\/api\/v1\/memory\/(?:facts|skills)\/[^/]+$/, fields: [] },
   { method: 'POST', path: /^\/api\/v1\/memory\/skills\/[^/]+\/approve$/, fields: ['revision'] },
@@ -1304,8 +1316,18 @@ export function registerConsoleRoutes(app: Hono, deps: ConsoleRouteDeps): void {
     }
     const headers = new Headers({ authorization: `Bearer ${session.token}`, accept: 'application/json' });
     const contentType = c.req.header('content-type');
-    let body: string | undefined;
-    if (change) {
+    let body: string | Uint8Array<ArrayBuffer> | undefined;
+    if (change?.binary) {
+      // A zip is forwarded as bytes: decoding it as text would corrupt it.
+      if (contentType !== change.binary) {
+        return fail(c, 400, 'invalid_request', `This route takes ${change.binary}`);
+      }
+      headers.set('content-type', contentType);
+      const maxBytes = change.maxBytes ?? MAX_BODY_BYTES;
+      const bytes = await readCappedBytes(c.req.raw, maxBytes);
+      if (bytes === null) return fail(c, 413, 'payload_too_large', `Request body exceeds ${maxBytes} bytes`);
+      body = bytes as Uint8Array<ArrayBuffer>;
+    } else if (change) {
       if (contentType) headers.set('content-type', contentType);
       const maxBytes = change.importDocument ? IMPORT_LIMITS.maxRequestBytes : (change.maxBytes ?? MAX_BODY_BYTES);
       const text = await readCappedText(c.req.raw, maxBytes);

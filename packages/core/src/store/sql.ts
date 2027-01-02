@@ -3080,6 +3080,38 @@ export const MIGRATIONS: readonly Migration[] = [
     statements: [],
     columns: [{ table: 'swarm_github_accounts', column: 'installations', definition: 'TEXT' }],
   },
+  {
+    id: '0101_skill_uploads',
+    // Skills a person uploaded (ADR 0092), one row per skill with the entry hosts are served, and one
+    // row per file holding its bytes. Additive: an older build ignores the tables.
+    statements: [
+      `CREATE TABLE IF NOT EXISTS skill_uploads (
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        version TEXT,
+        frontmatter TEXT NOT NULL,
+        entry TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        file_count INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        revision INTEGER NOT NULL DEFAULT 1,
+        uploaded_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (owner, name)
+      )`,
+      `CREATE TABLE IF NOT EXISTS skill_upload_files (
+        owner TEXT NOT NULL,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        sha256 TEXT NOT NULL,
+        content BLOB NOT NULL,
+        PRIMARY KEY (owner, name, path)
+      )`,
+    ],
+  },
 ];
 
 /**

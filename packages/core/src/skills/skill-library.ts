@@ -14,6 +14,7 @@ import type { SkillxClient } from '../skillx/client.js';
 import { DigestCache } from '../skillx/digest-cache.js';
 import { SkillxError } from '../skillx/errors.js';
 import { checkPublisher, checkReservedAlias, RESERVED_PUBLISHER } from '../skillx/identity.js';
+import { isReadable } from '../skillx/manifest.js';
 import { isValidVersion } from '../skillx/schema-fields.js';
 import type { TreeFile } from '../skillx/skill-tree.js';
 import { sha256Hex } from '../skillx/skill-tree.js';
@@ -37,6 +38,7 @@ import {
   updateInstallation,
 } from './library-store.js';
 import { mimeTypeFor, type SkillFileContent, type SkillProvider } from './skill-provider.js';
+import { UPLOADED_SKILL_PUBLISHER } from './uploaded-skills.js';
 
 /** How long a verified release is served before SkillX is asked again whether it was revoked. */
 export const LIBRARY_REVERIFY_MS = 60_000;
@@ -94,6 +96,34 @@ export interface InstallationView {
   updatedAt: number;
   /** The skill URI hosts read, `skill://<publisher>/<slug>/SKILL.md`. */
   uri: string;
+  /** From the release's SKILL.md; absent while the release is not loaded yet. */
+  description?: string;
+  metadata?: Record<string, unknown>;
+  fileCount?: number;
+  size?: number;
+}
+
+/** What a loaded release says about itself, for the management views. */
+export interface ReleaseInfo {
+  description: string;
+  metadata: Record<string, unknown>;
+  fileCount: number;
+  size: number;
+}
+
+export interface ReleaseFileInfo {
+  path: string;
+  size: number;
+  mimeType: string;
+  /** False for scripts and executables: SkillX releases never serve their content. */
+  readable: boolean;
+}
+
+export interface InstallationDetail extends ReleaseInfo {
+  channel: string;
+  createdAt: string;
+  sourceRepo: string | null;
+  files: ReleaseFileInfo[];
 }
 
 export function installationView(installation: Installation): InstallationView {
@@ -126,6 +156,12 @@ export interface SkillLibrary {
   /** The provider serving each owner's enabled installations. */
   provider: SkillProvider;
   list(owner: string): Promise<Installation[]>;
+  /** Release information for as many of `installations` as can be loaded within one listing's budget. */
+  describe(installations: readonly Installation[]): Promise<Map<string, ReleaseInfo>>;
+  detail(owner: string, identity: string): Promise<InstallationDetail>;
+  file(owner: string, identity: string, path: string): Promise<ReleaseFileInfo & { bytes: Uint8Array }>;
+  /** The readable files of the pinned release, as paths inside a folder named after the skill. */
+  archiveFiles(owner: string, identity: string): Promise<{ path: string; bytes: Uint8Array }[]>;
   get(owner: string, identity: string): Promise<Installation>;
   /** Install (or, when already installed at another release, move to) a release; idempotent per release. */
   install(owner: string, identity: string, version?: string, conditions?: InstallConditions): Promise<Change>;
@@ -157,6 +193,10 @@ function checkIdentity(identity: string): void {
   if (identity.startsWith(`@${SAVED_SKILL_PUBLISHER}/`)) {
     // `skill://saved/...` is where skills saved from chat are served.
     throw new SkillLibraryError('invalid_request', `The publisher name "${SAVED_SKILL_PUBLISHER}" is reserved`, 400);
+  }
+  if (identity.startsWith(`@${UPLOADED_SKILL_PUBLISHER}/`)) {
+    // `skill://uploaded/...` is where the owner's own uploads are served.
+    throw new SkillLibraryError('invalid_request', `The publisher name "${UPLOADED_SKILL_PUBLISHER}" is reserved`, 400);
   }
   try {
     checkPublisher(identity, 'skillx');
@@ -481,15 +521,14 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
   }
 
   /**
-   * The owner's enabled skills that can be served now. Warm releases are served at once; at most
-   * {@link LIBRARY_COLD_BUILDS_PER_LIST} cold ones are built per listing, within
+   * The releases behind `installations` that can be had now. Warm releases are served at once; at
+   * most {@link LIBRARY_COLD_BUILDS_PER_LIST} cold ones are built per listing, within
    * {@link LIBRARY_LIST_BUDGET_MS}, and the rest keep building for a later listing. A release that
    * failed is skipped until it is due again, so one owner's slow or broken library never stalls the
    * listing that every owner's skill sources share.
    */
-  async function servable(principal: Principal): Promise<Built[]> {
-    const installations = await listInstallations(db, principal.subject, { enabledOnly: true });
-    const pending: Promise<Built | undefined>[] = [];
+  async function loaded(installations: readonly Installation[]): Promise<Map<string, Built>> {
+    const pending: Promise<[string, Built] | undefined>[] = [];
     let cold = 0;
     for (const installation of installations) {
       const slot = slots.get(slotKey(installation.identity, installation));
@@ -498,19 +537,66 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
         if (cold >= LIBRARY_COLD_BUILDS_PER_LIST) continue;
         cold++;
       }
-      pending.push(built(installation.identity, installation).catch(() => undefined));
+      pending.push(
+        built(installation.identity, installation).then(
+          (b): [string, Built] => [installation.identity, b],
+          () => undefined,
+        ),
+      );
     }
-    if (pending.length === 0) return [];
+    if (pending.length === 0) return new Map();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<undefined>((resolve) => {
       timer = setTimeout(() => resolve(undefined), LIBRARY_LIST_BUDGET_MS);
     });
     try {
       const results = await Promise.all(pending.map((p) => Promise.race([p, deadline])));
-      return results.filter((r): r is Built => r !== undefined);
+      return new Map(results.filter((r): r is [string, Built] => r !== undefined));
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** The owner's enabled skills that can be served now. */
+  async function servable(principal: Principal): Promise<Built[]> {
+    return [...(await loaded(await listInstallations(db, principal.subject, { enabledOnly: true }))).values()];
+  }
+
+  function infoOf({ release, skill }: Built): ReleaseInfo {
+    const { description, ...rest } = skill.entry.frontmatter as Record<string, unknown>;
+    return {
+      description: typeof description === 'string' ? description : '',
+      metadata: rest,
+      fileCount: release.files.length,
+      size: release.files.reduce((n, f) => n + f.size, 0),
+    };
+  }
+
+  const fileInfo = (release: VerifiedRelease, file: TreeFile): ReleaseFileInfo => ({
+    path: file.path,
+    size: file.size,
+    mimeType: mimeTypeFor(file.path),
+    readable: isReadable(release, file),
+  });
+
+  /** The pinned release of an installed package, waited for. */
+  async function pinned(owner: string, identity: string): Promise<Built> {
+    const installation = await current(owner, identity);
+    try {
+      return await built(identity, installation);
+    } catch (error) {
+      throw registryFailure(error);
+    }
+  }
+
+  async function contentOf(release: VerifiedRelease, file: TreeFile): Promise<Uint8Array> {
+    let source: Uint8Array;
+    try {
+      source = await readVerified(release, file);
+    } catch (error) {
+      throw registryFailure(error);
+    }
+    return file.path === 'SKILL.md' ? libraryDocument(release, source) : source;
   }
 
   /** The caller's enabled installation a skill URI belongs to, built; one D1 query, never a listing. */
@@ -545,6 +631,40 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
   return {
     provider,
     list: (owner) => listInstallations(db, owner),
+    async describe(installations) {
+      return new Map([...(await loaded(installations))].map(([identity, b]) => [identity, infoOf(b)]));
+    },
+    async detail(owner, identity) {
+      const state = await pinned(owner, identity);
+      const { release } = state;
+      return {
+        ...infoOf(state),
+        channel: release.channel,
+        createdAt: release.createdAt,
+        sourceRepo: release.sourceProvenance?.repo ?? null,
+        files: release.files.map((file) => fileInfo(release, file)),
+      };
+    },
+    async file(owner, identity, path) {
+      const { release } = await pinned(owner, identity);
+      const file = release.files.find((f) => f.path === path);
+      if (!file) throw new SkillLibraryError('not_found', 'The skill has no such file', 404);
+      const info = fileInfo(release, file);
+      if (!info.readable) {
+        throw new SkillLibraryError('release_unusable', 'Scripts of SkillX releases are not served for reading', 422);
+      }
+      return { ...info, bytes: await contentOf(release, file) };
+    },
+    async archiveFiles(owner, identity) {
+      const { release } = await pinned(owner, identity);
+      const slug = identity.split('/')[1] ?? 'skill';
+      const files: { path: string; bytes: Uint8Array }[] = [];
+      for (const file of release.files) {
+        if (isReadable(release, file))
+          files.push({ path: `${slug}/${file.path}`, bytes: await contentOf(release, file) });
+      }
+      return files;
+    },
     get: (owner, identity) => current(owner, identity),
     async install(owner, identity, version, conditions = {}) {
       checkIdentity(identity);
