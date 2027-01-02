@@ -15,7 +15,9 @@ describe('AgentKit MCP homepage film', () => {
     expect(film.match(/<source\b/g)).toHaveLength(2);
     expect(film).toContain(`poster="${asset}-poster.jpg"`);
     // The first playable source wins, so the smaller AV1 file has to come before H.264.
-    const av1 = film.indexOf(`<source src="${asset}-av1.mp4" type="video/mp4; codecs=`);
+    const av1 = film.indexOf(
+      `<source src="${asset}-av1.mp4" type="video/mp4; codecs=&quot;av01.0.08M.08, mp4a.40.2&quot;">`,
+    );
     expect(av1).toBeGreaterThan(-1);
     expect(film.indexOf(`<source src="${asset}.mp4" type="video/mp4">`)).toBeGreaterThan(av1);
     expect(film).toContain(`<a href="${asset}.mp4">`);
