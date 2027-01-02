@@ -216,6 +216,19 @@ In **Servers → All tools**, use **Refine this page** to narrow the current res
 
 ## Skill Store and Skills
 
+### Your own skills
+
+On **Skills**, choose **Upload skills**, then drop or pick folders, `.zip` or `.skill` files, several
+at once. A skill is a folder holding `SKILL.md`; one zip may hold many. Each upload answers per
+skill. A skill you already have is only overwritten when you choose **Replace with this one**.
+Open a skill to see its header fields and files, turn it on or off, download it as `.zip` or
+`.skill`, or remove it. Only your own agents see it. Limits: 10 MB per upload and 1.5 MB per file.
+
+Installed SkillX packages have the same **View files** and download buttons. Their scripts are
+listed but not shown or included, and paid kit skills cannot be opened or downloaded.
+
+### Skill Store
+
 The **Skill Store** and **Skills** pages require `SKILL_LIBRARY_ENABLED=true`, a database and a
 session with `mcp:manage` without `mcp:invoke` for changes. A session that also has `mcp:invoke`
 is read-only. The store searches public SkillX metadata. Search
