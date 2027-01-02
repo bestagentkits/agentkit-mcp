@@ -136,6 +136,7 @@ describe('uploaded skills API', () => {
     const { results } = (await h.upload(zip(many))).json;
     expect(results.filter((r: { status: string }) => r.status === 'added')).toHaveLength(50);
     expect(results.at(-1)).toMatchObject({ name: 's150', status: 'refused' });
+    expect((await h.upload(zip(many))).json.results.at(-1)).toEqual({ name: 's150', status: 'added' });
   });
 
   it('replaces only when asked, and disables and removes', async () => {

@@ -255,6 +255,7 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
     replace: ReadonlySet<string>,
     taken: Set<string>,
     used: { count: number; bytes: number },
+    known: ReadonlyMap<string, SkillRow>,
   ): Promise<UploadResult> {
     let skill: PreparedSkill;
     try {
@@ -269,7 +270,7 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
     }
     taken.add(name);
     const { digest, hashes } = await filesDigest(skill.files);
-    const existing = await row(owner, name);
+    const existing = known.get(name) ?? null;
     if (existing?.digest === digest) return { name, status: 'unchanged' };
     if (existing && !replace.has(name)) {
       return { name, status: 'exists', message: 'You already have a skill with this name' };
@@ -382,8 +383,11 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
       const used = { count: all.length, bytes: all.reduce((n, r) => n + Number(r.size), 0) };
       const taken = new Set<string>();
       const results: UploadResult[] = [];
-      for (const [i, pack] of packs.entries()) {
-        if (i >= MAX_SKILLS_PER_UPLOAD) {
+      const known = new Map(all.map((r) => [r.name, r]));
+      let saved = 0;
+      for (const pack of packs) {
+        // Only saves count, so uploading the same zip again reaches the skills left over.
+        if (saved >= MAX_SKILLS_PER_UPLOAD) {
           results.push({
             name: pack.folder || fileName,
             status: 'refused',
@@ -391,9 +395,12 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
           });
           continue;
         }
-        const result = await add(owner, pack, fileName, replace, taken, used);
+        const result = await add(owner, pack, fileName, replace, taken, used, known);
         results.push(result);
-        if (result.status === 'added' || result.status === 'replaced') await stored?.(result);
+        if (result.status === 'added' || result.status === 'replaced') {
+          saved++;
+          await stored?.(result);
+        }
       }
       return results;
     },

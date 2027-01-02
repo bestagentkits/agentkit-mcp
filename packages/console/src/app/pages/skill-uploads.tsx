@@ -70,12 +70,17 @@ function Dropzone({ locked, reload }: { locked: boolean; reload: () => void }) {
       try {
         zip = await archiveOf(item);
       } catch {
-        done.push({ key: item.label, name: item.label, status: 'refused', message: 'This browser cannot read it' });
+        done.push({
+          key: `${index}/read`,
+          name: item.label,
+          status: 'refused',
+          message: 'This browser cannot read it',
+        });
         continue;
       }
       if (zip.size > MAX_UPLOAD_BYTES) {
         const message = `Larger than ${fileSize(MAX_UPLOAD_BYTES)}; upload fewer skills at a time`;
-        done.push({ key: item.label, name: item.label, status: 'refused', message });
+        done.push({ key: `${index}/size`, name: item.label, status: 'refused', message });
       } else done.push(...(await send(item.label, zip, [])).map((r) => ({ ...r, key: `${index}/${r.key}` })));
       setRows([...done]);
     }
