@@ -32,7 +32,7 @@ question is what bounds it.
    the name, outcome and file count and never the text. Secrets are refused. Agent-written skills
    have their own bounds inside the library's
    ([`uploaded-skills.ts`](../../packages/core/src/skills/uploaded-skills.ts)).
-6. **Not used by Swarm runs**, like skills saved from chat.
+6. **Not used by Swarm runs**, like skills saved from chat. Skills the owner uploaded are (issue #627).
 
 ## Consequences
 

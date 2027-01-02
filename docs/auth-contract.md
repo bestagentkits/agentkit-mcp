@@ -1030,7 +1030,8 @@ is no tool, route or advertised scope.
   the texts.
 - **Skills of a run** (`SWARM_SKILLS_ENABLED`, on in staging). Naming `skills` also needs `skills:read`; without it
   nothing is read and none is chosen. Skills are read as the caller, only from the gateway's own and the
-  caller's library ([ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)), and give the run no
+  caller's library (never one an agent wrote, [ADR 0093](adr/0093-agents-write-skills.md); see
+  [ADR 0073](adr/0073-skills-go-into-a-swarm-run-as-a-snapshot.md)), and give the run no
   further right.
 - **Connected tools of a run** (`SWARM_TOOLS_ENABLED`, on in staging;
   [ADR 0074](adr/0074-swarm-runs-use-read-only-connected-tools.md)). Naming `tools` also needs

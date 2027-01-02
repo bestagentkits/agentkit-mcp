@@ -174,6 +174,8 @@ async function filesDigest(files: readonly ArchiveFile[]): Promise<{ digest: str
 export interface UploadedSkills {
   /** The provider serving each owner's enabled uploads. */
   provider: SkillProvider;
+  /** The same without what agents wrote: the skills a Swarm run may copy. */
+  ownedProvider: SkillProvider;
   list(owner: string): Promise<UploadedSkillView[]>;
   get(owner: string, name: string): Promise<{ skill: UploadedSkillView; files: SkillFileInfo[] }>;
   file(owner: string, name: string, path: string): Promise<SkillFileInfo & { bytes: Uint8Array }>;
@@ -349,27 +351,27 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
   }
 
   /** The caller's enabled upload a skill URI belongs to; one query. */
-  async function serving(uri: string, principal: Principal | undefined) {
+  async function serving(uri: string, principal: Principal | undefined, owned: boolean) {
     const [, name, path] = URI.exec(uri) ?? [];
     if (!principal || !name || !path) return undefined;
     const found = await row(principal.subject, name);
-    if (!found || Number(found.enabled) !== 1) return undefined;
+    if (!found || Number(found.enabled) !== 1 || (owned && found.author_client !== null)) return undefined;
     return { entry: JSON.parse(found.entry) as SkillEntry, name, path, owner: principal.subject };
   }
 
-  const provider: SkillProvider = {
+  const providerOf = (owned: boolean): SkillProvider => ({
     async list(principal) {
       if (!principal) return [];
       return (await rows(principal.subject))
-        .filter((r) => Number(r.enabled) === 1)
+        .filter((r) => Number(r.enabled) === 1 && !(owned && r.author_client !== null))
         .map((r) => JSON.parse(r.entry) as SkillEntry);
     },
     async get(uri, principal) {
-      const found = await serving(uri, principal);
+      const found = await serving(uri, principal, owned);
       return found?.entry.uri === uri ? found.entry : undefined;
     },
     async read(uri, principal): Promise<SkillFileContent | undefined> {
-      const found = await serving(uri, principal);
+      const found = await serving(uri, principal, owned);
       const resources = found && Array.isArray(found.entry.resources) ? found.entry.resources : [];
       const resource = resources.find((r) => r.uri === uri);
       if (!found || !resource) return undefined;
@@ -387,7 +389,7 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
       }
       return { bytes, mimeType: mimeTypeFor(path) };
     },
-  };
+  });
 
   async function files(owner: string, name: string): Promise<SkillFileInfo[]> {
     const { results } = await db
@@ -398,7 +400,8 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
   }
 
   return {
-    provider,
+    provider: providerOf(false),
+    ownedProvider: providerOf(true),
     list: async (owner) => (await rows(owner)).map(viewOf),
     async get(owner, name) {
       return { skill: viewOf(await required(owner, name)), files: await files(owner, name) };

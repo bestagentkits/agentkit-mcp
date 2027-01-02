@@ -325,7 +325,7 @@ Only aggregate results leave the script. To roll back, stop using it.
 ## Skills
 
 With `SWARM_SKILLS_ENABLED`, `swarm_preview` and `swarm_start` take `skills`, at most three skill URIs from the
-general skills that come with the gateway (not the `swarm` skill) or the caller's library. Left out, up to three
+general skills that come with the gateway (not the `swarm` skill) or the caller's library (installed or uploaded, never one an agent wrote). Left out, up to three
 skills the request names by their full name, and does not negate, are added and shown in the plan; `[]` adds
 none. Paid kit content stays outside Swarm.
 

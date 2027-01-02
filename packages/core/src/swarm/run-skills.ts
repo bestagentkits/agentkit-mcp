@@ -5,16 +5,18 @@ import { hasScope, SCOPES } from '../auth/scopes.js';
 import { tokenize } from '../catalog/bm25.js';
 import { DEFAULT_DECISION_CONFIG, type DecisionConfig } from '../decisions/decision-config.js';
 import { MAX_TASK_CHARS, rankCandidates } from '../decisions/decision-engine.js';
+import type { ModuleServices } from '../modules/module.js';
 import { logFailure } from '../observability/log-line.js';
 import { canonicalJson } from '../policy/canonical-json.js';
 import { BUILTIN_SKILL_FILES } from '../skills/builtin-skills.js';
 import { createCompositeSkillProvider } from '../skills/composite-skill-provider.js';
 import { createStaticSkillProvider, type SkillEntry, type SkillProvider } from '../skills/skill-provider.js';
+import { UPLOADED_SKILL_PUBLISHER } from '../skills/uploaded-skills.js';
 import { fail, type SwarmResult } from './failure.js';
 
 /**
  * The skills of one run (ADR 0073). Only skills that come with the gateway and those the owner
- * installed in their library can be copied into a run: paid kit skills are commercial content, which
+ * installed in or uploaded to their library can be copied into a run: paid kit skills are commercial content, which
  * may reach neither the model provider nor the files of a run, so their source is never asked.
  */
 export interface SkillBundle {
@@ -24,6 +26,24 @@ export interface SkillBundle {
   /** `{ uri, files: { path: text } }` as canonical JSON. */
   bytes: Uint8Array;
   sha256: string;
+}
+
+/** The owner's library as a run sees it: installed releases, and what they uploaded themselves. */
+export function runLibrary(
+  services: Pick<ModuleServices, 'skillLibrary' | 'uploadedSkills'>,
+): SkillProvider | undefined {
+  const installed = services.skillLibrary?.provider;
+  const uploaded = services.uploadedSkills?.ownedProvider;
+  if (!installed || !uploaded) return installed ?? uploaded;
+  const listing = createCompositeSkillProvider({ providers: [installed, uploaded] });
+  // By URI, never through a listing: one leaves out installed skills that are not loaded yet. The
+  // library refuses the `uploaded` publisher, so the prefix decides.
+  const sourceOf = (uri: string) => (uri.startsWith(`skill://${UPLOADED_SKILL_PUBLISHER}/`) ? uploaded : installed);
+  return {
+    list: (principal) => listing.list(principal),
+    get: (uri, principal) => sourceOf(uri).get(uri, principal),
+    read: (uri, principal) => sourceOf(uri).read(uri, principal),
+  };
 }
 
 /**
@@ -76,7 +96,7 @@ export async function bundleSkill(
   if (!entry) {
     return fail(
       'file_not_usable',
-      `No skill ${uri} can go into a run. Only skills that come with this gateway and skills installed in your library can; paid kit skills cannot. An installed skill that cannot be loaded just now is refused too: try again later`,
+      `No skill ${uri} can go into a run. Only skills that come with this gateway and skills you installed or uploaded can; paid kit skills cannot, nor skills an agent wrote. An installed skill that cannot be loaded just now is refused too: try again later`,
     );
   }
   const { name } = entry.frontmatter;
