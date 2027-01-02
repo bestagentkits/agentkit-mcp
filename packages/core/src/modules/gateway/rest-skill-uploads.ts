@@ -114,12 +114,8 @@ export function registerSkillUploadRoutes(api: Hono<ApiEnv>, services: ModuleSer
       const results = await store.upload(owner, zip, {
         replace: new Set(c.req.queries('replace') ?? []),
         fileName: (c.req.query('file') ?? '').replace(/\.(zip|skill)$/i, '').slice(0, 64),
+        stored: (r) => audit(c, 'gateway.skill.upload', `uploaded/${r.name}`, { result: r.status }),
       });
-      for (const result of results) {
-        if (result.status === 'added' || result.status === 'replaced') {
-          await audit(c, 'gateway.skill.upload', `uploaded/${result.name}`, { result: result.status });
-        }
-      }
       return c.json({ results });
     }),
   );

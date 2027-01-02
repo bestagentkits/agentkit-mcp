@@ -51,6 +51,7 @@ export function InstalledDetail({ skill, query }: { skill: Skill; query: URLSear
             ['Released', release.createdAt],
             ['Size', `${fileSize(release.size)} in ${fileCount(release.fileCount)}`],
             ['Source', release.sourceRepo ?? 'Not stated'],
+            ...(release.scripts ? ([['Download', "Leaves out this package's scripts"]] as [string, string][]) : []),
             ['Status', skill.enabled ? 'Enabled' : 'Disabled'],
             ['Installed', <Time value={skill.installedAt} now={now} />],
             ['Pinned digest', <code>{skill.releaseDigest}</code>],
@@ -150,6 +151,7 @@ export function LibraryCards({
                   {enabled ? 'Enabled' : 'Disabled'} · v{version}
                   {skill.fileCount ? ` · ${fileCount(skill.fileCount)} · ${fileSize(skill.size ?? 0)}` : ''} · Revision{' '}
                   {revision} · <code>{skill.uri}</code>
+                  {skill.scripts ? ' · Downloads leave out scripts' : ''}
                 </p>
               </div>
               <input

@@ -1154,6 +1154,7 @@ export const SkillInstallationView = z.object({
   metadata: z.record(z.string(), z.unknown()).optional().describe('The other SKILL.md header fields'),
   fileCount: z.number().int().optional(),
   size: z.number().int().optional().describe('Bytes of every file in the release'),
+  scripts: z.number().int().optional().describe('Scripts of the release, which a download leaves out'),
 });
 export const SkillInstallationList = z.object({ items: z.array(SkillInstallationView), nextOffset: nextOffset() });
 export const SkillInstallationEnvelope = z.object({ skill: SkillInstallationView });
@@ -1192,6 +1193,7 @@ export const LibrarySkillDetail = z.object({
   metadata: z.record(z.string(), z.unknown()),
   fileCount: z.number().int(),
   size: z.number().int(),
+  scripts: z.number().int().describe('Scripts of the release, which a download leaves out'),
   channel: z.string(),
   createdAt: z.string(),
   sourceRepo: z.string().nullable(),

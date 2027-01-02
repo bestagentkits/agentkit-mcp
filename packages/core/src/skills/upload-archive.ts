@@ -9,6 +9,8 @@ import { isNoisePath, validateTreePath } from '../skillx/skill-tree.js';
 export interface ArchiveFile {
   path: string;
   bytes: Uint8Array;
+  /** Set when the file is over the per-file limit; its bytes are not kept. */
+  oversize?: true;
 }
 
 export interface ArchiveLimits {
@@ -60,7 +62,8 @@ function decodeName(bytes: Uint8Array): string {
   }
 }
 
-async function inflate(data: Uint8Array, limit: number, path: string): Promise<Uint8Array> {
+/** The unpacked bytes, or null as soon as they pass `limit`. */
+async function inflate(data: Uint8Array, limit: number, path: string): Promise<Uint8Array | null> {
   const stream = new Blob([data as Uint8Array<ArrayBuffer>])
     .stream()
     .pipeThrough(new DecompressionStream('deflate-raw'));
@@ -74,12 +77,11 @@ async function inflate(data: Uint8Array, limit: number, path: string): Promise<U
       size += value.length;
       if (size > limit) {
         await reader.cancel();
-        throw new ArchiveError('too_large', `${path} is larger than allowed once unpacked`);
+        return null;
       }
       chunks.push(value);
     }
-  } catch (error) {
-    if (error instanceof ArchiveError) throw error;
+  } catch {
     throw new ArchiveError('corrupt', `${path} could not be unpacked`);
   }
   const out = new Uint8Array(size);
@@ -149,11 +151,13 @@ export async function readZip(zip: Uint8Array, limits: ArchiveLimits): Promise<A
     const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
     if (start + packed > zip.length) throw new ArchiveError('corrupt', 'The archive is damaged');
     const data = zip.subarray(start, start + packed);
-    const bytes = method === 0 ? data.slice() : await inflate(data, limits.maxFileBytes, path);
-    if (bytes.length > limits.maxFileBytes) throw new ArchiveError('too_large', `${path} is larger than allowed`);
-    total += bytes.length;
+    let bytes: Uint8Array | null = null;
+    if (method === 8) bytes = await inflate(data, limits.maxFileBytes, path);
+    else if (data.length <= limits.maxFileBytes) bytes = data.slice();
+    // An oversized file costs its whole limit, so a zip of them stops early too.
+    total += bytes?.length ?? limits.maxFileBytes;
     if (total > limits.maxTotalBytes) throw new ArchiveError('too_large', 'The archive is too large once unpacked');
-    files.push({ path, bytes });
+    files.push(bytes ? { path, bytes } : { path, bytes: new Uint8Array(0), oversize: true });
   }
   return files;
 }

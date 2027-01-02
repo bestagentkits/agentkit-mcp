@@ -9,10 +9,12 @@ import type { SkillEntry } from './skill-provider.js';
 import type { ArchiveFile } from './upload-archive.js';
 
 export const SKILL_MD = 'SKILL.md';
-/** One file must fit a database row. */
-export const MAX_UPLOAD_FILE_BYTES = 1536 * 1024;
+/** One file must fit a database row as base64. */
+export const MAX_UPLOAD_FILE_BYTES = 1_400_000;
 export const MAX_UPLOAD_SKILL_FILES = SKILL_LIMITS.files;
-export const MAX_UPLOAD_SKILL_BYTES = SKILL_LIMITS.bytes;
+/** Small enough that a downloaded skill uploads again, and that one write stays within a Worker. */
+export const MAX_UPLOAD_SKILL_BYTES = 8 * (1 << 20);
+const MAX_HEADER_BYTES = 64 * 1024;
 const MAX_NAME = 64;
 const MAX_DESCRIPTION = 1024;
 
@@ -49,9 +51,7 @@ export function findSkills(files: readonly ArchiveFile[]): UploadedPackage[] {
   for (const root of roots) if (!outer.some((o) => root.startsWith(o))) outer.push(root);
   return outer.sort().map((root) => ({
     folder: root.replace(/\/$/, ''),
-    files: files
-      .filter((f) => f.path.startsWith(root))
-      .map((f) => ({ path: f.path.slice(root.length), bytes: f.bytes })),
+    files: files.filter((f) => f.path.startsWith(root)).map((f) => ({ ...f, path: f.path.slice(root.length) })),
   }));
 }
 
@@ -128,6 +128,8 @@ export async function prepareSkill(pack: UploadedPackage, fallbackName: string):
   if (pack.files.reduce((n, f) => n + f.bytes.length, 0) > MAX_UPLOAD_SKILL_BYTES) {
     throw new SkillPackageError(`A skill is at most ${MAX_UPLOAD_SKILL_BYTES / (1 << 20)} MiB`);
   }
+  const large = pack.files.find((f) => f.oversize);
+  if (large) throw new SkillPackageError(`${large.path} is larger than 1.4 MB, the limit for one file`);
   const manifest = pack.files.find((f) => f.path === SKILL_MD);
   if (!manifest) throw new SkillPackageError('SKILL.md is missing');
   let source: string;
@@ -136,7 +138,9 @@ export async function prepareSkill(pack: UploadedPackage, fallbackName: string):
   } catch {
     throw new SkillPackageError('SKILL.md is not valid UTF-8 text');
   }
-  const frontmatter = frontmatterOf(splitDocument(source).yaml);
+  const { yaml } = splitDocument(source);
+  if (yaml.length > MAX_HEADER_BYTES) throw new SkillPackageError('The header of SKILL.md is too long');
+  const frontmatter = frontmatterOf(yaml);
   const name =
     slugName(text(frontmatter.name) ?? '') || slugName(pack.folder.split('/').at(-1) ?? '') || slugName(fallbackName);
   if (!name) throw new SkillPackageError('Give the skill a name in the header of SKILL.md');

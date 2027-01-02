@@ -3083,7 +3083,7 @@ export const MIGRATIONS: readonly Migration[] = [
   {
     id: '0101_skill_uploads',
     // Skills a person uploaded (ADR 0092), one row per skill with the entry hosts are served, and one
-    // row per file holding its bytes. Additive: an older build ignores the tables.
+    // row per file holding its bytes as base64. Additive: an older build ignores the tables.
     statements: [
       `CREATE TABLE IF NOT EXISTS skill_uploads (
         owner TEXT NOT NULL,
@@ -3107,7 +3107,7 @@ export const MIGRATIONS: readonly Migration[] = [
         path TEXT NOT NULL,
         size INTEGER NOT NULL,
         sha256 TEXT NOT NULL,
-        content BLOB NOT NULL,
+        content TEXT NOT NULL,
         PRIMARY KEY (owner, name, path)
       )`,
     ],

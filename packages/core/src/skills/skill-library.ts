@@ -101,6 +101,8 @@ export interface InstallationView {
   metadata?: Record<string, unknown>;
   fileCount?: number;
   size?: number;
+  /** Files whose content SkillX never serves, so a download leaves them out. */
+  scripts?: number;
 }
 
 /** What a loaded release says about itself, for the management views. */
@@ -109,6 +111,7 @@ export interface ReleaseInfo {
   metadata: Record<string, unknown>;
   fileCount: number;
   size: number;
+  scripts: number;
 }
 
 export interface ReleaseFileInfo {
@@ -569,6 +572,7 @@ export function createSkillLibrary(options: SkillLibraryOptions): SkillLibrary {
       metadata: rest,
       fileCount: release.files.length,
       size: release.files.reduce((n, f) => n + f.size, 0),
+      scripts: release.files.filter((f) => !isReadable(release, f)).length,
     };
   }
 

@@ -52,7 +52,7 @@ function Dropzone({ locked, reload }: { locked: boolean; reload: () => void }) {
       if (result.kind === 'signed_out') onSignedOut();
       return [{ key: label, name: label, status: 'refused', message: result.message }];
     }
-    return result.data.results.map((r) => ({ ...r, key: `${label}/${r.name}`, zip, file: label }));
+    return result.data.results.map((r, i) => ({ ...r, key: `${label}/${i}`, zip, file: label }));
   }
 
   async function upload(files: PickedFile[]) {
@@ -76,7 +76,7 @@ function Dropzone({ locked, reload }: { locked: boolean; reload: () => void }) {
       if (zip.size > MAX_UPLOAD_BYTES) {
         const message = `Larger than ${fileSize(MAX_UPLOAD_BYTES)}; upload fewer skills at a time`;
         done.push({ key: item.label, name: item.label, status: 'refused', message });
-      } else done.push(...(await send(item.label, zip, [])));
+      } else done.push(...(await send(item.label, zip, [])).map((r) => ({ ...r, key: `${index}/${r.key}` })));
       setRows([...done]);
     }
     setRows([...done]);

@@ -222,7 +222,8 @@ On **Skills**, choose **Upload skills**, then drop or pick folders, `.zip` or `.
 at once. A skill is a folder holding `SKILL.md`; one zip may hold many. Each upload answers per
 skill. A skill you already have is only overwritten when you choose **Replace with this one**.
 Open a skill to see its header fields and files, turn it on or off, download it as `.zip` or
-`.skill`, or remove it. Only your own agents see it. Limits: 10 MB per upload and 1.5 MB per file.
+`.skill`, or remove it. Only your own agents see it. Limits: 10 MB per upload, 8 MB per
+skill, 1.4 MB per file and 50 skills per upload.
 
 Installed SkillX packages have the same **View files** and download buttons. Their scripts are
 listed but not shown or included, and paid kit skills cannot be opened or downloaded.

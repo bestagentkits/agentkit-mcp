@@ -5,7 +5,7 @@
  */
 import type { Principal } from '../auth/verifier.js';
 import { sha256Hex } from '../skillx/skill-tree.js';
-import { ensureSchema, type SqlDatabase, type SqlValue } from '../store/sql.js';
+import { ensureSchema, type SqlDatabase } from '../store/sql.js';
 import { mimeTypeFor, type SkillEntry, type SkillFileContent, type SkillProvider } from './skill-provider.js';
 import { type ArchiveFile, readZip, writeZip } from './upload-archive.js';
 import {
@@ -26,10 +26,12 @@ export const UPLOADED_SKILL_PUBLISHER = 'uploaded';
 export const MAX_UPLOAD_ARCHIVE_BYTES = 10 * (1 << 20);
 /** One request's unpacked bounds: they keep a Worker within memory and D1's statements per request. */
 export const UPLOAD_ARCHIVE_LIMITS = {
-  maxFiles: 800,
+  maxFiles: 600,
   maxFileBytes: MAX_UPLOAD_FILE_BYTES,
-  maxTotalBytes: 32 * (1 << 20),
+  maxTotalBytes: 24 * (1 << 20),
 };
+/** Most skills one request stores; with the file bound this stays under D1's queries per request. */
+export const MAX_SKILLS_PER_UPLOAD = 50;
 export const MAX_UPLOADED_SKILLS = 200;
 export const MAX_UPLOADED_BYTES_PER_OWNER = 100 * (1 << 20);
 
@@ -116,10 +118,22 @@ function viewOf(row: SkillRow): UploadedSkillView {
   };
 }
 
-/** D1 answers a BLOB as an array of numbers, `node:sqlite` as bytes. */
-const bytesOf = (value: unknown) => new Uint8Array(value as ArrayBuffer);
-/** Both drivers bind bytes as a BLOB; the shared value type does not name them. */
-const blob = (bytes: Uint8Array) => bytes as unknown as SqlValue;
+/*
+ * Bytes are kept as base64 text: D1 passes a BLOB as an array of numbers, which for a few MiB would
+ * outgrow a Worker's memory.
+ */
+function encode(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+function decode(text: string): Uint8Array {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
 
 async function filesDigest(files: readonly ArchiveFile[]): Promise<{ digest: string; hashes: Map<string, string> }> {
   const hashes = new Map<string, string>();
@@ -143,7 +157,12 @@ export interface UploadedSkills {
   upload(
     owner: string,
     zip: Uint8Array,
-    options: { replace: ReadonlySet<string>; fileName: string },
+    options: {
+      replace: ReadonlySet<string>;
+      fileName: string;
+      /** Told of each skill as it is saved, so a request cut short leaves no write unrecorded. */
+      stored?: (result: UploadResult) => Promise<void>;
+    },
   ): Promise<UploadResult[]>;
   setEnabled(owner: string, name: string, enabled: boolean): Promise<UploadedSkillView>;
   remove(owner: string, name: string): Promise<UploadedSkillView>;
@@ -179,15 +198,17 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
     const found = await db
       .prepare('SELECT content FROM skill_upload_files WHERE owner = ? AND name = ? AND path = ?')
       .bind(owner, name, path)
-      .first<{ content: unknown }>();
-    return found ? bytesOf(found.content) : null;
+      .first<{ content: string }>();
+    return found ? decode(found.content) : null;
   }
 
+  /** One transaction. Without `overwrite`, a skill another request added meanwhile is left as it is. */
   async function store(
     owner: string,
     skill: PreparedSkill,
     digest: string,
     hashes: Map<string, string>,
+    overwrite: boolean,
   ): Promise<void> {
     const at = now();
     const size = skill.files.reduce((n, f) => n + f.bytes.length, 0);
@@ -195,11 +216,14 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
       db.prepare('DELETE FROM skill_upload_files WHERE owner = ? AND name = ?').bind(owner, skill.name),
       db
         .prepare(
-          `INSERT INTO skill_uploads (owner, ${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
-           ON CONFLICT (owner, name) DO UPDATE SET description = excluded.description, version = excluded.version,
+          `INSERT INTO skill_uploads (owner, ${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)${
+            overwrite
+              ? ` ON CONFLICT (owner, name) DO UPDATE SET description = excluded.description, version = excluded.version,
              frontmatter = excluded.frontmatter, entry = excluded.entry, digest = excluded.digest,
              file_count = excluded.file_count, size = excluded.size, revision = skill_uploads.revision + 1,
-             updated_at = excluded.updated_at`,
+             updated_at = excluded.updated_at`
+              : ''
+          }`,
         )
         .bind(
           owner,
@@ -219,7 +243,7 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
           .prepare(
             'INSERT INTO skill_upload_files (owner, name, path, size, sha256, content) VALUES (?, ?, ?, ?, ?, ?)',
           )
-          .bind(owner, skill.name, file.path, file.bytes.length, hashes.get(file.path) ?? '', blob(file.bytes)),
+          .bind(owner, skill.name, file.path, file.bytes.length, hashes.get(file.path) ?? '', encode(file.bytes)),
       ),
     ]);
   }
@@ -262,7 +286,15 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
     if (bytes > MAX_UPLOADED_BYTES_PER_OWNER) {
       return { name, status: 'refused', message: 'Your uploaded skills are full; remove one first' };
     }
-    await store(owner, skill, digest, hashes);
+    try {
+      await store(owner, skill, digest, hashes, existing !== null);
+    } catch (error) {
+      if (!existing && (await row(owner, name))) {
+        return { name, status: 'exists', message: 'You already have a skill with this name' };
+      }
+      console.warn('An uploaded skill could not be saved', error instanceof Error ? error.name : '');
+      return { name, status: 'refused', message: 'It could not be saved; try again' };
+    }
     used.bytes = bytes;
     if (!existing) used.count++;
     return { name, status: existing ? 'replaced' : 'added' };
@@ -334,10 +366,10 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
       const { results } = await db
         .prepare('SELECT path, content FROM skill_upload_files WHERE owner = ? AND name = ? ORDER BY path')
         .bind(owner, name)
-        .all<{ path: string; content: unknown }>();
-      return writeZip(results.map((f) => ({ path: `${name}/${f.path}`, bytes: bytesOf(f.content) })));
+        .all<{ path: string; content: string }>();
+      return writeZip(results.map((f) => ({ path: `${name}/${f.path}`, bytes: decode(f.content) })));
     },
-    async upload(owner, zip, { replace, fileName }) {
+    async upload(owner, zip, { replace, fileName, stored }) {
       const packs = findSkills(await readZip(zip, UPLOAD_ARCHIVE_LIMITS));
       if (!packs.length) {
         throw new UploadedSkillError(
@@ -350,7 +382,19 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
       const used = { count: all.length, bytes: all.reduce((n, r) => n + Number(r.size), 0) };
       const taken = new Set<string>();
       const results: UploadResult[] = [];
-      for (const pack of packs) results.push(await add(owner, pack, fileName, replace, taken, used));
+      for (const [i, pack] of packs.entries()) {
+        if (i >= MAX_SKILLS_PER_UPLOAD) {
+          results.push({
+            name: pack.folder || fileName,
+            status: 'refused',
+            message: `One upload adds at most ${MAX_SKILLS_PER_UPLOAD} skills; upload this one again`,
+          });
+          continue;
+        }
+        const result = await add(owner, pack, fileName, replace, taken, used);
+        results.push(result);
+        if (result.status === 'added' || result.status === 'replaced') await stored?.(result);
+      }
       return results;
     },
     async setEnabled(owner, name, enabled) {

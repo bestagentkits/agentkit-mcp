@@ -40182,6 +40182,9 @@ components:
         size:
           description: "Bytes of every file in the release"
           type: integer
+        scripts:
+          description: "Scripts of the release, which a download leaves out"
+          type: integer
       required:
         - identity
         - version
@@ -40365,6 +40368,9 @@ components:
           type: integer
         size:
           type: integer
+        scripts:
+          type: integer
+          description: "Scripts of the release, which a download leaves out"
         channel:
           type: string
         createdAt:
@@ -40398,6 +40404,7 @@ components:
         - metadata
         - fileCount
         - size
+        - scripts
         - channel
         - createdAt
         - sourceRepo

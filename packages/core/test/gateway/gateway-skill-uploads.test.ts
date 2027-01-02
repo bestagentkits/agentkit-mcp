@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readZip, writeZip } from '../../src/skills/upload-archive.js';
+import { findSkills, prepareSkill, type UploadedPackage } from '../../src/skills/upload-package.js';
+import { UPLOAD_ARCHIVE_LIMITS } from '../../src/skills/uploaded-skills.js';
 import { createLibraryRegistry, PACKAGE } from '../skills/library-registry.js';
 import { auditRows, createGatewayHarness } from './gateway-harness.js';
 
@@ -58,7 +60,21 @@ describe('zip reading', () => {
     const central = base.length - 22 - 46 - 1;
     view.setUint16(central + 10, 8, true);
     view.setUint32(central + 24, 10, true);
-    await expect(readZip(base, LIMITS)).rejects.toMatchObject({ code: 'too_large' });
+    await expect(readZip(base, LIMITS)).resolves.toMatchObject([{ path: 'a', oversize: true }]);
+  });
+});
+
+describe('uploaded skill bounds', () => {
+  const md = (name: string) => encoder.encode(`---\nname: ${name}\ndescription: d\n---\nbody\n`);
+
+  it('refuses only the skill with an oversized file', async () => {
+    const files = await readZip(
+      zip({ 'a/SKILL.md': md('a'), 'b/SKILL.md': md('b'), 'b/big.bin': new Uint8Array(1_500_000) }),
+      UPLOAD_ARCHIVE_LIMITS,
+    );
+    const [a, b] = findSkills(files);
+    await expect(prepareSkill(a as UploadedPackage, 'x')).resolves.toMatchObject({ name: 'a' });
+    await expect(prepareSkill(b as UploadedPackage, 'x')).rejects.toThrow('big.bin');
   });
 });
 
@@ -110,6 +126,16 @@ describe('uploaded skills API', () => {
     // The download uploads again as the same skill.
     expect((await h.upload(packed)).json.results).toEqual([{ name: 'alpha', status: 'unchanged' }]);
     expect((await auditRows(h, 'gateway.skill.upload')).length).toBe(2);
+  });
+
+  it('adds at most 50 skills from one upload', async () => {
+    const h = await setup();
+    const many = Object.fromEntries(
+      Array.from({ length: 51 }, (_, i) => [`s${100 + i}/SKILL.md`, skillMd(`s${100 + i}`)]),
+    );
+    const { results } = (await h.upload(zip(many))).json;
+    expect(results.filter((r: { status: string }) => r.status === 'added')).toHaveLength(50);
+    expect(results.at(-1)).toMatchObject({ name: 's150', status: 'refused' });
   });
 
   it('replaces only when asked, and disables and removes', async () => {
