@@ -68,6 +68,7 @@ import { createKitSkills } from './skills/kit-skills.js';
 import { createSkillLibrary } from './skills/skill-library.js';
 import { requireSkillsRead } from './skills/skill-provider.js';
 import { SKILLX_TIMEOUT_MS } from './skills/skillx-skills.js';
+import { createUploadedSkills } from './skills/uploaded-skills.js';
 import { SkillxClient } from './skillx/client.js';
 import { KitLeaseClient, kitLeaseConfigOf } from './skillx/kit-lease.js';
 import { ensureSchemaCounted, type SqlDatabase } from './store/sql.js';
@@ -177,6 +178,7 @@ export function resolveRuntime(
         timeoutMs: SKILLX_TIMEOUT_MS,
         ...(deps.skillxFetch ? { fetch: deps.skillxFetch } : {}),
       });
+    services.uploadedSkills = createUploadedSkills(deps.db);
     services.skillLibrary = createSkillLibrary({
       db: deps.db,
       client,
@@ -205,6 +207,7 @@ export function resolveRuntime(
     deps.skills,
     ...(services.kitSkills ? [services.kitSkills.provider] : []),
     ...(services.skillLibrary ? [services.skillLibrary.provider] : []),
+    ...(services.uploadedSkills ? [services.uploadedSkills.provider] : []),
     ...(config.memoryEnabled && deps.db && config.enabledModules.includes('gateway')
       ? [createSavedSkillProvider(deps.db)]
       : []),

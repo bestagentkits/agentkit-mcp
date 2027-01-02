@@ -43,6 +43,7 @@ import { registerProfileRoutes } from './rest-profiles.js';
 import { purgeAfterManagementChange, registerResponseCacheRoutes } from './rest-response-cache.js';
 import { registerSendRoute } from './rest-send.js';
 import { registerSetupRoutes } from './rest-setup.js';
+import { registerSkillUploadRoutes } from './rest-skill-uploads.js';
 import { registerSkillLibraryRoutes } from './rest-skills.js';
 import { registerSubscriptionDeviceRoutes } from './rest-subscription-devices.js';
 import { registerSubscriptionRoutes } from './rest-subscriptions.js';
@@ -165,6 +166,7 @@ export function registerGatewayRoutes(
   registerJobRoutes(api);
   registerArtifactRoutes(api);
   registerSkillLibraryRoutes(api, services);
+  registerSkillUploadRoutes(api, services);
   registerMemoryRoutes(api, services);
   registerDecisionRoutes(api, services);
   if (services.config.ema) registerEmaRoutes(api, services.config.ema);

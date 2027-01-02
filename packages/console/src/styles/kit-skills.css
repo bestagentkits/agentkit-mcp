@@ -209,3 +209,74 @@
 .store-table .server-cell .meta {
   max-width: 34rem;
 }
+
+/* Uploading, and reading the files of a skill. */
+.skill-drop {
+  padding: var(--ak-space-5);
+  border: 1px dashed var(--ak-color-border);
+  border-radius: var(--ak-radius-md);
+  text-align: center;
+}
+
+.skill-drop.over {
+  border-color: var(--ak-color-accent);
+  background: var(--ak-color-accent-soft);
+}
+
+.skill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ak-space-3);
+}
+
+.skill-drop .skill-actions {
+  justify-content: center;
+}
+
+.skill-drop label:focus-within {
+  outline: 2px solid var(--ak-color-accent);
+  outline-offset: 2px;
+}
+
+.skill-files {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+  gap: var(--ak-space-5);
+  align-items: start;
+  margin-top: var(--ak-space-5);
+}
+
+.skill-files ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--ak-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.skill-files li {
+  padding: var(--ak-space-1) 0;
+}
+
+.skill-files [aria-current="true"] {
+  font-weight: var(--ak-weight-medium);
+}
+
+.skill-source {
+  margin: 0;
+  max-height: 70vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.skill-picture {
+  max-width: 100%;
+  height: auto;
+}
+
+@media (max-width: 48rem) {
+  .skill-files {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

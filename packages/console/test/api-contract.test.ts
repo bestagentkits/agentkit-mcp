@@ -1,7 +1,7 @@
 import { CONSOLE_CHANGES, consoleChange } from '@agentkit-mcp/core';
 import { documentedOperations } from '@agentkit-mcp/core/openapi';
 import { describe, expect, it } from 'vitest';
-import { ENDPOINT_KEYS } from '../src/app/api.js';
+import { ENDPOINT_KEYS, UPLOAD_ROUTES } from '../src/app/api.js';
 
 describe('console API contract', () => {
   it('calls only routes the OpenAPI document describes', () => {
@@ -15,7 +15,7 @@ describe('console API contract', () => {
   });
 
   it('names every change the console makes, and the gateway replays exactly those', () => {
-    const changes = ENDPOINT_KEYS.filter((key) => !key.startsWith('GET '));
+    const changes = [...ENDPOINT_KEYS.filter((key) => !key.startsWith('GET ')), ...UPLOAD_ROUTES];
     const sample = (key: string) => {
       const [method = '', path = ''] = key.split(' ');
       return [method, `/api/v1${path.replace(/\{[A-Za-z]+\}/g, 'x1')}`] as const;

@@ -9,6 +9,7 @@ import { CoreView, coreSummary, KitMessages, type KitState, KitView, kitName, us
 import { CatalogCards } from './skill-cards.js';
 import { LIBRARY, LibraryCards, readLibrary, STORE } from './skill-library.js';
 import { SkillRelease } from './skill-release.js';
+import { readUploads, UploadedSkills } from './skill-uploads.js';
 
 type Props = { query: URLSearchParams };
 
@@ -27,6 +28,7 @@ function Skills({ query, store }: Props & { store: boolean }) {
   const now = useNow();
   const library = useResource(manage ? () => readLibrary(client) : null, [manage]);
   const kits = useKitSkills(manage && !store, readOnly);
+  const uploads = useResource(manage && !store ? () => readUploads(client) : null, [manage, store]);
   const title = store ? 'Skill Store' : 'Skills';
   const kitsRead = { result: kits.result, reload: kits.refresh };
   const outage = outageOf([library, kitsRead]);
@@ -79,6 +81,11 @@ function Skills({ query, store }: Props & { store: boolean }) {
           </p>
         )}
         <h1>{title}</h1>
+        {!store && uploads.result?.ok !== false && (
+          <a class="button" href={href(LIBRARY, { view: 'uploaded' })}>
+            Upload skills
+          </a>
+        )}
         {!store && !kits.off && (
           <button type="button" disabled={kits.busy} onClick={kits.refresh}>
             Check purchases
@@ -98,6 +105,16 @@ function Skills({ query, store }: Props & { store: boolean }) {
           library={library.last?.data}
           libraryFailed={library.result?.ok === false}
           reloadLibrary={library.reload}
+          uploads={uploads.last?.data}
+          uploadedView={
+            uploads.last ? (
+              <UploadedSkills query={query} skills={uploads.last.data} locked={readOnly} reload={uploads.reload} />
+            ) : (
+              <Resource state={uploads} now={now} label="your uploads">
+                {() => null}
+              </Resource>
+            )
+          }
         >
           {skillx}
         </SkillViews>
@@ -135,6 +152,8 @@ function SkillViews({
   library,
   libraryFailed,
   reloadLibrary,
+  uploads,
+  uploadedView,
   children,
 }: {
   query: URLSearchParams;
@@ -142,6 +161,8 @@ function SkillViews({
   library: SkillInstallationView[] | undefined;
   libraryFailed: boolean;
   reloadLibrary: () => void;
+  uploads: readonly unknown[] | undefined;
+  uploadedView: ComponentChildren;
   children: ComponentChildren;
 }) {
   const { session } = useConsole();
@@ -184,6 +205,8 @@ function SkillViews({
             <ul>{owned.map((entry) => link(`kit:${entry.kit}`, kitName(entry.kit), installedOf(entry)))}</ul>
           </>
         )}
+        <h2>Yours</h2>
+        <ul>{link('uploaded', 'Your uploads', uploads ? String(uploads.length) : '')}</ul>
         <h2>Everyone</h2>
         <ul>
           {link('core', 'AgentKit Core', kits.data ? `${core.filter((c) => c.skill.selected).length} installed` : '')}
@@ -195,6 +218,7 @@ function SkillViews({
       <div class="skill-view">
         <KitMessages state={kits} />
         {kit && view !== 'installed' ? <KitView kit={kit} state={kits} /> : null}
+        {view === 'uploaded' ? uploadedView : null}
         {view === 'core' ? <CoreView state={kits} /> : null}
         {view === 'examples' && shared ? (
           <section aria-label="Gateway examples and operator packages">

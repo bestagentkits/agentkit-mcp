@@ -214,6 +214,20 @@ Trong **Servers → All tools**, dùng **Refine this page** để lọc trang hi
 
 ## Skill Store và Skills
 
+### Skill của riêng bạn
+
+Ở trang **Skills**, chọn **Upload skills**, rồi kéo thả hoặc chọn nhiều thư mục, file `.zip` hoặc
+`.skill` cùng lúc. Mỗi skill là một thư mục có `SKILL.md`; một file zip có thể chứa nhiều skill. Kết
+quả được báo cho từng skill. Skill đã có chỉ bị ghi đè khi bạn chọn **Replace with this one**. Mở một
+skill để xem thông tin và các file, bật tắt, tải về dạng `.zip` hoặc `.skill`, hoặc xóa. Chỉ agent
+của bạn nhìn thấy. Giới hạn: 10 MB mỗi lần
+upload, 8 MB mỗi skill, 1,4 MB mỗi file và 50 skill mỗi lần upload.
+
+Gói SkillX đã cài cũng có nút **View files** và nút tải về. Script của gói được liệt kê nhưng không
+hiển thị và không nằm trong file tải về; skill của kit trả phí không mở hay tải được.
+
+### Skill Store
+
 Hai trang **Skill Store** và **Skills** cần `SKILL_LIBRARY_ENABLED=true`, database và phiên có
 `mcp:manage` nhưng không có `mcp:invoke` để thay đổi. Phiên có `mcp:invoke` chỉ đọc được. Store tìm metadata public của SkillX. Tìm bằng keyword
 hoặc xem chính xác `@publisher/skill` và version. Màn hình browse mặc định và tìm kiếm `plan` có
