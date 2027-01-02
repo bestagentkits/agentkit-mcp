@@ -225,6 +225,11 @@ Open a skill to see its header fields and files, turn it on or off, download it 
 `.skill`, or remove it. Only your own agents see it. Limits: 10 MB per upload, 8 MB per
 skill, 1.4 MB per file and 50 skills per upload.
 
+You can also ask your agent, for example: “Create a skill for writing quotes, with our price list.”
+It saves the skill and its files here. When it shows **Waiting for you to turn it on**, open it,
+read it and switch it on; **Needs you** lists it too. An agent updates only skills agents wrote,
+never your uploads. Skills written this way are at most 512 KiB.
+
 Installed SkillX packages have the same **View files** and download buttons. Their scripts are
 listed but not shown or included, and paid kit skills cannot be opened or downloaded.
 

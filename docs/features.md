@@ -26,6 +26,9 @@ turns them on; anything marked "off by default" does nothing until an operator e
   registry are served next to the built-in skills, with signed-manifest digests checked on every
   read. Built-in skills win any URI collision, and a SkillX outage leaves the built-ins serving while
   the packages are retried later ([ADR 0012](adr/0012-skillx-packages-beside-built-in-skills.md)).
+- **Skills written by agents** (`skills_create`, with the skill library and memory on): a person's
+  agent saves a skill with its files into their library; it is held for them when it has to be read
+  first ([ADR 0093](adr/0093-agents-write-skills.md)).
 - **Personal skill library** (`SKILL_LIBRARY_ENABLED`, off by default): each person installs public
   SkillX releases under `/api/v1/skills/library`, updates them, rolls back to one of the three
   previous releases, and switches them on or off. Installed skills are served only to that person's

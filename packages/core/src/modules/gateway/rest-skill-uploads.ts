@@ -21,7 +21,9 @@ import {
   readCappedBytes,
 } from './rest-helpers.js';
 
-export const UploadedSkillPatchBody = z.object({ enabled: z.boolean() }).strict();
+export const UploadedSkillPatchBody = z
+  .object({ enabled: z.boolean(), revision: z.number().int().min(1).optional() })
+  .strict();
 
 /** Largest file shown as content; anything larger is listed and downloaded only. */
 const MAX_VIEW_BYTES = 1536 * 1024;
@@ -139,7 +141,12 @@ export function registerSkillUploadRoutes(api: Hono<ApiEnv>, services: ModuleSer
     const body = await readBody(c, UploadedSkillPatchBody);
     if (body instanceof Response) return body;
     return uploads(c, async (store, owner) => {
-      const skill = await store.setEnabled(owner, c.req.param('name') ?? '', body.enabled);
+      const { kind, clientId } = c.var.principal;
+      const skill = await store.setEnabled(owner, c.req.param('name') ?? '', body.enabled, {
+        kind,
+        clientId,
+        revision: body.revision,
+      });
       await audit(c, body.enabled ? 'gateway.skill.enable' : 'gateway.skill.disable', `uploaded/${skill.name}`);
       return c.json({ skill });
     });

@@ -183,32 +183,70 @@ function Dropzone({ locked, reload }: { locked: boolean; reload: () => void }) {
   );
 }
 
-function Detail({ name, query }: { name: string; query: URLSearchParams }) {
+const statusOf = (skill: UploadedSkillView) =>
+  skill.waiting ? 'Waiting for you to turn it on' : skill.enabled ? 'Enabled' : 'Disabled';
+
+function Detail({
+  name,
+  query,
+  locked,
+  reload,
+}: {
+  name: string;
+  query: URLSearchParams;
+  locked: boolean;
+  reload: () => void;
+}) {
   const { client } = useConsole();
   const now = useNow();
+  const change = useChange();
   const detail = useResource(() => client.get('GET /skills/uploads/{name}', { name }), [name]);
   return (
     <Resource state={detail} now={now} label={name}>
       {({ skill, files }) => (
-        <SkillDetail
-          view="uploaded"
-          skill={skill.name}
-          title={skill.name}
-          description={skill.description}
-          facts={[
-            ['Version', skill.version ?? 'Not stated'],
-            ['Size', `${fileSize(skill.size)} in ${fileCount(skill.fileCount)}`],
-            ['Status', skill.enabled ? 'Enabled' : 'Disabled'],
-            ['Uploaded', <Time value={skill.uploadedAt} now={now} />],
-            ['Updated', <Time value={skill.updatedAt} now={now} />],
-            ['Address', <code>{skill.uri}</code>],
-          ]}
-          metadata={skill.metadata}
-          files={files}
-          file={query.get('file')}
-          read={(path) => client.get('GET /skills/uploads/{name}/file', { name }, { path })}
-          actions={<DownloadButtons name={skill.name} read={() => client.skillArchive({ name })} />}
-        />
+        <>
+          {change.last && <ChangeOutcome {...change.last} success={() => <>{change.last?.label} completed.</>} />}
+          <SkillDetail
+            // A new revision reads its files again, so what is on screen is what gets turned on.
+            key={skill.revision}
+            view="uploaded"
+            skill={skill.name}
+            title={skill.name}
+            description={skill.description}
+            facts={[
+              ['Version', skill.version ?? 'Not stated'],
+              ['Size', `${fileSize(skill.size)} in ${fileCount(skill.fileCount)}`],
+              ['Status', statusOf(skill)],
+              ...(skill.author === null ? [] : [['Written by', `${skill.author}, from chat`] as [string, string]]),
+              ['Added', <Time value={skill.uploadedAt} now={now} />],
+              ['Updated', <Time value={skill.updatedAt} now={now} />],
+              ['Address', <code>{skill.uri}</code>],
+            ]}
+            metadata={skill.metadata}
+            files={files}
+            file={query.get('file')}
+            read={(path) => client.get('GET /skills/uploads/{name}/file', { name }, { path })}
+            actions={
+              <>
+                {/* The revision on screen is the one approved: a change made meanwhile is refused. */}
+                <button
+                  type="button"
+                  disabled={locked || !!change.busy}
+                  onClick={async () => {
+                    const label = `${skill.enabled ? 'Turn off' : 'Turn on'} ${name}`;
+                    const body = { enabled: !skill.enabled, revision: skill.revision };
+                    await change.run(label, () => client.patch('PATCH /skills/uploads/{name}', { name }, body));
+                    detail.reload();
+                    reload();
+                  }}
+                >
+                  {skill.enabled ? 'Turn off' : 'Turn on'}
+                </button>
+                <DownloadButtons name={skill.name} read={() => client.skillArchive({ name })} />
+              </>
+            }
+          />
+        </>
       )}
     </Resource>
   );
@@ -237,7 +275,7 @@ export function UploadedSkills({
     setRemove(null);
     if (await change.run(label, action)) reload();
   }
-  if (chosen) return <Detail name={chosen} query={query} />;
+  if (chosen) return <Detail name={chosen} query={query} locked={locked} reload={reload} />;
   return (
     <section aria-label="Your uploads">
       <Dropzone locked={locked} reload={reload} />
@@ -270,25 +308,37 @@ export function UploadedSkills({
                 </h3>
                 <p class="row-sub">{skill.description}</p>
                 <p class="row-sub">
-                  {enabled ? 'Enabled' : 'Disabled'}
+                  {statusOf(skill)}
+                  {skill.author === null ? '' : ` · Written by ${skill.author}`}
                   {skill.version ? ` · v${skill.version}` : ''} · {fileCount(skill.fileCount)} · {fileSize(skill.size)}{' '}
                   · Updated <Time value={skill.updatedAt} now={now} />
                 </p>
               </div>
-              <input
-                type="checkbox"
-                role="switch"
-                class="switch"
-                checked={enabled}
-                aria-checked={enabled}
-                disabled={disabled}
-                aria-label={`${name} enabled`}
-                onChange={() =>
-                  apply(`${enabled ? 'Disable' : 'Enable'} ${name}`, () =>
-                    client.patch('PATCH /skills/uploads/{name}', { name }, { enabled: !enabled }),
-                  )
-                }
-              />
+              {/* A skill an agent wrote is turned on from its own page, after reading it. */}
+              {skill.author !== null && !enabled ? (
+                <a class="button" href={href(LIBRARY, { view: 'uploaded', skill: name })}>
+                  Review
+                </a>
+              ) : (
+                <input
+                  type="checkbox"
+                  role="switch"
+                  class="switch"
+                  checked={enabled}
+                  aria-checked={enabled}
+                  disabled={disabled}
+                  aria-label={`${name} enabled`}
+                  onChange={() =>
+                    apply(`${enabled ? 'Disable' : 'Enable'} ${name}`, () =>
+                      client.patch(
+                        'PATCH /skills/uploads/{name}',
+                        { name },
+                        { enabled: !enabled, revision: skill.revision },
+                      ),
+                    )
+                  }
+                />
+              )}
               <div class="filters">
                 <a class="button" href={href(LIBRARY, { view: 'uploaded', skill: name })}>
                   View files

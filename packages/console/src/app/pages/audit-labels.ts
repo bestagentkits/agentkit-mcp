@@ -95,6 +95,7 @@ export const AUDIT_LABELS: Readonly<Record<string, string>> = {
   'gateway.skill.update': 'Updated a skill',
   'gateway.skill.rollback': 'Went back to an earlier skill',
   'gateway.skill.upload': 'Uploaded a skill',
+  'gateway.skill.author': 'Agent wrote a skill',
   'gateway.skill.uninstall': 'Removed a skill',
   'gateway.skill.enable': 'Turned a skill on',
   'gateway.skill.disable': 'Turned a skill off',

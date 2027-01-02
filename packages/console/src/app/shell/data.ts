@@ -5,11 +5,13 @@ import type {
   SwarmApprovalView,
   SwarmLimitsView,
   SwarmRunView,
+  UploadedSkillView,
 } from '@agentkit-mcp/core/console-api';
 import { createContext } from 'preact';
 import { useContext, useEffect, useRef } from 'preact/hooks';
 import type { ApiResult, ConsoleClient } from '../api.js';
 import { connectionTone, holds } from '../format.js';
+import { readUploads } from '../pages/skill-uploads.js';
 import { type ResourceState, useConsole, useResource } from '../state.js';
 import { groupRuns, splitRequests } from '../swarm.js';
 import { readRuns } from '../swarm-feed.js';
@@ -39,6 +41,8 @@ export interface ShellData {
   approvals: ResourceState<{ items: ApprovalView[]; nextOffset: number | null }>;
   connections: ResourceState<{ items: ConnectionView[]; nextOffset?: number | null }>;
   savedSkills: ResourceState<{ items: SavedSkillView[] }>;
+  /** The skill library's own skills, for those agents wrote that wait. */
+  uploads: ResourceState<UploadedSkillView[]>;
   /** What waits for the person; `null` until something could be read. */
   waiting: { count: number; more: boolean } | null;
   /** Connections that need the person (sign-in, error). */
@@ -67,6 +71,13 @@ export async function readSavedSkills(client: ConsoleClient): Promise<ApiResult<
   const read = await client.get('GET /memory/skills');
   if (read.ok || read.code !== 'memory_unavailable') return read;
   return { ok: true, data: { items: [] }, status: 200, receivedAt: read.receivedAt };
+}
+
+/** Uploaded and agent-written skills; none on a gateway without the skill library. */
+export async function readWrittenSkills(client: ConsoleClient): Promise<ApiResult<UploadedSkillView[]>> {
+  const read = await readUploads(client);
+  if (read.ok || read.code !== 'skill_library_unavailable') return read;
+  return { ok: true, data: [], status: 200, receivedAt: read.receivedAt };
 }
 
 /** Whether every source answered, and whether any answer cannot be relied on. */
@@ -108,10 +119,13 @@ export function useLoadShellData(capabilitiesState: CapabilitiesState, page: Dat
     REFRESH_MS,
   );
   const savedSkills = useResource(manage ? () => readSavedSkills(client) : null, [manage], REFRESH_MS);
+  const uploads = useResource(manage ? () => readWrittenSkills(client) : null, [manage], REFRESH_MS);
 
   const reload = (which: DataPage | 'all') => {
     const states: ResourceState<unknown>[] =
-      which === 'spending' ? [limits, runs] : [runs, swarmApprovals, limits, approvals, connections, savedSkills];
+      which === 'spending'
+        ? [limits, runs]
+        : [runs, swarmApprovals, limits, approvals, connections, savedSkills, uploads];
     for (const state of states) state.reload();
   };
   const reloadRef = useRef(reload);
@@ -133,7 +147,9 @@ export function useLoadShellData(capabilitiesState: CapabilitiesState, page: Dat
     return () => document.removeEventListener('visibilitychange', wake);
   }, []);
 
-  const read = [runs.last, swarmApprovals.last, approvals.last, connections.last, savedSkills.last].some(Boolean);
+  const read = [runs.last, swarmApprovals.last, approvals.last, connections.last, savedSkills.last, uploads.last].some(
+    Boolean,
+  );
   const skills = savedSkills.last?.data.items ?? [];
   const requests = swarmApprovals.last?.data.approvals ?? [];
   const connected = connections.last?.data.items ?? [];
@@ -143,6 +159,7 @@ export function useLoadShellData(capabilitiesState: CapabilitiesState, page: Dat
           (approvals.last?.data.items.length ?? 0) +
           needsSignIn(connected).length +
           skills.filter((skill) => skill.waiting).length +
+          (uploads.last?.data ?? []).filter((skill) => skill.waiting).length +
           splitRequests(requests).waiting.length +
           groupRuns(runs.last?.data.runs ?? []).needsYou.length,
         more: approvals.last?.data.nextOffset != null || requests.length === PAGE || runs.last?.data.more === true,
@@ -152,7 +169,10 @@ export function useLoadShellData(capabilitiesState: CapabilitiesState, page: Dat
     const tone = connectionTone(connection.status, connection.enabled);
     return tone === 'warn' || tone === 'error';
   });
-  const sources = [...(manage ? [approvals, connections, savedSkills] : []), ...(swarm ? [swarmApprovals, runs] : [])];
+  const sources = [
+    ...(manage ? [approvals, connections, savedSkills, uploads] : []),
+    ...(swarm ? [swarmApprovals, runs] : []),
+  ];
   const checks = checkState(sources, capabilitiesState, wantsSwarm, connections.last?.data.nextOffset != null);
   return {
     swarm,
@@ -163,6 +183,7 @@ export function useLoadShellData(capabilitiesState: CapabilitiesState, page: Dat
     approvals,
     connections,
     savedSkills,
+    uploads,
     waiting,
     troubled,
     ...checks,

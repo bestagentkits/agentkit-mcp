@@ -1901,9 +1901,16 @@ const OPERATIONS: readonly Operation[] = [
     tag: 'skill-library',
     summary: 'Enable or disable an uploaded skill',
     access: 'manage',
+    description:
+      'Turning on a skill an agent wrote needs a person on another client than its author, and the `revision` that was read.',
     body: 'UploadedSkillPatchRequest',
     ok: { 200: 'UploadedSkillEnvelope' },
-    errors: { 400: ['invalid_request'], 404: ['not_found', 'skill_library_unavailable'] },
+    errors: {
+      400: ['invalid_request'],
+      403: ['self_approval'],
+      404: ['not_found', 'skill_library_unavailable'],
+      409: ['conflict'],
+    },
   },
   {
     method: 'delete',

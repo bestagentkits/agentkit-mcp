@@ -458,7 +458,9 @@ With `GATEWAY_MEMORY_ENABLED` (the default), `mcp:invoke` also lets a person's a
 delete that person's own facts and saved skills. This is an exception to the versioning rule that a
 scope never gains a capability: every token already issued with `mcp:invoke` gains memory with no new
 consent, so that nobody has to sign in again
-([ADR 0089](adr/0089-memory-and-saved-skills-from-chat.md)).
+([ADR 0089](adr/0089-memory-and-saved-skills-from-chat.md)). The same exception lets such an agent
+write skills into the person's library with `skills_create`, when `SKILL_LIBRARY_ENABLED` is also on
+([ADR 0093](adr/0093-agents-write-skills.md)).
 
 ## Operation matrix
 
@@ -484,6 +486,7 @@ consent, so that nobody has to sign in again
 | `observability_tenant_get_overview`, `observability_tenant_search_audit` | `observability:tenant` | Read-only tenant view of one organization the caller registered (`orgId`), for an admin named in `EMA_ADMIN_SUBJECTS` (`principal_not_allowed`, audited, otherwise; another admin's organization is `not_found`); each call counts against `observability_query` ([ADR 0019](adr/0019-hybrid-observability-diagnostics.md#addendum-tenant-and-operator-views)) |
 | `observability_operator_get_overview`, `observability_operator_get_health` | `observability:operator` | Read-only instance-wide aggregates and exact per-process health, for an operator named in `OBSERVABILITY_OPERATOR_SUBJECTS` (`principal_not_allowed`, audited, otherwise); never one owner's records or ids; each call counts against `observability_query` ([ADR 0019](adr/0019-hybrid-observability-diagnostics.md#addendum-tenant-and-operator-views)) |
 | `memory` | `mcp:invoke` (with `GATEWAY_MEMORY_ENABLED`, on by default) | A person or their delegated actor only, on that person's own rows ([ADR 0089](adr/0089-memory-and-saved-skills-from-chat.md)). Every action is refused under the owner's stop and charged to `tool_call`; changes are audited without the text. A saved skill is read under `skills:read` |
+| `skills_create` | `mcp:invoke` (with `GATEWAY_MEMORY_ENABLED` and `SKILL_LIBRARY_ENABLED`) | A person or their delegated actor only, on that person's library ([ADR 0093](adr/0093-agents-write-skills.md)); not in the core listing. Refused under the owner's stop and charged to `tool_call`; audited without the text. A held skill is turned on by `PATCH /api/v1/skills/uploads/{name}` from a `user` principal on a client other than the author, naming the reviewed `revision` (`403 self_approval`, `409 conflict`) |
 | `mcp_call_tool` | `mcp:invoke` | Plus policy, fingerprint and single-use approval checks. Without `server` it runs the gateway tool it names, which needs that tool's own scopes: the request is rewritten to that tool before the scope challenge and dispatch ([`own-tools.ts`](../packages/core/src/tools/own-tools.ts), [ADR 0091](adr/0091-a-fixed-core-of-tools.md)) |
 | `mcp_read_tool` | `mcp:invoke` | The same path and checks as `mcp_call_tool`, and refuses `not_read_only` any tool not known to only read |
 | `mcp_get_call_result` | `mcp:invoke` (with `GATEWAY_BACKGROUND_CALLS_ENABLED`, on by default) | The answer of a call that went on in the background, or its cancellation: only for the subject, client and grant that made the call, and while its connection exists; anything else reads as `not_found`. Workflow, code and function runs count as calls; repeating one with its `idempotencyKey` gives its answer to the same subject and client after a new sign-in too, except across the bounds of an organization's sign-in ([ADR 0067](adr/0067-code-and-functions-go-on-in-the-background.md)) |
