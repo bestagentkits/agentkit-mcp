@@ -22,6 +22,7 @@ import {
   skillItems,
   startItems,
   type WaitingItem,
+  writtenSkillItems,
 } from './waiting-items.js';
 import { WorkspaceSummary } from './workspace-summary.js';
 
@@ -73,7 +74,7 @@ export function OverviewPage() {
     REFRESH_MS,
   );
   const incidents = useResource(read ? () => client.get('GET /observability/incidents') : null, [read], REFRESH_MS);
-  const { approvals, swarmApprovals, runs, connections, savedSkills } = shell;
+  const { approvals, swarmApprovals, runs, connections, savedSkills, uploads } = shell;
 
   // Coming back to the tab reads the summaries of this page again; the shell re-reads what waits.
   const [generation, setGeneration] = useState(0);
@@ -87,7 +88,7 @@ export function OverviewPage() {
   const onboarding = useOnboarding(generation);
 
   const sources = [
-    ...(shell.manage ? [approvals, connections, savedSkills] : []),
+    ...(shell.manage ? [approvals, connections, savedSkills, uploads] : []),
     ...(shell.swarm ? [swarmApprovals, runs] : []),
   ];
   // What waits has no section of its own here, so a source that fails alone still gets a notice.
@@ -104,6 +105,7 @@ export function OverviewPage() {
     ...startItems(swarmApprovals.last?.data.approvals ?? [], now),
     ...callItems(approvals.last?.data.items ?? [], connections.last?.data.items ?? [], now),
     ...skillItems(savedSkills.last?.data.items ?? []),
+    ...writtenSkillItems(uploads.last?.data ?? []),
   ];
   const headline = homeHeadline(shell.waiting, { loading: shell.checking, failed: shell.unchecked });
   const pending = overview.result?.ok

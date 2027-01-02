@@ -56,7 +56,7 @@ export const SKILL_ACTIONS = {
 } as const;
 
 /** Names of the skills the gateway itself ships, with every module on: a saved skill never takes one. */
-const BUILTIN_NAMES = new Set(
+export const BUILTIN_SKILL_NAMES = new Set(
   Object.keys(builtinSkillFiles({ swarmEnabled: true, enabledModules: ['gateway', 'ssh'] })).map((path) =>
     path.slice(0, path.indexOf('/')),
   ),
@@ -174,7 +174,7 @@ export async function saveSkill(
   const description = bounded(cleanLine(input.description), 'description', MAX_SKILL_DESCRIPTION_LENGTH);
   const instructions = bounded(cleanBlock(input.instructions), 'instructions', MAX_SKILL_INSTRUCTIONS_LENGTH);
   refuseSecret(input.name, description, instructions);
-  if (BUILTIN_NAMES.has(name)) {
+  if (BUILTIN_SKILL_NAMES.has(name)) {
     throw new MemoryError('conflict', `"${name}" is the name of a built-in skill`, 409, 'Save it under another name.');
   }
 

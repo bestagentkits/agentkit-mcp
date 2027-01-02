@@ -4,7 +4,7 @@ import { NAV, navListed, navLock } from '../app.js';
 import { Modal } from '../dismiss.js';
 import { toolRef } from '../exposure.js';
 import { Icon, type IconName } from '../icons.js';
-import { callItems, runItems, signInItems, skillItems, startItems } from '../pages/waiting-items.js';
+import { callItems, runItems, signInItems, skillItems, startItems, writtenSkillItems } from '../pages/waiting-items.js';
 import { href, navigate, segment } from '../router.js';
 import { useConsole } from '../state.js';
 import { runStatus, runTitle } from '../swarm.js';
@@ -39,6 +39,7 @@ export function namedCommands(data: ShellData, now: number): Command[] {
     ...startItems(data.swarmApprovals.last?.data.approvals ?? [], now),
     ...callItems(data.approvals.last?.data.items ?? [], connections, now),
     ...skillItems(data.savedSkills.last?.data.items ?? []),
+    ...writtenSkillItems(data.uploads.last?.data ?? []),
   ];
   return [
     ...waiting.map((item) => ({

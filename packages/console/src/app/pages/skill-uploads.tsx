@@ -183,6 +183,9 @@ function Dropzone({ locked, reload }: { locked: boolean; reload: () => void }) {
   );
 }
 
+const statusOf = (skill: UploadedSkillView) =>
+  skill.waiting ? 'Waiting for you to turn it on' : skill.enabled ? 'Enabled' : 'Disabled';
+
 function Detail({ name, query }: { name: string; query: URLSearchParams }) {
   const { client } = useConsole();
   const now = useNow();
@@ -198,8 +201,9 @@ function Detail({ name, query }: { name: string; query: URLSearchParams }) {
           facts={[
             ['Version', skill.version ?? 'Not stated'],
             ['Size', `${fileSize(skill.size)} in ${fileCount(skill.fileCount)}`],
-            ['Status', skill.enabled ? 'Enabled' : 'Disabled'],
-            ['Uploaded', <Time value={skill.uploadedAt} now={now} />],
+            ['Status', statusOf(skill)],
+            ...(skill.author === null ? [] : [['Written by', `${skill.author}, from chat`] as [string, string]]),
+            ['Added', <Time value={skill.uploadedAt} now={now} />],
             ['Updated', <Time value={skill.updatedAt} now={now} />],
             ['Address', <code>{skill.uri}</code>],
           ]}
@@ -270,7 +274,8 @@ export function UploadedSkills({
                 </h3>
                 <p class="row-sub">{skill.description}</p>
                 <p class="row-sub">
-                  {enabled ? 'Enabled' : 'Disabled'}
+                  {statusOf(skill)}
+                  {skill.author === null ? '' : ` · Written by ${skill.author}`}
                   {skill.version ? ` · v${skill.version}` : ''} · {fileCount(skill.fileCount)} · {fileSize(skill.size)}{' '}
                   · Updated <Time value={skill.updatedAt} now={now} />
                 </p>
@@ -285,7 +290,11 @@ export function UploadedSkills({
                 aria-label={`${name} enabled`}
                 onChange={() =>
                   apply(`${enabled ? 'Disable' : 'Enable'} ${name}`, () =>
-                    client.patch('PATCH /skills/uploads/{name}', { name }, { enabled: !enabled }),
+                    client.patch(
+                      'PATCH /skills/uploads/{name}',
+                      { name },
+                      { enabled: !enabled, revision: skill.revision },
+                    ),
                   )
                 }
               />

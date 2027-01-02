@@ -1168,6 +1168,8 @@ export const UploadedSkillView = z.object({
   fileCount: z.number().int(),
   size: z.number().int().describe('Bytes of every file'),
   enabled: z.boolean().describe("Whether the owner's MCP sessions are served this skill"),
+  author: z.string().nullable().describe('The client whose agent wrote it; null for a skill the owner uploaded'),
+  waiting: z.boolean().describe('Written by an agent and held until the owner turns it on'),
   revision: z.number().int().describe('Bumped by every change'),
   uploadedAt: timestamp(),
   updatedAt: timestamp(),

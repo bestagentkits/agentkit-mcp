@@ -19,6 +19,7 @@ import {
   skillItems,
   startItems,
   type WaitingItem,
+  writtenSkillItems,
 } from './waiting-items.js';
 
 export { riskImpact } from './risk.js';
@@ -145,13 +146,17 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
   const start = request ?? (auto?.kind === 'start' ? auto.id : null);
   const chosen = call ?? start;
   const signIns = offset === 0 ? signInItems(connections) : [];
-  const skills = offset === 0 ? skillItems(shell.savedSkills.last?.data.items ?? []) : [];
+  const skills =
+    offset === 0
+      ? [...skillItems(shell.savedSkills.last?.data.items ?? []), ...writtenSkillItems(shell.uploads.last?.data ?? [])]
+      : [];
   const settled = today ? settledToday(recent.last?.data.items ?? [], connections, now) : [];
   const reload = () => {
     list.reload();
     shell.approvals.reload();
     shell.connections.reload();
     shell.savedSkills.reload();
+    shell.uploads.reload();
     if (today) recent.reload();
     if (shell.swarm) {
       shell.runs.reload();
@@ -174,7 +179,15 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
       </nav>
     );
 
-  const outage = outageOf([shell.runs, shell.swarmApprovals, list, recent, shell.connections, shell.savedSkills]);
+  const outage = outageOf([
+    shell.runs,
+    shell.swarmApprovals,
+    list,
+    recent,
+    shell.connections,
+    shell.savedSkills,
+    shell.uploads,
+  ]);
   return (
     <>
       <div class="panel-head">
@@ -202,7 +215,7 @@ export function ApprovalsPage({ query }: { query: URLSearchParams }) {
       {outage.notices}
       <div class={explicit ? 'inbox with-list has-selection' : 'inbox with-list'}>
         <section class="inbox-list" aria-label="Waiting and earlier requests">
-          {[shell.runs, shell.swarmApprovals, shell.savedSkills].map((source, index) =>
+          {[shell.runs, shell.swarmApprovals, shell.savedSkills, shell.uploads].map((source, index) =>
             source.result && !source.result.ok && !outage.covers(source) ? (
               <FailureNotice key={index} failure={source.result} onRetry={source.reload} />
             ) : null,

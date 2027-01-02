@@ -4,6 +4,7 @@ import type {
   SavedSkillView,
   SwarmApprovalView,
   SwarmRunView,
+  UploadedSkillView,
 } from '@agentkit-mcp/core/console-api';
 import type { IconName } from '../icons.js';
 import { href, segment } from '../router.js';
@@ -148,6 +149,24 @@ export function skillItems(skills: readonly SavedSkillView[]): WaitingItem[] {
         ]
       : [],
   );
+}
+
+/** Skills an agent wrote into the library that wait for the owner, who reads them and turns them on. */
+export function writtenSkillItems(skills: readonly UploadedSkillView[]): WaitingItem[] {
+  return skills
+    .filter((skill) => skill.waiting)
+    .map((skill) => ({
+      key: `written skill ${skill.name}`,
+      kind: 'skill' as const,
+      id: skill.name,
+      icon: 'library' as const,
+      title: `The skill ${skill.name} waits for you to turn it on`,
+      sub: `Written by ${skill.author}. Your agents do not use it until you turn it on.`,
+      href: href('/skills/library', { view: 'uploaded', skill: skill.name }),
+      action: 'Review',
+      at: skill.updatedAt,
+      decide: false,
+    }));
 }
 
 export function startItems(requests: readonly SwarmApprovalView[], now: number): WaitingItem[] {

@@ -34,6 +34,9 @@ export const UPLOAD_ARCHIVE_LIMITS = {
 export const MAX_SKILLS_PER_UPLOAD = 50;
 export const MAX_UPLOADED_SKILLS = 200;
 export const MAX_UPLOADED_BYTES_PER_OWNER = 100 * (1 << 20);
+/** Skills agents wrote count towards the bounds above and have their own, so the owner's room stays theirs. */
+export const MAX_AUTHORED_SKILLS = 50;
+export const MAX_AUTHORED_BYTES_PER_OWNER = 10 * (1 << 20);
 
 export interface UploadedSkillView {
   name: string;
@@ -46,6 +49,10 @@ export interface UploadedSkillView {
   fileCount: number;
   size: number;
   enabled: boolean;
+  /** The client whose agent wrote it (ADR 0093); null for a skill the owner uploaded. */
+  author: string | null;
+  /** Written by an agent and held until the owner reads it and turns it on. */
+  waiting: boolean;
   revision: number;
   uploadedAt: number;
   updatedAt: number;
@@ -72,9 +79,10 @@ export interface UploadResult {
 export class UploadedSkillError extends Error {
   override name = 'UploadedSkillError';
   constructor(
-    readonly code: 'invalid_request' | 'not_found' | 'conflict',
+    readonly code: 'invalid_request' | 'not_found' | 'conflict' | 'limit_reached' | 'self_approval',
     message: string,
-    readonly status: 400 | 404 | 409,
+    readonly status: 400 | 403 | 404 | 409,
+    readonly remediation?: string,
   ) {
     super(message);
   }
@@ -93,10 +101,29 @@ interface SkillRow {
   revision: number;
   uploaded_at: number;
   updated_at: number;
+  author_client: string | null;
+  held: number;
+}
+
+/** What {@link UploadedSkills.author} answers: `usable` is served now, `waiting` needs the owner. */
+export interface AuthorResult {
+  name: string;
+  status: 'usable' | 'waiting' | 'off';
+  changed: boolean;
+  replaced: boolean;
+  fileCount: number;
+}
+
+/** Who asks to turn a skill on: an agent's skill takes a person using another client than its author. */
+export interface Reviewer {
+  kind: string;
+  clientId: string;
+  revision?: number | undefined;
 }
 
 const COLUMNS =
   'name, description, version, frontmatter, entry, digest, file_count, size, enabled, revision, uploaded_at, updated_at';
+const READ = `${COLUMNS}, author_client, held`;
 
 const uriOf = (name: string) => `skill://${UPLOADED_SKILL_PUBLISHER}/${name}/${SKILL_MD}`;
 const URI = /^skill:\/\/uploaded\/([a-z0-9-]{1,64})\/(.+)$/;
@@ -111,6 +138,8 @@ function viewOf(row: SkillRow): UploadedSkillView {
     fileCount: Number(row.file_count),
     size: Number(row.size),
     enabled: Number(row.enabled) === 1,
+    author: row.author_client,
+    waiting: Number(row.held) === 1,
     revision: Number(row.revision),
     uploadedAt: Number(row.uploaded_at),
     updatedAt: Number(row.updated_at),
@@ -164,7 +193,16 @@ export interface UploadedSkills {
       stored?: (result: UploadResult) => Promise<void>;
     },
   ): Promise<UploadResult[]>;
-  setEnabled(owner: string, name: string, enabled: boolean): Promise<UploadedSkillView>;
+  setEnabled(owner: string, name: string, enabled: boolean, reviewer: Reviewer): Promise<UploadedSkillView>;
+  /**
+   * Save a skill an agent wrote. With `serve` it is usable at once, otherwise it is held for the owner.
+   * Only a skill an agent wrote is ever replaced, and never by a held one while it is on.
+   */
+  author(
+    owner: string,
+    skill: PreparedSkill,
+    options: { client: string; serve: boolean; replace: boolean },
+  ): Promise<AuthorResult>;
   remove(owner: string, name: string): Promise<UploadedSkillView>;
 }
 
@@ -174,7 +212,7 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
   async function rows(owner: string): Promise<SkillRow[]> {
     await ensureSchema(db);
     const { results } = await db
-      .prepare(`SELECT ${COLUMNS} FROM skill_uploads WHERE owner = ? ORDER BY name LIMIT ?`)
+      .prepare(`SELECT ${READ} FROM skill_uploads WHERE owner = ? ORDER BY name LIMIT ?`)
       .bind(owner, MAX_UPLOADED_SKILLS)
       .all<SkillRow>();
     return results;
@@ -183,7 +221,7 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
   async function row(owner: string, name: string): Promise<SkillRow | null> {
     await ensureSchema(db);
     return db
-      .prepare(`SELECT ${COLUMNS} FROM skill_uploads WHERE owner = ? AND name = ?`)
+      .prepare(`SELECT ${READ} FROM skill_uploads WHERE owner = ? AND name = ?`)
       .bind(owner, name)
       .first<SkillRow>();
   }
@@ -221,7 +259,8 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
               ? ` ON CONFLICT (owner, name) DO UPDATE SET description = excluded.description, version = excluded.version,
              frontmatter = excluded.frontmatter, entry = excluded.entry, digest = excluded.digest,
              file_count = excluded.file_count, size = excluded.size, revision = skill_uploads.revision + 1,
-             updated_at = excluded.updated_at`
+             enabled = CASE WHEN skill_uploads.held = 1 THEN 1 ELSE skill_uploads.enabled END,
+             author_client = NULL, held = 0, updated_at = excluded.updated_at`
               : ''
           }`,
         )
@@ -404,16 +443,151 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
       }
       return results;
     },
-    async setEnabled(owner, name, enabled) {
+    async setEnabled(owner, name, enabled, reviewer) {
       const found = await required(owner, name);
-      if ((Number(found.enabled) === 1) === enabled) return viewOf(found);
+      // Turning a held skill off is the owner's answer to it, so it stops waiting.
+      if ((Number(found.enabled) === 1) === enabled && (enabled || Number(found.held) === 0)) return viewOf(found);
+      const reviewed = enabled && found.author_client !== null;
+      if (reviewed) {
+        if (reviewer.kind !== 'user' || reviewer.clientId === found.author_client) {
+          throw new UploadedSkillError(
+            'self_approval',
+            'An agent wrote this skill, so you turn it on yourself, signed in to the console',
+            403,
+          );
+        }
+        if (reviewer.revision !== Number(found.revision)) {
+          throw new UploadedSkillError('conflict', `${name} changed; read it again, then turn it on`, 409);
+        }
+      }
       await db
         .prepare(
-          'UPDATE skill_uploads SET enabled = ?, revision = revision + 1, updated_at = ? WHERE owner = ? AND name = ?',
+          `UPDATE skill_uploads SET enabled = ?, held = 0, revision = revision + 1, updated_at = ?
+           WHERE owner = ? AND name = ? AND revision = ?`,
         )
-        .bind(enabled ? 1 : 0, now(), owner, name)
+        .bind(enabled ? 1 : 0, now(), owner, name, found.revision)
         .run();
-      return viewOf(await required(owner, name));
+      const after = await required(owner, name);
+      if ((Number(after.enabled) === 1) !== enabled) {
+        throw new UploadedSkillError('conflict', `${name} changed; read it again and retry`, 409);
+      }
+      return viewOf(after);
+    },
+    async author(owner, skill, { client, serve, replace }) {
+      const all = await rows(owner);
+      const existing = all.find((r) => r.name === skill.name) ?? null;
+      const { digest, hashes } = await filesDigest(skill.files);
+      const result = (status: AuthorResult['status'], changed: boolean): AuthorResult => ({
+        name: skill.name,
+        status,
+        changed,
+        replaced: changed && existing !== null,
+        fileCount: skill.files.length,
+      });
+      const statusOf = (enabled: boolean, held: boolean) => (enabled ? 'usable' : held ? 'waiting' : 'off');
+      if (existing && existing.author_client === null) {
+        throw new UploadedSkillError(
+          'conflict',
+          `The owner uploaded a skill named ${skill.name}, which is never replaced from chat`,
+          409,
+          'Save it under another name.',
+        );
+      }
+      if (existing?.digest === digest) {
+        return result(statusOf(Number(existing.enabled) === 1, Number(existing.held) === 1), false);
+      }
+      if (existing && !replace) {
+        throw new UploadedSkillError(
+          'conflict',
+          `A skill named ${skill.name} exists`,
+          409,
+          'Pass replace: true to update it, or save under another name.',
+        );
+      }
+      if (existing && Number(existing.enabled) === 1 && !serve) {
+        throw new UploadedSkillError(
+          'conflict',
+          `${skill.name} is in use and this change has to be read by the owner first, so it was not replaced`,
+          409,
+          'Save it under another name; the owner turns it on in Console > Skills.',
+        );
+      }
+
+      const size = skill.files.reduce((n, f) => n + f.bytes.length, 0);
+      const authored = all.filter((r) => r.author_client !== null);
+      const bytes = (list: readonly SkillRow[]) =>
+        list.reduce((n, r) => n + Number(r.size), 0) - Number(existing?.size ?? 0) + size;
+      if (
+        (!existing && (authored.length >= MAX_AUTHORED_SKILLS || all.length >= MAX_UPLOADED_SKILLS)) ||
+        bytes(authored) > MAX_AUTHORED_BYTES_PER_OWNER ||
+        bytes(all) > MAX_UPLOADED_BYTES_PER_OWNER
+      ) {
+        throw new UploadedSkillError(
+          'limit_reached',
+          'There is no room for another skill written from chat',
+          409,
+          'Ask the owner to remove one in Console > Skills.',
+        );
+      }
+
+      // A skill the owner turned off stays off; one that was only waiting follows the new check.
+      const ownerOff = existing !== null && Number(existing.enabled) === 0 && Number(existing.held) === 0;
+      const enabled = serve && !ownerOff;
+      const held = !serve;
+      const at = now();
+      // Every statement of a replacement holds only while the row is still the agent's one that was read.
+      const guard = 'FROM skill_uploads WHERE owner = ? AND name = ? AND author_client IS NOT NULL AND revision = ?';
+      const key = [owner, skill.name, existing?.revision ?? 0] as const;
+      const values = [
+        skill.description,
+        skill.version,
+        JSON.stringify(skill.frontmatter),
+        JSON.stringify(skill.entry),
+        digest,
+        skill.files.length,
+        size,
+      ] as const;
+      const insertFile = (file: ArchiveFile) => {
+        const row = [owner, skill.name, file.path, file.bytes.length, hashes.get(file.path) ?? '', encode(file.bytes)];
+        const insert = 'INSERT INTO skill_upload_files (owner, name, path, size, sha256, content)';
+        return existing
+          ? db.prepare(`${insert} SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 ${guard})`).bind(...row, ...key)
+          : db.prepare(`${insert} VALUES (?, ?, ?, ?, ?, ?)`).bind(...row);
+      };
+      const statements = existing
+        ? [
+            db
+              .prepare(`DELETE FROM skill_upload_files WHERE owner = ? AND name = ? AND EXISTS (SELECT 1 ${guard})`)
+              .bind(owner, skill.name, ...key),
+            ...skill.files.map(insertFile),
+            db
+              .prepare(
+                `UPDATE skill_uploads SET description = ?, version = ?, frontmatter = ?, entry = ?, digest = ?,
+                   file_count = ?, size = ?, enabled = ?, held = ?, author_client = ?, revision = revision + 1,
+                   updated_at = ? WHERE owner = ? AND name = ? AND author_client IS NOT NULL AND revision = ?`,
+              )
+              .bind(...values, enabled ? 1 : 0, held ? 1 : 0, client, at, ...key),
+          ]
+        : [
+            // First, so a skill another request added meanwhile fails the whole batch.
+            db
+              .prepare(
+                `INSERT INTO skill_uploads (owner, ${READ}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+              )
+              .bind(owner, skill.name, ...values, enabled ? 1 : 0, at, at, client, held ? 1 : 0),
+            ...skill.files.map(insertFile),
+          ];
+      const changed = () =>
+        new UploadedSkillError('conflict', 'The skill changed while this request ran; try again', 409);
+      try {
+        await db.batch(statements);
+      } catch (error) {
+        if (!existing && (await row(owner, skill.name))) throw changed();
+        throw error;
+      }
+      const after = await row(owner, skill.name);
+      if (after?.digest !== digest) throw changed();
+      return result(statusOf(enabled, held), true);
     },
     async remove(owner, name) {
       const found = await required(owner, name);

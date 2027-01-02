@@ -223,6 +223,11 @@ skill để xem thông tin và các file, bật tắt, tải về dạng `.zip` 
 của bạn nhìn thấy. Giới hạn: 10 MB mỗi lần
 upload, 8 MB mỗi skill, 1,4 MB mỗi file và 50 skill mỗi lần upload.
 
+Bạn cũng có thể nhờ agent, ví dụ: “Tạo skill viết báo giá, kèm bảng giá của mình.” Agent lưu skill
+cùng các file vào đây. Khi skill ghi **Waiting for you to turn it on**, hãy mở ra đọc rồi bật lên;
+mục **Needs you** cũng liệt kê nó. Agent chỉ cập nhật skill do agent viết, không đụng vào skill bạn
+tải lên. Skill tạo theo cách này tối đa 512 KiB.
+
 Gói SkillX đã cài cũng có nút **View files** và nút tải về. Script của gói được liệt kê nhưng không
 hiển thị và không nằm trong file tải về; skill của kit trả phí không mở hay tải được.
 

@@ -117,6 +117,7 @@ import {
   SERVICE_TENANT_WORK_COST,
   touchServiceTenant,
 } from './service-tenants.js';
+import { registerSkillAuthoringTool } from './skill-authoring-tools.js';
 import { registerSchedulingTool } from './subscription-schedule.js';
 import { registerSubscriptionTools } from './subscription-tools.js';
 import { purgeWorkflowRuns, WORKFLOW_PURGE_STATEMENTS, type WorkflowPurgeResult } from './workflow-store.js';
@@ -1109,7 +1110,13 @@ export function createGatewayModule(options: GatewayModuleOptions = {}): Gateway
         }
       }
       // Memory and skills saved from chat (ADR 0089): for a person or their delegated actor only.
-      if (principal && canUseMemory(services.config, principal)) registerMemoryTools(server, principal, context);
+      if (principal && canUseMemory(services.config, principal)) {
+        registerMemoryTools(server, principal, context);
+        // Skills written into the library (ADR 0093): the same people, and only with the library on.
+        if (services.uploadedSkills) {
+          registerSkillAuthoringTool(server, principal, context, services.uploadedSkills);
+        }
+      }
       // Saved workflows (ADR 0030): each tool only for a caller holding its scope, only with the flag on.
       if (services.config.gatewayWorkflowsEnabled) registerWorkflowTools(server, principal, context);
       // Code Mode (ADR 0042): declarations for discoverers, runs for invokers; every SDK call is governed.

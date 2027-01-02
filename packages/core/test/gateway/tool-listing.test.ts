@@ -236,6 +236,7 @@ describe('tool listing: a fixed core', () => {
       'run a research task overnight': 'swarm_start',
       'what happened with yesterday’s work': 'swarm_status',
       'start a cloud agent': 'swarm_start',
+      'create a new skill with scripts': 'skills_create',
       'import an API from OpenAPI': 'api_import',
       'list recent errors': 'observability_list_errors',
       'run a saved workflow': 'mcp_run_workflow',

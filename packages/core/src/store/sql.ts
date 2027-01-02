@@ -3112,6 +3112,16 @@ export const MIGRATIONS: readonly Migration[] = [
       )`,
     ],
   },
+  {
+    id: '0102_agent_skills',
+    // Skills an agent wrote into the library (ADR 0093): the client that wrote one, and whether it
+    // waits for the owner. NULL and 0 for uploads. Additive: an older build ignores the columns.
+    statements: [],
+    columns: [
+      { table: 'skill_uploads', column: 'author_client', definition: 'TEXT' },
+      { table: 'skill_uploads', column: 'held', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    ],
+  },
 ];
 
 /**

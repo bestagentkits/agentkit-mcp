@@ -1,6 +1,7 @@
 # ADR 0092: Uploaded skills
 
-Status: accepted (2027-01-02, issue #617).
+Status: accepted (2027-01-02, issue #617). [ADR 0093](0093-agents-write-skills.md) later let agents
+write skills.
 
 ## Context
 
