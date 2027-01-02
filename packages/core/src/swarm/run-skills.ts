@@ -96,7 +96,7 @@ export async function bundleSkill(
   if (!entry) {
     return fail(
       'file_not_usable',
-      `No skill ${uri} can go into a run. Only skills that come with this gateway and skills you installed or uploaded can; paid kit skills and skills an agent wrote cannot. An installed skill that cannot be loaded just now is refused too: try again later`,
+      `No skill ${uri} can go into a run. Only skills that come with this gateway and skills you installed or uploaded can; paid kit skills cannot, nor skills an agent wrote. An installed skill that cannot be loaded just now is refused too: try again later`,
     );
   }
   const { name } = entry.frontmatter;
