@@ -22,6 +22,7 @@ import type { ModuleExtensionDeps } from '../protocol/extensions.js';
 import type { KitSkills } from '../skills/kit-skills.js';
 import type { SkillLibrary } from '../skills/skill-library.js';
 import type { SkillProvider } from '../skills/skill-provider.js';
+import type { UploadedSkills } from '../skills/uploaded-skills.js';
 import type { SqlDatabase } from '../store/sql.js';
 import type { OtlpExporter } from '../telemetry/otlp-exporter.js';
 
@@ -46,6 +47,8 @@ export interface ModuleServices {
    * the runtime binds no database; its management routes then answer 404 `skill_library_unavailable`.
    */
   skillLibrary?: SkillLibrary | undefined;
+  /** The owner's uploaded skills (ADR 0092); bound together with {@link skillLibrary}. */
+  uploadedSkills?: UploadedSkills | undefined;
   skillxFetch?: (input: string, init: RequestInit) => Promise<Response>;
   /**
    * Each person's synced paid AgentKit kit skills (`KIT_SKILLS_ENABLED`). Absent when off; the kit

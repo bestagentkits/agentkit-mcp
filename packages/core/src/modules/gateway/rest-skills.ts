@@ -122,9 +122,13 @@ export function registerSkillLibraryRoutes(api: Hono<ApiEnv>, services: ModuleSe
   api.get(base, async (c) => {
     const page = pageParams(c);
     if (page instanceof Response) return page;
-    return run(c, null, async (library, owner) =>
-      c.json(paginate((await library.list(owner)).map(installationView), page)),
-    );
+    return run(c, null, async (library, owner) => {
+      const installations = await library.list(owner);
+      const result = paginate(installations.map(installationView), page);
+      const shown = new Set(result.items.map((item) => item.identity));
+      const info = await library.describe(installations.filter((i) => shown.has(i.identity)));
+      return c.json({ ...result, items: result.items.map((item) => ({ ...item, ...info.get(item.identity) })) });
+    });
   });
 
   api.get('/skills/kits', async (c) => {
