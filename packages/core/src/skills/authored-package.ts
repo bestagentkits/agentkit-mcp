@@ -4,7 +4,15 @@
  * any agent is served it. Nothing here is executed.
  */
 import { findSecrets } from '../apivault/authoring/untrusted.js';
-import { cleanBlock, cleanLine, MemoryError, needsReview, refuseSecret, skillName } from '../memory/model.js';
+import {
+  cleanBlock,
+  cleanLine,
+  holdsSecret,
+  MemoryError,
+  needsReview,
+  refuseSecret,
+  skillName,
+} from '../memory/model.js';
 import { validateTreePath } from '../skillx/skill-tree.js';
 import type { ArchiveFile } from './upload-archive.js';
 import { type PreparedSkill, prepareSkill, SKILL_MD, SkillPackageError } from './upload-package.js';
@@ -148,11 +156,12 @@ export async function buildAuthoredSkill(
       throw invalid(`The skill is over ${MAX_AUTHORED_BYTES / 1024} KiB; upload a larger one in Console > Skills`);
     }
     const text = textOf(bytes);
+    // A file that is not text is still searched for keys, and so is every file name.
+    refuseFileSecret(file.path, `${file.path}\n${text ?? new TextDecoder().decode(bytes)}`);
     if (text === null) reviewReason ??= `${file.path} is not text, so it cannot be checked`;
-    else {
-      refuseFileSecret(file.path, text);
-      if (needsReview(file.path, text)) reviewReason ??= `${file.path} reads like an attempt to lift rules`;
-    }
+    else if (needsReview(file.path, text)) reviewReason ??= `${file.path} reads like an attempt to lift rules`;
+    // Code names passwords without holding one, so this is read by the owner rather than refused.
+    else if (holdsSecret(text)) reviewReason ??= `${file.path} seems to hold a password`;
     files.push({ path: file.path, bytes });
   }
 

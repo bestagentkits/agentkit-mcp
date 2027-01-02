@@ -206,6 +206,14 @@ export interface UploadedSkills {
   remove(owner: string, name: string): Promise<UploadedSkillView>;
 }
 
+const full = () =>
+  new UploadedSkillError(
+    'limit_reached',
+    'There is no room for another skill written from chat',
+    409,
+    'Ask the owner to remove one in Console > Skills.',
+  );
+
 export function createUploadedSkills(db: SqlDatabase, options: { now?: () => number } = {}): UploadedSkills {
   const now = options.now ?? Date.now;
 
@@ -522,18 +530,14 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
         bytes(authored) > MAX_AUTHORED_BYTES_PER_OWNER ||
         bytes(all) > MAX_UPLOADED_BYTES_PER_OWNER
       ) {
-        throw new UploadedSkillError(
-          'limit_reached',
-          'There is no room for another skill written from chat',
-          409,
-          'Ask the owner to remove one in Console > Skills.',
-        );
+        throw full();
       }
 
-      // A skill the owner turned off stays off; one that was only waiting follows the new check.
+      // A skill the owner turned off stays off, and stays theirs to turn on; one that was only waiting
+      // follows the new check.
       const ownerOff = existing !== null && Number(existing.enabled) === 0 && Number(existing.held) === 0;
       const enabled = serve && !ownerOff;
-      const held = !serve;
+      const held = !serve && !ownerOff;
       const at = now();
       // Every statement of a replacement holds only while the row is still the agent's one that was read.
       const guard = 'FROM skill_uploads WHERE owner = ? AND name = ? AND author_client IS NOT NULL AND revision = ?';
@@ -552,7 +556,9 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
         const insert = 'INSERT INTO skill_upload_files (owner, name, path, size, sha256, content)';
         return existing
           ? db.prepare(`${insert} SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 ${guard})`).bind(...row, ...key)
-          : db.prepare(`${insert} VALUES (?, ?, ?, ?, ?, ?)`).bind(...row);
+          : db
+              .prepare(`${insert} SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 ${guard})`)
+              .bind(...row, owner, skill.name, at);
       };
       const statements = existing
         ? [
@@ -569,12 +575,31 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
               .bind(...values, enabled ? 1 : 0, held ? 1 : 0, client, at, ...key),
           ]
         : [
-            // First, so a skill another request added meanwhile fails the whole batch.
+            // First, so a skill another request added meanwhile fails the whole batch. The bounds are
+            // checked again here, so calls made at the same time cannot pass them together. A new
+            // skill's revision starts at its time, so one removed and written again never repeats it.
             db
               .prepare(
-                `INSERT INTO skill_uploads (owner, ${READ}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+                `INSERT INTO skill_uploads (owner, ${READ}) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                 WHERE (SELECT COUNT(*) FROM skill_uploads WHERE owner = ? AND author_client IS NOT NULL) < ?
+                   AND (SELECT COALESCE(SUM(size), 0) FROM skill_uploads WHERE owner = ? AND author_client IS NOT NULL) + ? <= ?`,
               )
-              .bind(owner, skill.name, ...values, enabled ? 1 : 0, at, at, client, held ? 1 : 0),
+              .bind(
+                owner,
+                skill.name,
+                ...values,
+                enabled ? 1 : 0,
+                at,
+                at,
+                at,
+                client,
+                held ? 1 : 0,
+                owner,
+                MAX_AUTHORED_SKILLS,
+                owner,
+                size,
+                MAX_AUTHORED_BYTES_PER_OWNER,
+              ),
             ...skill.files.map(insertFile),
           ];
       const changed = () =>
@@ -586,6 +611,7 @@ export function createUploadedSkills(db: SqlDatabase, options: { now?: () => num
         throw error;
       }
       const after = await row(owner, skill.name);
+      if (!after && !existing) throw full();
       if (after?.digest !== digest) throw changed();
       return result(statusOf(enabled, held), true);
     },
